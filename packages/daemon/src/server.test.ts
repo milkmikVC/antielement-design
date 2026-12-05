@@ -1,0 +1,562 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { strToU8, zipSync } from 'fflate';
+import { WebSocket } from 'ws';
+import {
+  getDaemonInfoPath,
+  type ArtifactDetail,
+  type CommentItem,
+  type DaemonWsEvent,
+  type ProjectManifest,
+} from '@antielement/shared';
+import { readDaemonInfo, startDaemon, type DaemonInstance } from './index.js';
+
+const tempDirs: string[] = [];
+const daemons: DaemonInstance[] = [];
+
+const SAMPLE_ARTIFACT_HTML = `<!doctype html>
+<html>
+  <body>
+    <section data-ae-frame="option-a" data-title="Option A" data-width="1440">
+      <header data-dc-id="top-nav">Nav</header>
+      <main data-dc-id="hero">Hero</main>
+    </section>
+    <script>
+      const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{
+        "accentColor": "#D97757",
+        "radius": 10,
+        "density": "comfortable"
+      }/*EDITMODE-END*/;
+      window.__anchorMarker = 'keep-intact';
+    </script>
+  </body>
+</html>
+`;
+
+afterEach(async () => {
+  while (daemons.length > 0) {
+    const instance = daemons.pop();
+    if (instance) {
+      await instance.close();
+    }
+  }
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+async function setupTestDaemon(): Promise<{ daemon: DaemonInstance; baseUrl: string; homeDir: string }> {
+  const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'antielement-daemon-'));
+  tempDirs.push(homeDir);
+  const daemon = await startDaemon({ port: 0, homeDir });
+  daemons.push(daemon);
+  return {
+    daemon,
+    baseUrl: `http://${daemon.info.host}:${daemon.info.port}`,
+    homeDir,
+  };
+}
+
+function connectWs(baseUrl: string): Promise<{ ws: WebSocket; events: DaemonWsEvent[] }> {
+  const wsUrl = baseUrl.replace(/^http/, 'ws') + '/ws';
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(wsUrl);
+    const events: DaemonWsEvent[] = [];
+    ws.on('message', (data) => {
+      events.push(JSON.parse(data.toString('utf8')) as DaemonWsEvent);
+    });
+    ws.once('open', () => resolve({ ws, events }));
+    ws.once('error', reject);
+  });
+}
+
+async function waitForEvent(
+  events: DaemonWsEvent[],
+  predicate: (e: DaemonWsEvent) => boolean,
+  timeoutMs = 1500,
+): Promise<DaemonWsEvent> {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const match = events.find(predicate);
+    if (match) {
+      return match;
+    }
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  throw new Error('Timed out waiting for WebSocket event.');
+}
+
+describe('local daemon server', () => {
+  it('manages project lifecycle, daemon.json, validation, and 409/400 errors', async () => {
+    const { daemon, baseUrl, homeDir } = await setupTestDaemon();
+
+    const stored = await readDaemonInfo(homeDir);
+    expect(stored).toMatchObject({
+      pid: process.pid,
+      port: daemon.info.port,
+      host: '127.0.0.1',
+    });
+
+    const healthRes = await fetch(`${baseUrl}/healthz`);
+    expect(healthRes.status).toBe(200);
+    expect(await healthRes.json()).toMatchObject({ ok: true, port: daemon.info.port });
+
+    const createRes = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: 'demo-studio',
+        name: 'Demo Studio',
+        workspacePath: '/tmp/workspace',
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as { project: ProjectManifest };
+    expect(created.project.id).toBe('demo-studio');
+    expect(created.project.artifacts).toEqual([]);
+
+    const dupRes = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'demo-studio', name: 'Duplicate' }),
+    });
+    expect(dupRes.status).toBe(409);
+
+    const badIdRes = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: '../bad', name: 'Bad' }),
+    });
+    expect(badIdRes.status).toBe(400);
+
+    const patchRes = await fetch(`${baseUrl}/api/projects/demo-studio`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Renamed Studio', workspacePath: null }),
+    });
+    expect(patchRes.status).toBe(200);
+    const patched = (await patchRes.json()) as { project: ProjectManifest };
+    expect(patched.project.name).toBe('Renamed Studio');
+    expect(patched.project.workspacePath).toBeUndefined();
+
+    const delRes = await fetch(`${baseUrl}/api/projects/demo-studio`, { method: 'DELETE' });
+    expect(delRes.status).toBe(200);
+
+    const missingRes = await fetch(`${baseUrl}/api/projects/demo-studio`);
+    expect(missingRes.status).toBe(404);
+
+    await daemon.close();
+    daemons.pop();
+    await expect(fs.stat(getDaemonInfoPath(homeDir))).rejects.toThrow();
+  });
+
+  it('reads/updates DESIGN.md and broadcasts designSystem.updated', async () => {
+    const { baseUrl } = await setupTestDaemon();
+    const { ws, events } = await connectWs(baseUrl);
+
+    await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'ds-proj', name: 'DS Project' }),
+    });
+
+    const putRes = await fetch(`${baseUrl}/api/projects/ds-proj/design-system`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: '# Custom Tokens\naccent: oklch(0.65 0.2 30)\n' }),
+    });
+    expect(putRes.status).toBe(200);
+
+    await waitForEvent(
+      events,
+      (e) => e.type === 'designSystem.updated' && e.projectId === 'ds-proj',
+    );
+
+    const getUpdated = (await (
+      await fetch(`${baseUrl}/api/projects/ds-proj/design-system`)
+    ).json()) as { content: string };
+    expect(getUpdated.content).toContain('oklch(0.65 0.2 30)');
+
+    ws.close();
+  });
+
+  it('handles artifacts, raw CSP headers, and concurrent EDITMODE patches', async () => {
+    const { baseUrl } = await setupTestDaemon();
+
+    await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'canvas-proj', name: 'Canvas Project' }),
+    });
+
+    const put1 = await fetch(`${baseUrl}/api/projects/canvas-proj/artifacts/landing-v1`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Landing Explorations',
+        description: '2 layout options at 1440px',
+        html: SAMPLE_ARTIFACT_HTML,
+      }),
+    });
+    expect(put1.status).toBe(200);
+    expect(await put1.json()).toMatchObject({
+      meta: { id: 'landing-v1', title: 'Landing Explorations' },
+      editModeDefaults: { accentColor: '#D97757', radius: 10, density: 'comfortable' },
+    });
+
+    const putPlain = await fetch(`${baseUrl}/api/projects/canvas-proj/artifacts/plain-v1`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Plain Page',
+        html: '<!doctype html><html><body>Plain</body></html>',
+      }),
+    });
+    expect(putPlain.status).toBe(200);
+
+    const rawRes = await fetch(`${baseUrl}/api/projects/canvas-proj/artifacts/landing-v1/raw`);
+    expect(rawRes.status).toBe(200);
+    expect(rawRes.headers.get('content-security-policy')).toContain("default-src 'none'");
+    expect(await rawRes.text()).toContain("window.__anchorMarker = 'keep-intact'");
+
+    const patches = await Promise.all([
+      fetch(`${baseUrl}/api/projects/canvas-proj/artifacts/landing-v1/editmode`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ edits: { accentColor: '#2563EB' } }),
+      }),
+      fetch(`${baseUrl}/api/projects/canvas-proj/artifacts/landing-v1/editmode`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ edits: { radius: 16 } }),
+      }),
+      fetch(`${baseUrl}/api/projects/canvas-proj/artifacts/landing-v1/editmode`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ edits: { density: 'compact' } }),
+      }),
+    ]);
+    for (const res of patches) {
+      expect(res.status).toBe(200);
+    }
+
+    const detail = (await (
+      await fetch(`${baseUrl}/api/projects/canvas-proj/artifacts/landing-v1`)
+    ).json()) as ArtifactDetail;
+    expect(detail.editModeDefaults).toEqual({
+      accentColor: '#2563EB',
+      radius: 16,
+      density: 'compact',
+    });
+    expect(detail.html).toContain("window.__anchorMarker = 'keep-intact'");
+
+    const badPatch = await fetch(`${baseUrl}/api/projects/canvas-proj/artifacts/plain-v1/editmode`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ edits: { radius: 4 } }),
+    });
+    expect(badPatch.status).toBe(400);
+
+    const delArt = await fetch(`${baseUrl}/api/projects/canvas-proj/artifacts/plain-v1`, {
+      method: 'DELETE',
+    });
+    expect(delArt.status).toBe(200);
+  });
+
+  it('manages per-artifact comments pending queue, filters, resolution, and WS broadcasts', async () => {
+    const { baseUrl } = await setupTestDaemon();
+    const { ws, events } = await connectWs(baseUrl);
+
+    await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'cmt-proj', name: 'Comment Project' }),
+    });
+
+    await fetch(`${baseUrl}/api/projects/cmt-proj/artifacts/main-canvas`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ html: SAMPLE_ARTIFACT_HTML }),
+    });
+
+    const missingArtifactRes = await fetch(
+      `${baseUrl}/api/projects/cmt-proj/artifacts/unknown/comments`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          anchor: { xRatio: 0.5, yRatio: 0.5 },
+          body: 'Should fail',
+        }),
+      },
+    );
+    expect(missingArtifactRes.status).toBe(404);
+
+    const createRes = await fetch(
+      `${baseUrl}/api/projects/cmt-proj/artifacts/main-canvas/comments`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          anchor: { frameId: 'option-a', dcId: 'hero', xRatio: 0.25, yRatio: 0.4 },
+          body: 'Increase hero headline contrast',
+        }),
+      },
+    );
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as { comment: CommentItem };
+    expect(created.comment.status).toBe('open');
+    expect(created.comment.artifactId).toBe('main-canvas');
+    expect(created.comment.anchor.frameId).toBe('option-a');
+
+    await waitForEvent(
+      events,
+      (e) =>
+        e.type === 'comments.updated' &&
+        e.projectId === 'cmt-proj' &&
+        e.artifactId === 'main-canvas',
+    );
+
+    const openList = (await (
+      await fetch(
+        `${baseUrl}/api/projects/cmt-proj/artifacts/main-canvas/comments?frameId=option-a&status=open`,
+      )
+    ).json()) as { comments: CommentItem[] };
+    expect(openList.comments).toHaveLength(1);
+
+    const resolveRes = await fetch(
+      `${baseUrl}/api/projects/cmt-proj/artifacts/main-canvas/comments/${created.comment.id}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'resolved' }),
+      },
+    );
+    expect(resolveRes.status).toBe(200);
+
+    const openAfterResolve = (await (
+      await fetch(`${baseUrl}/api/projects/cmt-proj/artifacts/main-canvas/comments?status=open`)
+    ).json()) as { comments: CommentItem[] };
+    expect(openAfterResolve.comments).toHaveLength(0);
+
+    const delRes = await fetch(
+      `${baseUrl}/api/projects/cmt-proj/artifacts/main-canvas/comments/${created.comment.id}`,
+      { method: 'DELETE' },
+    );
+    expect(delRes.status).toBe(200);
+
+    ws.close();
+  });
+
+  it('supports Design System artifact metadata updates and Claude Design HTML/ZIP imports', async () => {
+    const { baseUrl } = await setupTestDaemon();
+
+    await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'imp-proj', name: 'Import Project' }),
+    });
+
+    // Upsert with kind: design-system + pinned
+    const upsertDs = await fetch(`${baseUrl}/api/projects/imp-proj/artifacts/core-tokens`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Core Design System',
+        kind: 'design-system',
+        pinned: true,
+        html: '<div>Tokens</div>',
+      }),
+    });
+    expect(upsertDs.status).toBe(200);
+    const dsJson = (await upsertDs.json()) as { meta: { kind?: string; pinned?: boolean } };
+    expect(dsJson.meta.kind).toBe('design-system');
+    expect(dsJson.meta.pinned).toBe(true);
+
+    // PATCH metadata (unpin)
+    const patchMeta = await fetch(`${baseUrl}/api/projects/imp-proj/artifacts/core-tokens`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pinned: false }),
+    });
+    expect(patchMeta.status).toBe(200);
+    const patchedJson = (await patchMeta.json()) as { meta: { pinned?: boolean } };
+    expect(patchedJson.meta.pinned).toBeUndefined();
+
+    // Import standalone HTML
+    const htmlImport = await fetch(`${baseUrl}/api/projects/imp-proj/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        format: 'html',
+        filename: 'Pricing Modal.html',
+        content: '<!doctype html><html><head><title>Pricing Modal</title></head><body><h1>Pro</h1></body></html>',
+      }),
+    });
+    expect(htmlImport.status).toBe(200);
+    const htmlImpJson = (await htmlImport.json()) as { meta: { id: string; kind: string } };
+    expect(htmlImpJson.meta.id).toBe('pricing-modal');
+    expect(htmlImpJson.meta.kind).toBe('design');
+
+    // Import real ZIP handoff bundle with SVG asset + README.md
+    const zipped = zipSync({
+      'bundle-root/index.html': strToU8(
+        '<!doctype html><html><head><title>Brand Kit</title></head><body><img src="assets/badge.svg" /></body></html>',
+      ),
+      'bundle-root/assets/badge.svg': strToU8('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"></svg>'),
+      'bundle-root/README.md': strToU8('# Imported Brand Notes\nUse Google Sans.'),
+    });
+    const zipImport = await fetch(`${baseUrl}/api/projects/imp-proj/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        format: 'zip',
+        filename: 'brand-design-system.zip',
+        zipBase64: Buffer.from(zipped).toString('base64'),
+        syncDesignSystem: true,
+      }),
+    });
+    expect(zipImport.status).toBe(200);
+    const zipJson = (await zipImport.json()) as {
+      meta: { id: string; kind: string };
+      importedAssets: number;
+      syncedDesignMd: boolean;
+    };
+    expect(zipJson.meta.kind).toBe('design-system');
+    expect(zipJson.importedAssets).toBe(1);
+    expect(zipJson.syncedDesignMd).toBe(true);
+
+    const detailRes = await fetch(`${baseUrl}/api/projects/imp-proj/artifacts/${zipJson.meta.id}`);
+    const detail = (await detailRes.json()) as ArtifactDetail;
+    expect(detail.html).toContain('data:image/svg+xml;base64,');
+
+    const dsRes = await fetch(`${baseUrl}/api/projects/imp-proj/design-system`);
+    const ds = (await dsRes.json()) as { content: string };
+    expect(ds.content).toContain('Use Google Sans.');
+
+    // Import multi-artboard Claude Design ZIP with canvas.json + _runtime + assets
+    const multiZip = zipSync({
+      'canvas.json': strToU8(
+        JSON.stringify({
+          artboards: [
+            { file: 'Main.dc.html', x: 0, y: 0, w: 1440, h: 900, title: 'Main View' },
+            { file: 'Wide.dc.html', x: 1520, y: 1300, w: 1680, h: 900, title: 'Wide Archive' },
+          ],
+          annotations: [
+            { id: 'row1', x: 0, y: -300, maxW: 4480, text: 'Concept Group', kind: 'title1' },
+          ],
+        }),
+      ),
+      '_runtime/support.js': strToU8('window.__dcLoaded = true;'),
+      'assets/logo.png': strToU8('pngbytes'),
+      'Main.dc.html': strToU8(
+        '<!doctype html><html><head><script src="./_runtime/support.js"></script></head><body><div class="root">Main</div></body></html>',
+      ),
+      'Wide.dc.html': strToU8(
+        '<!doctype html><html><head><script src="./_runtime/support.js"></script></head><body><div class="root"><img src="assets/logo.png" /></div></body></html>',
+      ),
+    });
+    const multiRes = await fetch(`${baseUrl}/api/projects/imp-proj/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        format: 'zip',
+        filename: 'nora-explore.zip',
+        zipBase64: Buffer.from(multiZip).toString('base64'),
+      }),
+    });
+    expect(multiRes.status).toBe(200);
+    const multiJson = (await multiRes.json()) as {
+      meta: { id: string };
+      importedAssets: number;
+      frameCount: number;
+    };
+    expect(multiJson.frameCount).toBe(2);
+    expect(multiJson.importedAssets).toBe(2);
+
+    const multiDetail = (await (
+      await fetch(`${baseUrl}/api/projects/imp-proj/artifacts/${multiJson.meta.id}`)
+    ).json()) as ArtifactDetail;
+    expect(multiDetail.html).toContain('id="ae-bundle-assets"');
+    expect(multiDetail.html).toContain('class="ae-iframe-frame"');
+    expect(multiDetail.html).toContain('data-ae-width="1680"');
+    expect(multiDetail.html).toContain('data-ae-x="1520" data-ae-y="1300"');
+    expect(multiDetail.html).toContain('data-ae-annotation="row1"');
+  });
+
+  it('tracks live active studio context and updates it when comments are pinned', async () => {
+    const { baseUrl } = await setupTestDaemon();
+
+    const initial = await (await fetch(`${baseUrl}/api/studio/context`)).json();
+    expect(initial).toEqual({ context: null });
+
+    const putRes = await fetch(`${baseUrl}/api/studio/context`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        view: 'canvas',
+        projectId: 'ctx-proj',
+        artifactId: 'hero-v1',
+        frameId: 'desktop',
+      }),
+    });
+    expect(putRes.status).toBe(200);
+    const putJson = (await putRes.json()) as {
+      context: { view: string; projectId: string; artifactId: string; frameId: string };
+    };
+    expect(putJson.context).toMatchObject({
+      view: 'canvas',
+      projectId: 'ctx-proj',
+      artifactId: 'hero-v1',
+      frameId: 'desktop',
+    });
+
+    await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'ctx-proj', name: 'Ctx Project' }),
+    });
+    await fetch(`${baseUrl}/api/projects/ctx-proj/artifacts/hero-v2`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ html: SAMPLE_ARTIFACT_HTML }),
+    });
+
+    await fetch(`${baseUrl}/api/projects/ctx-proj/artifacts/hero-v2/comments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        anchor: { frameId: 'mobile', xRatio: 0.5, yRatio: 0.5 },
+        body: 'Fix button alignment',
+      }),
+    });
+
+    const afterComment = (await (await fetch(`${baseUrl}/api/studio/context`)).json()) as {
+      context: { projectId: string; artifactId: string; frameId: string };
+    };
+    expect(afterComment.context).toMatchObject({
+      projectId: 'ctx-proj',
+      artifactId: 'hero-v2',
+      frameId: 'mobile',
+    });
+
+    const healthBefore = (await (await fetch(`${baseUrl}/healthz`)).json()) as {
+      mcpLastSeenAt: string | null;
+    };
+    expect(healthBefore.mcpLastSeenAt).toBeNull();
+
+    await fetch(`${baseUrl}/api/projects`, {
+      headers: { 'X-Antielement-Client': 'antigravity-mcp' },
+    });
+
+    const healthAfter = (await (await fetch(`${baseUrl}/healthz`)).json()) as {
+      mcpLastSeenAt: string | null;
+    };
+    expect(typeof healthAfter.mcpLastSeenAt).toBe('string');
+  });
+});

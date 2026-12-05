@@ -1,0 +1,8 @@
+packages:
+  - "apps/*"
+  - "packages/*"
+  - "plugin/mcp-server"
+
+allowBuilds:
+  electron: true
+  esbuild: true

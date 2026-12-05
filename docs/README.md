@@ -1,0 +1,25 @@
+# Antielement Design 文档总览
+
+> Status: Current
+> Last reviewed: 2026-12-04
+> Applies to: Project documentation map and category boundaries.
+
+本目录采用 `repo-docs-skills` 文档治理规范管理，显式区分**调研参考**、**已确立设计与决策**、**协议草案**与**代码实现真值**。
+
+## 目录导航与定位
+
+| 目录 / 文件 | 状态定位 | 用途说明 |
+| --- | --- | --- |
+| [research/claude-design-analysis.md](./research/claude-design-analysis.md) | 外部调研参考 | Claude Design 逆向分析、开源 Local-first 参考与 AGY 能力对照；**仅作输入参考，非项目既定契约或已实现事实** |
+| [product/vision.md](./product/vision.md) | 已确立产品边界 | 项目愿景、核心原则与明确的非目标（Non-goals） |
+| [architecture/overview.md](./architecture/overview.md) | 已确立系统架构 | AGY 插件 + Local Daemon + Electron 独立应用的系统拓扑、组件职责、数据流与开放问题 |
+| [architecture/artifact-and-protocol.md](./architecture/artifact-and-protocol.md) | 已验证协议契约 (`Current`) | Artifact 目录契约、`DESIGN.md`、`EDITMODE` + `postMessage` 协议、批注 Schema、Daemon API 与 Phase 1 MCP/Skills 契约 |
+| [adr/](./adr/0001-record-architecture-decisions.md) | 已拍板长期决策 (`Accepted`) | 长期架构决策记录（ADR-0001 至 ADR-0004） |
+| [planning/roadmap.md](./planning/roadmap.md) | 阶段路线图 | Phase 1（MVP 核心黄金闭环）与 Phase 2（扩展与交付）的优先级与排期 |
+| [planning/implementation-status.md](./planning/implementation-status.md) | 当前代码真值 | 对比文档期望与仓库真实代码状态，禁止把规划或调研写成已实现 |
+| [contributing/documentation.md](./contributing/documentation.md) | 文档治理规范 | 本项目的文档工作流、分类隔离规则、状态标记规范与完成自检清单 |
+
+## 使用原则
+
+- 阅读具体模块文档前，先查看文件头部的 `> Status:` 标记，确认其属于 `Current` 既定事实还是 `Draft` 草案。
+- 重要长期技术拍板统一沉淀为 `docs/adr/` 中的 ADR，不隐含在路线图散文或调研笔记中。

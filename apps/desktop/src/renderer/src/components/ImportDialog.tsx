@@ -1,0 +1,305 @@
+import React, { useEffect, useState } from 'react';
+import { Icon } from '@iconify/react';
+import type { ArtifactKind, ImportArtifactInput, ProjectManifest } from '@antielement/shared';
+import { sanitizeErrorForUser } from '../lib/errorSanitizer';
+import { Button } from './ui/button';
+import { Input } from './ui/input';
+import { Switch } from './ui/switch';
+
+interface ImportDialogProps {
+  open: boolean;
+  projects: ProjectManifest[];
+  initialFile?: File | null;
+  defaultProjectId?: string | null;
+  onClose: () => void;
+  onImport: (
+    projectTarget: { projectId: string; createName?: string },
+    input: ImportArtifactInput,
+  ) => Promise<void>;
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+export const ImportDialog: React.FC<ImportDialogProps> = ({
+  open,
+  projects,
+  initialFile,
+  defaultProjectId,
+  onClose,
+  onImport,
+}) => {
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [projectChoice, setProjectChoice] = useState<string>('');
+  const [newProjectName, setNewProjectName] = useState('');
+  const [titleOverride, setTitleOverride] = useState('');
+  const [kind, setKind] = useState<ArtifactKind>('design');
+  const [syncDesignSystem, setSyncDesignSystem] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    setError(null);
+    const firstProjId = projects[0]?.id;
+    if (firstProjId) {
+      setProjectChoice(
+        defaultProjectId && projects.some((p) => p.id === defaultProjectId)
+          ? defaultProjectId
+          : firstProjId,
+      );
+    } else {
+      setProjectChoice('__new__');
+    }
+    if (initialFile) {
+      setSelectedFile(initialFile);
+      const base = initialFile.name.replace(/\.(html?|zip)$/i, '');
+      setTitleOverride(base);
+      setKind(/design[\s_-]*system|tokens/i.test(base) ? 'design-system' : 'design');
+    } else {
+      setSelectedFile(null);
+      setTitleOverride('');
+      setKind('design');
+    }
+  }, [open, initialFile, defaultProjectId, projects]);
+
+  if (!open) {
+    return null;
+  }
+
+  const isZip = Boolean(selectedFile?.name.toLowerCase().endsWith('.zip'));
+
+  const handleFileChange = (file: File | null) => {
+    if (!file) {
+      return;
+    }
+    setSelectedFile(file);
+    setError(null);
+    const base = file.name.replace(/\.(html?|zip)$/i, '');
+    if (!titleOverride.trim()) {
+      setTitleOverride(base);
+    }
+    if (/design[\s_-]*system|tokens/i.test(base)) {
+      setKind('design-system');
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (submitting || !selectedFile) {
+      return;
+    }
+    const lowerName = selectedFile.name.toLowerCase();
+    if (!lowerName.endsWith('.html') && !lowerName.endsWith('.htm') && !lowerName.endsWith('.zip')) {
+      setError('Please select a Claude Design .html or .zip export.');
+      return;
+    }
+
+    setSubmitting(true);
+    setError(null);
+    try {
+      let input: ImportArtifactInput;
+      if (lowerName.endsWith('.zip')) {
+        const buf = await selectedFile.arrayBuffer();
+        input = {
+          format: 'zip',
+          zipBase64: arrayBufferToBase64(buf),
+          filename: selectedFile.name,
+          title: titleOverride.trim() || undefined,
+          kind,
+          syncDesignSystem,
+        };
+      } else {
+        const content = await selectedFile.text();
+        input = {
+          format: 'html',
+          content,
+          filename: selectedFile.name,
+          title: titleOverride.trim() || undefined,
+          kind,
+          syncDesignSystem: false,
+        };
+      }
+
+      const creatingNew = projectChoice === '__new__' || projects.length === 0;
+      const cleanName = newProjectName.trim() || 'Claude Design Imports';
+      const targetId = creatingNew
+        ? cleanName
+            .toLowerCase()
+            .replace(/[^a-z0-9_-]+/g, '-')
+            .replace(/^-+|-+$/g, '') || `imports-${Date.now()}`
+        : projectChoice;
+
+      await onImport(
+        creatingNew ? { projectId: targetId, createName: cleanName } : { projectId: targetId },
+        input,
+      );
+      onClose();
+    } catch (err) {
+      console.error('Import failed:', err);
+      setError(sanitizeErrorForUser(err, 'import').message);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="ae-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-xs">
+      <div className="ae-dialog-in w-full max-w-[440px] rounded-2xl border border-border-strong bg-surface p-5 shadow-[0_24px_64px_rgba(17,19,24,0.18)]">
+        <div className="mb-4 flex items-start justify-between gap-2">
+          <div>
+            <h2 className="text-[15px] font-semibold tracking-[-0.02em] text-foreground">
+              Import from Claude Design
+            </h2>
+            <p className="mt-0.5 text-[12px] text-muted-foreground">
+              Supports exported standalone <code className="font-mono">.html</code> or Handoff{' '}
+              <code className="font-mono">.zip</code> bundles.
+            </p>
+          </div>
+          <Button variant="ghost" size="icon" onClick={onClose} aria-label="Close import dialog">
+            <Icon icon="heroicons:x-mark" className="h-4 w-4" />
+          </Button>
+        </div>
+
+        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
+          <label className="flex cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-border-strong bg-surface-elevated px-4 py-5 text-center transition-colors hover:border-accent">
+            <input
+              type="file"
+              accept=".html,.htm,.zip"
+              className="hidden"
+              onChange={(e) => handleFileChange(e.target.files?.[0] ?? null)}
+            />
+            {selectedFile ? (
+              <div className="flex items-center gap-2 text-[12.5px] font-medium text-foreground">
+                {isZip ? (
+                  <Icon icon="heroicons:archive-box" className="h-4 w-4 text-accent" />
+                ) : (
+                  <Icon icon="heroicons:code-bracket-square" className="h-4 w-4 text-accent" />
+                )}
+                <span className="max-w-[280px] truncate">{selectedFile.name}</span>
+              </div>
+            ) : (
+              <>
+                <Icon icon="heroicons:arrow-up-tray" className="mb-1.5 h-4 w-4 text-muted-foreground" />
+                <span className="text-[12.5px] font-medium text-foreground">
+                  Choose .html or .zip file
+                </span>
+                <span className="mt-0.5 text-[11px] text-muted-foreground">
+                  Preserves assets, tokens, and EDITMODE tweaks
+                </span>
+              </>
+            )}
+          </label>
+
+          <div className="space-y-1.5">
+            <label className="text-[11.5px] font-medium text-muted-foreground">
+              Target Project
+            </label>
+            <select
+              value={projectChoice}
+              onChange={(e) => setProjectChoice(e.target.value)}
+              className="h-8 w-full rounded-md border border-border bg-surface-elevated px-2.5 text-[12.5px] text-foreground focus:border-accent focus:outline-none"
+            >
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({p.artifacts.length})
+                </option>
+              ))}
+              <option value="__new__">+ Create new project...</option>
+            </select>
+            {projectChoice === '__new__' || projects.length === 0 ? (
+              <Input
+                value={newProjectName}
+                onChange={(e) => setNewProjectName(e.target.value)}
+                placeholder="New project name..."
+                className="mt-1.5"
+              />
+            ) : null}
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-[11.5px] font-medium text-muted-foreground">
+              Artifact Title
+            </label>
+            <Input
+              value={titleOverride}
+              onChange={(e) => setTitleOverride(e.target.value)}
+              placeholder="Auto-detected from HTML title or filename"
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-[12px] font-medium text-muted-foreground">Artifact Type</span>
+            <div className="flex items-center gap-0.5 rounded-[9px] border border-border bg-black/[0.045] p-0.5">
+              <button
+                type="button"
+                onClick={() => setKind('design')}
+                className={`cursor-pointer rounded-[7px] px-2.5 py-1 text-[11.5px] font-medium ${
+                  kind === 'design'
+                    ? 'bg-surface text-foreground shadow-xs'
+                    : 'text-muted-foreground'
+                }`}
+              >
+                Design
+              </button>
+              <button
+                type="button"
+                onClick={() => setKind('design-system')}
+                className={`cursor-pointer rounded-[7px] px-2.5 py-1 text-[11.5px] font-medium ${
+                  kind === 'design-system'
+                    ? 'bg-surface text-ds-fg shadow-xs'
+                    : 'text-muted-foreground'
+                }`}
+              >
+                Design System
+              </button>
+            </div>
+          </div>
+
+          {isZip ? (
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-surface-elevated px-3 py-2">
+              <div>
+                <div className="text-[12px] font-medium text-foreground">
+                  Sync README.md to DESIGN.md
+                </div>
+                <div className="text-[11px] text-muted-foreground">
+                  Append bundle design notes into project DESIGN.md
+                </div>
+              </div>
+              <Switch checked={syncDesignSystem} onCheckedChange={setSyncDesignSystem} />
+            </div>
+          ) : null}
+
+          {error ? (
+            <div className="rounded-lg border border-danger/40 bg-danger-soft px-3 py-2 text-[12px] text-danger">
+              {error}
+            </div>
+          ) : null}
+
+          <div className="flex justify-end gap-2 pt-1">
+            <Button variant="ghost" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={submitting || !selectedFile}
+              className="bg-[#14161b] text-white hover:bg-[#232730]"
+            >
+              {submitting ? 'Importing...' : 'Import Artifact'}
+            </Button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};

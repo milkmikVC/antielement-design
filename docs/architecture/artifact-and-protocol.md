@@ -1,0 +1,118 @@
+# Artifact 载体与通信协议
+
+> Status: Current
+> Last reviewed: 2026-12-05
+> Applies to: File layout, DESIGN.md format, EDITMODE/postMessage protocol, inline comment schema, and Phase 1 MCP/Skill contracts.
+
+> [!NOTE]
+> 本文件规范已在 Phase 1.1–1.4 全部随代码实现与端到端测试验证落地，状态由 `Draft` 转正为 `Current`。
+
+---
+
+## 1. Project → Artifact 目录契约
+
+每个设计项目集中存放在全局 `~/.antielement-design/projects/<project-id>/` 目录下（Daemon 运行时发现信息写入 `~/.antielement-design/daemon.json`；`manifest.json` 可选携带 `workspacePath` 关联本地业务代码仓）。项目内的每个 **Artifact** 本身就是一张完整的单层画布：
+
+```text
+~/.antielement-design/projects/<project-id>/
+├── DESIGN.md                    # 项目设计系统（YAML tokens + Markdown 审美规范与禁忌）
+├── manifest.json                # 项目元数据与 artifacts[] 列表（含可选 workspacePath）
+├── artifacts/
+│   └── <artifact-id>/
+│       ├── index.html           # 自包含可运行单层画布源码（含 [data-ae-frame]、EDITMODE 与 data-dc-id）
+│       └── comments.json        # 当前 Artifact 的打点内联批注集合
+├── versions/                    # 轻量快照目录（Phase 2 深化可视化 Diff）
+└── assets/                      # 本地图片、图标等静态资源
+```
+
+### `DESIGN.md` 双层结构约定
+
+- **YAML Front-matter（机器可读 Tokens）**：定义主辅色板（推荐 `oklch()` / hex）、字体家族与字阶、间距基数、圆角、阴影及断点。
+- **Markdown 正文（Agent 审美指南）**：描述视觉风格方向、信息密度原则、组件组合习惯以及明确禁止的模板化写法（Do's / Don'ts）。
+
+---
+
+## 2. `/*EDITMODE-BEGIN*/` 与 `postMessage` 协议
+
+### 2.1 源码内嵌约定
+
+所有支持 Tweaks 的 `artifacts/<id>/index.html` 在脚本初始化处按约定声明可控参数块：
+
+```html
+<script>
+  const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{
+    "accentColor": "#D97757",
+    "density": "comfortable",
+    "radius": 8
+  }/*EDITMODE-END*/;
+</script>
+```
+
+### 2.2 宿主与画板 `iframe` 通信消息
+
+画板运行在 `sandbox="allow-scripts"`（无 `allow-same-origin`）的隔离 `iframe` 中，按以下生命周期通过 `window.postMessage` 通信：
+
+| 方向 | 消息 `type` | 载荷（Payload）说明 |
+| --- | --- | --- |
+| Guest → Host | `__edit_mode_available` | 画板已注册好 `message` 监听且声明了可调参数，通知宿主解锁 Edit / Tweaks 控件 |
+| Host → Guest | `__activate_edit_mode` | 通知画板激活调参面板或辅助编辑态 |
+| Host → Guest | `__deactivate_edit_mode` | 通知画板退出调参编辑态 |
+| Guest → Host | `__edit_mode_set_keys` | `{ edits: Record<string, unknown> }`，仅回传发生变化的增量键值，由 Daemon 合并写回 `/*EDITMODE-BEGIN*/ ... /*EDITMODE-END*/` |
+
+---
+
+## 3. 单层画布打点批注规范
+
+- **页面/方案标注（`[data-ae-frame]`）**：每个 Artifact 内的页面或方案使用 `<section data-ae-frame="<id>" data-title="..." data-note="..." data-width="1440" data-height="900">` 包裹（单页网页如未显式包裹，单层画布运行时会自动包装为 `main` Frame），确保标准 `1440×900`（桌面）或 `390×844`（移动）名义视口比例、清晰文字标注与完整交互预览。
+- **响应式 HTML + 名义画板视口 + Full Window（`Fill` / `Fit`）架构**：
+  - **产物源码层**：画板内部采用流式响应式网页布局（`width: 100%` / Flex / Grid），不写死外层固定像素盒子。
+  - **画布模式（Canvas）**：外层画板容器按 `data-width` / `data-height` 锁定名义视口尺寸（默认 `1440×900` 或 `390×844`），并注入 `container-type: inline-size` 以隔离多画板容器宽度；画板默认锁定交互，点击 `▶ Play` 后才解锁内部点击与滚动。
+  - **全窗口演示模式（`Open full window`）**：隔离渲染目标 `[data-ae-frame]`，并在宿主组件 `FullWindowView` 层直接以真实 `<iframe>` 视口切换两种浏览方式——**`Fill` 模式**让 `<iframe>` 100% 铺满当前窗口触发原生响应式排版；**`Fit` 模式**按名义宽高（`data-width × data-height`）固定 `<iframe>` 视口，再按窗口可用宽高共同等比缩放居中呈现。
+- **元素锚定**：关键交互区域与容器元素建议附带稳定 `data-dc-id` 属性；若缺少 `data-dc-id`，画布运行时自动回退记录相对所属 Frame 的 CSS 选择器路径及归一化坐标。
+- **待处理队列与回传闭环**：Electron 提交的批注先以 `status: "open"` 写入 `artifacts/<id>/comments.json` 队列并经 Daemon WebSocket 推至 AGY `aux_pane` MCP App，同时 Electron 会通过 `PUT /api/studio/context` 实时同步当前打开的 `projectId / artifactId / frameId`；用户既可在 `aux_pane` 一键通过 `app.sendMessage()` 送回当前对话，也可在任意对话直接输入 `/design-comments` 触发 `design-comments` 技能，经 MCP `get_active_artifact` 自动定位当前画布并批处理未解决批注。
+- **`comments.json` 条目结构**：
+  - `id`：批注唯一标识
+  - `artifactId`：所属 Artifact ID
+  - `anchor`：`{ frameId?: string, dcId?: string, selector?: string, xRatio: number, yRatio: number }`
+  - `body`：用户修改意见文本
+  - `status`：`open` | `resolved`
+  - `createdAt` / `updatedAt`：时间戳
+
+---
+
+## 4. Phase 1 MCP 工具与 AGY Skills 契约
+
+### 4.1 Phase 1 核心 Skills（5 个）
+
+| Skill 名称 | 核心职责 |
+| --- | --- |
+| `design-orchestrator` | 总控路由：检查 Daemon 状态与 `DESIGN.md`、路由单层多方案探索或原型生成、执行 `list_comments` → 保留 `EDITMODE` 局部修改 → `resolve_comment` 闭环 |
+| `design-comments` | 斜杠命令 `/design-comments`：通过 `get_active_artifact` 自动定位 Electron 当前打开的 Artifact，拉取 open 批注、保留 `EDITMODE` 局部修改、热更新并标记 `resolved` |
+| `design-system-extract` | 扫描当前代码库（CSS 变量、Tailwind 配置、组件）或品牌描述，生成并写入双层 `DESIGN.md` |
+| `design-options` | 在同一个 Artifact 内并排组织 2–3 个信息架构显著不同的 `1440px`/`390px` `[data-ae-frame]` 候选方案供对比与 1:1 聚焦 |
+| `frontend-prototype` | 按 `DESIGN.md` 与 Anti-Slop 纪律产出单文件自包含 HTML Artifact，强制注入 `[data-ae-frame]`、`TWEAK_DEFAULTS` 区块、`postMessage` 握手、`antielement:tweaks` 监听与 `data-dc-id` 锚点 |
+
+### 4.2 Phase 1 MCP 资源与工具组（已实现并验证）
+
+- **UI 资源**：`ui://antielement/studio-pane.html`（MIME `text/html;profile=mcp-app`，由 `esbuild` 打包为单文件 HTML `dist/studio-pane.html`）
+- **模型可见工具（15 个）**：
+  - 健康与项目：`get_daemon_status`、`list_projects`、`create_project`、`get_project_state`、`get_active_artifact`
+  - 设计系统：`get_design_system`、`upsert_design_system`
+  - Artifact 管理：`get_artifact`、`upsert_artifact`、`patch_artifact_editmode`、`delete_artifact`
+  - 导入与批注联动：`import_claude_bundle`、`list_comments`、`resolve_comment`
+  - 侧边栏入口：`open_studio_pane`（声明 `aux_pane` 与 `global` entrypoints，关联 `ui://antielement/studio-pane.html`）
+- **App 专用工具（3 个，`_meta.ui.visibility: ["app"]`）**：`app_get_studio_state`、`app_get_artifact_preview`、`app_update_comment_status`
+
+---
+
+## 5. Local Daemon HTTP + WebSocket API（已实现并验证）
+
+Daemon 默认绑定 `127.0.0.1` 并在 `~/.antielement-design/daemon.json` 暴露端口与 PID；`/ws` 端点广播 `projects.updated`、`project.updated`、`designSystem.updated`、`artifact.updated`、`artifact.deleted` 与 `comments.updated` 事件。
+
+- **健康与实时上下文**：`GET /healthz`、`GET|PUT /api/studio/context`、`GET|POST /api/projects`、`GET|PATCH|DELETE /api/projects/:projectId`
+- **设计系统**：`GET|PUT /api/projects/:projectId/design-system`
+- **Artifact 与 EDITMODE 回写**：
+  - `GET|PUT|DELETE /api/projects/:projectId/artifacts/:artifactId`
+  - `GET /api/projects/:projectId/artifacts/:artifactId/raw`（返回 `text/html` 与严格沙箱 CSP 头）
+  - `PATCH /api/projects/:projectId/artifacts/:artifactId/editmode`（受每项目异步互斥锁与原子写保护）
+- **批注队列**：`GET|POST /api/projects/:projectId/artifacts/:artifactId/comments`、`PATCH|DELETE /api/projects/:projectId/artifacts/:artifactId/comments/:commentId`

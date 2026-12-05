@@ -1,0 +1,227 @@
+import { describe, expect, it } from 'vitest';
+import {
+  buildFullWindowHtml,
+  buildThumbnailHtml,
+  injectSingleCanvasRuntime,
+} from './singleCanvasRuntime.js';
+
+describe('injectSingleCanvasRuntime', () => {
+  it('injects runtime before </body> while preserving EDITMODE block intact', () => {
+    const html = `<html><body><section data-ae-frame="a">Hi</section><script>const D = /*EDITMODE-BEGIN*/{"radius":10}/*EDITMODE-END*/;</script></body></html>`;
+    const result = injectSingleCanvasRuntime(html);
+
+    expect(result).toContain('data-ae-runtime="1"');
+    expect(result).toContain('/*EDITMODE-BEGIN*/{"radius":10}/*EDITMODE-END*/');
+    expect(result.indexOf('data-ae-runtime="1"')).toBeLessThan(result.lastIndexOf('</body>'));
+  });
+
+  it('appends runtime when HTML has no </body> tag and avoids double injection', () => {
+    const once = injectSingleCanvasRuntime('<div>Plain Webpage</div>');
+    expect(once.startsWith('<div>Plain Webpage</div>')).toBe(true);
+    expect(once).toContain('data-ae-runtime="1"');
+
+    const twice = injectSingleCanvasRuntime(once);
+    expect(twice).toBe(once);
+  });
+
+  it('includes theme synchronization hooks for dark and light canvas stage', () => {
+    const html = injectSingleCanvasRuntime('<div>Canvas</div>');
+    expect(html).toContain('__studio_set_theme');
+    expect(html).toContain('data-ae-theme="dark"');
+  });
+
+  it('includes Play mode, multi-row layout, container query viewport, full-window and download hooks', () => {
+    const html = injectSingleCanvasRuntime(
+      '<section data-ae-frame="a" data-ae-row="2" data-width="1440" data-height="900">A</section>',
+    );
+    expect(html).toContain('data-ae-row');
+    expect(html).toContain('data-playing');
+    expect(html).toContain('container-type: inline-size');
+    expect(html).toContain('data-frame-height');
+    expect(html).toContain('ae-play-btn');
+    expect(html).toContain('ae-icon-btn');
+    expect(html).toContain('M15 3.75h5.25V9');
+    expect(html).toContain('M3 16.5v2.25');
+    expect(html).toContain('__studio_open_full_window');
+    expect(html).toContain('__studio_download_artifact');
+    expect(html).not.toContain('1:1 Focus');
+    expect(html).not.toContain('ae-frame-dim');
+  });
+
+  it('wraps selected frame cleanly for real-viewport Full Window presentation mode', () => {
+    const wrapped = buildFullWindowHtml(
+      '<html><body><section data-ae-frame="one">First</section></body></html>',
+      'one',
+    );
+    expect(wrapped).toContain('data-ae-fullwindow="1"');
+    expect(wrapped).toContain('#ae-full-stage > [data-ae-frame]');
+    expect(wrapped).toContain('ensureFluidRoot');
+  });
+
+  it('supports isolated ae-iframe-frame spatial artboards and bundle extraction without breaking outer script tag', () => {
+    const bundleHtml = `<!doctype html><html><body>
+      <script type="application/json" id="ae-bundle-assets">${JSON.stringify({
+        '_runtime/support.js': { kind: 'text', text: 'window.__ok = true;</script>' },
+        'assets/hero.png': { kind: 'dataUri', uri: 'data:image/png;base64,AAAA' },
+      }).replace(/</g, '\\u003c')}</script>
+      <div data-ae-annotation="row1" data-ae-x="0" data-ae-y="-300" data-ae-kind="title1">Group Heading</div>
+      <script type="application/json" class="ae-iframe-frame" data-ae-frame="1-main" data-ae-title="Main" data-ae-width="1680" data-ae-height="900" data-ae-x="0" data-ae-y="0" data-ae-base-path="Main.dc.html">${JSON.stringify({
+        html: '<!doctype html><html><head><script src="./_runtime/support.js"></script></head><body><img src="assets/hero.png" /></body></html>',
+      }).replace(/</g, '\\u003c')}</script>
+    </body></html>`;
+
+    const canvasReady = injectSingleCanvasRuntime(bundleHtml);
+    const runtimeStart = canvasReady.indexOf('<script data-ae-runtime="1">');
+    const runtimeSegment = canvasReady.slice(runtimeStart);
+    expect(runtimeSegment.match(/<\/script>/gi)?.length).toBe(1);
+    expect(canvasReady).toContain('ae-canvas-annotation');
+
+    const fullHtml = buildFullWindowHtml(bundleHtml, '1-main');
+    expect(fullHtml).toContain('data:image/png;base64,AAAA');
+    expect(fullHtml).toContain('src="data:text/javascript;charset=utf-8;base64,');
+    const fullB64 = fullHtml.match(/src="data:text\/javascript;charset=utf-8;base64,([^"]+)"/)?.[1];
+    expect(fullB64).toBeTruthy();
+    const decodedFullJs = new TextDecoder().decode(Uint8Array.from(atob(fullB64!), (c) => c.charCodeAt(0)));
+    expect(decodedFullJs).toBe('window.__ok = true;</script>');
+    expect(fullHtml).not.toContain('ae-bundle-assets');
+  });
+
+  it('emits syntactically valid JS in both runtime and full-window scripts and hydrates bundles safely', () => {
+    const canvasHtml = injectSingleCanvasRuntime('<section data-ae-frame="a">Hello</section>');
+    const runtimeMatch = canvasHtml.match(/<script data-ae-runtime="1">([\s\S]*?)<\/script>/);
+    expect(runtimeMatch?.[1]).toBeTruthy();
+    const runtimeBody = runtimeMatch![1]!;
+    expect(() => new Function(runtimeBody)).not.toThrow();
+
+    const fullHtml = buildFullWindowHtml('<section data-ae-frame="a">Hello</section>', 'a');
+    const fullMatch = fullHtml.match(/<script data-ae-fullwindow="1">([\s\S]*?)<\/script>/);
+    expect(fullMatch?.[1]).toBeTruthy();
+    expect(() => new Function(fullMatch![1]!)).not.toThrow();
+
+    // Extract the asset-hydration helpers from the emitted runtime and exercise them directly.
+    const hydrateSliceStart = runtimeBody.indexOf('function normalizeAssetPath');
+    const hydrateSliceEnd = runtimeBody.indexOf('function setupSingleLayerStage');
+    expect(hydrateSliceStart).toBeGreaterThan(-1);
+    expect(hydrateSliceEnd).toBeGreaterThan(hydrateSliceStart);
+    const hydrateFactory = new Function(
+      `${runtimeBody.slice(hydrateSliceStart, hydrateSliceEnd)}; return hydrateBundleHtml;`,
+    );
+    const hydrateBundleHtml = hydrateFactory() as (
+      rawHtml: string,
+      basePath: string,
+      assetsMap: Record<string, { kind: 'text' | 'dataUri'; text?: string; uri?: string }>,
+    ) => string;
+
+    const trickySupportJs = 'var re = /<!--|<script>/; var label = "诺拉 </script>";';
+    const hydrated = hydrateBundleHtml(
+      '<!doctype html><html><head><script src="./_runtime/a.js"></script><script src=\'_runtime/b.js\'></script><link rel="stylesheet" href="theme.css"></head><body><img src="assets/hero.png" /></body></html>',
+      'Sub/Main.dc.html',
+      {
+        'Sub/_runtime/a.js': { kind: 'text', text: trickySupportJs },
+        'Sub/_runtime/b.js': { kind: 'text', text: 'window.__b = 1;' },
+        'Sub/theme.css': { kind: 'text', text: 'body { color: #181a20; }' },
+        'Sub/assets/hero.png': { kind: 'dataUri', uri: 'data:image/png;base64,BBBB' },
+      },
+    );
+
+    const jsMatches = [...hydrated.matchAll(/src="data:text\/javascript;charset=utf-8;base64,([^"]+)"/g)];
+    expect(jsMatches.length).toBe(2);
+    const decodeB64 = (b64: string) =>
+      new TextDecoder().decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
+    expect(decodeB64(jsMatches[0]![1]!)).toBe(trickySupportJs);
+    expect(decodeB64(jsMatches[1]![1]!)).toBe('window.__b = 1;');
+
+    const cssMatch = hydrated.match(/href="data:text\/css;charset=utf-8;base64,([^"]+)"/);
+    expect(cssMatch?.[1]).toBeTruthy();
+    expect(decodeB64(cssMatch![1]!)).toBe('body { color: #181a20; }');
+
+    expect(hydrated).toContain('src="data:image/png;base64,BBBB"');
+    expect(hydrated).not.toContain(trickySupportJs);
+    expect(hydrated.match(/<\/script>/gi)?.length).toBe(2);
+  });
+
+  it('builds thumbnail HTML from the primary artboard with clamped dimensions and hydrated assets', () => {
+    const mobileThumb = buildThumbnailHtml(
+      '<html><body><section data-ae-frame="mob" data-width="390">Mobile</section><section data-ae-frame="desk" data-width="1440">Desk</section></body></html>',
+    );
+    expect(mobileThumb.width).toBe(390);
+    expect(mobileThumb.height).toBe(844);
+    expect(mobileThumb.html).toContain('data-ae-thumb-style="1"');
+    expect(mobileThumb.html).toContain('overflow: hidden !important');
+
+    const bundleHtml = `<!doctype html><html><body>
+      <script type="application/json" id="ae-bundle-assets">${JSON.stringify({
+        'assets/cover.png': { kind: 'dataUri', uri: 'data:image/png;base64,CCCC' },
+      }).replace(/</g, '\\u003c')}</script>
+      <script type="application/json" class="ae-iframe-frame" data-ae-frame="1-wide" data-ae-width="1680" data-ae-height="900">${JSON.stringify({
+        html: '<!doctype html><html><body><img src="./assets/cover.png" /></body></html>',
+      }).replace(/</g, '\\u003c')}</script>
+    </body></html>`;
+
+    const bundleThumb = buildThumbnailHtml(bundleHtml);
+    expect(bundleThumb.width).toBe(1680);
+    expect(bundleThumb.height).toBe(900);
+    expect(bundleThumb.html).toContain('src="data:image/png;base64,CCCC"');
+    expect(bundleThumb.html).toContain('data-ae-thumb-style="1"');
+  });
+
+  it('embeds a syntactically valid child-iframe canvas bridge and enables interact & comment pointer events on ae-frame-iframe', () => {
+    const canvasHtml = injectSingleCanvasRuntime('<section data-ae-frame="a">Hello</section>');
+    expect(canvasHtml).toContain(
+      '#ae-canvas-stage[data-mode="comment"] .ae-frame-iframe {\n    pointer-events: auto !important;',
+    );
+    expect(canvasHtml).toContain(
+      '#ae-canvas-stage[data-mode="interact"] .ae-frame-iframe {\n    pointer-events: auto !important;',
+    );
+    expect(canvasHtml).toContain('#ae-selection-box');
+
+    const runtimeMatch = canvasHtml.match(/<script data-ae-runtime="1">([\s\S]*?)<\/script>/);
+    expect(runtimeMatch?.[1]).toBeTruthy();
+    const runtimeBody = runtimeMatch![1]!;
+    expect(() => new Function(runtimeBody)).not.toThrow();
+
+    const bridgeMatch = runtimeBody.match(
+      /var CHILD_BRIDGE_URI = "data:text\/javascript;charset=utf-8;base64,([^"]+)";/,
+    );
+    expect(bridgeMatch?.[1]).toBeTruthy();
+    const decodedBridgeJs = new TextDecoder().decode(
+      Uint8Array.from(atob(bridgeMatch![1]!), (c) => c.charCodeAt(0)),
+    );
+    expect(() => new Function(decodedBridgeJs)).not.toThrow();
+    expect(decodedBridgeJs).toContain('__ae_child_set_mode');
+    expect(decodedBridgeJs).toContain('__ae_child_hover');
+    expect(decodedBridgeJs).toContain('__ae_child_pick');
+    expect(decodedBridgeJs).toContain('__ae_child_select');
+    expect(decodedBridgeJs).toContain('__ae_child_apply_style');
+    expect(decodedBridgeJs).toContain('__ae_child_refresh_selection');
+    expect(decodedBridgeJs).toContain('__ae_child_ready');
+    expect(decodedBridgeJs).toContain('__ae_child_rendered');
+    expect(decodedBridgeJs).toContain('allowScroll');
+    expect(canvasHtml).toContain('allow-forms allow-modals allow-popups');
+    expect(canvasHtml).toContain('.ae-frame-body[data-playing="1"] .ae-frame-iframe');
+    expect(canvasHtml).toContain('.ae-frame-skeleton');
+    expect(canvasHtml).toContain('@keyframes ae-frame-shimmer');
+    expect(canvasHtml).toContain('hydrateChildEntry');
+    expect(canvasHtml).toContain('data-loading');
+    expect(canvasHtml).toContain('data-loaded');
+  });
+
+  it('supports Single Page Prototype view with Fill/Fit layout rules, original dimension tracking, and toolbar commands', () => {
+    const canvasHtml = injectSingleCanvasRuntime(
+      '<section data-ae-frame="a" data-width="1440" data-height="900">A</section><section data-ae-frame="b" data-width="390">B</section>',
+    );
+    expect(canvasHtml).toContain('#ae-canvas-stage[data-view="single"]');
+    expect(canvasHtml).toContain('#ae-canvas-stage[data-view="single"][data-fit="fill"]');
+    expect(canvasHtml).toContain('#ae-canvas-stage[data-view="single"][data-fit="fit"]');
+    expect(canvasHtml).toContain('data-orig-width');
+    expect(canvasHtml).toContain('set-view-mode');
+    expect(canvasHtml).toContain('set-single-fit');
+    expect(canvasHtml).toContain('select-frame');
+    expect(canvasHtml).toContain('toggle-play');
+    expect(canvasHtml).toContain('zoom-actual');
+
+    const runtimeMatch = canvasHtml.match(/<script data-ae-runtime="1">([\s\S]*?)<\/script>/);
+    expect(runtimeMatch?.[1]).toBeTruthy();
+    expect(() => new Function(runtimeMatch![1]!)).not.toThrow();
+  });
+});

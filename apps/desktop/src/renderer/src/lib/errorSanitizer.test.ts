@@ -1,0 +1,48 @@
+import { describe, expect, it } from 'vitest';
+import { sanitizeErrorForUser, type ErrorContext } from './errorSanitizer.js';
+
+describe('sanitizeErrorForUser', () => {
+  const sensitiveInputs = [
+    new Error('connect ECONNREFUSED 127.0.0.1:47821 at TCPConnectWrap.afterConnect (/Users/kirei/app.ts:42:10)'),
+    new Error('ENOENT: no such file or directory, open \'/Users/kirei/.antielement-design/projects/nora/index.html\''),
+    new Error('Error: Timed out after 25000ms during Page.captureScreenshot at exporter.ts:285'),
+    new Error('EACCES: permission denied, write C:\\Users\\secret\\out.pdf'),
+    'TypeError: Cannot read properties of undefined (reading \'html\') in bundleHydrate',
+  ];
+
+  const contexts: ErrorContext[] = [
+    'startup',
+    'load-artifact',
+    'create-project',
+    'create-artifact',
+    'import',
+    'export',
+    'save',
+    'comment',
+    'setup',
+    'general',
+  ];
+
+  it('never leaks file paths, ports, hosts, stack frames, or internal error codes', () => {
+    for (const ctx of contexts) {
+      for (const input of sensitiveInputs) {
+        const result = sanitizeErrorForUser(input, ctx);
+        const combined = `${result.title} ${result.message} ${result.suggestion ?? ''}`;
+
+        expect(result.title.length).toBeGreaterThan(0);
+        expect(result.message.length).toBeGreaterThan(0);
+        expect(combined).not.toMatch(/\/Users\/|C:\\|127\.0\.0\.1|47821|\.antielement-design/i);
+        expect(combined).not.toMatch(/\b(ENOENT|EACCES|ECONNREFUSED|TypeError|exporter\.ts|captureScreenshot|bundleHydrate)\b/);
+      }
+    }
+  });
+
+  it('returns clear contextual copy for timeouts and permissions', () => {
+    const timeoutRes = sanitizeErrorForUser(new Error('Request timed out after 15000ms'), 'export');
+    expect(timeoutRes.title).toBe('Export could not finish');
+    expect(timeoutRes.message).toContain('longer than expected');
+
+    const permRes = sanitizeErrorForUser(new Error('EACCES: permission denied'), 'export');
+    expect(permRes.message).toContain('restricted');
+  });
+});

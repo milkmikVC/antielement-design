@@ -1,0 +1,248 @@
+import type {
+  ActiveStudioContext,
+  ArtifactDetail,
+  ArtifactMeta,
+  CommentItem,
+  CreateCommentInput,
+  CreateProjectInput,
+  DaemonInfo,
+  DaemonWsEvent,
+  ImportArtifactInput,
+  ImportArtifactResult,
+  ProjectManifest,
+  ProjectSnapshot,
+  SetStudioContextInput,
+  UpdateArtifactMetaInput,
+  UpdateCommentInput,
+  UpsertArtifactInput,
+} from '@antielement/shared';
+
+export interface DaemonClient {
+  baseUrl: string;
+  setStudioContext: (input: SetStudioContextInput) => Promise<{ context: ActiveStudioContext }>;
+  listProjects: () => Promise<ProjectManifest[]>;
+  createProject: (input: CreateProjectInput) => Promise<ProjectManifest>;
+  getProjectSnapshot: (projectId: string) => Promise<ProjectSnapshot>;
+  upsertDesignSystem: (
+    projectId: string,
+    content: string,
+  ) => Promise<{ content: string; updatedAt: string }>;
+  getArtifact: (projectId: string, artifactId: string) => Promise<ArtifactDetail>;
+  upsertArtifact: (
+    projectId: string,
+    artifactId: string,
+    input: UpsertArtifactInput,
+  ) => Promise<{ meta: ArtifactMeta; editModeDefaults: Record<string, unknown> | null }>;
+  updateArtifactMeta: (
+    projectId: string,
+    artifactId: string,
+    input: UpdateArtifactMetaInput,
+  ) => Promise<{ meta: ArtifactMeta }>;
+  importArtifact: (
+    projectId: string,
+    input: ImportArtifactInput,
+  ) => Promise<ImportArtifactResult>;
+  patchArtifactEditMode: (
+    projectId: string,
+    artifactId: string,
+    edits: Record<string, unknown>,
+  ) => Promise<{ merged: Record<string, unknown>; updatedAt: string }>;
+  createComment: (
+    projectId: string,
+    artifactId: string,
+    input: CreateCommentInput,
+  ) => Promise<{ comment: CommentItem }>;
+  updateComment: (
+    projectId: string,
+    artifactId: string,
+    commentId: string,
+    input: UpdateCommentInput,
+  ) => Promise<{ comment: CommentItem }>;
+  deleteComment: (projectId: string, artifactId: string, commentId: string) => Promise<void>;
+}
+
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(url, {
+    ...init,
+    headers: {
+      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+      ...init?.headers,
+    },
+  });
+
+  if (!response.ok) {
+    let message = `HTTP ${response.status}`;
+    try {
+      const errBody = (await response.json()) as { error?: string };
+      if (errBody.error) {
+        message = errBody.error;
+      }
+    } catch {
+      // Ignore non-JSON error payloads.
+    }
+    throw new Error(message);
+  }
+
+  return (await response.json()) as T;
+}
+
+export function createDaemonClient(daemonInfo: DaemonInfo): DaemonClient {
+  const baseUrl = `http://${daemonInfo.host}:${daemonInfo.port}`;
+
+  return {
+    baseUrl,
+    setStudioContext(input) {
+      return requestJson<{ context: ActiveStudioContext }>(`${baseUrl}/api/studio/context`, {
+        method: 'PUT',
+        body: JSON.stringify(input),
+      });
+    },
+    async listProjects() {
+      const data = await requestJson<{ projects: ProjectManifest[] }>(`${baseUrl}/api/projects`);
+      return data.projects;
+    },
+    async createProject(input) {
+      const data = await requestJson<{ project: ProjectManifest }>(`${baseUrl}/api/projects`, {
+        method: 'POST',
+        body: JSON.stringify(input),
+      });
+      return data.project;
+    },
+    getProjectSnapshot(projectId) {
+      return requestJson<ProjectSnapshot>(
+        `${baseUrl}/api/projects/${encodeURIComponent(projectId)}`,
+      );
+    },
+    upsertDesignSystem(projectId, content) {
+      return requestJson<{ content: string; updatedAt: string }>(
+        `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/design-system`,
+        {
+          method: 'PUT',
+          body: JSON.stringify({ content }),
+        },
+      );
+    },
+    getArtifact(projectId, artifactId) {
+      return requestJson<ArtifactDetail>(
+        `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}`,
+      );
+    },
+    upsertArtifact(projectId, artifactId, input) {
+      return requestJson<{ meta: ArtifactMeta; editModeDefaults: Record<string, unknown> | null }>(
+        `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}`,
+        {
+          method: 'PUT',
+          body: JSON.stringify(input),
+        },
+      );
+    },
+    updateArtifactMeta(projectId, artifactId, input) {
+      return requestJson<{ meta: ArtifactMeta }>(
+        `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(input),
+        },
+      );
+    },
+    importArtifact(projectId, input) {
+      return requestJson<ImportArtifactResult>(
+        `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/import`,
+        {
+          method: 'POST',
+          body: JSON.stringify(input),
+        },
+      );
+    },
+    patchArtifactEditMode(projectId, artifactId, edits) {
+      return requestJson<{ merged: Record<string, unknown>; updatedAt: string }>(
+        `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/editmode`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ edits }),
+        },
+      );
+    },
+    createComment(projectId, artifactId, input) {
+      return requestJson<{ comment: CommentItem }>(
+        `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/comments`,
+        {
+          method: 'POST',
+          body: JSON.stringify(input),
+        },
+      );
+    },
+    updateComment(projectId, artifactId, commentId, input) {
+      return requestJson<{ comment: CommentItem }>(
+        `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/comments/${encodeURIComponent(commentId)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(input),
+        },
+      );
+    },
+    async deleteComment(projectId, artifactId, commentId) {
+      await requestJson<{ deleted: boolean }>(
+        `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/comments/${encodeURIComponent(commentId)}`,
+        { method: 'DELETE' },
+      );
+    },
+  };
+}
+
+export function connectDaemonWs(
+  daemonInfo: DaemonInfo,
+  onEvent: (event: DaemonWsEvent) => void,
+  onStatusChange?: (connected: boolean) => void,
+): () => void {
+  const wsUrl = `ws://${daemonInfo.host}:${daemonInfo.port}/ws`;
+  let ws: WebSocket | null = null;
+  let disposed = false;
+  let reconnectTimer: number | null = null;
+  let attempt = 0;
+
+  const connect = () => {
+    if (disposed) {
+      return;
+    }
+    ws = new WebSocket(wsUrl);
+
+    ws.onopen = () => {
+      attempt = 0;
+      onStatusChange?.(true);
+    };
+
+    ws.onmessage = (msg) => {
+      try {
+        const parsed = JSON.parse(String(msg.data)) as DaemonWsEvent;
+        onEvent(parsed);
+      } catch {
+        // Ignore malformed WS frames.
+      }
+    };
+
+    ws.onclose = () => {
+      onStatusChange?.(false);
+      if (disposed) {
+        return;
+      }
+      const delay = Math.min(5000, 400 * Math.pow(1.6, attempt));
+      attempt += 1;
+      reconnectTimer = window.setTimeout(connect, delay);
+    };
+
+    ws.onerror = () => {
+      ws?.close();
+    };
+  };
+
+  connect();
+
+  return () => {
+    disposed = true;
+    if (reconnectTimer !== null) {
+      window.clearTimeout(reconnectTimer);
+    }
+    ws?.close();
+  };
+}

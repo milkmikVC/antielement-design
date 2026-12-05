@@ -1,0 +1,27 @@
+# 产品愿景（Product Vision）
+
+> Status: Current
+> Last reviewed: 2026-12-04
+> Applies to: Product thesis, established principles, and explicit non-goals for antielement-design.
+
+## 产品定位
+
+**Antielement Design** 是面向 **Antigravity（AGY）** 的本地优先可视化设计工作室，由 **AGY 插件（Skills + MCP Server + 轻量 MCP App）** 与 **`antielement-design` Electron 独立桌面应用** 构成，以本地独立文件目录形式的 **Artifact** 作为一等载体，复刻并融合 Claude Design 的多画板设计、实时调参与精准批注体验。
+
+## 核心主张（Product Thesis）
+
+AI 辅助设计不应被困在聊天消息流中的单块代码片段里，也不应在设计工具内重新堆砌一套割裂的模型对话与 API Key 体系。通过让 **Antigravity 专注充当唯一智能大脑**、**本地文件 Artifact 承载完整设计状态**、**Electron 独立应用提供专业无限画布交互**，开发者与设计师可以在本地工作区无缝完成从“设计系统约束 → 多方向对比 → 零延迟微调与打点批注 → 生产代码落地”的闭环。
+
+## 已确立原则（Established Principles）
+
+1. **Antigravity 为唯一 AI 大脑**：Electron 独立应用不内置第二套 LLM 聊天窗口或独立 API Key 配置，专注画布呈现、调参、打点批注与直接改字，通过 MCP App `sendMessage` / AGY 本地 Conversations API 唤醒 AGY 完成生成与局部修改。
+2. **本地文件 Artifact 为单一事实源**：所有设计系统（`DESIGN.md`）、画布拓扑（`manifest.json`）、画板源码（`artboards/*.html`）与批注（`comments.json`）均落盘为可读、可 Git 版本化的本地文件，不锁定在云端私有存储。
+3. **设计系统与 Anti-Slop 优先**：生成前优先读取或提取 `DESIGN.md` 契约，以渐进式 Skills 强制排版、色彩体系、留白与交互完整性，摒弃通用 AI 模板味。
+4. **画布零延迟直接操纵**：颜色、间距、字号、密度等视觉参数通过 `/*EDITMODE-BEGIN*/` 与 `postMessage` 协议在画布内即时生效并直接回写磁盘源码，不消耗 Token；结构性修改通过元素打点批注精准回传 AGY 局部执行。
+
+## 明确非目标（Non-goals）
+
+- 不在 Electron 桌面应用内维护第二套模型接入、Prompt 编排引擎或独立的聊天面板。
+- Phase 1 不做云端账号体系、多人实时协同画布或远端托管。
+- 不做 Figma 级通用矢量布尔运算与钢笔绘图内核（画板底层基于 HTML/CSS/JS 与浏览器渲染）。
+- Phase 1 不包含 PPT/PDF/视频多媒介导出与版本可视化 Diff（列为 Phase 2 规划）。

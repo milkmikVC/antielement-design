@@ -1,0 +1,294 @@
+@import "tailwindcss";
+
+@font-face {
+  font-family: 'Google Sans';
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url('./assets/fonts/google-sans-latin-ext.woff2') format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: 'Google Sans';
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url('./assets/fonts/google-sans-latin.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+:root,
+:root[data-theme="light"] {
+  color-scheme: light;
+  --ae-bg: #f1f2f4;
+  --ae-surface: #ffffff;
+  --ae-surface-elevated: #f6f7f9;
+  --ae-surface-hover: #ecedf0;
+  --ae-fg: #111318;
+  --ae-fg-muted: #6c717d;
+  --ae-fg-subtle: #9499a4;
+  --ae-border: rgba(17, 19, 24, 0.075);
+  --ae-border-strong: rgba(17, 19, 24, 0.14);
+  --ae-accent: #c86446;
+  --ae-accent-fg: #ffffff;
+  --ae-accent-soft: rgba(200, 100, 70, 0.1);
+  --ae-ds-bg: rgba(17, 19, 24, 0.045);
+  --ae-ds-fg: #3c404b;
+  --ae-ds-border: rgba(17, 19, 24, 0.09);
+  --ae-success: #16804d;
+  --ae-success-soft: rgba(22, 128, 77, 0.1);
+  --ae-danger: #c63d3d;
+  --ae-danger-soft: rgba(198, 61, 61, 0.1);
+  --ae-glass: rgba(255, 255, 255, 0.92);
+  --ae-shadow-float: 0 20px 56px rgba(17, 19, 24, 0.12);
+  --ae-shadow-pop: 0 12px 36px rgba(17, 19, 24, 0.12);
+  --ae-dot: rgba(17, 19, 24, 0.1);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --ae-bg: #0b0c0f;
+  --ae-surface: #12141a;
+  --ae-surface-elevated: #171a21;
+  --ae-surface-hover: #1d212b;
+  --ae-fg: #f3f5f8;
+  --ae-fg-muted: #9299a8;
+  --ae-fg-subtle: #666d7c;
+  --ae-border: rgba(255, 255, 255, 0.08);
+  --ae-border-strong: rgba(255, 255, 255, 0.16);
+  --ae-accent: #d97757;
+  --ae-accent-fg: #ffffff;
+  --ae-accent-soft: rgba(217, 119, 87, 0.14);
+  --ae-success: #52c48a;
+  --ae-success-soft: rgba(82, 196, 138, 0.12);
+  --ae-danger: #e46a6a;
+  --ae-danger-soft: rgba(228, 106, 106, 0.12);
+  --ae-glass: rgba(18, 20, 26, 0.88);
+  --ae-shadow-float: 0 20px 56px rgba(0, 0, 0, 0.56);
+  --ae-shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.48);
+  --ae-dot: rgba(255, 255, 255, 0.08);
+}
+
+@theme inline {
+  --color-background: var(--ae-bg);
+  --color-surface: var(--ae-surface);
+  --color-surface-elevated: var(--ae-surface-elevated);
+  --color-surface-hover: var(--ae-surface-hover);
+  --color-foreground: var(--ae-fg);
+  --color-muted-foreground: var(--ae-fg-muted);
+  --color-subtle-foreground: var(--ae-fg-subtle);
+  --color-border: var(--ae-border);
+  --color-border-strong: var(--ae-border-strong);
+  --color-accent: var(--ae-accent);
+  --color-accent-foreground: var(--ae-accent-fg);
+  --color-accent-soft: var(--ae-accent-soft);
+  --color-ds-bg: var(--ae-ds-bg);
+  --color-ds-fg: var(--ae-ds-fg);
+  --color-ds-border: var(--ae-ds-border);
+  --color-success: var(--ae-success);
+  --color-success-soft: var(--ae-success-soft);
+  --color-danger: var(--ae-danger);
+  --color-danger-soft: var(--ae-danger-soft);
+  --font-sans: "Google Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace;
+}
+
+@layer base {
+  * {
+    box-sizing: border-box;
+    border-color: var(--ae-border);
+  }
+
+  html,
+  body,
+  #root {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background-color: var(--ae-bg);
+    color: var(--ae-fg);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  button,
+  input,
+  textarea {
+    font: inherit;
+    color: inherit;
+  }
+}
+
+.ae-dot-stage {
+  background-color: var(--ae-bg);
+  background-image: radial-gradient(var(--ae-dot) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+.ae-glass {
+  background-color: var(--ae-glass);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--ae-border-strong);
+  border-radius: 999px;
+}
+
+.ae-drag-region {
+  -webkit-app-region: drag;
+}
+
+.ae-drag-region button,
+.ae-drag-region input,
+.ae-drag-region select,
+.ae-drag-region a,
+.ae-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+@keyframes ae-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+@keyframes ae-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes ae-dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ae-drawer-in {
+  from {
+    opacity: 0;
+    transform: translateX(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes ae-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ae-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ae-view-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.ae-skeleton {
+  background-color: rgba(17, 19, 24, 0.055);
+  background-image: linear-gradient(
+    90deg,
+    rgba(17, 19, 24, 0) 0%,
+    rgba(255, 255, 255, 0.72) 50%,
+    rgba(17, 19, 24, 0) 100%
+  );
+  background-size: 200% 100%;
+  animation: ae-shimmer 1.55s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+:root[data-theme="dark"] .ae-skeleton {
+  background-color: rgba(255, 255, 255, 0.06);
+  background-image: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.09) 50%,
+    rgba(255, 255, 255, 0) 100%
+  );
+}
+
+.ae-fade-in {
+  animation: ae-fade-in 160ms ease-out both;
+}
+
+.ae-dialog-in {
+  animation: ae-dialog-in 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.ae-drawer-in {
+  animation: ae-drawer-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.ae-pop-in {
+  animation: ae-pop-in 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.ae-toast-in {
+  animation: ae-toast-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.ae-view-in {
+  animation: ae-view-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ae-skeleton,
+  .ae-fade-in,
+  .ae-dialog-in,
+  .ae-drawer-in,
+  .ae-pop-in,
+  .ae-toast-in,
+  .ae-view-in {
+    animation: none !important;
+  }
+}

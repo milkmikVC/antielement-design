@@ -1,0 +1,407 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Icon } from '@iconify/react';
+import type {
+  CommentAnchor,
+  CommentItem,
+  ExportFormat,
+  ExportProgressEvent,
+} from '@antielement/shared';
+import { injectSingleCanvasRuntime } from '../lib/singleCanvasRuntime';
+import type {
+  ComputedElementStyles,
+  SelectedElementInfo,
+  SelectionScreenRect,
+} from '../lib/styleOverrides';
+import googleSansLatinExtUrl from '../assets/fonts/google-sans-latin-ext.woff2?url';
+import googleSansLatinUrl from '../assets/fonts/google-sans-latin.woff2?url';
+import { ArtboardExportMenu, type ArtboardExportTarget } from './ArtboardExportMenu';
+import { ElementSelectionToolbar } from './ElementSelectionToolbar';
+import { Button } from './ui/button';
+import { Textarea } from './ui/textarea';
+
+export type CanvasToolMode = 'interact' | 'hand' | 'comment';
+export type CanvasViewMode = 'overview' | 'single';
+export type SingleFitMode = 'fill' | 'fit';
+export type StudioTheme = 'dark' | 'light';
+
+export interface CanvasFrameInfo {
+  id: string;
+  title: string;
+  width: number;
+  height: number;
+}
+
+interface PendingCommentDraft {
+  anchor: CommentAnchor;
+  label: string;
+  x: number;
+  y: number;
+}
+
+interface ArtifactViewportProps {
+  artifactId: string;
+  html: string;
+  toolMode: CanvasToolMode;
+  studioTheme: StudioTheme;
+  comments: CommentItem[];
+  highlightedCommentId: string | null;
+  selectedElement: SelectedElementInfo | null;
+  propertiesOpen: boolean;
+  totalFrames: number;
+  exporting: boolean;
+  exportProgress: ExportProgressEvent | null;
+  registerIframe: (iframe: HTMLIFrameElement | null) => void;
+  onViewportStateChange: (state: {
+    zoom: number;
+    focusedFrameId: string | null;
+    viewMode: CanvasViewMode;
+    singleFitMode: SingleFitMode;
+    playingFrameId: string | null;
+    frames: CanvasFrameInfo[];
+  }) => void;
+  onPinSelect: (commentId: string) => void;
+  onElementSelect: (selection: SelectedElementInfo | null) => void;
+  onSelectionRectChange: (payload: {
+    rect: SelectionScreenRect;
+    styles?: ComputedElementStyles;
+    hasOverrides?: boolean;
+  }) => void;
+  onApplyElementStyle: (patch: Record<string, string | null>) => void;
+  onToggleProperties: () => void;
+  onEditModeAvailable: () => void;
+  onOpenFullWindow: (frame: CanvasFrameInfo) => void;
+  onExportArtboard: (format: ExportFormat, frameId: string) => Promise<void>;
+  onCreateComment: (anchor: CommentAnchor, body: string) => Promise<void>;
+}
+
+export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
+  artifactId,
+  html,
+  toolMode,
+  studioTheme,
+  comments,
+  highlightedCommentId,
+  selectedElement,
+  propertiesOpen,
+  totalFrames,
+  exporting,
+  exportProgress,
+  registerIframe,
+  onViewportStateChange,
+  onPinSelect,
+  onElementSelect,
+  onSelectionRectChange,
+  onApplyElementStyle,
+  onToggleProperties,
+  onEditModeAvailable,
+  onOpenFullWindow,
+  onExportArtboard,
+  onCreateComment,
+}) => {
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const [draft, setDraft] = useState<PendingCommentDraft | null>(null);
+  const [exportMenuTarget, setExportMenuTarget] = useState<ArtboardExportTarget | null>(null);
+  const [commentText, setCommentText] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [stageSize, setStageSize] = useState<{ width: number; height: number }>({
+    width: 1200,
+    height: 800,
+  });
+
+  const fontFaceCss = useMemo(() => {
+    const base = typeof window !== 'undefined' ? window.location.href : 'http://localhost/';
+    const extHref = new URL(googleSansLatinExtUrl, base).href;
+    const latinHref = new URL(googleSansLatinUrl, base).href;
+    return [
+      `@font-face { font-family: 'Google Sans'; font-style: normal; font-weight: 400 700; font-display: swap; src: url('${extHref}') format('woff2'); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }`,
+      `@font-face { font-family: 'Google Sans'; font-style: normal; font-weight: 400 700; font-display: swap; src: url('${latinHref}') format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }`,
+    ].join('\n');
+  }, []);
+
+  const injectedHtml = useMemo(() => {
+    if (!html) {
+      return '';
+    }
+    return injectSingleCanvasRuntime(html, { fontFaceCss });
+  }, [html, fontFaceCss]);
+
+  const syncIframeState = () => {
+    const win = iframeRef.current?.contentWindow;
+    if (!win) {
+      return;
+    }
+    win.postMessage({ type: '__studio_set_mode', mode: toolMode }, '*');
+    win.postMessage({ type: '__studio_set_theme', theme: studioTheme }, '*');
+    win.postMessage(
+      {
+        type: '__studio_sync_comments',
+        comments,
+        highlightedCommentId,
+      },
+      '*',
+    );
+  };
+
+  useEffect(() => {
+    syncIframeState();
+  }, [toolMode, studioTheme, comments, highlightedCommentId]);
+
+  useEffect(() => {
+    setDraft(null);
+    setExportMenuTarget(null);
+    setCommentText('');
+  }, [artifactId]);
+
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) {
+      return;
+    }
+    const updateSize = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setStageSize({ width: rect.width, height: rect.height });
+      }
+    };
+    updateSize();
+    const ro = new ResizeObserver(updateSize);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      const iframeWin = iframeRef.current?.contentWindow;
+      if (!iframeWin || event.source !== iframeWin) {
+        return;
+      }
+      const data = event.data as Record<string, unknown> | null;
+      if (!data || typeof data !== 'object') {
+        return;
+      }
+      if (data.type === '__studio_viewport_state') {
+        onViewportStateChange({
+          zoom: typeof data.zoom === 'number' ? data.zoom : 1,
+          focusedFrameId: typeof data.focusedFrameId === 'string' ? data.focusedFrameId : null,
+          viewMode: data.viewMode === 'single' ? 'single' : 'overview',
+          singleFitMode: data.singleFitMode === 'fit' ? 'fit' : 'fill',
+          playingFrameId: typeof data.playingFrameId === 'string' ? data.playingFrameId : null,
+          frames: Array.isArray(data.frames) ? (data.frames as CanvasFrameInfo[]) : [],
+        });
+      } else if (data.type === '__studio_pin_click' && typeof data.commentId === 'string') {
+        onPinSelect(data.commentId);
+      } else if (data.type === '__edit_mode_available') {
+        onEditModeAvailable();
+      } else if (data.type === '__studio_open_full_window' && typeof data.frameId === 'string') {
+        const w = typeof data.width === 'number' ? data.width : 1440;
+        const h =
+          typeof data.height === 'number'
+            ? data.height
+            : w <= 480
+              ? 844
+              : Math.round((w * 900) / 1440);
+        onOpenFullWindow({
+          id: data.frameId,
+          title: typeof data.title === 'string' ? data.title : data.frameId,
+          width: w,
+          height: h,
+        });
+      } else if (data.type === '__studio_download_artifact') {
+        const fid = typeof data.frameId === 'string' ? data.frameId : 'main';
+        const ftitle = typeof data.title === 'string' ? data.title : fid;
+        const fw = typeof data.width === 'number' ? data.width : 1440;
+        const fh = typeof data.height === 'number' ? data.height : 900;
+        const cx = typeof data.clientX === 'number' ? data.clientX : stageSize.width - 24;
+        const cy = typeof data.clientY === 'number' ? data.clientY : 72;
+        setExportMenuTarget({
+          frameId: fid,
+          title: ftitle,
+          width: fw,
+          height: fh,
+          x: cx,
+          y: cy,
+        });
+      } else if (data.type === '__studio_element_selected') {
+        onElementSelect((data.selection as SelectedElementInfo | null) ?? null);
+      } else if (data.type === '__studio_selection_rect' && data.rect) {
+        onSelectionRectChange({
+          rect: data.rect as SelectionScreenRect,
+          styles: data.styles as ComputedElementStyles | undefined,
+          hasOverrides:
+            typeof data.hasOverrides === 'boolean' ? data.hasOverrides : undefined,
+        });
+      } else if (data.type === '__studio_comment_pick') {
+        const anchor = data.anchor as CommentAnchor | undefined;
+        if (!anchor) {
+          return;
+        }
+        const stageRect = stageRef.current?.getBoundingClientRect();
+        const clientX = typeof data.clientX === 'number' ? data.clientX : 240;
+        const clientY = typeof data.clientY === 'number' ? data.clientY : 180;
+        const maxW = stageRect ? stageRect.width : window.innerWidth;
+        const maxH = stageRect ? stageRect.height : window.innerHeight;
+        setDraft({
+          anchor,
+          label: typeof data.label === 'string' ? data.label : anchor.frameId || 'canvas',
+          x: Math.max(16, Math.min(maxW - 316, clientX + 12)),
+          y: Math.max(16, Math.min(maxH - 188, clientY + 12)),
+        });
+        setCommentText('');
+      }
+    };
+
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [
+    onViewportStateChange,
+    onPinSelect,
+    onElementSelect,
+    onSelectionRectChange,
+    onEditModeAvailable,
+    onOpenFullWindow,
+    stageSize.width,
+  ]);
+
+  const handleOpenCommentFromSelection = () => {
+    if (!selectedElement) {
+      return;
+    }
+    const maxW = stageSize.width || window.innerWidth;
+    const maxH = stageSize.height || window.innerHeight;
+    const x = Math.max(16, Math.min(maxW - 316, selectedElement.rect.left + 12));
+    const y = Math.max(
+      16,
+      Math.min(maxH - 188, selectedElement.rect.top + selectedElement.rect.height + 12),
+    );
+    setDraft({
+      anchor: selectedElement.anchor,
+      label: selectedElement.label,
+      x,
+      y,
+    });
+    setCommentText('');
+  };
+
+  const handleSubmitComment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!draft || !commentText.trim() || submitting) {
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await onCreateComment(draft.anchor, commentText.trim());
+      setDraft(null);
+      setCommentText('');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  if (!injectedHtml) {
+    return null;
+  }
+
+  return (
+    <div ref={stageRef} className="relative h-full w-full overflow-hidden">
+      <iframe
+        key={artifactId}
+        ref={(el) => {
+          iframeRef.current = el;
+          registerIframe(el);
+        }}
+        className="block h-full w-full border-0 bg-background"
+        title={`artifact-${artifactId}`}
+        sandbox="allow-scripts allow-forms allow-modals allow-popups"
+        srcDoc={injectedHtml}
+        onLoad={syncIframeState}
+      />
+
+      {toolMode === 'interact' && selectedElement && !draft ? (
+        <ElementSelectionToolbar
+          selection={selectedElement}
+          stageWidth={stageSize.width}
+          stageHeight={stageSize.height}
+          propertiesOpen={propertiesOpen}
+          onApplyStyle={onApplyElementStyle}
+          onComment={handleOpenCommentFromSelection}
+          onToggleProperties={onToggleProperties}
+        />
+      ) : null}
+
+      {exportMenuTarget ? (
+        <ArtboardExportMenu
+          target={exportMenuTarget}
+          totalFrames={totalFrames}
+          stageWidth={stageSize.width}
+          stageHeight={stageSize.height}
+          exporting={exporting}
+          progress={exportProgress}
+          onSelectFormat={(format, frameId) => {
+            void onExportArtboard(format, frameId).finally(() => {
+              setExportMenuTarget(null);
+            });
+          }}
+          onClose={() => {
+            if (!exporting) setExportMenuTarget(null);
+          }}
+        />
+      ) : null}
+
+      {draft ? (
+        <div
+          className="ae-glass ae-pop-in absolute z-30 w-[300px] rounded-xl border border-border-strong p-3 shadow-[var(--ae-shadow-float)]"
+          style={{ left: `${draft.x}px`, top: `${draft.y}px` }}
+        >
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <span className="truncate font-mono text-[11px] font-medium text-accent">
+              {draft.label}
+            </span>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-6 w-6 text-muted-foreground"
+              onClick={() => setDraft(null)}
+              aria-label="Cancel comment"
+            >
+              <Icon icon="heroicons:x-mark" className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+          <form onSubmit={handleSubmitComment}>
+            <Textarea
+              autoFocus
+              rows={3}
+              className="min-h-[76px] resize-y"
+              placeholder="Write comment for Antigravity..."
+              value={commentText}
+              onChange={(e) => setCommentText(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                  void handleSubmitComment(e);
+                } else if (e.key === 'Escape') {
+                  setDraft(null);
+                }
+              }}
+            />
+            <div className="mt-2 flex items-center justify-between gap-2">
+              <span className="text-[11px] text-subtle-foreground">Cmd+Enter to pin</span>
+              <div className="flex items-center gap-1.5">
+                <Button variant="ghost" size="xs" onClick={() => setDraft(null)}>
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="xs"
+                  disabled={submitting || !commentText.trim()}
+                >
+                  {submitting ? 'Pinning...' : 'Add Comment'}
+                </Button>
+              </div>
+            </div>
+          </form>
+        </div>
+      ) : null}
+    </div>
+  );
+};

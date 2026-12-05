@@ -1,0 +1,325 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { afterEach, describe, expect, it } from 'vitest';
+import { startDaemon, type DaemonInstance } from '@antielement/daemon';
+import { createStudioMcpServer, STUDIO_PANE_MIME, STUDIO_PANE_URI } from './server.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const BUILT_UI_HTML_PATH = path.resolve(__dirname, '../dist/studio-pane.html');
+
+const SAMPLE_HTML = `<!doctype html>
+<html>
+  <body>
+    <section data-ae-frame="hero" data-title="Hero 1440px" data-width="1440">
+      <main data-dc-id="hero-main">Prototype</main>
+    </section>
+    <script>
+      const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{
+        "accentColor": "#D97757",
+        "radius": 10
+      }/*EDITMODE-END*/;
+    </script>
+  </body>
+</html>
+`;
+
+const tempDirs: string[] = [];
+const cleanups: Array<() => Promise<void>> = [];
+
+afterEach(async () => {
+  while (cleanups.length > 0) {
+    const fn = cleanups.pop();
+    if (fn) {
+      await fn();
+    }
+  }
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+async function setupMcpAndDaemon(): Promise<{
+  client: Client;
+  daemon: DaemonInstance;
+  baseUrl: string;
+}> {
+  const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'antielement-mcp-'));
+  tempDirs.push(homeDir);
+
+  const daemon = await startDaemon({ port: 0, homeDir });
+  cleanups.push(() => daemon.close());
+
+  const server = createStudioMcpServer({
+    homeDir,
+    uiHtmlPath: BUILT_UI_HTML_PATH,
+  });
+  const client = new Client({ name: 'test-host', version: '0.2.0' }, {});
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  cleanups.push(async () => {
+    await client.close();
+    await server.close();
+  });
+
+  return {
+    client,
+    daemon,
+    baseUrl: `http://${daemon.info.host}:${daemon.info.port}`,
+  };
+}
+
+describe('studio MCP server end-to-end', () => {
+  it('exposes artifact tool metadata, app-only visibility, and ui:// studio pane resource', async () => {
+    const { client } = await setupMcpAndDaemon();
+
+    const toolsRes = await client.listTools();
+    const byName = new Map(toolsRes.tools.map((t) => [t.name, t]));
+
+    expect(byName.has('get_daemon_status')).toBe(true);
+    expect(byName.has('create_project')).toBe(true);
+    expect(byName.has('get_project_state')).toBe(true);
+    expect(byName.has('upsert_artifact')).toBe(true);
+    expect(byName.has('import_claude_bundle')).toBe(true);
+    expect(byName.has('patch_artifact_editmode')).toBe(true);
+    expect(byName.has('list_comments')).toBe(true);
+    expect(byName.has('resolve_comment')).toBe(true);
+
+    const openPane = byName.get('open_studio_pane');
+    expect(openPane?._meta).toMatchObject({
+      ui: { resourceUri: STUDIO_PANE_URI },
+      'com.google.antigravity/ui': {
+        entrypoints: [
+          { type: 'aux_pane', title: 'Antielement Studio' },
+          { type: 'global', title: 'Antielement Studio' },
+        ],
+      },
+    });
+
+    for (const appTool of [
+      'app_get_studio_state',
+      'app_get_artifact_preview',
+      'app_update_comment_status',
+    ]) {
+      expect(byName.get(appTool)?._meta).toMatchObject({
+        ui: { visibility: ['app'] },
+      });
+    }
+
+    const res = await client.readResource({ uri: STUDIO_PANE_URI });
+    expect(res.contents[0]).toMatchObject({
+      uri: STUDIO_PANE_URI,
+      mimeType: STUDIO_PANE_MIME,
+    });
+    const text = (res.contents[0] as { text?: string }).text ?? '';
+    expect(text).toContain('Antielement Studio');
+    expect(text).toContain('<script>');
+    expect(Buffer.byteLength(text)).toBeLessThan(10 * 1024 * 1024);
+  });
+
+  it('completes full project -> DESIGN.md -> artifact -> editmode -> comment resolution loop', async () => {
+    const { client, baseUrl } = await setupMcpAndDaemon();
+
+    const status = await client.callTool({ name: 'get_daemon_status', arguments: {} });
+    expect(status.structuredContent).toMatchObject({ ok: true });
+
+    const created = await client.callTool({
+      name: 'create_project',
+      arguments: {
+        id: 'mcp-e2e',
+        name: 'MCP E2E Project',
+        workspacePath: '/tmp/repo',
+      },
+    });
+    expect(created.structuredContent).toMatchObject({
+      project: { id: 'mcp-e2e', name: 'MCP E2E Project' },
+    });
+
+    await client.callTool({
+      name: 'upsert_design_system',
+      arguments: {
+        projectId: 'mcp-e2e',
+        content: '# Custom DS\naccent: #112233\n',
+      },
+    });
+
+    await client.callTool({
+      name: 'upsert_artifact',
+      arguments: {
+        projectId: 'mcp-e2e',
+        artifactId: 'landing',
+        title: 'Landing Directions',
+        html: SAMPLE_HTML,
+      },
+    });
+
+    await client.callTool({
+      name: 'patch_artifact_editmode',
+      arguments: {
+        projectId: 'mcp-e2e',
+        artifactId: 'landing',
+        edits: { radius: 18 },
+      },
+    });
+
+    const art = await client.callTool({
+      name: 'get_artifact',
+      arguments: { projectId: 'mcp-e2e', artifactId: 'landing' },
+    });
+    expect(art.structuredContent).toMatchObject({
+      editModeDefaults: { accentColor: '#D97757', radius: 18 },
+    });
+
+    // Simulate Electron pinning a comment in comments.json via Daemon HTTP
+    const commentRes = await fetch(
+      `${baseUrl}/api/projects/mcp-e2e/artifacts/landing/comments`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          anchor: { frameId: 'hero', dcId: 'hero-main', xRatio: 0.3, yRatio: 0.2 },
+          body: 'Make hero headline 10% larger',
+        }),
+      },
+    );
+    const { comment } = (await commentRes.json()) as { comment: { id: string } };
+
+    const openComments = await client.callTool({
+      name: 'list_comments',
+      arguments: { projectId: 'mcp-e2e', artifactId: 'landing', status: 'open' },
+    });
+    expect((openComments.structuredContent as { comments: unknown[] }).comments).toHaveLength(1);
+
+    const paneLaunch = await client.callTool({
+      name: 'open_studio_pane',
+      arguments: {},
+    });
+    expect(paneLaunch.structuredContent).toMatchObject({
+      daemonOnline: true,
+      activeProjectId: 'mcp-e2e',
+      activeArtifactId: 'landing',
+    });
+
+    const appPreview = await client.callTool({
+      name: 'app_get_artifact_preview',
+      arguments: { projectId: 'mcp-e2e', artifactId: 'landing' },
+    });
+    expect((appPreview.structuredContent as { html: string }).html).toContain('hero-main');
+
+    await client.callTool({
+      name: 'resolve_comment',
+      arguments: { projectId: 'mcp-e2e', artifactId: 'landing', commentId: comment.id },
+    });
+
+    const afterResolve = await client.callTool({
+      name: 'list_comments',
+      arguments: { projectId: 'mcp-e2e', artifactId: 'landing', status: 'open' },
+    });
+    expect((afterResolve.structuredContent as { comments: unknown[] }).comments).toHaveLength(0);
+
+    // Design System artifact upsert + import_claude_bundle directory/html tests
+    const dsUpsert = await client.callTool({
+      name: 'upsert_artifact',
+      arguments: {
+        projectId: 'mcp-e2e',
+        artifactId: 'core-ds',
+        title: 'Core Design System',
+        kind: 'design-system',
+        html: '<div>Tokens</div>',
+      },
+    });
+    expect(dsUpsert.structuredContent).toMatchObject({
+      meta: { id: 'core-ds', kind: 'design-system' },
+    });
+
+    const bundleDir = await fs.mkdtemp(path.join(os.tmpdir(), 'antielement-bundle-'));
+    tempDirs.push(bundleDir);
+    await fs.writeFile(
+      path.join(bundleDir, 'index.html'),
+      '<!doctype html><html><head><title>Imported Screen</title></head><body><div>Hello</div></body></html>',
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(bundleDir, 'README.md'),
+      '# Bundle Guidelines\nUse 12px spacing.',
+      'utf8',
+    );
+
+    const importedDir = await client.callTool({
+      name: 'import_claude_bundle',
+      arguments: {
+        projectId: 'mcp-e2e',
+        sourcePath: bundleDir,
+        syncDesignSystem: true,
+      },
+    });
+    expect(importedDir.structuredContent).toMatchObject({
+      meta: { id: 'imported-screen', kind: 'design' },
+      syncedDesignMd: true,
+    });
+
+    // Active artifact resolution: Electron context + fallback to open comments
+    await fetch(`${baseUrl}/api/projects/mcp-e2e/artifacts/landing/comments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        anchor: { frameId: 'hero', dcId: 'hero-main', xRatio: 0.4, yRatio: 0.4 },
+        body: 'Refine padding on hero CTA',
+      }),
+    });
+
+    await fetch(`${baseUrl}/api/studio/context`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        view: 'canvas',
+        projectId: 'mcp-e2e',
+        artifactId: 'landing',
+        frameId: 'hero',
+      }),
+    });
+
+    const activeFromElectron = await client.callTool({
+      name: 'get_active_artifact',
+      arguments: {},
+    });
+    expect(activeFromElectron.structuredContent).toMatchObject({
+      source: 'electron-active',
+      projectId: 'mcp-e2e',
+      artifact: { id: 'landing' },
+    });
+    expect(
+      (activeFromElectron.structuredContent as { openComments: unknown[] }).openComments,
+    ).toHaveLength(1);
+
+    // Returning to Home clears Electron active artifact -> falls back to latest open comments
+    await fetch(`${baseUrl}/api/studio/context`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        view: 'home',
+        projectId: null,
+        artifactId: null,
+        frameId: null,
+      }),
+    });
+
+    const activeFallback = await client.callTool({
+      name: 'get_active_artifact',
+      arguments: {},
+    });
+    expect(activeFallback.structuredContent).toMatchObject({
+      source: 'latest-open-comments',
+      projectId: 'mcp-e2e',
+      artifact: { id: 'landing' },
+    });
+  });
+});

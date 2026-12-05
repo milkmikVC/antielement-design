@@ -1,0 +1,27 @@
+{
+  "name": "@antielement/mcp-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "bin": {
+    "antielement-mcp": "./dist/index.js"
+  },
+  "scripts": {
+    "build:ui": "node scripts/build-ui.mjs",
+    "build": "tsc && pnpm run build:ui",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.ui.json"
+  },
+  "dependencies": {
+    "@antielement/shared": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@antielement/daemon": "workspace:*",
+    "@modelcontextprotocol/ext-apps": "^1.0.1",
+    "@types/node": "^22.15.3",
+    "esbuild": "^0.25.12",
+    "typescript": "^5.8.3"
+  }
+}

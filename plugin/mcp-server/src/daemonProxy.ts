@@ -1,0 +1,446 @@
+import fs from 'node:fs/promises';
+import {
+  getDaemonInfoPath,
+  type ActiveStudioContext,
+  type ArtifactDetail,
+  type ArtifactMeta,
+  type CommentItem,
+  type CreateProjectInput,
+  type DaemonInfo,
+  type ImportArtifactInput,
+  type ImportArtifactResult,
+  type ProjectManifest,
+  type ProjectSnapshot,
+  type UpdateArtifactMetaInput,
+  type UpsertArtifactInput,
+} from '@antielement/shared';
+
+export class DaemonUnavailableError extends Error {
+  readonly daemonInfo?: DaemonInfo;
+
+  constructor(message: string, daemonInfo?: DaemonInfo) {
+    super(message);
+    this.name = 'DaemonUnavailableError';
+    this.daemonInfo = daemonInfo;
+  }
+}
+
+export class DaemonHttpError extends Error {
+  readonly statusCode: number;
+
+  constructor(statusCode: number, message: string) {
+    super(message);
+    this.name = 'DaemonHttpError';
+    this.statusCode = statusCode;
+  }
+}
+
+export interface DaemonHealth {
+  ok: boolean;
+  pid: number;
+  port: number;
+  version: string;
+  uptimeMs: number;
+}
+
+export interface StudioStatePayload {
+  daemonOnline: boolean;
+  daemonInfo?: DaemonInfo;
+  projects: ProjectManifest[];
+  activeProjectId?: string;
+  activeArtifactId?: string;
+  snapshot?: ProjectSnapshot;
+  comments?: CommentItem[];
+  error?: string;
+}
+
+export interface ActiveArtifactResolution {
+  source: 'electron-active' | 'latest-open-comments' | 'none';
+  activeContext: ActiveStudioContext | null;
+  projectId?: string;
+  projectName?: string;
+  artifact?: ArtifactMeta;
+  openComments: CommentItem[];
+  otherArtifactsWithOpenComments: Array<{
+    projectId: string;
+    projectName: string;
+    artifactId: string;
+    artifactTitle: string;
+    openCount: number;
+    latestUpdatedAt: string;
+  }>;
+}
+
+export function createDaemonProxy(homeDir?: string) {
+  const readDiscovery = async (): Promise<{ info: DaemonInfo; baseUrl: string }> => {
+    const infoPath = getDaemonInfoPath(homeDir);
+    let info: DaemonInfo;
+    try {
+      const raw = await fs.readFile(infoPath, 'utf8');
+      info = JSON.parse(raw) as DaemonInfo;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        throw new DaemonUnavailableError(
+          `Local Daemon is not running (${infoPath} not found). Open Antielement Design Studio or run "pnpm dev:daemon".`,
+        );
+      }
+      throw new DaemonUnavailableError(
+        `Failed to read ${infoPath}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+
+    return {
+      info,
+      baseUrl: `http://${info.host}:${info.port}`,
+    };
+  };
+
+  const requestJson = async <T>(
+    pathName: string,
+    init?: RequestInit,
+    timeoutMs = 3000,
+  ): Promise<{ info: DaemonInfo; data: T }> => {
+    const { info, baseUrl } = await readDiscovery();
+    let response: Response;
+    try {
+      response = await fetch(`${baseUrl}${pathName}`, {
+        ...init,
+        signal: AbortSignal.timeout(timeoutMs),
+        headers: {
+          'X-Antielement-Client': 'antigravity-mcp',
+          ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+          ...init?.headers,
+        },
+      });
+    } catch (error) {
+      throw new DaemonUnavailableError(
+        `Local Daemon at ${baseUrl} is unreachable: ${error instanceof Error ? error.message : String(error)}`,
+        info,
+      );
+    }
+
+    if (!response.ok) {
+      let message = `Daemon ${pathName} returned HTTP ${response.status}.`;
+      try {
+        const body = (await response.json()) as { error?: string };
+        if (body.error) {
+          message = body.error;
+        }
+      } catch {
+        // Ignore non-JSON error payloads.
+      }
+      throw new DaemonHttpError(response.status, message);
+    }
+
+    return { info, data: (await response.json()) as T };
+  };
+
+  return {
+    async getHealth(): Promise<{ info: DaemonInfo; health: DaemonHealth }> {
+      const { info, data } = await requestJson<DaemonHealth>('/healthz', undefined, 2000);
+      return { info, health: data };
+    },
+
+    async listProjects(): Promise<ProjectManifest[]> {
+      const { data } = await requestJson<{ projects: ProjectManifest[] }>('/api/projects');
+      return Array.isArray(data.projects) ? data.projects : [];
+    },
+
+    async createProject(input: CreateProjectInput): Promise<ProjectManifest> {
+      const { data } = await requestJson<{ project: ProjectManifest }>('/api/projects', {
+        method: 'POST',
+        body: JSON.stringify(input),
+      });
+      return data.project;
+    },
+
+    async getProjectSnapshot(projectId: string): Promise<ProjectSnapshot> {
+      const { data } = await requestJson<ProjectSnapshot>(
+        `/api/projects/${encodeURIComponent(projectId)}`,
+      );
+      return data;
+    },
+
+    async getDesignSystem(projectId: string): Promise<string> {
+      const { data } = await requestJson<{ content: string }>(
+        `/api/projects/${encodeURIComponent(projectId)}/design-system`,
+      );
+      return data.content;
+    },
+
+    async upsertDesignSystem(
+      projectId: string,
+      content: string,
+    ): Promise<{ content: string; updatedAt: string }> {
+      const { data } = await requestJson<{ content: string; updatedAt: string }>(
+        `/api/projects/${encodeURIComponent(projectId)}/design-system`,
+        {
+          method: 'PUT',
+          body: JSON.stringify({ content }),
+        },
+      );
+      return data;
+    },
+
+    async getArtifact(projectId: string, artifactId: string): Promise<ArtifactDetail> {
+      const { data } = await requestJson<ArtifactDetail>(
+        `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}`,
+      );
+      return data;
+    },
+
+    async upsertArtifact(
+      projectId: string,
+      artifactId: string,
+      input: UpsertArtifactInput,
+    ): Promise<{ meta: ArtifactMeta; editModeDefaults: Record<string, unknown> | null }> {
+      const { data } = await requestJson<{
+        meta: ArtifactMeta;
+        editModeDefaults: Record<string, unknown> | null;
+      }>(
+        `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}`,
+        {
+          method: 'PUT',
+          body: JSON.stringify(input),
+        },
+      );
+      return data;
+    },
+
+    async updateArtifactMeta(
+      projectId: string,
+      artifactId: string,
+      input: UpdateArtifactMetaInput,
+    ): Promise<{ meta: ArtifactMeta }> {
+      const { data } = await requestJson<{ meta: ArtifactMeta }>(
+        `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(input),
+        },
+      );
+      return data;
+    },
+
+    async importArtifact(
+      projectId: string,
+      input: ImportArtifactInput,
+    ): Promise<ImportArtifactResult> {
+      const { data } = await requestJson<ImportArtifactResult>(
+        `/api/projects/${encodeURIComponent(projectId)}/import`,
+        {
+          method: 'POST',
+          body: JSON.stringify(input),
+        },
+        15000,
+      );
+      return data;
+    },
+
+    async patchArtifactEditMode(
+      projectId: string,
+      artifactId: string,
+      edits: Record<string, unknown>,
+    ): Promise<{ merged: Record<string, unknown>; updatedAt: string }> {
+      const { data } = await requestJson<{
+        merged: Record<string, unknown>;
+        updatedAt: string;
+      }>(
+        `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/editmode`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ edits }),
+        },
+      );
+      return data;
+    },
+
+    async deleteArtifact(projectId: string, artifactId: string): Promise<void> {
+      await requestJson<{ deleted: boolean }>(
+        `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}`,
+        { method: 'DELETE' },
+      );
+    },
+
+    async listComments(
+      projectId: string,
+      artifactId: string,
+      filter?: { frameId?: string; status?: 'open' | 'resolved' },
+    ): Promise<CommentItem[]> {
+      const params = new URLSearchParams();
+      if (filter?.frameId) params.set('frameId', filter.frameId);
+      if (filter?.status) params.set('status', filter.status);
+      const query = params.toString();
+      const suffix = query ? `?${query}` : '';
+      const { data } = await requestJson<{ comments: CommentItem[] }>(
+        `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/comments${suffix}`,
+      );
+      return data.comments;
+    },
+
+    async updateCommentStatus(
+      projectId: string,
+      artifactId: string,
+      commentId: string,
+      status: 'open' | 'resolved',
+    ): Promise<CommentItem> {
+      const { data } = await requestJson<{ comment: CommentItem }>(
+        `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/comments/${encodeURIComponent(commentId)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ status }),
+        },
+      );
+      return data.comment;
+    },
+
+    async getStudioContext(): Promise<ActiveStudioContext | null> {
+      try {
+        const { data } = await requestJson<{ context: ActiveStudioContext | null }>(
+          '/api/studio/context',
+        );
+        return data.context ?? null;
+      } catch (error) {
+        if (error instanceof DaemonHttpError && error.statusCode === 404) {
+          return null;
+        }
+        throw error;
+      }
+    },
+
+    async getActiveArtifact(): Promise<ActiveArtifactResolution> {
+      const [activeContext, projects] = await Promise.all([
+        this.getStudioContext(),
+        this.listProjects(),
+      ]);
+
+      if (activeContext?.projectId && activeContext?.artifactId) {
+        const matchedProject = projects.find((p) => p.id === activeContext.projectId);
+        const matchedArtifact = matchedProject?.artifacts.find(
+          (a) => a.id === activeContext.artifactId,
+        );
+        if (matchedProject && matchedArtifact) {
+          const openComments = await this.listComments(matchedProject.id, matchedArtifact.id, {
+            status: 'open',
+          });
+          return {
+            source: 'electron-active',
+            activeContext,
+            projectId: matchedProject.id,
+            projectName: matchedProject.name,
+            artifact: matchedArtifact,
+            openComments,
+            otherArtifactsWithOpenComments: [],
+          };
+        }
+      }
+
+      const candidates: Array<{
+        project: ProjectManifest;
+        artifact: ArtifactMeta;
+        openComments: CommentItem[];
+        latestUpdatedAt: string;
+      }> = [];
+
+      for (const project of projects) {
+        for (const artifact of project.artifacts) {
+          const openComments = await this.listComments(project.id, artifact.id, { status: 'open' });
+          if (openComments.length === 0) {
+            continue;
+          }
+          const latestUpdatedAt = openComments.reduce(
+            (latest, item) => (item.updatedAt > latest ? item.updatedAt : latest),
+            openComments[0]!.updatedAt,
+          );
+          candidates.push({ project, artifact, openComments, latestUpdatedAt });
+        }
+      }
+
+      if (candidates.length === 0) {
+        return {
+          source: 'none',
+          activeContext,
+          openComments: [],
+          otherArtifactsWithOpenComments: [],
+        };
+      }
+
+      candidates.sort((a, b) => b.latestUpdatedAt.localeCompare(a.latestUpdatedAt));
+      const [top, ...rest] = candidates;
+      return {
+        source: 'latest-open-comments',
+        activeContext,
+        projectId: top!.project.id,
+        projectName: top!.project.name,
+        artifact: top!.artifact,
+        openComments: top!.openComments,
+        otherArtifactsWithOpenComments: rest.map((entry) => ({
+          projectId: entry.project.id,
+          projectName: entry.project.name,
+          artifactId: entry.artifact.id,
+          artifactTitle: entry.artifact.title,
+          openCount: entry.openComments.length,
+          latestUpdatedAt: entry.latestUpdatedAt,
+        })),
+      };
+    },
+
+    async getStudioState(
+      preferredProjectId?: string,
+      preferredArtifactId?: string,
+    ): Promise<StudioStatePayload> {
+      try {
+        const [{ info }, activeContext, projects] = await Promise.all([
+          this.getHealth(),
+          this.getStudioContext(),
+          this.listProjects(),
+        ]);
+        const targetProjectId = preferredProjectId ?? activeContext?.projectId ?? undefined;
+        const activeProjectId =
+          targetProjectId && projects.some((p) => p.id === targetProjectId)
+            ? targetProjectId
+            : projects[0]?.id;
+
+        if (!activeProjectId) {
+          return {
+            daemonOnline: true,
+            daemonInfo: info,
+            projects,
+          };
+        }
+
+        const snapshot = await this.getProjectSnapshot(activeProjectId);
+        const contextArtifactId =
+          activeContext?.projectId === activeProjectId
+            ? activeContext.artifactId ?? undefined
+            : undefined;
+        const targetArtifactId = preferredArtifactId ?? contextArtifactId;
+        const activeArtifactId =
+          targetArtifactId && snapshot.project.artifacts.some((a) => a.id === targetArtifactId)
+            ? targetArtifactId
+            : snapshot.project.artifacts[0]?.id;
+
+        const comments = activeArtifactId
+          ? await this.listComments(activeProjectId, activeArtifactId)
+          : [];
+
+        return {
+          daemonOnline: true,
+          daemonInfo: info,
+          projects,
+          activeProjectId,
+          activeArtifactId,
+          snapshot,
+          comments,
+        };
+      } catch (error) {
+        return {
+          daemonOnline: false,
+          daemonInfo: error instanceof DaemonUnavailableError ? error.daemonInfo : undefined,
+          projects: [],
+          error: error instanceof Error ? error.message : String(error),
+        };
+      }
+    },
+  };
+}

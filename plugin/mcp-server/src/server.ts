@@ -1,0 +1,547 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import { z } from 'zod';
+import { createDaemonProxy, DaemonUnavailableError } from './daemonProxy.js';
+
+export const STUDIO_PANE_URI = 'ui://antielement/studio-pane.html';
+export const STUDIO_PANE_MIME = 'text/html;profile=mcp-app';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+export interface StudioMcpServerOptions {
+  homeDir?: string;
+  uiHtmlPath?: string;
+}
+
+function toolError(error: unknown): CallToolResult {
+  const message = error instanceof Error ? error.message : String(error);
+  return {
+    isError: true,
+    content: [{ type: 'text', text: message }],
+  };
+}
+
+function toolSuccess(text: string, structuredContent: Record<string, unknown>): CallToolResult {
+  return {
+    content: [{ type: 'text', text }],
+    structuredContent,
+  };
+}
+
+async function runTool(fn: () => Promise<CallToolResult>): Promise<CallToolResult> {
+  try {
+    return await fn();
+  } catch (error) {
+    return toolError(error);
+  }
+}
+
+export function createStudioMcpServer(options: StudioMcpServerOptions = {}): McpServer {
+  const proxy = createDaemonProxy(options.homeDir);
+
+  const server = new McpServer({
+    name: 'antielement-design-studio',
+    version: '0.2.0',
+  });
+
+  server.registerResource(
+    'antielement-studio-pane',
+    STUDIO_PANE_URI,
+    {
+      title: 'Antielement Studio Pane',
+      description: 'Live artifact preview and pending canvas comment bridge for Antielement Design.',
+      mimeType: STUDIO_PANE_MIME,
+      _meta: {
+        ui: {
+          prefersBorder: false,
+        },
+      },
+    },
+    async () => {
+      const htmlPath =
+        process.env.ANTIELEMENT_PANE_HTML ??
+        options.uiHtmlPath ??
+        path.join(__dirname, 'studio-pane.html');
+      const html = await fs.readFile(htmlPath, 'utf8');
+      return {
+        contents: [
+          {
+            uri: STUDIO_PANE_URI,
+            mimeType: STUDIO_PANE_MIME,
+            text: html,
+          },
+        ],
+      };
+    },
+  );
+
+  // --- Model-visible tools ---
+
+  server.registerTool(
+    'get_daemon_status',
+    {
+      title: 'Get Local Daemon Status',
+      description:
+        'Check whether the local Antielement Design Daemon is running and return its port, PID, and uptime.',
+    },
+    async () => {
+      try {
+        const { info, health } = await proxy.getHealth();
+        return toolSuccess(
+          `Daemon online on http://${info.host}:${info.port} (pid=${info.pid}).`,
+          { ok: true, info, health },
+        );
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        return toolSuccess(message, {
+          ok: false,
+          info: error instanceof DaemonUnavailableError ? error.daemonInfo : undefined,
+          error: message,
+        });
+      }
+    },
+  );
+
+  server.registerTool(
+    'list_projects',
+    {
+      title: 'List Design Projects',
+      description:
+        'List all design projects stored under ~/.antielement-design/projects/ via the local Daemon.',
+    },
+    () =>
+      runTool(async () => {
+        const projects = await proxy.listProjects();
+        return toolSuccess(
+          projects.length === 0
+            ? 'No design projects found under ~/.antielement-design/projects/.'
+            : `Found ${projects.length} design project(s): ${projects.map((p) => p.id).join(', ')}.`,
+          { projects },
+        );
+      }),
+  );
+
+  server.registerTool(
+    'create_project',
+    {
+      title: 'Create Design Project',
+      description:
+        'Initialize a new design project under ~/.antielement-design/projects/<id>/ with DESIGN.md and optional workspacePath.',
+      inputSchema: {
+        id: z.string().min(1).describe('Alphanumeric/hyphen/underscore project ID'),
+        name: z.string().min(1).describe('Human-readable project name'),
+        workspacePath: z.string().optional().describe('Optional linked code repository path'),
+        designSystem: z.string().optional().describe('Optional initial DESIGN.md content'),
+      },
+    },
+    ({ id, name, workspacePath, designSystem }) =>
+      runTool(async () => {
+        const project = await proxy.createProject({ id, name, workspacePath, designSystem });
+        return toolSuccess(`Created design project "${project.id}" (${project.name}).`, {
+          project,
+        });
+      }),
+  );
+
+  server.registerTool(
+    'get_project_state',
+    {
+      title: 'Get Project State',
+      description: 'Return the project manifest (artifacts list) and DESIGN.md content.',
+      inputSchema: {
+        projectId: z.string().min(1),
+      },
+    },
+    ({ projectId }) =>
+      runTool(async () => {
+        const snapshot = await proxy.getProjectSnapshot(projectId);
+        return toolSuccess(
+          `Project "${snapshot.project.id}" has ${snapshot.project.artifacts.length} artifact(s).`,
+          { ...snapshot },
+        );
+      }),
+  );
+
+  server.registerTool(
+    'get_design_system',
+    {
+      title: 'Get DESIGN.md',
+      description: 'Read the DESIGN.md brand and token contract for a design project.',
+      inputSchema: {
+        projectId: z.string().min(1),
+      },
+    },
+    ({ projectId }) =>
+      runTool(async () => {
+        const content = await proxy.getDesignSystem(projectId);
+        return toolSuccess(content || '(empty DESIGN.md)', { projectId, content });
+      }),
+  );
+
+  server.registerTool(
+    'upsert_design_system',
+    {
+      title: 'Upsert DESIGN.md',
+      description: 'Write or update the DESIGN.md token & aesthetic contract for a design project.',
+      inputSchema: {
+        projectId: z.string().min(1),
+        content: z.string(),
+      },
+    },
+    ({ projectId, content }) =>
+      runTool(async () => {
+        const result = await proxy.upsertDesignSystem(projectId, content);
+        return toolSuccess(`Updated DESIGN.md for "${projectId}" at ${result.updatedAt}.`, {
+          projectId,
+          ...result,
+        });
+      }),
+  );
+
+  server.registerTool(
+    'get_artifact',
+    {
+      title: 'Get Artifact HTML, Defaults & Comments',
+      description:
+        'Fetch an artifact metadata, full single-layer canvas HTML source, /*EDITMODE-BEGIN*/ defaults, and comments.',
+      inputSchema: {
+        projectId: z.string().min(1),
+        artifactId: z.string().min(1),
+      },
+    },
+    ({ projectId, artifactId }) =>
+      runTool(async () => {
+        const detail = await proxy.getArtifact(projectId, artifactId);
+        return toolSuccess(
+          `Artifact "${artifactId}" (${detail.html.length} chars, ${detail.comments.length} comments).`,
+          { ...detail },
+        );
+      }),
+  );
+
+  server.registerTool(
+    'upsert_artifact',
+    {
+      title: 'Upsert Single-Layer Canvas Artifact',
+      description:
+        'Create or replace a self-contained single-layer canvas HTML artifact (with labeled [data-ae-frame] frames at 1440px/390px) and broadcast hot reload to Electron.',
+      inputSchema: {
+        projectId: z.string().min(1),
+        artifactId: z.string().min(1),
+        html: z.string().min(1),
+        title: z.string().optional(),
+        description: z.string().optional(),
+        kind: z.enum(['design', 'design-system']).optional(),
+        pinned: z.boolean().optional(),
+        designSystemId: z.string().optional(),
+      },
+    },
+    ({ projectId, artifactId, ...input }) =>
+      runTool(async () => {
+        const result = await proxy.upsertArtifact(projectId, artifactId, input);
+        return toolSuccess(`Saved artifact "${artifactId}" ("${result.meta.title}").`, {
+          ...result,
+        });
+      }),
+  );
+
+  server.registerTool(
+    'patch_artifact_editmode',
+    {
+      title: 'Patch Artifact EditMode Tweaks',
+      description:
+        'Merge delta tweak values into an artifact /*EDITMODE-BEGIN*/ JSON block without rewriting surrounding HTML.',
+      inputSchema: {
+        projectId: z.string().min(1),
+        artifactId: z.string().min(1),
+        edits: z.record(z.unknown()),
+      },
+    },
+    ({ projectId, artifactId, edits }) =>
+      runTool(async () => {
+        const result = await proxy.patchArtifactEditMode(projectId, artifactId, edits);
+        return toolSuccess(`Patched EDITMODE defaults for "${artifactId}".`, {
+          projectId,
+          artifactId,
+          ...result,
+        });
+      }),
+  );
+
+  server.registerTool(
+    'delete_artifact',
+    {
+      title: 'Delete Artifact',
+      description: 'Remove an artifact from the project manifest and delete its directory.',
+      inputSchema: {
+        projectId: z.string().min(1),
+        artifactId: z.string().min(1),
+      },
+    },
+    ({ projectId, artifactId }) =>
+      runTool(async () => {
+        await proxy.deleteArtifact(projectId, artifactId);
+        return toolSuccess(`Deleted artifact "${artifactId}" from "${projectId}".`, {
+          deleted: true,
+          projectId,
+          artifactId,
+        });
+      }),
+  );
+
+  server.registerTool(
+    'get_active_artifact',
+    {
+      title: 'Get Active Studio Artifact & Open Comments',
+      description:
+        'Detect the Artifact currently open in Antielement Design Electron (or fall back to the most recently commented Artifact with open comments) and return its open comments.',
+    },
+    () =>
+      runTool(async () => {
+        const resolved = await proxy.getActiveArtifact();
+        if (resolved.source === 'none' || !resolved.projectId || !resolved.artifact) {
+          return toolSuccess(
+            'No active Artifact is open in Electron and no open comments were found across design projects.',
+            { ...resolved },
+          );
+        }
+        const sourceLabel =
+          resolved.source === 'electron-active'
+            ? 'active in Electron'
+            : 'most recently updated with open comments';
+        const extraNote =
+          resolved.otherArtifactsWithOpenComments.length > 0
+            ? ` (${resolved.otherArtifactsWithOpenComments.length} other artifact(s) also have open comments)`
+            : '';
+        return toolSuccess(
+          `Resolved "${resolved.projectId}/${resolved.artifact.id}" ("${resolved.artifact.title}", ${sourceLabel}): ${resolved.openComments.length} open comment(s)${extraNote}.`,
+          { ...resolved },
+        );
+      }),
+  );
+
+  server.registerTool(
+    'list_comments',
+    {
+      title: 'List Artifact Canvas Comments',
+      description:
+        'List pinned canvas comments from an artifact comments.json (filterable by frameId and status).',
+      inputSchema: {
+        projectId: z.string().min(1),
+        artifactId: z.string().min(1),
+        frameId: z.string().optional(),
+        status: z.enum(['open', 'resolved']).optional(),
+      },
+    },
+    ({ projectId, artifactId, frameId, status }) =>
+      runTool(async () => {
+        const comments = await proxy.listComments(projectId, artifactId, { frameId, status });
+        return toolSuccess(
+          comments.length === 0
+            ? 'No matching comments.'
+            : `Found ${comments.length} comment(s).`,
+          { projectId, artifactId, comments },
+        );
+      }),
+  );
+
+  server.registerTool(
+    'resolve_comment',
+    {
+      title: 'Resolve or Reopen Canvas Comment',
+      description: 'Update a pinned canvas comment status on an artifact (defaults to "resolved").',
+      inputSchema: {
+        projectId: z.string().min(1),
+        artifactId: z.string().min(1),
+        commentId: z.string().min(1),
+        status: z.enum(['resolved', 'open']).optional(),
+      },
+    },
+    ({ projectId, artifactId, commentId, status }) =>
+      runTool(async () => {
+        const comment = await proxy.updateCommentStatus(
+          projectId,
+          artifactId,
+          commentId,
+          status ?? 'resolved',
+        );
+        return toolSuccess(`Comment "${comment.id}" marked as ${comment.status}.`, {
+          projectId,
+          artifactId,
+          comment,
+        });
+      }),
+  );
+
+  server.registerTool(
+    'import_claude_bundle',
+    {
+      title: 'Import Claude Design Bundle or HTML',
+      description:
+        'Import a Claude Design exported .html file, .zip handoff bundle, or local bundle directory into a project as a normal Design or Design System artifact.',
+      inputSchema: {
+        projectId: z.string().min(1),
+        sourcePath: z.string().min(1).describe('Absolute path to .html, .zip, or extracted bundle directory'),
+        artifactId: z.string().optional(),
+        title: z.string().optional(),
+        kind: z.enum(['design', 'design-system']).optional(),
+        syncDesignSystem: z.boolean().optional(),
+      },
+    },
+    ({ projectId, sourcePath, artifactId, title, kind, syncDesignSystem }) =>
+      runTool(async () => {
+        const stat = await fs.stat(sourcePath);
+        let result;
+        if (stat.isDirectory()) {
+          result = await proxy.importArtifact(projectId, {
+            format: 'directory',
+            sourcePath,
+            artifactId,
+            title,
+            kind,
+            syncDesignSystem,
+          });
+        } else if (sourcePath.toLowerCase().endsWith('.zip')) {
+          const buf = await fs.readFile(sourcePath);
+          result = await proxy.importArtifact(projectId, {
+            format: 'zip',
+            zipBase64: buf.toString('base64'),
+            filename: path.basename(sourcePath),
+            artifactId,
+            title,
+            kind,
+            syncDesignSystem,
+          });
+        } else {
+          const content = await fs.readFile(sourcePath, 'utf8');
+          result = await proxy.importArtifact(projectId, {
+            format: 'html',
+            content,
+            filename: path.basename(sourcePath),
+            artifactId,
+            title,
+            kind,
+            syncDesignSystem,
+          });
+        }
+        return toolSuccess(
+          `Imported "${result.meta.id}" (${result.meta.kind ?? 'design'}, ${result.frameCount} frame(s), ${result.importedAssets} asset(s)) into "${projectId}".`,
+          { projectId, ...result },
+        );
+      }),
+  );
+
+  server.registerTool(
+    'open_studio_pane',
+    {
+      title: 'Antielement Studio',
+      description:
+        'Open the Antielement Studio side pane to preview artifacts and send open canvas comments directly back into the active conversation.',
+      inputSchema: {
+        projectId: z.string().optional(),
+        artifactId: z.string().optional(),
+      },
+      _meta: {
+        ui: {
+          resourceUri: STUDIO_PANE_URI,
+        },
+        'com.google.antigravity/ui': {
+          entrypoints: [
+            { type: 'aux_pane', title: 'Antielement Studio' },
+            { type: 'global', title: 'Antielement Studio' },
+          ],
+        },
+      },
+    },
+    ({ projectId, artifactId }) =>
+      runTool(async () => {
+        const state = await proxy.getStudioState(projectId, artifactId);
+        const openCount = (state.comments ?? []).filter((c) => c.status === 'open').length;
+        const text = state.daemonOnline
+          ? state.snapshot
+            ? `Antielement Studio pane ready for "${state.snapshot.project.name}" (${state.snapshot.project.artifacts.length} artifact(s), ${openCount} open comments).`
+            : `Antielement Studio pane ready (${state.projects.length} project(s)).`
+          : state.error ?? 'Local Daemon offline.';
+        return toolSuccess(text, { ...state });
+      }),
+  );
+
+  // --- App-only tools ---
+
+  server.registerTool(
+    'app_get_studio_state',
+    {
+      title: 'App: Refresh Studio State',
+      description: 'Internal app-only tool to refresh Daemon status, projects, and comments.',
+      inputSchema: {
+        projectId: z.string().optional(),
+        artifactId: z.string().optional(),
+      },
+      _meta: {
+        ui: {
+          visibility: ['app'],
+        },
+      },
+    },
+    ({ projectId, artifactId }) =>
+      runTool(async () => {
+        const state = await proxy.getStudioState(projectId, artifactId);
+        return toolSuccess(state.daemonOnline ? 'OK' : state.error ?? 'Offline', { ...state });
+      }),
+  );
+
+  server.registerTool(
+    'app_get_artifact_preview',
+    {
+      title: 'App: Get Artifact Preview HTML',
+      description: 'Internal app-only tool to load full artifact HTML on demand for mini-preview.',
+      inputSchema: {
+        projectId: z.string().min(1),
+        artifactId: z.string().min(1),
+      },
+      _meta: {
+        ui: {
+          visibility: ['app'],
+        },
+      },
+    },
+    ({ projectId, artifactId }) =>
+      runTool(async () => {
+        const detail = await proxy.getArtifact(projectId, artifactId);
+        return toolSuccess(`Loaded "${artifactId}".`, { ...detail });
+      }),
+  );
+
+  server.registerTool(
+    'app_update_comment_status',
+    {
+      title: 'App: Update Comment Status',
+      description: 'Internal app-only tool to resolve or reopen a comment from the side pane.',
+      inputSchema: {
+        projectId: z.string().min(1),
+        artifactId: z.string().min(1),
+        commentId: z.string().min(1),
+        status: z.enum(['open', 'resolved']),
+      },
+      _meta: {
+        ui: {
+          visibility: ['app'],
+        },
+      },
+    },
+    ({ projectId, artifactId, commentId, status }) =>
+      runTool(async () => {
+        const comment = await proxy.updateCommentStatus(projectId, artifactId, commentId, status);
+        return toolSuccess(`Comment "${comment.id}" -> ${comment.status}.`, {
+          projectId,
+          artifactId,
+          comment,
+        });
+      }),
+  );
+
+  return server;
+}

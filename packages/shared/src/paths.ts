@@ -1,0 +1,96 @@
+import os from 'node:os';
+import path from 'node:path';
+
+const SAFE_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
+
+/**
+ * Validates identifiers used as filesystem segment names to prevent path traversal.
+ */
+export function assertSafeId(id: string, label = 'id'): void {
+  if (!SAFE_ID_PATTERN.test(id)) {
+    throw new Error(
+      `Invalid ${label} "${id}": only alphanumeric characters, hyphens, and underscores are allowed.`,
+    );
+  }
+}
+
+/**
+ * Returns the global Antielement Design data directory (~/.antielement-design by default).
+ */
+export function getGlobalHomeDir(overrideHome?: string): string {
+  if (overrideHome) {
+    return path.resolve(overrideHome);
+  }
+  const envHome = process.env.ANTIELEMENT_HOME;
+  if (envHome && envHome.trim().length > 0) {
+    return path.resolve(envHome);
+  }
+  return path.join(os.homedir(), '.antielement-design');
+}
+
+/**
+ * Returns the path to daemon.json used for local Daemon discovery.
+ */
+export function getDaemonInfoPath(homeDir?: string): string {
+  return path.join(getGlobalHomeDir(homeDir), 'daemon.json');
+}
+
+/**
+ * Returns the root directory where all design projects are stored.
+ */
+export function getProjectsDir(homeDir?: string): string {
+  return path.join(getGlobalHomeDir(homeDir), 'projects');
+}
+
+/**
+ * Resolves a project's directory after validating its identifier against path traversal.
+ */
+export function getProjectDir(projectId: string, homeDir?: string): string {
+  assertSafeId(projectId, 'projectId');
+  return path.join(getProjectsDir(homeDir), projectId);
+}
+
+export function getProjectManifestPath(projectId: string, homeDir?: string): string {
+  return path.join(getProjectDir(projectId, homeDir), 'manifest.json');
+}
+
+export function getProjectDesignSystemPath(projectId: string, homeDir?: string): string {
+  return path.join(getProjectDir(projectId, homeDir), 'DESIGN.md');
+}
+
+export function getProjectArtifactsDir(projectId: string, homeDir?: string): string {
+  return path.join(getProjectDir(projectId, homeDir), 'artifacts');
+}
+
+export function getArtifactDir(
+  projectId: string,
+  artifactId: string,
+  homeDir?: string,
+): string {
+  assertSafeId(artifactId, 'artifactId');
+  return path.join(getProjectArtifactsDir(projectId, homeDir), artifactId);
+}
+
+export function getArtifactHtmlPath(
+  projectId: string,
+  artifactId: string,
+  homeDir?: string,
+): string {
+  return path.join(getArtifactDir(projectId, artifactId, homeDir), 'index.html');
+}
+
+export function getArtifactCommentsPath(
+  projectId: string,
+  artifactId: string,
+  homeDir?: string,
+): string {
+  return path.join(getArtifactDir(projectId, artifactId, homeDir), 'comments.json');
+}
+
+export function getProjectAssetsDir(projectId: string, homeDir?: string): string {
+  return path.join(getProjectDir(projectId, homeDir), 'assets');
+}
+
+export function getProjectVersionsDir(projectId: string, homeDir?: string): string {
+  return path.join(getProjectDir(projectId, homeDir), 'versions');
+}

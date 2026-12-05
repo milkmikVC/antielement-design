@@ -1,0 +1,17 @@
+{
+  "name": "antielement-design",
+  "private": true,
+  "packageManager": "pnpm@11.0.8",
+  "scripts": {
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "vitest run",
+    "dev:daemon": "pnpm --filter @antielement/daemon dev",
+    "dev:desktop": "pnpm --filter @antielement/desktop dev"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.3",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.4"
+  }
+}

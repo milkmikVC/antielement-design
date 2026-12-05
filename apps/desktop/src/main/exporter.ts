@@ -1,0 +1,479 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { BrowserWindow, dialog, screen } from 'electron';
+import { strToU8, zipSync } from 'fflate';
+import { PDFDocument } from 'pdf-lib';
+import {
+  getArtifactCommentsPath,
+  getProjectDesignSystemPath,
+  type ExportArtifactRequest,
+  type ExportArtifactResult,
+  type ExportFormat,
+  type ExportFrameEntry,
+  type ExportProgressEvent,
+} from '@antielement/shared';
+
+function slugifyFilename(input: string): string {
+  return (
+    input
+      .trim()
+      .replace(/[<>:"/\\|?*\u0000-\u001f]+/g, '-')
+      .replace(/\s+/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'export'
+  );
+}
+
+function getSaveDialogOptions(request: ExportArtifactRequest): {
+  defaultFilename: string;
+  filters: Array<{ name: string; extensions: string[] }>;
+} {
+  const artifactSlug = slugifyFilename(request.artifactTitle || request.artifactId || 'artifact');
+  const targetFrame =
+    request.frames.find((f) => f.id === request.targetFrameId) ?? request.frames[0];
+  const frameSlug = slugifyFilename(targetFrame?.title || targetFrame?.id || artifactSlug);
+
+  switch (request.format) {
+    case 'frame-png-1x':
+      return {
+        defaultFilename: `${frameSlug}.png`,
+        filters: [{ name: 'PNG Image', extensions: ['png'] }],
+      };
+    case 'frame-png-2x':
+      return {
+        defaultFilename: `${frameSlug}@2x.png`,
+        filters: [{ name: 'PNG Image', extensions: ['png'] }],
+      };
+    case 'frame-pdf':
+      return {
+        defaultFilename: `${frameSlug}.pdf`,
+        filters: [{ name: 'PDF Document', extensions: ['pdf'] }],
+      };
+    case 'frame-html':
+      return {
+        defaultFilename: `${frameSlug}.html`,
+        filters: [{ name: 'HTML Web Page', extensions: ['html'] }],
+      };
+    case 'all-pdf':
+      return {
+        defaultFilename: `${artifactSlug}-artboards.pdf`,
+        filters: [{ name: 'PDF Document', extensions: ['pdf'] }],
+      };
+    case 'all-png-zip-1x':
+    case 'all-png-zip-2x':
+      return {
+        defaultFilename: `${artifactSlug}-artboards-png.zip`,
+        filters: [{ name: 'ZIP Archive', extensions: ['zip'] }],
+      };
+    case 'artifact-html':
+      return {
+        defaultFilename: `${artifactSlug}.html`,
+        filters: [{ name: 'HTML Web Page', extensions: ['html'] }],
+      };
+    case 'artifact-zip':
+      return {
+        defaultFilename: `${artifactSlug}-project.zip`,
+        filters: [{ name: 'ZIP Archive', extensions: ['zip'] }],
+      };
+  }
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`Timed out after ${ms}ms during ${label}`));
+    }, ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+async function loadLocalFileBounded(win: BrowserWindow, filePath: string): Promise<void> {
+  const domReadyPromise = new Promise<void>((resolve) => {
+    const onReady = () => {
+      cleanup();
+      resolve();
+    };
+    const onFail = () => {
+      cleanup();
+      resolve();
+    };
+    const cleanup = () => {
+      win.webContents.removeListener('dom-ready', onReady);
+      win.webContents.removeListener('did-fail-load', onFail);
+    };
+    win.webContents.once('dom-ready', onReady);
+    win.webContents.once('did-fail-load', onFail);
+  });
+
+  const finishLoadPromise = new Promise<'loaded'>((resolve) => {
+    const onFinish = () => {
+      win.webContents.removeListener('did-fail-load', onFail);
+      resolve('loaded');
+    };
+    const onFail = () => {
+      win.webContents.removeListener('did-finish-load', onFinish);
+      resolve('loaded');
+    };
+    win.webContents.once('did-finish-load', onFinish);
+    win.webContents.once('did-fail-load', onFail);
+  });
+
+  void win.loadFile(filePath).catch(() => {});
+  await withTimeout(domReadyPromise, 6000, 'dom-ready');
+
+  const settled = await Promise.race([
+    finishLoadPromise,
+    new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), 1800)),
+  ]);
+  if (settled === 'timeout' && !win.isDestroyed()) {
+    try {
+      win.webContents.stop();
+    } catch {
+      // Ignore stop errors if already idle.
+    }
+  }
+}
+
+async function waitForPageReadyAndMeasure(
+  win: BrowserWindow,
+  fallbackHeight: number,
+): Promise<number> {
+  const measured = (await withTimeout(
+    win.webContents.executeJavaScript(`
+    (async function () {
+      try {
+        if (document.fonts && document.fonts.ready) {
+          await Promise.race([
+            document.fonts.ready,
+            new Promise(function (r) { setTimeout(r, 1000); })
+          ]);
+        }
+      } catch (e) {}
+
+      // Wait for React/dc-runtime to replace <x-dc> with #dc-root if applicable.
+      var hasDc = Boolean(document.querySelector('x-dc'));
+      if (hasDc && !document.getElementById('dc-root')) {
+        var deadline = Date.now() + 1800;
+        while (Date.now() < deadline && !document.getElementById('dc-root')) {
+          await new Promise(function (r) { setTimeout(r, 40); });
+        }
+      }
+
+      // Wait for all <img> elements to decode or settle briefly.
+      var imgs = Array.prototype.slice.call(document.images || []);
+      await Promise.all(imgs.map(function (img) {
+        if (img.complete) return Promise.resolve();
+        return new Promise(function (resolve) {
+          var timer = setTimeout(resolve, 1000);
+          img.addEventListener('load', function () { clearTimeout(timer); resolve(); }, { once: true });
+          img.addEventListener('error', function () { clearTimeout(timer); resolve(); }, { once: true });
+        });
+      }));
+
+      // Bound rAF settle against a short timer in case offscreen ticks throttle.
+      await Promise.race([
+        new Promise(function (r) {
+          requestAnimationFrame(function () {
+            requestAnimationFrame(function () { setTimeout(r, 40); });
+          });
+        }),
+        new Promise(function (r) { setTimeout(r, 180); })
+      ]);
+
+      var h = Math.max(
+        ${Math.max(100, Math.round(fallbackHeight))},
+        document.documentElement ? document.documentElement.scrollHeight : 0,
+        document.body ? document.body.scrollHeight : 0
+      );
+      return Math.min(12000, Math.max(100, Math.ceil(h)));
+    })();
+  `),
+    15_000,
+    'page layout measure',
+  )) as number;
+  return Number.isFinite(measured) ? measured : fallbackHeight;
+}
+
+async function waitForPaint(win: BrowserWindow, timeoutMs = 450): Promise<void> {
+  if (win.isDestroyed()) {
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (!win.isDestroyed()) {
+        win.webContents.removeListener('paint', done);
+      }
+      resolve();
+    };
+    const timer = setTimeout(done, timeoutMs);
+    win.webContents.once('paint', done);
+    try {
+      win.webContents.invalidate();
+    } catch {
+      done();
+    }
+  });
+}
+
+async function renderFramesOffscreen(
+  frames: ExportFrameEntry[],
+  mode: 'png' | 'pdf',
+  scale: number,
+  onProgress?: (ev: ExportProgressEvent) => void,
+): Promise<Buffer[]> {
+  const win = new BrowserWindow({
+    show: false,
+    width: 1440,
+    height: 900,
+    useContentSize: true,
+    backgroundColor: '#ffffff',
+    webPreferences: {
+      offscreen: true,
+      backgroundThrottling: false,
+      partition: 'antielement-export',
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  win.webContents.setFrameRate(60);
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'antielement-export-'));
+  try {
+    const outputs: Buffer[] = [];
+    const displayScale = screen.getPrimaryDisplay().scaleFactor || 1;
+
+    for (let i = 0; i < frames.length; i++) {
+      const frame = frames[i]!;
+      onProgress?.({
+        current: i + 1,
+        total: frames.length,
+        label: frame.title || frame.id,
+      });
+
+      const tmpFile = path.join(tmpDir, `frame-${i}.html`);
+      await fs.writeFile(tmpFile, frame.html, 'utf8');
+
+      const width = Math.min(2560, Math.max(240, Math.round(frame.width || 1440)));
+      const initHeight = Math.max(320, Math.round(frame.height || 900));
+      win.webContents.setZoomFactor(1);
+      win.setContentSize(width, initHeight);
+
+      await loadLocalFileBounded(win, tmpFile);
+      const fullHeight = await waitForPageReadyAndMeasure(win, initHeight);
+
+      win.setContentSize(width, fullHeight);
+      await waitForPaint(win, 450);
+
+      if (mode === 'png') {
+        const targetW = width * scale;
+        const targetH = fullHeight * scale;
+        if (scale === 2 && displayScale < 2) {
+          win.webContents.setZoomFactor(2);
+          win.setContentSize(width * 2, fullHeight * 2);
+          await waitForPaint(win, 450);
+        }
+        const image = await withTimeout(win.webContents.capturePage(), 15_000, 'capturePage');
+        const size = image.getSize();
+        const finalImage =
+          size.width !== targetW || size.height !== targetH
+            ? image.resize({ width: targetW, height: targetH, quality: 'best' })
+            : image;
+        outputs.push(finalImage.toPNG());
+      } else {
+        const pdfBuf = await withTimeout(
+          win.webContents.printToPDF({
+            printBackground: true,
+            preferCSSPageSize: false,
+            margins: { top: 0, bottom: 0, left: 0, right: 0 },
+            pageSize: {
+              width: width / 96,
+              height: fullHeight / 96,
+            },
+          }),
+          20_000,
+          'printToPDF',
+        );
+        outputs.push(pdfBuf);
+      }
+    }
+
+    return outputs;
+  } finally {
+    if (!win.isDestroyed()) {
+      win.destroy();
+    }
+    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+async function mergePdfBuffers(pdfBuffers: Buffer[]): Promise<Buffer> {
+  if (pdfBuffers.length === 1) {
+    return pdfBuffers[0]!;
+  }
+  const merged = await PDFDocument.create();
+  for (const buf of pdfBuffers) {
+    const doc = await PDFDocument.load(buf);
+    const copied = await merged.copyPages(doc, doc.getPageIndices());
+    for (const page of copied) {
+      merged.addPage(page);
+    }
+  }
+  const bytes = await merged.save();
+  return Buffer.from(bytes);
+}
+
+async function readOptionalText(filePath: string): Promise<string | null> {
+  try {
+    return await fs.readFile(filePath, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+function getScaleForFormat(format: ExportFormat): number {
+  return format === 'frame-png-2x' || format === 'all-png-zip-2x' ? 2 : 1;
+}
+
+export async function exportArtifactNative(
+  request: ExportArtifactRequest,
+  ownerWindow: BrowserWindow | null,
+  onProgress?: (ev: ExportProgressEvent) => void,
+): Promise<ExportArtifactResult> {
+  try {
+    const { defaultFilename, filters } = getSaveDialogOptions(request);
+    const defaultPath = path.join(os.homedir(), 'Downloads', defaultFilename);
+
+    const dialogOpts: Electron.SaveDialogOptions = {
+      title: 'Export Artifact',
+      defaultPath,
+      filters,
+      showsTagField: false,
+    };
+
+    const saveRes = ownerWindow
+      ? await dialog.showSaveDialog(ownerWindow, dialogOpts)
+      : await dialog.showSaveDialog(dialogOpts);
+
+    if (saveRes.canceled || !saveRes.filePath) {
+      return { ok: false, canceled: true };
+    }
+
+    const destPath = saveRes.filePath;
+    const targetFrame =
+      request.frames.find((f) => f.id === request.targetFrameId) ?? request.frames[0];
+
+    if (request.format === 'artifact-html') {
+      await fs.writeFile(destPath, request.rawHtml, 'utf8');
+      return { ok: true, filePath: destPath };
+    }
+
+    if (request.format === 'frame-html') {
+      const content = targetFrame?.html ?? request.rawHtml;
+      await fs.writeFile(destPath, content, 'utf8');
+      return { ok: true, filePath: destPath };
+    }
+
+    if (request.format === 'artifact-zip') {
+      const entries: Record<string, Uint8Array> = {
+        'index.html': strToU8(request.rawHtml),
+      };
+      if (request.projectId) {
+        try {
+          const ds = await readOptionalText(getProjectDesignSystemPath(request.projectId));
+          if (ds) {
+            entries['DESIGN.md'] = strToU8(ds);
+          }
+          if (request.artifactId) {
+            const comments = await readOptionalText(
+              getArtifactCommentsPath(request.projectId, request.artifactId),
+            );
+            if (comments) {
+              entries['comments.json'] = strToU8(comments);
+            }
+          }
+        } catch {
+          // Ignore non-standard IDs or missing optional metadata.
+        }
+      }
+      request.frames.forEach((frame, idx) => {
+        const prefix = String(idx + 1).padStart(2, '0');
+        const name = slugifyFilename(frame.title || frame.id);
+        entries[`artboards/${prefix}-${name}.html`] = strToU8(frame.html);
+      });
+      const zipped = zipSync(entries, { level: 6 });
+      await fs.writeFile(destPath, zipped);
+      return { ok: true, filePath: destPath };
+    }
+
+    if (request.format === 'frame-png-1x' || request.format === 'frame-png-2x') {
+      if (!targetFrame) {
+        return { ok: false, error: 'No target artboard available to export.' };
+      }
+      const [pngBuf] = await renderFramesOffscreen(
+        [targetFrame],
+        'png',
+        getScaleForFormat(request.format),
+        onProgress,
+      );
+      await fs.writeFile(destPath, pngBuf!);
+      return { ok: true, filePath: destPath };
+    }
+
+    if (request.format === 'frame-pdf') {
+      if (!targetFrame) {
+        return { ok: false, error: 'No target artboard available to export.' };
+      }
+      const [pdfBuf] = await renderFramesOffscreen([targetFrame], 'pdf', 1, onProgress);
+      await fs.writeFile(destPath, pdfBuf!);
+      return { ok: true, filePath: destPath };
+    }
+
+    if (request.frames.length === 0) {
+      return { ok: false, error: 'No artboards available to export.' };
+    }
+
+    if (request.format === 'all-pdf') {
+      const pdfBuffers = await renderFramesOffscreen(request.frames, 'pdf', 1, onProgress);
+      const merged = await mergePdfBuffers(pdfBuffers);
+      await fs.writeFile(destPath, merged);
+      return { ok: true, filePath: destPath };
+    }
+
+    if (request.format === 'all-png-zip-1x' || request.format === 'all-png-zip-2x') {
+      const scale = getScaleForFormat(request.format);
+      const pngBuffers = await renderFramesOffscreen(request.frames, 'png', scale, onProgress);
+      const zipEntries: Record<string, Uint8Array> = {};
+      request.frames.forEach((frame, idx) => {
+        const prefix = String(idx + 1).padStart(2, '0');
+        const name = slugifyFilename(frame.title || frame.id);
+        const suffix = scale === 2 ? '@2x' : '';
+        zipEntries[`${prefix}-${name}${suffix}.png`] = pngBuffers[idx]!;
+      });
+      const zipped = zipSync(zipEntries, { level: 0 });
+      await fs.writeFile(destPath, zipped);
+      return { ok: true, filePath: destPath };
+    }
+
+    return { ok: false, error: `Unsupported export format: ${String(request.format)}` };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Export failed.',
+    };
+  }
+}
