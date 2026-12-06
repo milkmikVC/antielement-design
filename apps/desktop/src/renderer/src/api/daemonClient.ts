@@ -38,6 +38,7 @@ export interface DaemonClient {
     artifactId: string,
     input: UpdateArtifactMetaInput,
   ) => Promise<{ meta: ArtifactMeta }>;
+  deleteArtifact: (projectId: string, artifactId: string) => Promise<void>;
   importArtifact: (
     projectId: string,
     input: ImportArtifactInput,
@@ -143,6 +144,12 @@ export function createDaemonClient(daemonInfo: DaemonInfo): DaemonClient {
           method: 'PATCH',
           body: JSON.stringify(input),
         },
+      );
+    },
+    async deleteArtifact(projectId, artifactId) {
+      await requestJson<{ deleted: boolean }>(
+        `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}`,
+        { method: 'DELETE' },
       );
     },
     importArtifact(projectId, input) {

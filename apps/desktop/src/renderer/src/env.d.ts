@@ -3,6 +3,10 @@ import type {
   ExportArtifactRequest,
   ExportArtifactResult,
   ExportProgressEvent,
+  PluginInstallResult,
+  ThumbnailLookupRequest,
+  ThumbnailRenderRequest,
+  ThumbnailResult,
 } from '@antielement/shared';
 
 declare global {
@@ -10,8 +14,12 @@ declare global {
     antielement?: {
       getStatus: () => Promise<DesktopStatusSnapshot>;
       ensureDaemon: () => Promise<DesktopStatusSnapshot>;
+      installPlugin?: () => Promise<PluginInstallResult>;
       exportArtifact: (req: ExportArtifactRequest) => Promise<ExportArtifactResult>;
       onExportProgress: (cb: (ev: ExportProgressEvent) => void) => () => void;
+      getCachedThumbnail?: (req: ThumbnailLookupRequest) => Promise<ThumbnailResult>;
+      renderThumbnail?: (req: ThumbnailRenderRequest) => Promise<ThumbnailResult>;
+      revealWindow?: (focus?: boolean) => Promise<void>;
     };
   }
 }

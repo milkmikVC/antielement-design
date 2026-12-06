@@ -7,9 +7,15 @@ import type {
   ArtifactMeta,
   ProjectManifest,
 } from '@antielement/shared';
+import { APP_VERSION } from '@antielement/shared/version';
 import googleSansLatinExtUrl from '../assets/fonts/google-sans-latin-ext.woff2?url';
 import googleSansLatinUrl from '../assets/fonts/google-sans-latin.woff2?url';
 import { buildThumbnailHtml, type ThumbnailPreviewPayload } from '../lib/singleCanvasRuntime';
+import {
+  ArtifactActionMenu,
+  DeleteArtifactDialog,
+  RenameArtifactDialog,
+} from './ArtifactActionMenu';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
@@ -34,10 +40,19 @@ interface HomeViewProps {
   busyAction: boolean;
   onOpenArtifact: (projectId: string, artifactId: string) => void;
   onTogglePin: (projectId: string, artifact: ArtifactMeta) => Promise<void>;
+  onRenameArtifact: (projectId: string, artifact: ArtifactMeta, nextTitle: string) => Promise<void>;
+  onDuplicateArtifact: (projectId: string, artifact: ArtifactMeta) => Promise<void>;
+  onMoveArtifact: (
+    sourceProjectId: string,
+    artifact: ArtifactMeta,
+    targetProjectId: string,
+  ) => Promise<void>;
+  onDeleteArtifact: (projectId: string, artifact: ArtifactMeta) => Promise<void>;
   onCreateProject: (name: string) => Promise<void>;
   onCreateStarterArtifact: (projectId: string, kind: ArtifactKind, title?: string) => Promise<void>;
   onOpenImport: (droppedFile?: File) => void;
   onOpenAntigravityGuide: () => void;
+  onOpenChangelog: () => void;
 }
 
 function formatRelativeTime(iso: string): string {
@@ -57,7 +72,87 @@ function formatRelativeTime(iso: string): string {
   return `${days}d ago`;
 }
 
-const thumbnailCache = new Map<string, ThumbnailPreviewPayload>();
+const MAX_THUMBNAIL_IMAGE_CACHE = 48;
+const MAX_IFRAME_HTML_CACHE = 16;
+const MAX_CONCURRENT_THUMB_FETCHES = 3;
+
+interface CachedThumbnailImage {
+  dataUrl: string;
+  width: number;
+  height: number;
+}
+
+class LruCache<K, V> {
+  private readonly map = new Map<K, V>();
+  private readonly maxEntries: number;
+
+  constructor(maxEntries: number) {
+    this.maxEntries = maxEntries;
+  }
+
+  get(key: K): V | undefined {
+    const val = this.map.get(key);
+    if (val === undefined) {
+      return undefined;
+    }
+    this.map.delete(key);
+    this.map.set(key, val);
+    return val;
+  }
+
+  set(key: K, value: V): void {
+    if (this.map.has(key)) {
+      this.map.delete(key);
+    }
+    this.map.set(key, value);
+    while (this.map.size > this.maxEntries) {
+      const oldestKey = this.map.keys().next().value;
+      if (oldestKey === undefined) {
+        break;
+      }
+      this.map.delete(oldestKey);
+    }
+  }
+}
+
+const thumbnailImageCache = new LruCache<string, CachedThumbnailImage>(MAX_THUMBNAIL_IMAGE_CACHE);
+const iframeHtmlCache = new LruCache<string, ThumbnailPreviewPayload>(MAX_IFRAME_HTML_CACHE);
+
+let activeThumbFetches = 0;
+const thumbFetchQueue: Array<() => void> = [];
+
+async function withThumbFetchSlot<T>(signal: AbortSignal, fn: () => Promise<T>): Promise<T> {
+  if (signal.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
+  if (activeThumbFetches >= MAX_CONCURRENT_THUMB_FETCHES) {
+    await new Promise<void>((resolve, reject) => {
+      const onAbort = () => {
+        const idx = thumbFetchQueue.indexOf(grant);
+        if (idx >= 0) {
+          thumbFetchQueue.splice(idx, 1);
+        }
+        reject(new DOMException('Aborted', 'AbortError'));
+      };
+      const grant = () => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      thumbFetchQueue.push(grant);
+    });
+  }
+  activeThumbFetches += 1;
+  try {
+    return await fn();
+  } finally {
+    activeThumbFetches = Math.max(0, activeThumbFetches - 1);
+    const next = thumbFetchQueue.shift();
+    if (next) {
+      next();
+    }
+  }
+}
 
 const ArtifactThumbnailFallback: React.FC<{ artifact: ArtifactMeta; compact?: boolean }> = ({
   artifact,
@@ -107,25 +202,27 @@ const ArtifactThumbnail: React.FC<ArtifactThumbnailProps> = ({
 }) => {
   const cacheKey = `${projectId}/${artifact.id}@${artifact.updatedAt}`;
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const [visible, setVisible] = useState(() => thumbnailCache.has(cacheKey));
+  const [inView, setInView] = useState(false);
   const [boxSize, setBoxSize] = useState<{ width: number; height: number }>({
     width: compact ? 64 : 380,
     height: compact ? 40 : 238,
   });
-  const [payload, setPayload] = useState<ThumbnailPreviewPayload | null>(
-    () => thumbnailCache.get(cacheKey) ?? null,
+  const [imageThumb, setImageThumb] = useState<CachedThumbnailImage | null>(
+    () => thumbnailImageCache.get(cacheKey) ?? null,
+  );
+  const [iframePayload, setIframePayload] = useState<ThumbnailPreviewPayload | null>(
+    () => iframeHtmlCache.get(cacheKey) ?? null,
   );
   const [fetchError, setFetchError] = useState(false);
-  const [iframeLoaded, setIframeLoaded] = useState(false);
+  const [visualLoaded, setVisualLoaded] = useState(() => Boolean(thumbnailImageCache.get(cacheKey)));
 
   useEffect(() => {
-    const cached = thumbnailCache.get(cacheKey) ?? null;
-    setPayload(cached);
+    const cachedImg = thumbnailImageCache.get(cacheKey) ?? null;
+    const cachedIframe = iframeHtmlCache.get(cacheKey) ?? null;
+    setImageThumb(cachedImg);
+    setIframePayload(cachedIframe);
     setFetchError(false);
-    setIframeLoaded(false);
-    if (cached) {
-      setVisible(true);
-    }
+    setVisualLoaded(Boolean(cachedImg));
   }, [cacheKey]);
 
   useEffect(() => {
@@ -147,94 +244,175 @@ const ArtifactThumbnail: React.FC<ArtifactThumbnailProps> = ({
 
   useEffect(() => {
     const el = containerRef.current;
-    if (!el || visible) {
+    if (!el) {
       return;
     }
     const io = new IntersectionObserver(
       (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          setVisible(true);
-          io.disconnect();
-        }
+        const intersecting = entries.some((entry) => entry.isIntersecting);
+        setInView(intersecting);
       },
-      { rootMargin: '220px' },
+      { rootMargin: '260px' },
     );
     io.observe(el);
     return () => io.disconnect();
-  }, [visible]);
+  }, []);
 
   useEffect(() => {
-    if (!visible || !daemonBaseUrl) {
+    if (!inView || !daemonBaseUrl) {
       return;
     }
-    const cached = thumbnailCache.get(cacheKey);
-    if (cached) {
-      setPayload(cached);
+
+    const cachedImg = thumbnailImageCache.get(cacheKey);
+    if (cachedImg) {
+      setImageThumb(cachedImg);
+      setVisualLoaded(true);
       return;
     }
 
     const controller = new AbortController();
     setFetchError(false);
-    void fetch(
-      `${daemonBaseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifact.id)}`,
-      { signal: controller.signal },
-    )
-      .then(async (res) => {
+
+    const thumbBridge =
+      window.antielement?.getCachedThumbnail && window.antielement?.renderThumbnail
+        ? {
+            getCachedThumbnail: window.antielement.getCachedThumbnail,
+            renderThumbnail: window.antielement.renderThumbnail,
+          }
+        : null;
+
+    const load = async () => {
+      if (thumbBridge) {
+        const disk = await thumbBridge.getCachedThumbnail({
+          projectId,
+          artifactId: artifact.id,
+          updatedAt: artifact.updatedAt,
+        });
+        if (controller.signal.aborted) {
+          return;
+        }
+        if (disk.ok && disk.hit && disk.dataUrl && disk.width && disk.height) {
+          const entry: CachedThumbnailImage = {
+            dataUrl: disk.dataUrl,
+            width: disk.width,
+            height: disk.height,
+          };
+          thumbnailImageCache.set(cacheKey, entry);
+          setImageThumb(entry);
+          return;
+        }
+      } else {
+        const cachedIframe = iframeHtmlCache.get(cacheKey);
+        if (cachedIframe) {
+          setIframePayload(cachedIframe);
+          return;
+        }
+      }
+
+      const detail = await withThumbFetchSlot(controller.signal, async () => {
+        const res = await fetch(
+          `${daemonBaseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifact.id)}`,
+          { signal: controller.signal },
+        );
         if (!res.ok) {
           throw new Error(`HTTP ${res.status}`);
         }
         return (await res.json()) as ArtifactDetail;
-      })
-      .then((detail) => {
+      });
+
+      if (controller.signal.aborted) {
+        return;
+      }
+      if (!detail.html || !detail.html.trim()) {
+        setFetchError(true);
+        return;
+      }
+
+      const built = buildThumbnailHtml(detail.html, fontFaceCss);
+
+      if (thumbBridge) {
+        const rendered = await thumbBridge.renderThumbnail({
+          projectId,
+          artifactId: artifact.id,
+          updatedAt: artifact.updatedAt,
+          html: built.html,
+          width: built.width,
+          height: built.height,
+        });
         if (controller.signal.aborted) {
           return;
         }
-        if (!detail.html || !detail.html.trim()) {
-          setFetchError(true);
+        if (rendered.ok && rendered.dataUrl && rendered.width && rendered.height) {
+          const entry: CachedThumbnailImage = {
+            dataUrl: rendered.dataUrl,
+            width: rendered.width,
+            height: rendered.height,
+          };
+          thumbnailImageCache.set(cacheKey, entry);
+          setImageThumb(entry);
           return;
         }
-        const built = buildThumbnailHtml(detail.html, fontFaceCss);
-        thumbnailCache.set(cacheKey, built);
-        setPayload(built);
-      })
-      .catch((err) => {
-        if (!controller.signal.aborted && (err as Error).name !== 'AbortError') {
-          setFetchError(true);
-        }
-      });
+      }
+
+      iframeHtmlCache.set(cacheKey, built);
+      setIframePayload(built);
+    };
+
+    void load().catch((err) => {
+      if (!controller.signal.aborted && (err as Error).name !== 'AbortError') {
+        setFetchError(true);
+      }
+    });
 
     return () => controller.abort();
-  }, [visible, daemonBaseUrl, projectId, artifact.id, cacheKey, fontFaceCss]);
+  }, [inView, daemonBaseUrl, projectId, artifact.id, artifact.updatedAt, cacheKey, fontFaceCss]);
 
-  const metrics = useMemo(() => {
-    if (!payload) {
+  const iframeMetrics = useMemo(() => {
+    if (!iframePayload) {
       return null;
     }
     const boxW = Math.max(1, boxSize.width);
     const boxH = Math.max(1, boxSize.height);
-    const isMobile = payload.width < 600;
+    const isMobile = iframePayload.width < 600;
     if (isMobile) {
-      const scale = Math.min((boxW * 0.88) / payload.width, (boxH * 0.92) / payload.height);
+      const scale = Math.min((boxW * 0.88) / iframePayload.width, (boxH * 0.92) / iframePayload.height);
       return {
         scale,
-        frameW: payload.width,
-        frameH: payload.height,
-        left: (boxW - payload.width * scale) / 2,
-        top: (boxH - payload.height * scale) / 2,
+        frameW: iframePayload.width,
+        frameH: iframePayload.height,
+        left: (boxW - iframePayload.width * scale) / 2,
+        top: (boxH - iframePayload.height * scale) / 2,
         isMobile: true,
       };
     }
-    const scale = boxW / payload.width;
-    const frameH = Math.max(payload.height, Math.ceil(boxH / scale));
+    const scale = boxW / iframePayload.width;
+    const frameH = Math.max(iframePayload.height, Math.ceil(boxH / scale));
     return {
       scale,
-      frameW: payload.width,
+      frameW: iframePayload.width,
       frameH,
       left: 0,
       top: 0,
       isMobile: false,
     };
-  }, [payload, boxSize]);
+  }, [iframePayload, boxSize]);
+
+  const mobileImageBox = useMemo(() => {
+    if (!imageThumb || imageThumb.width >= 600 || compact) {
+      return null;
+    }
+    const boxW = Math.max(1, boxSize.width);
+    const boxH = Math.max(1, boxSize.height);
+    const scale = Math.min((boxW * 0.88) / imageThumb.width, (boxH * 0.92) / imageThumb.height);
+    const w = imageThumb.width * scale;
+    const h = imageThumb.height * scale;
+    return {
+      left: (boxW - w) / 2,
+      top: (boxH - h) / 2,
+      width: w,
+      height: h,
+    };
+  }, [imageThumb, boxSize, compact]);
 
   return (
     <div ref={containerRef} className="relative h-full w-full overflow-hidden">
@@ -244,36 +422,76 @@ const ArtifactThumbnail: React.FC<ArtifactThumbnailProps> = ({
         <>
           <div
             className={`pointer-events-none absolute inset-0 transition-opacity duration-200 ${
-              iframeLoaded ? 'opacity-0' : 'opacity-100'
+              visualLoaded ? 'opacity-0' : 'opacity-100'
             }`}
           >
             <ThumbnailSkeleton compact={compact} />
           </div>
-          {payload && metrics ? (
+          {imageThumb ? (
+            mobileImageBox ? (
+              <div
+                className={`pointer-events-none absolute overflow-hidden rounded-[6px] border border-black/[0.08] bg-white shadow-[0_6px_18px_rgba(17,19,24,0.12)] transition-opacity duration-200 ${
+                  visualLoaded ? 'opacity-100' : 'opacity-0'
+                }`}
+                style={{
+                  left: `${mobileImageBox.left}px`,
+                  top: `${mobileImageBox.top}px`,
+                  width: `${mobileImageBox.width}px`,
+                  height: `${mobileImageBox.height}px`,
+                }}
+              >
+                <img
+                  src={imageThumb.dataUrl}
+                  alt=""
+                  draggable={false}
+                  onLoad={() => setVisualLoaded(true)}
+                  onError={() => {
+                    setImageThumb(null);
+                    setFetchError(true);
+                  }}
+                  className="block h-full w-full object-cover object-top select-none"
+                />
+              </div>
+            ) : (
+              <img
+                src={imageThumb.dataUrl}
+                alt=""
+                draggable={false}
+                onLoad={() => setVisualLoaded(true)}
+                onError={() => {
+                  setImageThumb(null);
+                  setFetchError(true);
+                }}
+                className={`pointer-events-none block h-full w-full object-cover object-top select-none transition-opacity duration-200 ${
+                  visualLoaded ? 'opacity-100' : 'opacity-0'
+                }`}
+              />
+            )
+          ) : inView && iframePayload && iframeMetrics ? (
             <div
               className={`pointer-events-none absolute overflow-hidden bg-white transition-opacity duration-200 ${
-                iframeLoaded ? 'opacity-100' : 'opacity-0'
+                visualLoaded ? 'opacity-100' : 'opacity-0'
               } ${
-                metrics.isMobile
+                iframeMetrics.isMobile
                   ? 'rounded-[6px] border border-black/[0.08] shadow-[0_6px_18px_rgba(17,19,24,0.12)]'
                   : ''
               }`}
               style={{
-                left: `${metrics.left}px`,
-                top: `${metrics.top}px`,
-                width: `${metrics.frameW}px`,
-                height: `${metrics.frameH}px`,
-                transform: `scale(${metrics.scale})`,
+                left: `${iframeMetrics.left}px`,
+                top: `${iframeMetrics.top}px`,
+                width: `${iframeMetrics.frameW}px`,
+                height: `${iframeMetrics.frameH}px`,
+                transform: `scale(${iframeMetrics.scale})`,
                 transformOrigin: 'top left',
               }}
             >
               <iframe
                 title={`thumb-${projectId}-${artifact.id}`}
-                srcDoc={payload.html}
+                srcDoc={iframePayload.html}
                 sandbox="allow-scripts"
                 tabIndex={-1}
                 loading="lazy"
-                onLoad={() => setIframeLoaded(true)}
+                onLoad={() => setVisualLoaded(true)}
                 className="pointer-events-none block h-full w-full border-0 bg-white"
               />
             </div>
@@ -293,10 +511,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
   busyAction,
   onOpenArtifact,
   onTogglePin,
+  onRenameArtifact,
+  onDuplicateArtifact,
+  onMoveArtifact,
+  onDeleteArtifact,
   onCreateProject,
   onCreateStarterArtifact,
   onOpenImport,
   onOpenAntigravityGuide,
+  onOpenChangelog,
 }) => {
   const fontFaceCss = useMemo(() => {
     const base = typeof window !== 'undefined' ? window.location.href : 'http://localhost/';
@@ -318,6 +541,50 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const [newMode, setNewMode] = useState<'project' | 'design' | 'design-system'>('project');
   const [newName, setNewName] = useState('');
   const [dragActive, setDragActive] = useState(false);
+  const [renameTarget, setRenameTarget] = useState<HomeArtifactEntry | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<HomeArtifactEntry | null>(null);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showToast = (message: string) => {
+    setToastMessage(message);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMessage(null);
+      toastTimerRef.current = null;
+    }, 2200);
+  };
+
+  const handleCopyArtifactId = async (project: ProjectManifest, artifact: ArtifactMeta) => {
+    const value = `${project.id}/${artifact.id}`;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(value);
+      } else {
+        const area = document.createElement('textarea');
+        area.value = value;
+        area.style.position = 'fixed';
+        area.style.opacity = '0';
+        document.body.appendChild(area);
+        area.select();
+        document.execCommand('copy');
+        document.body.removeChild(area);
+      }
+      showToast(`Copied "${value}"`);
+    } catch {
+      showToast(`ID: ${value}`);
+    }
+  };
 
   const allEntries = useMemo<HomeArtifactEntry[]>(() => {
     const out: HomeArtifactEntry[] = [];
@@ -423,9 +690,20 @@ export const HomeView: React.FC<HomeViewProps> = ({
       {/* Topbar: Wordmark + Artifacts Count | Import + New */}
       <header className="ae-drag-region flex h-[54px] shrink-0 items-center justify-between gap-4 pl-[84px] pr-5">
         <div className="flex min-w-0 items-center gap-3.5">
-          <div className="flex shrink-0 items-baseline gap-1.5 select-none text-[16px] leading-none">
-            <span className="font-semibold tracking-[-0.025em] text-foreground">Antielement</span>
-            <span className="font-normal tracking-[-0.015em] text-muted-foreground">Design</span>
+          <div className="flex shrink-0 items-center gap-2 select-none">
+            <div className="flex items-baseline gap-1.5 text-[16px] leading-none">
+              <span className="font-semibold tracking-[-0.025em] text-foreground">Antielement</span>
+              <span className="font-normal tracking-[-0.015em] text-muted-foreground">Design</span>
+            </div>
+            <button
+              type="button"
+              onClick={onOpenChangelog}
+              title="What's New / Release Notes"
+              aria-label="Open release notes"
+              className="cursor-pointer rounded-full border border-border bg-surface px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground transition-colors hover:border-border-strong hover:text-foreground"
+            >
+              v{APP_VERSION}
+            </button>
           </div>
           <div className="h-4 w-px shrink-0 bg-border" />
           <div className="inline-flex h-8.5 items-center gap-2 rounded-[10px] border border-border bg-surface px-3 text-[13.5px] font-semibold shadow-xs">
@@ -786,29 +1064,44 @@ export const HomeView: React.FC<HomeViewProps> = ({
                           daemonBaseUrl={daemonBaseUrl}
                           fontFaceCss={fontFaceCss}
                         />
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void onTogglePin(project.id, artifact);
-                          }}
-                          title={artifact.pinned ? 'Unpin' : 'Pin'}
-                          className={`absolute top-2.5 right-2.5 z-10 inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg border border-border bg-surface/90 text-muted-foreground shadow-xs backdrop-blur-xs transition-opacity hover:text-foreground ${
-                            artifact.pinned ? 'opacity-100 text-accent' : 'opacity-0 group-hover:opacity-100'
-                          }`}
-                        >
-                          {artifact.pinned ? (
-                            <Icon icon="heroicons:bookmark-20-solid" className="h-3.5 w-3.5 text-accent" />
-                          ) : (
-                            <Icon icon="heroicons:bookmark" className="h-3.5 w-3.5" />
-                          )}
-                        </button>
+                        <div className="absolute top-2.5 right-2.5 z-10">
+                          <ArtifactActionMenu
+                            variant="card"
+                            project={project}
+                            artifact={artifact}
+                            projects={projects}
+                            busy={busyAction}
+                            onTogglePin={() => onTogglePin(project.id, artifact)}
+                            onOpenRename={() => setRenameTarget({ project, artifact })}
+                            onDuplicate={async () => {
+                              await onDuplicateArtifact(project.id, artifact);
+                              showToast(`Duplicated "${artifact.title}"`);
+                            }}
+                            onCopyId={() => handleCopyArtifactId(project, artifact)}
+                            onMoveToProject={async (targetProjectId) => {
+                              const targetName =
+                                projects.find((p) => p.id === targetProjectId)?.name ??
+                                targetProjectId;
+                              await onMoveArtifact(project.id, artifact, targetProjectId);
+                              showToast(`Moved to ${targetName}`);
+                            }}
+                            onOpenDelete={() => setDeleteTarget({ project, artifact })}
+                          />
+                        </div>
                       </div>
 
                       <div className="flex items-end justify-between gap-2 px-1 pt-3 pb-0.5">
                         <div className="min-w-0">
-                          <div className="truncate text-[15px] font-semibold tracking-[-0.02em] text-foreground">
-                            {artifact.title}
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate text-[15px] font-semibold tracking-[-0.02em] text-foreground">
+                              {artifact.title}
+                            </span>
+                            {artifact.pinned ? (
+                              <Icon
+                                icon="lucide:pin"
+                                className="h-3.5 w-3.5 shrink-0 text-accent"
+                              />
+                            ) : null}
                           </div>
                           <div className="mt-0.5 flex items-center gap-1.5 text-[13px] text-muted-foreground">
                             <span className="truncate">{project.name}</span>
@@ -831,7 +1124,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             ) : (
               /* Frameless List View: zero outer table box */
               <div>
-                <div className="grid grid-cols-[2.2fr_1.2fr_0.9fr_0.7fr_84px] border-b border-border px-3 pb-2.5 text-[12px] font-medium tracking-wide text-subtle-foreground">
+                <div className="grid grid-cols-[2.2fr_1.2fr_0.9fr_0.7fr_104px] border-b border-border px-3 pb-2.5 text-[12px] font-medium tracking-wide text-subtle-foreground">
                   <span>ARTIFACT</span>
                   <span>PROJECT</span>
                   <span>TYPE</span>
@@ -844,7 +1137,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     <div
                       key={`${project.id}/${artifact.id}`}
                       onClick={() => onOpenArtifact(project.id, artifact.id)}
-                      className="group grid h-[66px] cursor-pointer grid-cols-[2.2fr_1.2fr_0.9fr_0.7fr_84px] items-center rounded-[10px] border-b border-black/[0.055] px-3 transition-colors last:border-b-0 hover:bg-surface-elevated"
+                      className="group grid h-[66px] cursor-pointer grid-cols-[2.2fr_1.2fr_0.9fr_0.7fr_104px] items-center rounded-[10px] border-b border-black/[0.055] px-3 transition-colors last:border-b-0 hover:bg-surface-elevated"
                     >
                       <div className="flex min-w-0 items-center gap-3.5 pr-3">
                         <div className="h-10 w-16 shrink-0 overflow-hidden rounded-[8px] border border-border bg-surface-elevated">
@@ -860,7 +1153,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                           {artifact.title}
                         </span>
                         {artifact.pinned ? (
-                          <Icon icon="heroicons:bookmark-20-solid" className="h-3.5 w-3.5 shrink-0 text-accent" />
+                          <Icon icon="lucide:pin" className="h-3.5 w-3.5 shrink-0 text-accent" />
                         ) : null}
                       </div>
 
@@ -883,10 +1176,32 @@ export const HomeView: React.FC<HomeViewProps> = ({
                         {formatRelativeTime(artifact.updatedAt)}
                       </span>
 
-                      <div className="flex items-center justify-end gap-2">
-                        <span className="text-[13px] font-medium text-accent opacity-0 transition-opacity group-hover:opacity-100">
+                      <div className="flex items-center justify-end gap-1.5">
+                        <span className="text-[12.5px] font-medium text-accent opacity-0 transition-opacity group-hover:opacity-100">
                           Open →
                         </span>
+                        <ArtifactActionMenu
+                          variant="row"
+                          project={project}
+                          artifact={artifact}
+                          projects={projects}
+                          busy={busyAction}
+                          onTogglePin={() => onTogglePin(project.id, artifact)}
+                          onOpenRename={() => setRenameTarget({ project, artifact })}
+                          onDuplicate={async () => {
+                            await onDuplicateArtifact(project.id, artifact);
+                            showToast(`Duplicated "${artifact.title}"`);
+                          }}
+                          onCopyId={() => handleCopyArtifactId(project, artifact)}
+                          onMoveToProject={async (targetProjectId) => {
+                            const targetName =
+                              projects.find((p) => p.id === targetProjectId)?.name ??
+                              targetProjectId;
+                            await onMoveArtifact(project.id, artifact, targetProjectId);
+                            showToast(`Moved to ${targetName}`);
+                          }}
+                          onOpenDelete={() => setDeleteTarget({ project, artifact })}
+                        />
                       </div>
                     </div>
                   );
@@ -896,6 +1211,28 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </div>
         </div>
       </main>
+
+      <RenameArtifactDialog
+        entry={renameTarget}
+        onClose={() => setRenameTarget(null)}
+        onRename={onRenameArtifact}
+      />
+
+      <DeleteArtifactDialog
+        entry={deleteTarget}
+        onClose={() => setDeleteTarget(null)}
+        onDelete={onDeleteArtifact}
+      />
+
+      {toastMessage ? (
+        <div
+          role="status"
+          aria-live="polite"
+          className="ae-toast-in pointer-events-none fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-full border border-border-strong bg-[#14161b] px-3.5 py-1.5 text-[12.5px] font-medium text-white shadow-[var(--ae-shadow-pop)]"
+        >
+          {toastMessage}
+        </div>
+      ) : null}
     </div>
   );
 };

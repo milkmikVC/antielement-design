@@ -1,0 +1,36 @@
+appId: com.antielement.design
+productName: Antielement Design
+asar: true
+npmRebuild: false
+buildDependenciesFromSource: false
+directories:
+  output: release
+files:
+  - out/**/*
+  - package.json
+  - "!node_modules/**/*"
+extraResources:
+  - from: ../../plugin
+    to: plugin
+    filter:
+      - plugin.json
+      - mcp_config.json
+      - bin/start-mcp.sh
+      - rules/**/*
+      - skills/**/*
+      - mcp-server/dist/index.mjs
+      - mcp-server/dist/studio-pane.html
+afterPack: scripts/after-pack.mjs
+mac:
+  icon: build/icon.icns
+  category: public.app-category.developer-tools
+  electronLanguages:
+    - en
+    - zh_CN
+  target:
+    - target: dmg
+      arch:
+        - arm64
+dmg:
+  format: ULFO
+  title: Antielement Design

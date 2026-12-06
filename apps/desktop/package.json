@@ -1,16 +1,20 @@
 {
   "name": "@antielement/desktop",
   "version": "0.1.0",
+  "license": "GPL-3.0-only",
   "private": true,
   "type": "module",
   "main": "./out/main/index.js",
   "scripts": {
     "dev": "electron-vite dev",
-    "build": "electron-vite build",
+    "icons:extract": "node scripts/extract-icons.mjs",
+    "build": "pnpm run icons:extract && electron-vite build",
+    "dist:mac:dir": "pnpm run build && electron-builder --mac --dir",
+    "dist:mac": "pnpm run build && electron-builder --mac dmg",
     "preview": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json"
   },
-  "dependencies": {
+  "devDependencies": {
     "@antielement/daemon": "workspace:*",
     "@antielement/shared": "workspace:*",
     "@iconify-json/heroicons": "^1.2.3",
@@ -21,25 +25,24 @@
     "@radix-ui/react-switch": "^1.2.5",
     "@radix-ui/react-tabs": "^1.1.12",
     "@radix-ui/react-tooltip": "^1.2.7",
-    "class-variance-authority": "^0.7.1",
-    "clsx": "^2.1.1",
-    "fflate": "^0.8.3",
-    "pdf-lib": "^1.17.1",
-    "react": "^19.1.0",
-    "react-dom": "^19.1.0",
-    "tailwind-merge": "^3.3.0",
-    "ws": "^8.18.2"
-  },
-  "devDependencies": {
     "@tailwindcss/vite": "^4.1.7",
     "@types/node": "^22.15.3",
     "@types/react": "^19.1.2",
     "@types/react-dom": "^19.1.2",
     "@vitejs/plugin-react": "^4.4.1",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
     "electron": "^35.2.1",
+    "electron-builder": "^26.18.0",
     "electron-vite": "^3.1.0",
+    "fflate": "^0.8.3",
+    "pdf-lib": "^1.17.1",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "tailwind-merge": "^3.3.0",
     "tailwindcss": "^4.1.7",
     "typescript": "^5.8.3",
-    "vite": "^6.3.5"
+    "vite": "^6.3.5",
+    "ws": "^8.18.2"
   }
 }

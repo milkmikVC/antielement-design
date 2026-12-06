@@ -1,6 +1,21 @@
 import { addCollection } from '@iconify/react';
-import heroicons from '@iconify-json/heroicons/icons.json';
-import lucide from '@iconify-json/lucide/icons.json';
+import { HEROICONS_SUBSET, LUCIDE_SUBSET } from './icons.generated';
 
-addCollection(heroicons);
-addCollection(lucide);
+addCollection(HEROICONS_SUBSET);
+addCollection(LUCIDE_SUBSET);
+
+function collectRegisteredNames(
+  collection: typeof HEROICONS_SUBSET,
+): string[] {
+  const prefix = collection.prefix;
+  const names = [
+    ...Object.keys(collection.icons),
+    ...Object.keys(collection.aliases ?? {}),
+  ];
+  return names.map((name) => `${prefix}:${name}`);
+}
+
+export const REGISTERED_ICON_NAMES: ReadonlySet<string> = new Set([
+  ...collectRegisteredNames(HEROICONS_SUBSET),
+  ...collectRegisteredNames(LUCIDE_SUBSET),
+]);

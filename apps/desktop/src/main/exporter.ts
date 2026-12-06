@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { BrowserWindow, dialog, screen } from 'electron';
-import { strToU8, zipSync } from 'fflate';
+import { strToU8, zip, type AsyncZipOptions } from 'fflate';
 import { PDFDocument } from 'pdf-lib';
 import {
   getArtifactCommentsPath,
@@ -229,96 +229,149 @@ async function waitForPaint(win: BrowserWindow, timeoutMs = 450): Promise<void> 
   });
 }
 
+async function renderSingleFrameOffscreen(
+  win: BrowserWindow,
+  tmpDir: string,
+  frame: ExportFrameEntry,
+  index: number,
+  mode: 'png' | 'pdf',
+  scale: number,
+  displayScale: number,
+): Promise<Buffer> {
+  const tmpFile = path.join(tmpDir, `frame-${index}.html`);
+  await fs.writeFile(tmpFile, frame.html, 'utf8');
+
+  const width = Math.min(2560, Math.max(240, Math.round(frame.width || 1440)));
+  const initHeight = Math.max(320, Math.round(frame.height || 900));
+  win.webContents.setZoomFactor(1);
+  win.setContentSize(width, initHeight);
+
+  await loadLocalFileBounded(win, tmpFile);
+  const fullHeight = await waitForPageReadyAndMeasure(win, initHeight);
+
+  win.setContentSize(width, fullHeight);
+  await waitForPaint(win, 450);
+
+  if (mode === 'png') {
+    const targetW = width * scale;
+    const targetH = fullHeight * scale;
+    if (scale === 2 && displayScale < 2) {
+      win.webContents.setZoomFactor(2);
+      win.setContentSize(width * 2, fullHeight * 2);
+      await waitForPaint(win, 450);
+    }
+    const image = await withTimeout(win.webContents.capturePage(), 15_000, 'capturePage');
+    const size = image.getSize();
+    const finalImage =
+      size.width !== targetW || size.height !== targetH
+        ? image.resize({ width: targetW, height: targetH, quality: 'best' })
+        : image;
+    return finalImage.toPNG();
+  }
+
+  return withTimeout(
+    win.webContents.printToPDF({
+      printBackground: true,
+      preferCSSPageSize: false,
+      margins: { top: 0, bottom: 0, left: 0, right: 0 },
+      pageSize: {
+        width: width / 96,
+        height: fullHeight / 96,
+      },
+    }),
+    20_000,
+    'printToPDF',
+  );
+}
+
 async function renderFramesOffscreen(
   frames: ExportFrameEntry[],
   mode: 'png' | 'pdf',
   scale: number,
   onProgress?: (ev: ExportProgressEvent) => void,
 ): Promise<Buffer[]> {
-  const win = new BrowserWindow({
-    show: false,
-    width: 1440,
-    height: 900,
-    useContentSize: true,
-    backgroundColor: '#ffffff',
-    webPreferences: {
-      offscreen: true,
-      backgroundThrottling: false,
-      partition: 'antielement-export',
-      sandbox: true,
-      contextIsolation: true,
-      nodeIntegration: false,
-    },
-  });
-  win.webContents.setFrameRate(60);
+  if (frames.length === 0) {
+    return [];
+  }
 
+  const workerCount = Math.min(3, frames.length);
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'antielement-export-'));
+  const windows: BrowserWindow[] = [];
+  const outputs = new Array<Buffer>(frames.length);
+  const displayScale = screen.getPrimaryDisplay().scaleFactor || 1;
+  let nextIndex = 0;
+  let completed = 0;
+
   try {
-    const outputs: Buffer[] = [];
-    const displayScale = screen.getPrimaryDisplay().scaleFactor || 1;
-
-    for (let i = 0; i < frames.length; i++) {
-      const frame = frames[i]!;
-      onProgress?.({
-        current: i + 1,
-        total: frames.length,
-        label: frame.title || frame.id,
+    const runWorker = async () => {
+      const win = new BrowserWindow({
+        show: false,
+        width: 1440,
+        height: 900,
+        useContentSize: true,
+        backgroundColor: '#ffffff',
+        webPreferences: {
+          offscreen: true,
+          backgroundThrottling: false,
+          partition: 'antielement-export',
+          sandbox: true,
+          contextIsolation: true,
+          nodeIntegration: false,
+        },
       });
+      win.webContents.setFrameRate(60);
+      windows.push(win);
 
-      const tmpFile = path.join(tmpDir, `frame-${i}.html`);
-      await fs.writeFile(tmpFile, frame.html, 'utf8');
-
-      const width = Math.min(2560, Math.max(240, Math.round(frame.width || 1440)));
-      const initHeight = Math.max(320, Math.round(frame.height || 900));
-      win.webContents.setZoomFactor(1);
-      win.setContentSize(width, initHeight);
-
-      await loadLocalFileBounded(win, tmpFile);
-      const fullHeight = await waitForPageReadyAndMeasure(win, initHeight);
-
-      win.setContentSize(width, fullHeight);
-      await waitForPaint(win, 450);
-
-      if (mode === 'png') {
-        const targetW = width * scale;
-        const targetH = fullHeight * scale;
-        if (scale === 2 && displayScale < 2) {
-          win.webContents.setZoomFactor(2);
-          win.setContentSize(width * 2, fullHeight * 2);
-          await waitForPaint(win, 450);
+      while (true) {
+        const idx = nextIndex;
+        nextIndex += 1;
+        if (idx >= frames.length) {
+          break;
         }
-        const image = await withTimeout(win.webContents.capturePage(), 15_000, 'capturePage');
-        const size = image.getSize();
-        const finalImage =
-          size.width !== targetW || size.height !== targetH
-            ? image.resize({ width: targetW, height: targetH, quality: 'best' })
-            : image;
-        outputs.push(finalImage.toPNG());
-      } else {
-        const pdfBuf = await withTimeout(
-          win.webContents.printToPDF({
-            printBackground: true,
-            preferCSSPageSize: false,
-            margins: { top: 0, bottom: 0, left: 0, right: 0 },
-            pageSize: {
-              width: width / 96,
-              height: fullHeight / 96,
-            },
-          }),
-          20_000,
-          'printToPDF',
+        const frame = frames[idx]!;
+        outputs[idx] = await renderSingleFrameOffscreen(
+          win,
+          tmpDir,
+          frame,
+          idx,
+          mode,
+          scale,
+          displayScale,
         );
-        outputs.push(pdfBuf);
+        completed += 1;
+        onProgress?.({
+          current: completed,
+          total: frames.length,
+          label: frame.title || frame.id,
+        });
       }
-    }
+    };
 
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
     return outputs;
   } finally {
-    if (!win.isDestroyed()) {
-      win.destroy();
+    for (const win of windows) {
+      if (!win.isDestroyed()) {
+        win.destroy();
+      }
     }
     await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
   }
+}
+
+function zipAsync(
+  entries: Record<string, Uint8Array>,
+  opts: AsyncZipOptions,
+): Promise<Uint8Array> {
+  return new Promise((resolve, reject) => {
+    zip(entries, opts, (err, data) => {
+      if (err) {
+        reject(err);
+      } else {
+        resolve(data);
+      }
+    });
+  });
 }
 
 async function mergePdfBuffers(pdfBuffers: Buffer[]): Promise<Buffer> {
@@ -415,7 +468,7 @@ export async function exportArtifactNative(
         const name = slugifyFilename(frame.title || frame.id);
         entries[`artboards/${prefix}-${name}.html`] = strToU8(frame.html);
       });
-      const zipped = zipSync(entries, { level: 6 });
+      const zipped = await zipAsync(entries, { level: 6 });
       await fs.writeFile(destPath, zipped);
       return { ok: true, filePath: destPath };
     }
@@ -464,7 +517,7 @@ export async function exportArtifactNative(
         const suffix = scale === 2 ? '@2x' : '';
         zipEntries[`${prefix}-${name}${suffix}.png`] = pngBuffers[idx]!;
       });
-      const zipped = zipSync(zipEntries, { level: 0 });
+      const zipped = await zipAsync(zipEntries, { level: 0 });
       await fs.writeFile(destPath, zipped);
       return { ok: true, filePath: destPath };
     }

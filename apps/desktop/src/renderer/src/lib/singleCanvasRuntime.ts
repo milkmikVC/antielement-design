@@ -37,6 +37,10 @@ const CHILD_CANVAS_BRIDGE_JS = `(function () {
   var isPlaying = false;
   var allowScroll = false;
   var ptrDown = null;
+  var hoverRafId = 0;
+  var lastHoverPtr = null;
+  var lastHoverTarget = null;
+  var lastHoverSentNull = false;
 
   function rgbToHex(input) {
     var raw = (input || '').trim();
@@ -297,11 +301,19 @@ const CHILD_CANVAS_BRIDGE_JS = `(function () {
       isPlaying = Boolean(data.playing);
       allowScroll = Boolean(data.allowScroll);
       ptrDown = null;
+      lastHoverTarget = null;
       document.documentElement.style.cursor = !isPlaying && activeMode === 'comment'
         ? 'crosshair'
         : (!isPlaying && activeMode === 'interact' ? 'default' : '');
       if (isPlaying || activeMode === 'hand') {
-        window.parent.postMessage({ type: '__ae_child_hover', rect: null }, '*');
+        if (hoverRafId) {
+          cancelAnimationFrame(hoverRafId);
+          hoverRafId = 0;
+        }
+        if (!lastHoverSentNull) {
+          lastHoverSentNull = true;
+          window.parent.postMessage({ type: '__ae_child_hover', rect: null }, '*');
+        }
       }
     } else if (
       data.type === '__ae_child_apply_style' ||
@@ -339,6 +351,32 @@ const CHILD_CANVAS_BRIDGE_JS = `(function () {
     }
   });
 
+  function flushChildHover() {
+    hoverRafId = 0;
+    if (!isInteractiveMode() || !lastHoverPtr) return;
+    var target = resolveTarget(lastHoverPtr.x, lastHoverPtr.y);
+    if (!target) {
+      lastHoverTarget = null;
+      if (!lastHoverSentNull) {
+        lastHoverSentNull = true;
+        window.parent.postMessage({ type: '__ae_child_hover', rect: null }, '*');
+      }
+      return;
+    }
+    if (target === lastHoverTarget && !lastHoverSentNull) {
+      return;
+    }
+    lastHoverTarget = target;
+    lastHoverSentNull = false;
+    var r = target.getBoundingClientRect();
+    window.parent.postMessage({
+      type: '__ae_child_hover',
+      rect: { left: r.left, top: r.top, width: r.width, height: r.height },
+      viewW: window.innerWidth || document.documentElement.clientWidth || 1440,
+      viewH: window.innerHeight || document.documentElement.clientHeight || 900
+    }, '*');
+  }
+
   document.addEventListener('pointermove', function (e) {
     if (!isInteractiveMode()) return;
     if (ptrDown && activeMode === 'interact') {
@@ -349,28 +387,37 @@ const CHILD_CANVAS_BRIDGE_JS = `(function () {
         var dy = e.screenY - ptrDown.ly;
         ptrDown.lx = e.screenX;
         ptrDown.ly = e.screenY;
-        window.parent.postMessage({ type: '__ae_child_hover', rect: null }, '*');
+        if (hoverRafId) {
+          cancelAnimationFrame(hoverRafId);
+          hoverRafId = 0;
+        }
+        lastHoverTarget = null;
+        if (!lastHoverSentNull) {
+          lastHoverSentNull = true;
+          window.parent.postMessage({ type: '__ae_child_hover', rect: null }, '*');
+        }
         window.parent.postMessage({ type: '__ae_child_pan_delta', dx: dx, dy: dy }, '*');
         return;
       }
     }
-    var target = resolveTarget(e.clientX, e.clientY);
-    if (!target) {
-      window.parent.postMessage({ type: '__ae_child_hover', rect: null }, '*');
-      return;
+    lastHoverPtr = { x: e.clientX, y: e.clientY };
+    if (!hoverRafId) {
+      hoverRafId = requestAnimationFrame(flushChildHover);
     }
-    var r = target.getBoundingClientRect();
-    window.parent.postMessage({
-      type: '__ae_child_hover',
-      rect: { left: r.left, top: r.top, width: r.width, height: r.height },
-      viewW: window.innerWidth || document.documentElement.clientWidth || 1440,
-      viewH: window.innerHeight || document.documentElement.clientHeight || 900
-    }, '*');
   }, true);
 
   document.addEventListener('pointerleave', function () {
     if (!isInteractiveMode()) return;
-    window.parent.postMessage({ type: '__ae_child_hover', rect: null }, '*');
+    if (hoverRafId) {
+      cancelAnimationFrame(hoverRafId);
+      hoverRafId = 0;
+    }
+    lastHoverPtr = null;
+    lastHoverTarget = null;
+    if (!lastHoverSentNull) {
+      lastHoverSentNull = true;
+      window.parent.postMessage({ type: '__ae_child_hover', rect: null }, '*');
+    }
   }, true);
 
   document.addEventListener('pointerdown', function (e) {
@@ -425,7 +472,10 @@ const CHILD_CANVAS_BRIDGE_JS = `(function () {
 
   document.addEventListener('wheel', function (e) {
     if (!isInteractiveMode()) return;
-    if (allowScroll && !e.ctrlKey && !e.metaKey) return;
+    if (allowScroll && !e.ctrlKey && !e.metaKey) {
+      lastHoverTarget = null;
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
     window.parent.postMessage({
@@ -878,10 +928,13 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
   }
   #ae-selection-box {
     position: fixed;
+    left: 0;
+    top: 0;
     pointer-events: none;
     z-index: 2147483643;
     border: 1.5px solid #2563eb;
     box-sizing: border-box;
+    will-change: transform;
     display: none;
   }
   .ae-sel-handle {
@@ -1008,6 +1061,14 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
   var highlightedCommentId = null;
   var childIframes = [];
   var bundleAssetsMap = null;
+  var cachedFramesSummary = null;
+  var transformRafId = 0;
+  var stateReportTimer = 0;
+  var lastStateReportAt = 0;
+  var lastReportedKey = '';
+  var outerHoverRafId = 0;
+  var outerLastHoverPtr = null;
+  var outerLastHoverTarget = null;
   var CHILD_BRIDGE_URI = ${JSON.stringify(CHILD_COMMENT_BRIDGE_URI)};
 
   var ICON_PLAY = '<svg width="12" height="12" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M6.3 2.84A1.5 1.5 0 0 0 4 4.11v11.78a1.5 1.5 0 0 0 2.3 1.27l9.344-5.891a1.5 1.5 0 0 0 0-2.538L6.3 2.841Z"></path></svg>';
@@ -1670,18 +1731,78 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
         enterSingleView(playingFrameId, singleFitMode);
         return;
       }
-      applyTransform();
+      applyTransform({ syncState: true, immediateReport: true, includeFrames: true });
       return;
     }
     syncPlayState();
     if (playingFrameId) {
       focusFrame(playingFrameId);
     } else {
-      applyTransform();
+      applyTransform({ syncState: true, immediateReport: true, includeFrames: true });
     }
   }
 
-  function applyTransform() {
+  function getCachedFramesSummary() {
+    if (!cachedFramesSummary) {
+      cachedFramesSummary = getFramesSummary();
+    }
+    return cachedFramesSummary;
+  }
+
+  function emitViewportState(includeFrames) {
+    var focusedId = canvasViewMode === 'single' ? activeSingleFrameId : focusedFrameId;
+    var zoomPct = Math.round(viewport.zoom * 100);
+    var stateKey = zoomPct + '|' + (focusedId || '') + '|' + canvasViewMode + '|' + singleFitMode + '|' + (playingFrameId || '');
+    lastStateReportAt = Date.now();
+    lastReportedKey = stateKey;
+    var payload = {
+      type: '__studio_viewport_state',
+      zoom: Number(viewport.zoom.toFixed(4)),
+      focusedFrameId: focusedId,
+      viewMode: canvasViewMode,
+      singleFitMode: singleFitMode,
+      playingFrameId: playingFrameId
+    };
+    if (includeFrames || !cachedFramesSummary) {
+      payload.frames = getCachedFramesSummary();
+    }
+    window.parent.postMessage(payload, '*');
+  }
+
+  function reportViewportState(immediate, includeFrames) {
+    var focusedId = canvasViewMode === 'single' ? activeSingleFrameId : focusedFrameId;
+    var zoomPct = Math.round(viewport.zoom * 100);
+    var stateKey = zoomPct + '|' + (focusedId || '') + '|' + canvasViewMode + '|' + singleFitMode + '|' + (playingFrameId || '');
+    if (!immediate && !includeFrames && stateKey === lastReportedKey) {
+      return;
+    }
+    if (immediate || includeFrames) {
+      if (stateReportTimer) {
+        clearTimeout(stateReportTimer);
+        stateReportTimer = 0;
+      }
+      emitViewportState(includeFrames);
+      return;
+    }
+    var elapsed = Date.now() - lastStateReportAt;
+    if (elapsed >= 80) {
+      if (stateReportTimer) {
+        clearTimeout(stateReportTimer);
+        stateReportTimer = 0;
+      }
+      emitViewportState(false);
+    } else if (!stateReportTimer) {
+      stateReportTimer = setTimeout(function () {
+        stateReportTimer = 0;
+        emitViewportState(false);
+      }, Math.max(16, 80 - elapsed));
+    }
+  }
+
+  function applyTransform(opts) {
+    var syncState = Boolean(opts && opts.syncState);
+    var immediateReport = Boolean(opts && opts.immediateReport);
+    var includeFrames = Boolean(opts && opts.includeFrames);
     if (canvasViewMode === 'single') {
       clampSingleViewport();
     }
@@ -1689,17 +1810,22 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     var step = Math.max(12, 24 * viewport.zoom);
     stageEl.style.backgroundSize = step + 'px ' + step + 'px';
     stageEl.style.backgroundPosition = viewport.x + 'px ' + viewport.y + 'px';
-    syncPlayState();
-    updateSelectionBoxRect(true);
-    window.parent.postMessage({
-      type: '__studio_viewport_state',
-      zoom: Number(viewport.zoom.toFixed(4)),
-      focusedFrameId: canvasViewMode === 'single' ? activeSingleFrameId : focusedFrameId,
-      viewMode: canvasViewMode,
-      singleFitMode: singleFitMode,
-      playingFrameId: playingFrameId,
-      frames: getFramesSummary()
-    }, '*');
+    if (syncState) {
+      cachedFramesSummary = getFramesSummary();
+      syncPlayState();
+    }
+    if (selectedTarget) {
+      updateSelectionBoxRect(true);
+    }
+    reportViewportState(immediateReport || syncState, includeFrames || syncState);
+  }
+
+  function scheduleTransformFrame() {
+    if (transformRafId) return;
+    transformRafId = requestAnimationFrame(function () {
+      transformRafId = 0;
+      applyTransform();
+    });
   }
 
   function applySingleLayout(resetViewport) {
@@ -1749,7 +1875,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
       }
     }
 
-    applyTransform();
+    applyTransform({ syncState: true, immediateReport: true, includeFrames: true });
 
     if (selectedTarget && selectedTarget.kind === 'child' && selectedTarget.entry && selectedTarget.entry.iframe && selectedTarget.entry.iframe.contentWindow) {
       requestAnimationFrame(function () {
@@ -1823,7 +1949,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     if (cols.length === 1) {
       focusFrame(cols[0].getAttribute('data-frame-col'), true);
       focusedFrameId = null;
-      applyTransform();
+      applyTransform({ syncState: true, immediateReport: true, includeFrames: true });
       return;
     }
     var worldW = Math.max(1, worldEl.scrollWidth);
@@ -1835,7 +1961,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
       x: Math.round((sw - worldW * zoom) / 2),
       y: Math.max(24, Math.round((sh - worldH * zoom) / 2))
     };
-    applyTransform();
+    applyTransform({ syncState: true, immediateReport: true, includeFrames: true });
   }
 
   function focusFrame(frameId, keepOverviewFlag) {
@@ -1856,10 +1982,10 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
       x: Math.round((sw - colW * zoom) / 2 - colLeft * zoom),
       y: Math.max(16, Math.round((sh - colH * zoom) / 2 - colTop * zoom))
     };
-    applyTransform();
+    applyTransform({ syncState: true, immediateReport: true, includeFrames: true });
   }
 
-  function zoomAt(factor, cx, cy) {
+  function zoomAt(factor, cx, cy, immediate) {
     var nextZoom = clampZoom(viewport.zoom * factor);
     if (nextZoom === viewport.zoom) return;
     var wx = (cx - viewport.x) / viewport.zoom;
@@ -1869,7 +1995,11 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
       x: cx - wx * nextZoom,
       y: cy - wy * nextZoom
     };
-    applyTransform();
+    if (immediate) {
+      applyTransform({ immediateReport: true });
+    } else {
+      scheduleTransformFrame();
+    }
   }
 
   function renderPins() {
@@ -1907,7 +2037,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     if (!hoverBox) {
       hoverBox = document.createElement('div');
       hoverBox.style.cssText =
-        'position:fixed;pointer-events:none;z-index:2147483644;border:1.5px solid rgba(37,99,235,0.65);background:rgba(37,99,235,0.04);border-radius:2px;display:none;box-sizing:border-box;';
+        'position:fixed;left:0;top:0;pointer-events:none;z-index:2147483644;border:1.5px solid rgba(37,99,235,0.65);background:rgba(37,99,235,0.04);border-radius:2px;display:none;box-sizing:border-box;will-change:transform;';
       document.body.appendChild(hoverBox);
     }
     if (effectiveMode() === 'comment') {
@@ -1962,6 +2092,11 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
   function syncModeAttr() {
     var eff = effectiveMode();
     stageEl.setAttribute('data-mode', eff);
+    outerLastHoverTarget = null;
+    if (outerHoverRafId) {
+      cancelAnimationFrame(outerHoverRafId);
+      outerHoverRafId = 0;
+    }
     if (hoverBox) {
       hoverBox.style.display = 'none';
     }
@@ -2196,8 +2331,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     var box = ensureSelectionBox();
     if (effectiveMode() === 'interact' && !playingFrameId) {
       box.style.display = 'block';
-      box.style.left = rect.left + 'px';
-      box.style.top = rect.top + 'px';
+      box.style.transform = 'translate3d(' + rect.left + 'px, ' + rect.top + 'px, 0)';
       box.style.width = rect.width + 'px';
       box.style.height = rect.height + 'px';
     } else {
@@ -2321,6 +2455,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     if (e.button === 1 || (e.button === 0 && eff === 'hand' && !headerEl && !pinEl && !playingBody)) {
       e.preventDefault();
       stageEl.setAttribute('data-panning', '1');
+      outerLastHoverTarget = null;
       var sx = e.clientX;
       var sy = e.clientY;
       var ox = viewport.x;
@@ -2328,12 +2463,17 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
       var onMove = function (me) {
         viewport.x = ox + (me.clientX - sx);
         viewport.y = oy + (me.clientY - sy);
-        applyTransform();
+        scheduleTransformFrame();
       };
       var onUp = function () {
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
         stageEl.removeAttribute('data-panning');
+        if (transformRafId) {
+          cancelAnimationFrame(transformRafId);
+          transformRafId = 0;
+          applyTransform();
+        }
       };
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
@@ -2353,19 +2493,27 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
         if (!moved && Math.hypot(dx, dy) >= 5) {
           moved = true;
           stageEl.setAttribute('data-panning', '1');
+          outerLastHoverTarget = null;
           if (hoverBox) hoverBox.style.display = 'none';
         }
         if (moved) {
           viewport.x = startOx + dx;
           viewport.y = startOy + dy;
-          applyTransform();
+          scheduleTransformFrame();
         }
       };
       var onInteractUp = function (ue) {
         window.removeEventListener('pointermove', onInteractMove);
         window.removeEventListener('pointerup', onInteractUp);
         stageEl.removeAttribute('data-panning');
-        if (moved) return;
+        if (moved) {
+          if (transformRafId) {
+            cancelAnimationFrame(transformRafId);
+            transformRafId = 0;
+            applyTransform();
+          }
+          return;
+        }
         var picked = document.elementFromPoint(ue.clientX, ue.clientY);
         var bodyTarget = picked && picked.closest ? picked.closest('.ae-frame-body') : frameBody;
         if (bodyTarget) {
@@ -2385,22 +2533,24 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
       return;
     }
     e.preventDefault();
+    outerLastHoverTarget = null;
     if (e.ctrlKey || e.metaKey) {
       var factor = Math.exp(-e.deltaY * 0.004);
-      zoomAt(factor, e.clientX, e.clientY);
+      zoomAt(factor, e.clientX, e.clientY, false);
       return;
     }
     viewport.x -= e.deltaX;
     viewport.y -= e.deltaY;
-    applyTransform();
+    scheduleTransformFrame();
   }, { passive: false });
 
-  document.addEventListener('pointermove', function (e) {
+  function flushOuterHover() {
+    outerHoverRafId = 0;
     var eff = effectiveMode();
-    if (eff !== 'comment' && eff !== 'interact') return;
+    if ((eff !== 'comment' && eff !== 'interact') || !outerLastHoverPtr) return;
     if (stageEl.getAttribute('data-panning') === '1') return;
     ensureHoverBox();
-    var target = document.elementFromPoint(e.clientX, e.clientY);
+    var target = document.elementFromPoint(outerLastHoverPtr.x, outerLastHoverPtr.y);
     var frameBody = target && target.closest ? target.closest('.ae-frame-body') : null;
     if (
       !frameBody ||
@@ -2410,15 +2560,29 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
       target.classList.contains('ae-comment-pin') ||
       target.classList.contains('ae-frame-iframe')
     ) {
+      outerLastHoverTarget = null;
       hoverBox.style.display = 'none';
       return;
     }
+    if (target === outerLastHoverTarget && hoverBox.style.display === 'block') {
+      return;
+    }
+    outerLastHoverTarget = target;
     var rect = target.getBoundingClientRect();
     hoverBox.style.display = 'block';
-    hoverBox.style.left = rect.left + 'px';
-    hoverBox.style.top = rect.top + 'px';
+    hoverBox.style.transform = 'translate3d(' + rect.left + 'px, ' + rect.top + 'px, 0)';
     hoverBox.style.width = rect.width + 'px';
     hoverBox.style.height = rect.height + 'px';
+  }
+
+  document.addEventListener('pointermove', function (e) {
+    var eff = effectiveMode();
+    if (eff !== 'comment' && eff !== 'interact') return;
+    if (stageEl.getAttribute('data-panning') === '1') return;
+    outerLastHoverPtr = { x: e.clientX, y: e.clientY };
+    if (!outerHoverRafId) {
+      outerHoverRafId = requestAnimationFrame(flushOuterHover);
+    }
   }, true);
 
   document.addEventListener('click', function (e) {
@@ -2524,8 +2688,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
           return;
         }
         hoverBox.style.display = 'block';
-        hoverBox.style.left = left + 'px';
-        hoverBox.style.top = top + 'px';
+        hoverBox.style.transform = 'translate3d(' + left + 'px, ' + top + 'px, 0)';
         hoverBox.style.width = (right - left) + 'px';
         hoverBox.style.height = (bottom - top) + 'px';
       } else if (data.type === '__ae_child_pick') {
@@ -2601,17 +2764,17 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
       } else if (data.type === '__ae_child_pan_delta') {
         viewport.x += Number(data.dx || 0);
         viewport.y += Number(data.dy || 0);
-        applyTransform();
+        scheduleTransformFrame();
       } else if (data.type === '__ae_child_wheel') {
         var wcx = ir.left + Number(data.innerX || 0) * sx;
         var wcy = ir.top + Number(data.innerY || 0) * sy;
         if (data.ctrlKey || data.metaKey) {
           var factor = Math.exp(-Number(data.deltaY || 0) * 0.004);
-          zoomAt(factor, wcx, wcy);
+          zoomAt(factor, wcx, wcy, false);
         } else {
           viewport.x -= Number(data.deltaX || 0);
           viewport.y -= Number(data.deltaY || 0);
-          applyTransform();
+          scheduleTransformFrame();
         }
       } else if (data.type === '__ae_child_space') {
         spaceHeld = Boolean(data.down);
@@ -2647,7 +2810,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
       }
       syncModeAttr();
       if (exitPlay) {
-        applyTransform();
+        applyTransform({ syncState: true, immediateReport: true, includeFrames: true });
       }
     } else if (data.type === '__studio_set_theme') {
       stageEl.setAttribute('data-ae-theme', data.theme === 'light' ? 'light' : 'dark');
@@ -2685,7 +2848,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     } else if (data.type === '__studio_canvas_cmd') {
       var sw = stageEl.clientWidth || window.innerWidth || 1280;
       var sh = stageEl.clientHeight || window.innerHeight || 800;
-      var summaryFrames = getFramesSummary();
+      var summaryFrames = getCachedFramesSummary();
       var fallbackFid = activeSingleFrameId || focusedFrameId || (summaryFrames[0] && summaryFrames[0].id) || null;
       if (data.cmd === 'fit') {
         exitSingleView();
@@ -2717,12 +2880,12 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
         enterSingleView(fallbackFid, singleFitMode);
       } else if (data.cmd === 'zoom-actual') {
         if (viewport.zoom !== 1) {
-          zoomAt(1 / viewport.zoom, sw / 2, sh / 2);
+          zoomAt(1 / viewport.zoom, sw / 2, sh / 2, true);
         }
       } else if (data.cmd === 'zoom-in') {
-        zoomAt(1.2, sw / 2, sh / 2);
+        zoomAt(1.2, sw / 2, sh / 2, true);
       } else if (data.cmd === 'zoom-out') {
-        zoomAt(1 / 1.2, sw / 2, sh / 2);
+        zoomAt(1 / 1.2, sw / 2, sh / 2, true);
       } else if (data.cmd === 'focus-frame' && data.frameId) {
         if (canvasViewMode === 'single') {
           enterSingleView(data.frameId, singleFitMode);
@@ -2785,6 +2948,7 @@ interface BundleAssetItem {
   kind: 'text' | 'dataUri';
   text?: string;
   uri?: string;
+  _b64?: string;
 }
 
 function normalizeRelAssetTs(basePath: string, rawRef: string): string | null {
@@ -2837,8 +3001,10 @@ function hydrateBundleHtmlTs(
       if (!entry || entry.kind !== 'text' || typeof entry.text !== 'string') {
         return full;
       }
-      const b64 = utf8ToBase64Ts(entry.text);
-      return `<script${before}src="data:text/javascript;charset=utf-8;base64,${b64}"${after}></script>`;
+      if (!entry._b64) {
+        entry._b64 = utf8ToBase64Ts(entry.text);
+      }
+      return `<script${before}src="data:text/javascript;charset=utf-8;base64,${entry._b64}"${after}></script>`;
     },
   );
   out = out.replace(/<link\b([^>]*\brel=["']stylesheet["'][^>]*)>/gi, (full, attrs) => {
@@ -2846,8 +3012,10 @@ function hydrateBundleHtmlTs(
     if (!m?.[2]) return full;
     const entry = lookupBundleAssetTs(basePath, m[2], assetsMap);
     if (!entry || entry.kind !== 'text' || typeof entry.text !== 'string') return full;
-    const b64 = utf8ToBase64Ts(entry.text);
-    return `<link${String(attrs).replace(/\bhref=(["'])([^"']+)\1/i, `href="data:text/css;charset=utf-8;base64,${b64}"`)}>`;
+    if (!entry._b64) {
+      entry._b64 = utf8ToBase64Ts(entry.text);
+    }
+    return `<link${String(attrs).replace(/\bhref=(["'])([^"']+)\1/i, `href="data:text/css;charset=utf-8;base64,${entry._b64}"`)}>`;
   });
   out = out.replace(/\b(src|poster)=(["'])([^"']+)\2/gi, (full, attr, q, ref) => {
     const entry = lookupBundleAssetTs(basePath, String(ref), assetsMap);
@@ -2869,48 +3037,56 @@ function extractAttr(attrs: string, name: string): string | null {
   return m[2].replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&amp;/g, '&');
 }
 
-/**
- * Isolates a target [data-ae-frame] so it renders natively at 100% × 100%
- * of the hosting iframe's real CSS viewport (controlled by FullWindowView for Fill vs Fit).
- */
-export function buildFullWindowHtml(
+interface ParsedBundleFrames {
+  assetsMap: Record<string, BundleAssetItem> | null;
+  firstEntry: { fid: string | null; attrs: string; body: string } | null;
+  byFrameId: Map<string, { fid: string | null; attrs: string; body: string }>;
+}
+
+function parseBundleData(html: string): ParsedBundleFrames | null {
+  if (!html.includes('class="ae-iframe-frame"')) {
+    return null;
+  }
+  let assetsMap: Record<string, BundleAssetItem> | null = null;
+  const assetsMatch = html.match(/<script\b[^>]*\bid=["']ae-bundle-assets["'][^>]*>([\s\S]*?)<\/script>/i);
+  if (assetsMatch?.[1]) {
+    try {
+      assetsMap = JSON.parse(assetsMatch[1]) as Record<string, BundleAssetItem>;
+    } catch {
+      assetsMap = null;
+    }
+  }
+
+  const frameRe = /<script\b([^>]*class=["'][^"']*\bae-iframe-frame\b[^"']*["'][^>]*)>([\s\S]*?)<\/script>/gi;
+  let firstEntry: { fid: string | null; attrs: string; body: string } | null = null;
+  const byFrameId = new Map<string, { fid: string | null; attrs: string; body: string }>();
+  let m: RegExpExecArray | null;
+  while ((m = frameRe.exec(html)) !== null) {
+    const attrs = m[1] ?? '';
+    const fid = extractAttr(attrs, 'data-ae-frame');
+    const candidate = { fid, attrs, body: m[2] ?? '' };
+    if (!firstEntry) firstEntry = candidate;
+    if (fid && !byFrameId.has(fid)) {
+      byFrameId.set(fid, candidate);
+    }
+  }
+  return { assetsMap, firstEntry, byFrameId };
+}
+
+function buildFullWindowFromParsed(
   html: string,
   frameId: string | null,
-  fontFaceCss?: string,
+  fontBlock: string,
+  parsedBundle: ParsedBundleFrames | null,
 ): string {
-  const fontBlock = fontFaceCss ? `<style data-ae-font-style="1">${fontFaceCss}</style>\n` : '';
-
-  if (html.includes('class="ae-iframe-frame"')) {
-    let assetsMap: Record<string, BundleAssetItem> | null = null;
-    const assetsMatch = html.match(/<script\b[^>]*\bid=["']ae-bundle-assets["'][^>]*>([\s\S]*?)<\/script>/i);
-    if (assetsMatch?.[1]) {
-      try {
-        assetsMap = JSON.parse(assetsMatch[1]) as Record<string, BundleAssetItem>;
-      } catch {
-        assetsMap = null;
-      }
-    }
-
-    const frameRe = /<script\b([^>]*class=["'][^"']*\bae-iframe-frame\b[^"']*["'][^>]*)>([\s\S]*?)<\/script>/gi;
-    let firstEntry: { attrs: string; body: string } | null = null;
-    let chosenEntry: { attrs: string; body: string } | null = null;
-    let m: RegExpExecArray | null;
-    while ((m = frameRe.exec(html)) !== null) {
-      const candidate = { attrs: m[1] ?? '', body: m[2] ?? '' };
-      if (!firstEntry) firstEntry = candidate;
-      const fid = extractAttr(candidate.attrs, 'data-ae-frame');
-      if (frameId && fid === frameId) {
-        chosenEntry = candidate;
-        break;
-      }
-    }
-    const target = chosenEntry ?? firstEntry;
+  if (parsedBundle) {
+    const target = (frameId ? parsedBundle.byFrameId.get(frameId) : undefined) ?? parsedBundle.firstEntry;
     if (target) {
       try {
         const parsed = JSON.parse(target.body) as { html?: string };
         const basePath = extractAttr(target.attrs, 'data-ae-base-path') ?? '';
         if (typeof parsed.html === 'string' && parsed.html.trim()) {
-          const hydrated = hydrateBundleHtmlTs(parsed.html, basePath, assetsMap);
+          const hydrated = hydrateBundleHtmlTs(parsed.html, basePath, parsedBundle.assetsMap);
           if (!fontBlock) return hydrated;
           const headClose = hydrated.lastIndexOf('</head>');
           if (headClose !== -1) {
@@ -3010,6 +3186,38 @@ export function buildFullWindowHtml(
     return html.slice(0, closeBody) + fullScript + '\n' + html.slice(closeBody);
   }
   return html + '\n' + fullScript;
+}
+
+/**
+ * Isolates a target [data-ae-frame] so it renders natively at 100% × 100%
+ * of the hosting iframe's real CSS viewport (controlled by FullWindowView for Fill vs Fit).
+ */
+export function buildFullWindowHtml(
+  html: string,
+  frameId: string | null,
+  fontFaceCss?: string,
+): string {
+  const fontBlock = fontFaceCss ? `<style data-ae-font-style="1">${fontFaceCss}</style>\n` : '';
+  const parsedBundle = parseBundleData(html);
+  return buildFullWindowFromParsed(html, frameId, fontBlock, parsedBundle);
+}
+
+/**
+ * Batch-builds isolated full-window HTML for multiple artboards while parsing
+ * ae-bundle-assets and base64-encoding shared assets only once.
+ */
+export function buildFullWindowHtmlBatch(
+  html: string,
+  frameIds: string[],
+  fontFaceCss?: string,
+): Map<string, string> {
+  const fontBlock = fontFaceCss ? `<style data-ae-font-style="1">${fontFaceCss}</style>\n` : '';
+  const parsedBundle = parseBundleData(html);
+  const results = new Map<string, string>();
+  for (const frameId of frameIds) {
+    results.set(frameId, buildFullWindowFromParsed(html, frameId, fontBlock, parsedBundle));
+  }
+  return results;
 }
 
 export interface ThumbnailPreviewPayload {
