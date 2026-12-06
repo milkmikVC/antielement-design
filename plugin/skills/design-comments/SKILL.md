@@ -38,5 +38,7 @@ Use this workflow whenever the user invokes `/design-comments` or asks to inspec
    - Call `resolve_comment` with `{ projectId, artifactId, commentId, status: "resolved" }` for every comment that was addressed (do not mark a comment resolved if a blocker prevented applying it).
    - Call `open_artifact` with `{ projectId, artifactId }` (plus `frameId` if a single frame was targeted) so the Electron desktop app navigates directly to the updated Artifact if the user isn't currently viewing it.
 
-6. **Report concisely**
-   - State the processed `projectId/artifactId`, and list each resolved comment → concrete change applied.
+6. **Report concisely in user-friendly language**
+   - Reply in the user's language, summarizing each addressed piece of feedback by its human-readable page/area name and the concrete visual adjustments made.
+   - **Avoid internal implementation details**: never mention internal comment IDs (e.g., `cmt_...`), internal element anchors/slugs (`data-dc-id`, `opt-a-topbar`), MCP tool names (`upsert_artifact`, `resolve_comment`), `EDITMODE`, or technical phrasing like "热重载桌面端" / "hot-reloaded Electron".
+   - End by telling the user they can view the updated result directly in the canvas (e.g. in Chinese: `你现在可以在 Antielement Design 画布中查看更新后的效果。`).

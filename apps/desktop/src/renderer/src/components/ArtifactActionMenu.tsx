@@ -84,39 +84,37 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
     'flex w-full cursor-pointer items-center justify-between rounded-[10px] px-2.5 py-2 text-[13.5px] font-normal text-foreground transition-colors hover:bg-black/[0.055] disabled:pointer-events-none disabled:opacity-45';
 
   return (
-    <div
-      onClick={(e) => e.stopPropagation()}
-      onKeyDown={(e) => e.stopPropagation()}
-    >
-      <Popover open={open} onOpenChange={handleOpenChange}>
-        <PopoverTrigger asChild>
-          <button
-            type="button"
-            aria-label="Artifact actions"
-            title="More actions"
-            className={
-              variant === 'card'
-                ? `inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-[10px] border border-border-strong bg-surface/95 text-foreground shadow-xs backdrop-blur-xs transition-all hover:bg-surface ${
-                    open
-                      ? 'opacity-100 ring-1 ring-black/[0.06]'
-                      : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
-                  }`
-                : `inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-[9px] border transition-colors ${
-                    open
-                      ? 'border-border-strong bg-surface text-foreground shadow-2xs'
-                      : 'border-transparent text-muted-foreground hover:border-border hover:bg-surface hover:text-foreground'
-                  }`
-            }
-          >
-            <Icon icon="lucide:ellipsis" className="h-4 w-4" />
-          </button>
-        </PopoverTrigger>
-
-        <PopoverContent
-          align="end"
-          sideOffset={6}
-          className="w-[224px] rounded-[16px] border-border-strong bg-surface/98 p-1.5 shadow-[var(--ae-shadow-pop)]"
+    <Popover open={open} onOpenChange={handleOpenChange}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          aria-label="Artifact actions"
+          title="More actions"
+          onClick={(e) => e.stopPropagation()}
+          className={
+            variant === 'card'
+              ? `inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-[10px] border border-border-strong bg-surface/95 text-foreground shadow-xs backdrop-blur-xs transition-all hover:bg-surface ${
+                  open
+                    ? 'opacity-100 ring-1 ring-black/[0.06]'
+                    : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
+                }`
+              : `inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-[9px] border transition-colors ${
+                  open
+                    ? 'border-border-strong bg-surface text-foreground shadow-2xs'
+                    : 'border-transparent text-muted-foreground hover:border-border hover:bg-surface hover:text-foreground'
+                }`
+          }
         >
+          <Icon icon="lucide:ellipsis" className="h-4 w-4" />
+        </button>
+      </PopoverTrigger>
+
+      <PopoverContent
+        align="end"
+        sideOffset={6}
+        onClick={(e) => e.stopPropagation()}
+        className="w-[224px] rounded-[16px] border-border-strong bg-surface/98 p-1.5 shadow-[var(--ae-shadow-pop)]"
+      >
           {menuView === 'main' ? (
             <div role="menu" aria-label="Artifact options" className="space-y-0.5">
               <button
@@ -264,7 +262,6 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
           )}
         </PopoverContent>
       </Popover>
-    </div>
   );
 };
 
