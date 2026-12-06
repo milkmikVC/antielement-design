@@ -1,12 +1,12 @@
 # 文档工作流与治理规范
 
 > Status: Current
-> Last reviewed: 2026-12-04
+> Last reviewed: 2026-12-07
 > Applies to: Project-local documentation workflow, separation rules, and status markers.
 
 ## 目的
 
-文档是本仓库工程系统的一部分，用于沉淀产品定位、已确立架构决策、协议契约、路线图与真实实现状态，同时防止外部调研结论与尚未落地的设计草案污染代码事实。
+文档是本仓库工程系统的一部分，用于沉淀产品定位、已确立架构决策、协议契约、路线图与真实实现状态，同时防止尚未落地的设计草案污染代码事实。
 
 ## 标准工作流
 
@@ -18,14 +18,13 @@
 
 ## 项目文档路径与严格分层规则
 
-本项目在标准 `repo-docs-skills` 路径外，额外注册 `docs/research/` 用于沉淀外部调研与逆向资料。所有贡献者与代理必须遵守以下四层边界，禁止混写：
+所有贡献者与代理必须遵守以下三层边界，禁止混写：
 
 | 层次 | 目录 / 范围 | 权威性要求 |
 | --- | --- | --- |
-| **1. 调研结论** | `docs/research/` | 仅记录外部项目/产品的调研与逆向发现及对照评估，**不直接构成项目契约或已实现事实**。 |
-| **2. 已确立设计/决策** | `docs/product/`、`docs/architecture/overview.md`、`docs/adr/` | 仅记录经用户或团队明确确认并拍板的愿景、架构边界与 ADR。 |
-| **3. 协议草案** | `docs/architecture/*.md` 中标记 `Status: Draft` 的文件 | 记录细化后的格式、Schema 与工具接口设计，在代码落地并验证前必须保持 `Draft`。 |
-| **4. 代码实现真值** | `docs/planning/implementation-status.md` | 只记录仓库中实际存在且经过验证的代码状态（`Matches` / `Partial` / `Gap` / `Not started`）。 |
+| **1. 已确立设计/决策** | `docs/product/`、`docs/architecture/overview.md`、`docs/adr/` | 仅记录经用户或团队明确确认并拍板的愿景、架构边界与 ADR。 |
+| **2. 协议草案** | `docs/architecture/*.md` 中标记 `Status: Draft` 的文件 | 记录细化后的格式、Schema 与工具接口设计，在代码落地并验证前必须保持 `Draft`。 |
+| **3. 代码实现真值** | `docs/planning/implementation-status.md` | 只记录仓库中实际存在且经过验证的代码状态（`Matches` / `Partial` / `Gap` / `Not started`）。 |
 
 ## 何时将对话事实沉淀为文档
 
@@ -68,6 +67,5 @@
 - 系统架构、模块所有权、数据流、持久化目录或通信协议；
 - AGY 插件配置（`plugin.json`、Skills、Rules、MCP 工具集或 MCP App）；
 - 阶段路线图（`docs/planning/roadmap.md`）、实现真值（`docs/planning/implementation-status.md`）或 ADR；
-- 调研结论向已采纳/暂缓决策的状态迁移。
 
 如受影响，请同步更新最小相关文档；如未受影响，说明无需更新的原因。
