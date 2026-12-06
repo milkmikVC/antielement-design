@@ -15,6 +15,7 @@ extraResources:
     filter:
       - plugin.json
       - mcp_config.json
+      - assets/**/*
       - bin/start-mcp.sh
       - rules/**/*
       - skills/**/*

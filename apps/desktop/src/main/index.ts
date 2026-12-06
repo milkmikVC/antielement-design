@@ -190,6 +190,11 @@ async function installAntigravityPlugin(): Promise<PluginInstallResult> {
       await fs.copyFile(paneSrc, path.join(stagingPath, 'mcp-server', 'dist', 'studio-pane.html'));
     }
 
+    const assetsSrc = path.join(sourcePath, 'assets');
+    if (await fileExists(assetsSrc)) {
+      await fs.cp(assetsSrc, path.join(stagingPath, 'assets'), { recursive: true });
+    }
+
     await fs.chmod(path.join(stagingPath, 'bin', 'start-mcp.sh'), 0o755);
     await fs.rm(installPath, { recursive: true, force: true });
     await fs.rename(stagingPath, installPath);
