@@ -171,24 +171,26 @@ export async function listProjects(homeDir?: string): Promise<ProjectManifest[]>
   await ensureGlobalDirs(homeDir);
 
   const entries = await fs.readdir(projectsDir, { withFileTypes: true });
-  const manifests: ProjectManifest[] = [];
-
-  for (const entry of entries) {
-    if (!entry.isDirectory()) {
-      continue;
-    }
-    const manifestPath = path.join(projectsDir, entry.name, 'manifest.json');
-    try {
-      const raw = await fs.readFile(manifestPath, 'utf8');
-      const parsed = JSON.parse(raw) as ProjectManifest;
-      if (parsed && typeof parsed.id === 'string' && Array.isArray(parsed.artifacts)) {
-        manifests.push(parsed);
+  const results = await Promise.all(
+    entries.map(async (entry): Promise<ProjectManifest | null> => {
+      if (!entry.isDirectory()) {
+        return null;
       }
-    } catch {
-      // Ignore incomplete, legacy, or unreadable project directories during scan.
-    }
-  }
+      const manifestPath = path.join(projectsDir, entry.name, 'manifest.json');
+      try {
+        const raw = await fs.readFile(manifestPath, 'utf8');
+        const parsed = JSON.parse(raw) as ProjectManifest;
+        if (parsed && typeof parsed.id === 'string' && Array.isArray(parsed.artifacts)) {
+          return parsed;
+        }
+      } catch {
+        // Ignore incomplete, legacy, or unreadable project directories during scan.
+      }
+      return null;
+    }),
+  );
 
+  const manifests = results.filter((item): item is ProjectManifest => item !== null);
   return manifests.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 

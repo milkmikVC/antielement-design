@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it } from 'vitest';
+import { APP_VERSION } from '@antielement/shared';
 import { startDaemon, type DaemonInstance } from '@antielement/daemon';
 import { createStudioMcpServer, STUDIO_PANE_MIME, STUDIO_PANE_URI } from './server.js';
 
@@ -60,7 +61,7 @@ async function setupMcpAndDaemon(): Promise<{
     homeDir,
     uiHtmlPath: BUILT_UI_HTML_PATH,
   });
-  const client = new Client({ name: 'test-host', version: '0.2.0' }, {});
+  const client = new Client({ name: 'test-host', version: APP_VERSION }, {});
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
 
   await server.connect(serverTransport);
@@ -88,6 +89,8 @@ describe('studio MCP server end-to-end', () => {
     expect(byName.has('create_project')).toBe(true);
     expect(byName.has('get_project_state')).toBe(true);
     expect(byName.has('upsert_artifact')).toBe(true);
+    expect(byName.get('upsert_artifact')?.description).toContain('reuse the existing artifactId');
+    expect(byName.has('open_artifact')).toBe(true);
     expect(byName.has('import_claude_bundle')).toBe(true);
     expect(byName.has('patch_artifact_editmode')).toBe(true);
     expect(byName.has('list_comments')).toBe(true);
@@ -320,6 +323,68 @@ describe('studio MCP server end-to-end', () => {
       source: 'latest-open-comments',
       projectId: 'mcp-e2e',
       artifact: { id: 'landing' },
+    });
+
+    // open_artifact opens target canvas in connected desktop client if not already active
+    const ws = new WebSocket(`${baseUrl.replace(/^http/, 'ws')}/ws`);
+    const wsEvents: Array<Record<string, unknown>> = [];
+    ws.addEventListener('message', (ev) => {
+      wsEvents.push(JSON.parse(String(ev.data)) as Record<string, unknown>);
+    });
+    await new Promise<void>((resolve, reject) => {
+      ws.addEventListener('open', () => resolve(), { once: true });
+      ws.addEventListener('error', (err) => reject(err), { once: true });
+    });
+    cleanups.push(async () => {
+      ws.close();
+    });
+
+    const openFirst = await client.callTool({
+      name: 'open_artifact',
+      arguments: {
+        projectId: 'mcp-e2e',
+        artifactId: 'landing',
+        frameId: 'hero',
+      },
+    });
+    expect(openFirst.structuredContent).toMatchObject({
+      opened: true,
+      alreadyActive: false,
+      projectId: 'mcp-e2e',
+      artifactId: 'landing',
+      frameId: 'hero',
+    });
+
+    const deadline = Date.now() + 1500;
+    while (
+      Date.now() < deadline &&
+      !wsEvents.some((e) => e.type === 'studio.openArtifact' && e.artifactId === 'landing')
+    ) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    expect(wsEvents).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'studio.openArtifact',
+          projectId: 'mcp-e2e',
+          artifactId: 'landing',
+          frameId: 'hero',
+        }),
+      ]),
+    );
+
+    const openSecond = await client.callTool({
+      name: 'open_artifact',
+      arguments: {
+        projectId: 'mcp-e2e',
+        artifactId: 'landing',
+      },
+    });
+    expect(openSecond.structuredContent).toMatchObject({
+      opened: true,
+      alreadyActive: true,
+      projectId: 'mcp-e2e',
+      artifactId: 'landing',
     });
   });
 });

@@ -14,7 +14,7 @@ Use this workflow whenever the user invokes `/design-comments` or asks to inspec
 ## Procedure
 
 1. **Resolve the target Artifact & open comments**
-   - First check `get_daemon_status` (or handle Daemon unavailability cleanly if `get_active_artifact` reports the Daemon is offline — tell the user to open **Antielement Design** or run `pnpm dev:daemon` and stop).
+   - First check `get_daemon_status` (or handle Daemon unavailability cleanly if `get_active_artifact` reports the Daemon is offline — tell the user to open **Antielement Design** and stop).
    - If the user explicitly passed a `projectId`/`artifactId` (for example `/design-comments nora onboarding`), call `list_comments` with `{ projectId, artifactId, status: "open" }`.
    - Otherwise (default `/design-comments` with no target specified), call `get_active_artifact`:
      - Prefer `source: "electron-active"` (whatever Artifact the user currently has open in Electron).
@@ -33,9 +33,10 @@ Use this workflow whenever the user invokes `/design-comments` or asks to inspec
    - Update only what the comments ask for, keeping layout responsive (`100%` fluid containers) and all `data-ae-frame` / `data-dc-id` / `EDITMODE` markers intact.
    - **Imported multi-artboard bundles** (`<script type="application/json" class="ae-iframe-frame">`): keep `<script id="ae-bundle-assets">` and untouched frames verbatim; parse only the targeted frame script's JSON `{ "html": "..." }`, modify that HTML, and serialize it back safely (escaping `<` as `\u003c`).
 
-5. **Persist, hot-reload, and mark resolved**
+5. **Persist, hot-reload, open canvas, and mark resolved**
    - Call `upsert_artifact` with `{ projectId, artifactId, html }` so the Daemon writes atomically and hot-reloads the open Electron canvas at once.
    - Call `resolve_comment` with `{ projectId, artifactId, commentId, status: "resolved" }` for every comment that was addressed (do not mark a comment resolved if a blocker prevented applying it).
+   - Call `open_artifact` with `{ projectId, artifactId }` (plus `frameId` if a single frame was targeted) so the Electron desktop app navigates directly to the updated Artifact if the user isn't currently viewing it.
 
 6. **Report concisely**
    - State the processed `projectId/artifactId`, and list each resolved comment → concrete change applied.

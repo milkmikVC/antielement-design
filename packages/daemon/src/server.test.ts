@@ -559,4 +559,82 @@ describe('local daemon server', () => {
     };
     expect(typeof healthAfter.mcpLastSeenAt).toBe('string');
   });
+
+  it('opens an artifact via POST /api/studio/open and broadcasts studio.openArtifact', async () => {
+    const { baseUrl } = await setupTestDaemon();
+
+    await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'open-proj', name: 'Open Project' }),
+    });
+    await fetch(`${baseUrl}/api/projects/open-proj/artifacts/main-flow`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Main Flow', html: SAMPLE_ARTIFACT_HTML }),
+    });
+
+    const missingRes = await fetch(`${baseUrl}/api/studio/open`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ projectId: 'open-proj', artifactId: 'does-not-exist' }),
+    });
+    expect(missingRes.status).toBe(404);
+
+    await fetch(`${baseUrl}/api/studio/context`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ view: 'home', projectId: null, artifactId: null, frameId: null }),
+    });
+
+    const { ws, events } = await connectWs(baseUrl);
+    try {
+      const openRes = await fetch(`${baseUrl}/api/studio/open`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          projectId: 'open-proj',
+          artifactId: 'main-flow',
+          frameId: 'option-a',
+        }),
+      });
+      expect(openRes.status).toBe(200);
+      expect(await openRes.json()).toMatchObject({
+        opened: true,
+        alreadyActive: false,
+        connectedClients: 1,
+        projectId: 'open-proj',
+        artifactId: 'main-flow',
+        artifactTitle: 'Main Flow',
+        frameId: 'option-a',
+      });
+
+      const wsEvent = await waitForEvent(
+        events,
+        (e) => e.type === 'studio.openArtifact' && e.artifactId === 'main-flow',
+      );
+      expect(wsEvent).toMatchObject({
+        type: 'studio.openArtifact',
+        projectId: 'open-proj',
+        artifactId: 'main-flow',
+        frameId: 'option-a',
+        manifest: { id: 'open-proj' },
+      });
+
+      const secondOpenRes = await fetch(`${baseUrl}/api/studio/open`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectId: 'open-proj', artifactId: 'main-flow' }),
+      });
+      expect(secondOpenRes.status).toBe(200);
+      expect(await secondOpenRes.json()).toMatchObject({
+        opened: true,
+        alreadyActive: true,
+        projectId: 'open-proj',
+        artifactId: 'main-flow',
+      });
+    } finally {
+      ws.close();
+    }
+  });
 });

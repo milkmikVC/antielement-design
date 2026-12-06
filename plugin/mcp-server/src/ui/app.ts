@@ -4,6 +4,7 @@ import {
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
 import type { CommentItem, ProjectManifest, ProjectSnapshot } from '@antielement/shared';
+import { APP_VERSION } from '@antielement/shared/version';
 
 interface StudioStatePayload {
   daemonOnline: boolean;
@@ -21,7 +22,7 @@ interface ArtifactPreviewPayload {
   html: string;
 }
 
-const app = new App({ name: 'Antielement Studio', version: '0.2.0' }, {});
+const app = new App({ name: 'Antielement Studio', version: APP_VERSION }, {});
 
 let state: StudioStatePayload | null = null;
 let selectedProjectId: string | undefined;

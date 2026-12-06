@@ -14,9 +14,10 @@ You are coordinating **Antielement Design**, a local-first visual design studio 
 ## 1. Preflight & Project Selection
 
 1. Call `get_daemon_status` first.
-   - If `ok: false`, tell the user to open the **Antielement Design** Electron app (which auto-starts the Daemon) or run `pnpm dev:daemon`, and stop rather than writing orphan files.
+   - If `ok: false`, tell the user to open the **Antielement Design** desktop app (which auto-starts the local Daemon) and stop rather than writing orphan files.
 2. Call `list_projects` to inspect existing projects under `~/.antielement-design/projects/`.
 3. Match the current request to an existing `projectId` (prefer one whose `workspacePath` matches the active codebase) or call `create_project` with a clean kebab-case `id`, `name`, and `workspacePath` (when a code repo is open).
+4. Inspect existing artifacts via `get_active_artifact` and `get_project_state` so ongoing work resolves to the existing `artifactId` for the same design topic instead of creating a duplicate Artifact.
 
 ## 2. Design System Gate
 
@@ -29,10 +30,19 @@ Each `Artifact` is **one complete single-layer canvas** (`upsert_artifact`). Put
 
 | User Intent | Action |
 | --- | --- |
-| Open-ended screen/flow brief ("design a dashboard", "explore layouts") | Activate **`design-options`** and write 2–3 labeled `1440px` frames inside one Artifact via `upsert_artifact` |
-| Specific single screen or flow deep-dive | Activate **`frontend-prototype`** and write one or more full-resolution `[data-ae-frame]` frames via `upsert_artifact` |
+| Open-ended screen/flow brief ("design a dashboard", "explore layouts") | Activate **`design-options`** and write 2–3 labeled `1440px` frames inside one Artifact via `upsert_artifact`, then call `open_artifact` (`{ projectId, artifactId }`) |
+| Specific single screen or flow deep-dive | Activate **`frontend-prototype`** and write one or more full-resolution `[data-ae-frame]` frames via `upsert_artifact`, then call `open_artifact` (`{ projectId, artifactId }`) |
+| Follow-up revision, option refinement, or adding related pages/variants ("tweak Option C", "try 3 variants of this", "add a detail page") | Call `get_artifact` on the active/current `artifactId`, edit targeted `[data-ae-frame]` sections in place or append new `[data-ae-frame]` frames inside the **same Artifact** (preserving untouched frames & `EDITMODE` defaults), persist via `upsert_artifact`, and call `open_artifact` (`{ projectId, artifactId, frameId? }`) — do not create a new Artifact |
 | Pinned canvas comments or "apply canvas feedback" | Execute **Comment Resolution Loop** below |
 | User wants to inspect or send feedback from AGY sidebar | Call `open_studio_pane` with `{ projectId, artifactId }` |
+
+### Artifact Reuse Policy (One Topic = One Artifact)
+
+- **Default (Reuse same `artifactId`)**: In-place edits to existing frames, follow-up variations of an existing option (either replacing superseded frames or appending new `[data-ae-frame]` frames alongside existing ones), and additional pages/states belonging to the same feature, flow, or brand task.
+- **Create a new `artifactId` only when**:
+  1. Starting a genuinely unrelated design surface or topic;
+  2. Creating a separate `kind: "design-system"` artifact; or
+  3. The user explicitly asks to create a new or separate Artifact.
 
 ## 4. Canvas Comment Resolution Loop
 
@@ -42,4 +52,4 @@ When the user sends pinned comments from `aux_pane` or asks to review canvas fee
 2. Call `get_artifact` first so you read the **latest HTML on disk**—including any `/*EDITMODE-BEGIN*/` values the user already tuned in Electron.
 3. Modify only the frame/section/component targeted by each comment's `anchor.frameId` + `anchor.dcId` / `anchor.selector` / `body`. **Never clobber or reset existing `TWEAK_DEFAULTS` values** unless the comment explicitly asks to change them.
 4. Persist the updated HTML with `upsert_artifact`, then call `resolve_comment` (`status: "resolved"`) for each addressed `commentId`.
-5. Call `open_studio_pane` (`{ projectId, artifactId }`) or summarize the exact visual changes made per comment.
+5. Call `open_artifact` (`{ projectId, artifactId }`, plus `frameId` if a single frame was targeted) so the Electron desktop canvas automatically opens the target Artifact if the user is on Home or another Artifact; optionally call `open_studio_pane` (`{ projectId, artifactId }`) and summarize the exact visual changes made per comment.
