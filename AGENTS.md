@@ -5,11 +5,10 @@
 ## 文档与事实边界
 
 - 运行时由技能系统自动发现 `.agents/skills/`（含 `repo-docs-router` 与 `project-docs-governance`），本文件不负责路由技能。
-- 工作前按 `docs/contributing/documentation.md` 与 `docs/README.md` 按需查阅对应文档，并严格区分四类信息：
-  1. **外部调研与逆向参考**（`docs/research/`）：仅作设计参考输入，不视为本项目既定契约或已实现事实。
-  2. **已确立的产品与架构决策**（`docs/product/`、`docs/architecture/overview.md`、`docs/adr/`）：当前已拍板的长期边界与约束。
-  3. **协议与 Schema 草案**（标为 `Draft` 的架构文档）：待 Phase 1 落地时按代码实现同步转正或修订。
-  4. **代码实现真值**（`docs/planning/implementation-status.md`）：只记录当前仓库真实存在且已验证的代码状态。
+- 工作前按 `docs/contributing/documentation.md` 与 `docs/README.md` 按需查阅对应文档，并严格区分三类信息：
+  1. **已确立的产品与架构决策**（`docs/product/`、`docs/architecture/overview.md`、`docs/adr/`）：当前已拍板的长期边界与约束。
+  2. **协议与 Schema 草案**（标为 `Draft` 的架构文档）：待 Phase 1 落地时按代码实现同步转正或修订。
+  3. **代码实现真值**（`docs/planning/implementation-status.md`）：只记录当前仓库真实存在且已验证的代码状态。
 
 ## 工程原则
 
