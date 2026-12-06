@@ -1,0 +1,186 @@
+import { describe, expect, it } from 'vitest';
+import {
+  DEFAULT_ROOT_DIR,
+  checkVersions,
+  generateVersionModule,
+  parseChangelog,
+  promoteChangelogRelease,
+} from '../../../scripts/version-manager.mjs';
+import { APP_VERSION, CHANGELOG_ENTRIES } from './version.js';
+
+describe('version and changelog SSOT', () => {
+  it('pins APP_VERSION to 0.1.0 and includes a valid current changelog entry', () => {
+    expect(APP_VERSION).toBe('0.1.0');
+    expect(CHANGELOG_ENTRIES.length).toBeGreaterThan(0);
+
+    const currentEntry = CHANGELOG_ENTRIES.find((entry) => entry.version === APP_VERSION);
+    expect(currentEntry).toBeDefined();
+    expect(currentEntry?.sections.length).toBeGreaterThan(0);
+    expect(currentEntry?.sections.every((section) => section.items.length > 0)).toBe(true);
+  });
+
+  it('passes monorepo version and changelog consistency check', () => {
+    const result = checkVersions(DEFAULT_ROOT_DIR);
+    expect(result).toEqual({
+      ok: true,
+      version: '0.1.0',
+      mismatches: [],
+    });
+  });
+
+  it('parses Keep a Changelog entries, skips empty [Unreleased], and preserves categories', () => {
+    const sample = [
+      '# Changelog',
+      '',
+      '## [Unreleased]',
+      '',
+      '## [0.2.0] - 2026-12-20',
+      '',
+      'Release highlight summary.',
+      '',
+      '### Added',
+      '- Added dark theme support.',
+      '* Added keyboard shortcuts.',
+      '',
+      '### Fixed',
+      '- Fixed export dialog layout.',
+      '',
+      '## [0.1.0] - Pre-release',
+      '',
+      '### Added',
+      '- Initial preview.',
+    ].join('\n');
+
+    const entries = parseChangelog(sample);
+    expect(entries).toHaveLength(2);
+    expect(entries[0]).toEqual({
+      version: '0.2.0',
+      date: '2026-12-20',
+      summary: 'Release highlight summary.',
+      sections: [
+        {
+          category: 'Added',
+          items: ['Added dark theme support.', 'Added keyboard shortcuts.'],
+        },
+        {
+          category: 'Fixed',
+          items: ['Fixed export dialog layout.'],
+        },
+      ],
+    });
+    expect(entries[1]).toEqual({
+      version: '0.1.0',
+      date: 'Pre-release',
+      sections: [
+        {
+          category: 'Added',
+          items: ['Initial preview.'],
+        },
+      ],
+    });
+  });
+
+  it('includes [Unreleased] with date: null when it contains items', () => {
+    const sample = [
+      '## [Unreleased]',
+      '',
+      '### Added',
+      '- Pending feature.',
+      '',
+      '## [0.1.0] - Pre-release',
+      '',
+      '### Added',
+      '- Initial release.',
+    ].join('\n');
+
+    const entries = parseChangelog(sample);
+    expect(entries[0]).toEqual({
+      version: 'Unreleased',
+      date: null,
+      sections: [
+        {
+          category: 'Added',
+          items: ['Pending feature.'],
+        },
+      ],
+    });
+  });
+
+  it('promotes [Unreleased] notes into a new versioned release section', () => {
+    const before = [
+      '# Changelog',
+      '',
+      '## [Unreleased]',
+      '',
+      '### Added',
+      '- Windows & Linux packaging.',
+      '',
+      '## [0.1.0] - Pre-release',
+      '',
+      '### Added',
+      '- Initial macOS release.',
+      '',
+    ].join('\n');
+
+    const after = promoteChangelogRelease(before, '0.2.0', '2026-12-24');
+    expect(after).toContain('## [Unreleased]\n\n## [0.2.0] - 2026-12-24');
+    expect(after).toContain('- Windows & Linux packaging.');
+    const parsed = parseChangelog(after);
+    expect(parsed.map((item) => [item.version, item.date])).toEqual([
+      ['0.2.0', '2026-12-24'],
+      ['0.1.0', 'Pre-release'],
+    ]);
+  });
+
+  it('updates an existing Pre-release heading date when promoting the same version', () => {
+    const before = [
+      '# Changelog',
+      '',
+      '## [Unreleased]',
+      '',
+      '## [0.1.0] - Pre-release',
+      '',
+      '### Added',
+      '- Initial release.',
+      '',
+    ].join('\n');
+
+    const after = promoteChangelogRelease(before, '0.1.0', '2026-12-10');
+    expect(after).toContain('## [0.1.0] - 2026-12-10');
+    expect(after).not.toContain('Pre-release');
+  });
+
+  it('inserts external CI/CD release notes directly under [Unreleased]', () => {
+    const before = [
+      '# Changelog',
+      '',
+      '## [Unreleased]',
+      '',
+      '## [0.1.0] - Pre-release',
+      '',
+      '### Added',
+      '- Initial release.',
+      '',
+    ].join('\n');
+
+    const external = '### Fixed\n- CI hotfix for macOS notarization.';
+    const after = promoteChangelogRelease(before, '0.1.1', '2026-12-15', external);
+    const parsed = parseChangelog(after);
+    expect(parsed.map((item) => item.version)).toEqual(['0.1.1', '0.1.0']);
+    expect(parsed[0]?.sections).toEqual([
+      {
+        category: 'Fixed',
+        items: ['CI hotfix for macOS notarization.'],
+      },
+    ]);
+  });
+
+  it('generates browser-safe TypeScript without Node built-in imports', () => {
+    const code = generateVersionModule('0.1.0', [
+      { version: '0.1.0', date: 'Pre-release', sections: [{ category: 'Added', items: ['Item'] }] },
+    ]);
+    expect(code).not.toContain('node:');
+    expect(code).toContain("export const APP_VERSION: string = \"0.1.0\";");
+    expect(code).toContain('export const CHANGELOG_ENTRIES: readonly ChangelogEntry[]');
+  });
+});
