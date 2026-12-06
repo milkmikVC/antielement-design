@@ -39,11 +39,11 @@ body {
   gap: 8px;
 }
 
-.pane-dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 3px;
-  background: #d97757;
+.pane-brand-mark {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  display: block;
 }
 
 .pane-title {

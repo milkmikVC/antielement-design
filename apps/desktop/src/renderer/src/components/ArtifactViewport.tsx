@@ -57,7 +57,7 @@ interface ArtifactViewportProps {
     viewMode: CanvasViewMode;
     singleFitMode: SingleFitMode;
     playingFrameId: string | null;
-    frames: CanvasFrameInfo[];
+    frames?: CanvasFrameInfo[];
   }) => void;
   onPinSelect: (commentId: string) => void;
   onElementSelect: (selection: SelectedElementInfo | null) => void;
@@ -108,6 +108,25 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
     width: 1200,
     height: 800,
   });
+
+  const callbacksRef = useRef({
+    onViewportStateChange,
+    onPinSelect,
+    onElementSelect,
+    onSelectionRectChange,
+    onEditModeAvailable,
+    onOpenFullWindow,
+  });
+  callbacksRef.current = {
+    onViewportStateChange,
+    onPinSelect,
+    onElementSelect,
+    onSelectionRectChange,
+    onEditModeAvailable,
+    onOpenFullWindow,
+  };
+  const stageWidthRef = useRef(stageSize.width);
+  stageWidthRef.current = stageSize.width;
 
   const fontFaceCss = useMemo(() => {
     const base = typeof window !== 'undefined' ? window.location.href : 'http://localhost/';
@@ -180,19 +199,20 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
       if (!data || typeof data !== 'object') {
         return;
       }
+      const cbs = callbacksRef.current;
       if (data.type === '__studio_viewport_state') {
-        onViewportStateChange({
+        cbs.onViewportStateChange({
           zoom: typeof data.zoom === 'number' ? data.zoom : 1,
           focusedFrameId: typeof data.focusedFrameId === 'string' ? data.focusedFrameId : null,
           viewMode: data.viewMode === 'single' ? 'single' : 'overview',
           singleFitMode: data.singleFitMode === 'fit' ? 'fit' : 'fill',
           playingFrameId: typeof data.playingFrameId === 'string' ? data.playingFrameId : null,
-          frames: Array.isArray(data.frames) ? (data.frames as CanvasFrameInfo[]) : [],
+          ...(Array.isArray(data.frames) ? { frames: data.frames as CanvasFrameInfo[] } : {}),
         });
       } else if (data.type === '__studio_pin_click' && typeof data.commentId === 'string') {
-        onPinSelect(data.commentId);
+        cbs.onPinSelect(data.commentId);
       } else if (data.type === '__edit_mode_available') {
-        onEditModeAvailable();
+        cbs.onEditModeAvailable();
       } else if (data.type === '__studio_open_full_window' && typeof data.frameId === 'string') {
         const w = typeof data.width === 'number' ? data.width : 1440;
         const h =
@@ -201,7 +221,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
             : w <= 480
               ? 844
               : Math.round((w * 900) / 1440);
-        onOpenFullWindow({
+        cbs.onOpenFullWindow({
           id: data.frameId,
           title: typeof data.title === 'string' ? data.title : data.frameId,
           width: w,
@@ -212,7 +232,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
         const ftitle = typeof data.title === 'string' ? data.title : fid;
         const fw = typeof data.width === 'number' ? data.width : 1440;
         const fh = typeof data.height === 'number' ? data.height : 900;
-        const cx = typeof data.clientX === 'number' ? data.clientX : stageSize.width - 24;
+        const cx = typeof data.clientX === 'number' ? data.clientX : stageWidthRef.current - 24;
         const cy = typeof data.clientY === 'number' ? data.clientY : 72;
         setExportMenuTarget({
           frameId: fid,
@@ -223,9 +243,9 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
           y: cy,
         });
       } else if (data.type === '__studio_element_selected') {
-        onElementSelect((data.selection as SelectedElementInfo | null) ?? null);
+        cbs.onElementSelect((data.selection as SelectedElementInfo | null) ?? null);
       } else if (data.type === '__studio_selection_rect' && data.rect) {
-        onSelectionRectChange({
+        cbs.onSelectionRectChange({
           rect: data.rect as SelectionScreenRect,
           styles: data.styles as ComputedElementStyles | undefined,
           hasOverrides:
@@ -253,15 +273,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
 
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [
-    onViewportStateChange,
-    onPinSelect,
-    onElementSelect,
-    onSelectionRectChange,
-    onEditModeAvailable,
-    onOpenFullWindow,
-    stageSize.width,
-  ]);
+  }, []);
 
   const handleOpenCommentFromSelection = () => {
     if (!selectedElement) {

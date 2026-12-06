@@ -1,18 +1,20 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { WebSocketServer, WebSocket } from 'ws';
-import type {
-  ActiveStudioContext,
-  CreateCommentInput,
-  CreateProjectInput,
-  DaemonInfo,
-  DaemonWsEvent,
-  ImportArtifactInput,
-  StudioActiveView,
-  UpdateArtifactMetaInput,
-  UpdateCommentInput,
-  UpdateProjectInput,
-  UpsertArtifactInput,
+import {
+  APP_VERSION,
+  type ActiveStudioContext,
+  type CreateCommentInput,
+  type CreateProjectInput,
+  type DaemonInfo,
+  type DaemonWsEvent,
+  type ImportArtifactInput,
+  type OpenArtifactResult,
+  type StudioActiveView,
+  type UpdateArtifactMetaInput,
+  type UpdateCommentInput,
+  type UpdateProjectInput,
+  type UpsertArtifactInput,
 } from '@antielement/shared';
 import { importClaudeArtifact } from './importer.js';
 import {
@@ -25,6 +27,7 @@ import {
   ensureGlobalDirs,
   getArtifact,
   getDesignSystem,
+  getProjectManifest,
   getProjectSnapshot,
   listComments,
   listProjects,
@@ -38,7 +41,7 @@ import {
   writeDaemonInfo,
 } from './store.js';
 
-export const DAEMON_VERSION = '0.2.0';
+export const DAEMON_VERSION = APP_VERSION;
 
 const MAX_JSON_BODY_BYTES = 10 * 1024 * 1024;
 const ARTIFACT_RAW_CSP =
@@ -235,6 +238,75 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
         sendJson(res, 200, { context: activeContext });
         return;
       }
+    }
+
+    if (pathname === '/api/studio/open' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const projectId = typeof body.projectId === 'string' ? body.projectId.trim() : '';
+      const artifactId = typeof body.artifactId === 'string' ? body.artifactId.trim() : '';
+      const frameId =
+        typeof body.frameId === 'string' && body.frameId.trim() ? body.frameId.trim() : null;
+      const focusWindow = body.focusWindow === true;
+
+      if (!projectId || !artifactId) {
+        throw new HttpRequestError(400, '"projectId" and "artifactId" are required.');
+      }
+
+      const manifest = await getProjectManifest(projectId, homeDir);
+      const artifact = manifest.artifacts.find((a) => a.id === artifactId);
+      if (!artifact) {
+        throw new StoreError(
+          404,
+          `Artifact "${artifactId}" not found in project "${projectId}".`,
+        );
+      }
+
+      const alreadyActive = Boolean(
+        activeContext &&
+          (activeContext.view === 'canvas' || activeContext.view === 'full-window') &&
+          activeContext.projectId === projectId &&
+          activeContext.artifactId === artifactId,
+      );
+
+      let connectedClients = 0;
+      if (wss) {
+        for (const client of wss.clients) {
+          if (client.readyState === WebSocket.OPEN) {
+            connectedClients += 1;
+          }
+        }
+      }
+
+      broadcast({
+        type: 'studio.openArtifact',
+        projectId,
+        artifactId,
+        ...(frameId ? { frameId } : {}),
+        ...(focusWindow ? { focusWindow: true } : {}),
+        manifest,
+      });
+
+      if (connectedClients > 0 && !alreadyActive) {
+        activeContext = {
+          view: 'canvas',
+          projectId,
+          artifactId,
+          frameId: frameId ?? null,
+          updatedAt: new Date().toISOString(),
+        };
+      }
+
+      const result: OpenArtifactResult = {
+        opened: connectedClients > 0,
+        alreadyActive,
+        connectedClients,
+        projectId,
+        artifactId,
+        artifactTitle: artifact.title,
+        ...(frameId ? { frameId } : {}),
+      };
+      sendJson(res, 200, result);
+      return;
     }
 
     if (pathname === '/api/projects') {
@@ -481,19 +553,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
             sendJson(res, 200, { comment: result.comment });
             return;
           }
-          if (method === 'PATCH') {
-          const body = await readJsonBody(req);
-          const result = await updateArtifactMeta(
-            projectId,
-            artifactId,
-            body as unknown as UpdateArtifactMetaInput,
-            homeDir,
-          );
-          broadcast({ type: 'project.updated', projectId, manifest: result.manifest });
-          sendJson(res, 200, { meta: result.meta });
-          return;
-        }
-        if (method === 'DELETE') {
+          if (method === 'DELETE') {
             const comments = await deleteComment(projectId, artifactId, commentId, homeDir);
             broadcast({ type: 'comments.updated', projectId, artifactId, comments });
             sendJson(res, 200, { deleted: true });

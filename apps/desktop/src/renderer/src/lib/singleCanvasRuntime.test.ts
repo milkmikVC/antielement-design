@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildFullWindowHtml,
+  buildFullWindowHtmlBatch,
   buildThumbnailHtml,
   injectSingleCanvasRuntime,
 } from './singleCanvasRuntime.js';
@@ -223,5 +224,25 @@ describe('injectSingleCanvasRuntime', () => {
     const runtimeMatch = canvasHtml.match(/<script data-ae-runtime="1">([\s\S]*?)<\/script>/);
     expect(runtimeMatch?.[1]).toBeTruthy();
     expect(() => new Function(runtimeMatch![1]!)).not.toThrow();
+  });
+
+  it('batch-builds multiple bundle artboards consistently with buildFullWindowHtml', () => {
+    const bundleHtml = `<!doctype html><html><body>
+      <script type="application/json" id="ae-bundle-assets">${JSON.stringify({
+        'shared.js': { kind: 'text', text: 'window.__shared = 42;' },
+        'theme.css': { kind: 'text', text: 'body{color:#111}' },
+      }).replace(/</g, '\\u003c')}</script>
+      <script type="application/json" class="ae-iframe-frame" data-ae-frame="a" data-ae-base-path="A.dc.html">${JSON.stringify({
+        html: '<!doctype html><html><head><link rel="stylesheet" href="theme.css"><script src="shared.js"></script></head><body>A</body></html>',
+      }).replace(/</g, '\\u003c')}</script>
+      <script type="application/json" class="ae-iframe-frame" data-ae-frame="b" data-ae-base-path="B.dc.html">${JSON.stringify({
+        html: '<!doctype html><html><head><link rel="stylesheet" href="theme.css"><script src="shared.js"></script></head><body>B</body></html>',
+      }).replace(/</g, '\\u003c')}</script>
+    </body></html>`;
+
+    const batch = buildFullWindowHtmlBatch(bundleHtml, ['a', 'b'], '/*font*/');
+    expect(batch.get('a')).toBe(buildFullWindowHtml(bundleHtml, 'a', '/*font*/'));
+    expect(batch.get('b')).toBe(buildFullWindowHtml(bundleHtml, 'b', '/*font*/'));
+    expect(batch.get('a')).toContain('/*font*/');
   });
 });

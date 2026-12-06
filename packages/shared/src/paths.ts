@@ -94,3 +94,7 @@ export function getProjectAssetsDir(projectId: string, homeDir?: string): string
 export function getProjectVersionsDir(projectId: string, homeDir?: string): string {
   return path.join(getProjectDir(projectId, homeDir), 'versions');
 }
+
+export function getThumbnailCacheDir(homeDir?: string): string {
+  return path.join(getGlobalHomeDir(homeDir), 'cache', 'thumbnails');
+}

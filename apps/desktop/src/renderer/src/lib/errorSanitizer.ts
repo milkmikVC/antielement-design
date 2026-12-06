@@ -3,6 +3,10 @@ export type ErrorContext =
   | 'load-artifact'
   | 'create-project'
   | 'create-artifact'
+  | 'rename-artifact'
+  | 'duplicate-artifact'
+  | 'move-artifact'
+  | 'delete-artifact'
   | 'import'
   | 'export'
   | 'save'
@@ -36,6 +40,26 @@ const CONTEXT_COPY: Record<ErrorContext, UserFacingError> = {
     title: 'Could not create artifact',
     message: 'The new artifact could not be initialized.',
     suggestion: 'Please try again in a moment.',
+  },
+  'rename-artifact': {
+    title: 'Could not rename artifact',
+    message: 'The artifact title could not be updated right now.',
+    suggestion: 'Check that the title is not empty and try again.',
+  },
+  'duplicate-artifact': {
+    title: 'Could not duplicate artifact',
+    message: 'A copy of this artifact could not be created right now.',
+    suggestion: 'Please try again in a moment.',
+  },
+  'move-artifact': {
+    title: 'Could not move artifact',
+    message: 'This artifact could not be moved to the selected project.',
+    suggestion: 'Make sure the destination project is available and try again.',
+  },
+  'delete-artifact': {
+    title: 'Could not delete artifact',
+    message: 'This artifact could not be deleted right now.',
+    suggestion: 'Refresh your library and try again.',
   },
   import: {
     title: 'Could not import file',

@@ -2,22 +2,40 @@ import { defineConfig, externalizeDepsPlugin } from 'electron-vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
-export default defineConfig({
-  main: {
-    plugins: [externalizeDepsPlugin({ exclude: ['@antielement/shared', '@antielement/daemon', 'fflate'] })],
-  },
-  preload: {
-    plugins: [externalizeDepsPlugin({ exclude: ['@antielement/shared', '@antielement/daemon'] })],
-    build: {
-      rollupOptions: {
-        output: {
-          format: 'cjs',
-          entryFileNames: '[name].cjs',
+export default defineConfig(({ command }) => {
+  const isBuild = command === 'build';
+
+  return {
+    main: {
+      plugins: [
+        externalizeDepsPlugin({
+          exclude: ['@antielement/shared', '@antielement/daemon', 'fflate', 'pdf-lib', 'ws'],
+        }),
+      ],
+      build: {
+        minify: isBuild ? 'esbuild' : false,
+        rollupOptions: {
+          external: ['bufferutil', 'utf-8-validate'],
         },
       },
     },
-  },
-  renderer: {
-    plugins: [tailwindcss(), react()],
-  },
+    preload: {
+      plugins: [externalizeDepsPlugin({ exclude: ['@antielement/shared', '@antielement/daemon'] })],
+      build: {
+        minify: isBuild ? 'esbuild' : false,
+        rollupOptions: {
+          output: {
+            format: 'cjs',
+            entryFileNames: '[name].cjs',
+          },
+        },
+      },
+    },
+    renderer: {
+      plugins: [tailwindcss(), react()],
+      build: {
+        minify: isBuild ? 'esbuild' : false,
+      },
+    },
+  };
 });

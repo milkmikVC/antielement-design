@@ -1,7 +1,7 @@
 # Artifact 载体与通信协议
 
 > Status: Current
-> Last reviewed: 2026-12-05
+> Last reviewed: 2026-12-06
 > Applies to: File layout, DESIGN.md format, EDITMODE/postMessage protocol, inline comment schema, and Phase 1 MCP/Skill contracts.
 
 > [!NOTE]
@@ -64,6 +64,7 @@
 ## 3. 单层画布打点批注规范
 
 - **页面/方案标注（`[data-ae-frame]`）**：每个 Artifact 内的页面或方案使用 `<section data-ae-frame="<id>" data-title="..." data-note="..." data-width="1440" data-height="900">` 包裹（单页网页如未显式包裹，单层画布运行时会自动包装为 `main` Frame），确保标准 `1440×900`（桌面）或 `390×844`（移动）名义视口比例、清晰文字标注与完整交互预览。
+- **同主题同 Artifact 演进约定**：针对同一设计主题或功能流程的后续修改、方案微调/衍生变体或新增关联页面，默认复用同一个 `artifactId`——先调用 `get_artifact` 读取磁盘最新源码，在原 `[data-ae-frame]` 上局部更新或追加新的 `<section data-ae-frame>` 画板（同时保留未改动画板与用户已调节的 `/*EDITMODE-BEGIN*/` 默认值），再写回同一 `artifactId`；仅在切换至无关设计主题、单独维护 `kind: "design-system"` 规范，或用户明确要求新建独立 Artifact 时才创建新的 `artifactId`。
 - **响应式 HTML + 名义画板视口 + Full Window（`Fill` / `Fit`）架构**：
   - **产物源码层**：画板内部采用流式响应式网页布局（`width: 100%` / Flex / Grid），不写死外层固定像素盒子。
   - **画布模式（Canvas）**：外层画板容器按 `data-width` / `data-height` 锁定名义视口尺寸（默认 `1440×900` 或 `390×844`），并注入 `container-type: inline-size` 以隔离多画板容器宽度；画板默认锁定交互，点击 `▶ Play` 后才解锁内部点击与滚动。
@@ -86,19 +87,19 @@
 
 | Skill 名称 | 核心职责 |
 | --- | --- |
-| `design-orchestrator` | 总控路由：检查 Daemon 状态与 `DESIGN.md`、路由单层多方案探索或原型生成、执行 `list_comments` → 保留 `EDITMODE` 局部修改 → `resolve_comment` 闭环 |
+| `design-orchestrator` | 总控路由：检查 Daemon 状态与 `DESIGN.md`、优先定位并复用同主题现有 `artifactId`、路由单层多方案探索或同 Artifact 内就地修改/追加画板，以及执行 `list_comments` → 保留 `EDITMODE` 局部修改 → `resolve_comment` 闭环 |
 | `design-comments` | 斜杠命令 `/design-comments`：通过 `get_active_artifact` 自动定位 Electron 当前打开的 Artifact，拉取 open 批注、保留 `EDITMODE` 局部修改、热更新并标记 `resolved` |
 | `design-system-extract` | 扫描当前代码库（CSS 变量、Tailwind 配置、组件）或品牌描述，生成并写入双层 `DESIGN.md` |
-| `design-options` | 在同一个 Artifact 内并排组织 2–3 个信息架构显著不同的 `1440px`/`390px` `[data-ae-frame]` 候选方案供对比与 1:1 聚焦 |
+| `design-options` | 在同一个 Artifact 内并排组织 2–3 个信息架构显著不同的 `1440px`/`390px` `[data-ae-frame]` 候选方案供对比与 1:1 聚焦；后续方案迭代在同一 `artifactId` 内就地修订或追加变体画板 |
 | `frontend-prototype` | 按 `DESIGN.md` 与 Anti-Slop 纪律产出单文件自包含 HTML Artifact，强制注入 `[data-ae-frame]`、`TWEAK_DEFAULTS` 区块、`postMessage` 握手、`antielement:tweaks` 监听与 `data-dc-id` 锚点 |
 
 ### 4.2 Phase 1 MCP 资源与工具组（已实现并验证）
 
 - **UI 资源**：`ui://antielement/studio-pane.html`（MIME `text/html;profile=mcp-app`，由 `esbuild` 打包为单文件 HTML `dist/studio-pane.html`）
-- **模型可见工具（15 个）**：
+- **模型可见工具（16 个）**：
   - 健康与项目：`get_daemon_status`、`list_projects`、`create_project`、`get_project_state`、`get_active_artifact`
   - 设计系统：`get_design_system`、`upsert_design_system`
-  - Artifact 管理：`get_artifact`、`upsert_artifact`、`patch_artifact_editmode`、`delete_artifact`
+  - Artifact 管理：`get_artifact`、`upsert_artifact`、`patch_artifact_editmode`、`delete_artifact`、`open_artifact`（驱动 Electron 桌面端跳转打开目标 Artifact 与可选 `[data-ae-frame]`）
   - 导入与批注联动：`import_claude_bundle`、`list_comments`、`resolve_comment`
   - 侧边栏入口：`open_studio_pane`（声明 `aux_pane` 与 `global` entrypoints，关联 `ui://antielement/studio-pane.html`）
 - **App 专用工具（3 个，`_meta.ui.visibility: ["app"]`）**：`app_get_studio_state`、`app_get_artifact_preview`、`app_update_comment_status`
@@ -107,9 +108,9 @@
 
 ## 5. Local Daemon HTTP + WebSocket API（已实现并验证）
 
-Daemon 默认绑定 `127.0.0.1` 并在 `~/.antielement-design/daemon.json` 暴露端口与 PID；`/ws` 端点广播 `projects.updated`、`project.updated`、`designSystem.updated`、`artifact.updated`、`artifact.deleted` 与 `comments.updated` 事件。
+Daemon 默认绑定 `127.0.0.1` 并在 `~/.antielement-design/daemon.json` 暴露端口与 PID；`/ws` 端点广播 `projects.updated`、`project.updated`、`designSystem.updated`、`artifact.updated`、`artifact.deleted`、`comments.updated` 与 `studio.openArtifact` 事件。
 
-- **健康与实时上下文**：`GET /healthz`、`GET|PUT /api/studio/context`、`GET|POST /api/projects`、`GET|PATCH|DELETE /api/projects/:projectId`
+- **健康与实时上下文**：`GET /healthz`、`GET|PUT /api/studio/context`、`POST /api/studio/open`、`GET|POST /api/projects`、`GET|PATCH|DELETE /api/projects/:projectId`
 - **设计系统**：`GET|PUT /api/projects/:projectId/design-system`
 - **Artifact 与 EDITMODE 回写**：
   - `GET|PUT|DELETE /api/projects/:projectId/artifacts/:artifactId`

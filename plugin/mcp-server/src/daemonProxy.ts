@@ -9,6 +9,8 @@ import {
   type DaemonInfo,
   type ImportArtifactInput,
   type ImportArtifactResult,
+  type OpenArtifactRequest,
+  type OpenArtifactResult,
   type ProjectManifest,
   type ProjectSnapshot,
   type UpdateArtifactMetaInput,
@@ -81,7 +83,7 @@ export function createDaemonProxy(homeDir?: string) {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
         throw new DaemonUnavailableError(
-          `Local Daemon is not running (${infoPath} not found). Open Antielement Design Studio or run "pnpm dev:daemon".`,
+          `Local Daemon is not running (${infoPath} not found). Open the Antielement Design desktop app to start it.`,
         );
       }
       throw new DaemonUnavailableError(
@@ -260,6 +262,14 @@ export function createDaemonProxy(homeDir?: string) {
         `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}`,
         { method: 'DELETE' },
       );
+    },
+
+    async openArtifact(input: OpenArtifactRequest): Promise<OpenArtifactResult> {
+      const { data } = await requestJson<OpenArtifactResult>('/api/studio/open', {
+        method: 'POST',
+        body: JSON.stringify(input),
+      });
+      return data;
     },
 
     async listComments(

@@ -10,8 +10,11 @@ interface AntigravitySetupDialogProps {
   daemonPort?: number;
   wsConnected: boolean;
   checking: boolean;
+  installing: boolean;
   checkError: string | null;
+  installNotice: string | null;
   onRecheck: () => Promise<void>;
+  onInstallPlugin: () => Promise<void>;
   onClose: () => void;
 }
 
@@ -53,18 +56,18 @@ function buildSetupPrompt(status: AntigravityIntegrationStatus | null): string {
   if (status?.state === 'disabled') {
     return [
       'Help me inspect and re-enable the Antielement Design plugin in Antigravity:',
-      `1. Verify that ${pluginDir} exists and mcp-server/dist/index.js is built.`,
+      `1. Verify that ${pluginDir}/plugin.json and ${pluginDir}/mcp-server/dist/index.mjs exist.`,
       '2. Give me the clickable management link [Antielement Design](customization://antielement-design) so I can enable it from Customizations (do not edit ~/.gemini/config/config.json directly).',
       '3. Once enabled, instruct me to restart Antigravity (or start a new conversation) so the studio MCP server loads, then run get_daemon_status to confirm the desktop connection.',
     ].join('\n');
   }
 
   return [
-    'Help me set up and connect the Antielement Design plugin for Antigravity:',
-    '1. Locate my local antielement-design repository (ask me for its path if you cannot find it in the active workspace or nearby folders) and run "pnpm --filter @antielement/mcp-server build" so plugin/mcp-server/dist/index.js and plugin/bin/start-mcp.sh are ready.',
-    `2. Symlink <repo>/plugin to ${pluginDir} (ln -sfn "<repo>/plugin" "${pluginDir}"); never hand-edit ~/.gemini/config/config.json.`,
-    '3. Verify that Antigravity discovers the antielement-design plugin and that studio MCP starts cleanly via stdio.',
-    '4. When installation succeeds, clearly instruct me to restart Antigravity so the new plugin and MCP tools load, then verify with get_daemon_status that the desktop studio is connected.',
+    'Help me verify and connect the Antielement Design plugin for Antigravity (macOS):',
+    `1. Check if ${pluginDir} is installed (containing plugin.json, mcp_config.json, bin/start-mcp.sh, and mcp-server/dist/index.mjs). If missing, copy the bundled plugin directory from "/Applications/Antielement Design.app/Contents/Resources/plugin" to "${pluginDir}" (or "~/Applications/Antielement Design.app/Contents/Resources/plugin"). Never hand-edit ~/.gemini/config/config.json.`,
+    `2. Verify "bash ${pluginDir}/bin/start-mcp.sh" can start cleanly via stdio.`,
+    '3. Once installed, clearly instruct me to restart Antigravity so the new plugin and studio MCP tools load.',
+    '4. After restarting, call get_daemon_status to confirm the desktop app is connected.',
   ].join('\n');
 }
 
@@ -74,8 +77,11 @@ export const AntigravitySetupDialog: React.FC<AntigravitySetupDialogProps> = ({
   daemonPort,
   wsConnected,
   checking,
+  installing,
   checkError,
+  installNotice,
   onRecheck,
+  onInstallPlugin,
   onClose,
 }) => {
   const state = status?.state ?? 'not-installed';
@@ -251,9 +257,9 @@ export const AntigravitySetupDialog: React.FC<AntigravitySetupDialogProps> = ({
                 </span>
               ) : (
                 <span>
-                  Send the Setup Prompt below to your Antigravity Agent. Once setup completes,{' '}
-                  <strong className="font-semibold">restart Antigravity</strong> as instructed and click{' '}
-                  <strong className="font-semibold">Re-check Status</strong> (or send a starter prompt) to verify the connection.
+                  Click <strong className="font-semibold">Install Plugin</strong> below (or send the Setup Prompt to your Antigravity Agent), then{' '}
+                  <strong className="font-semibold">restart Antigravity</strong> and click{' '}
+                  <strong className="font-semibold">Re-check Status</strong> to verify the connection.
                 </span>
               )}
             </div>
@@ -340,25 +346,55 @@ export const AntigravitySetupDialog: React.FC<AntigravitySetupDialogProps> = ({
           className="font-mono text-[11.5px] leading-relaxed text-foreground selection:bg-black/10"
         />
 
+        {installNotice ? (
+          <div className="mt-2.5 flex items-center gap-2 rounded-lg border border-success/30 bg-success-soft px-3 py-2 text-[12px] text-success">
+            <Icon icon="heroicons:check-circle" className="h-4 w-4 shrink-0" />
+            <span>{installNotice}</span>
+          </div>
+        ) : null}
+
         {checkError ? (
           <div className="mt-2.5 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-[12px] text-danger">
             {checkError}
           </div>
         ) : null}
 
-        <div className="mt-4 flex items-center justify-between gap-2">
-          <Button
-            type="button"
-            variant="default"
-            disabled={checking}
-            onClick={() => void onRecheck()}
-          >
-            <Icon
-              icon="heroicons:arrow-path"
-              className={`h-3.5 w-3.5 ${checking ? 'animate-spin' : ''}`}
-            />
-            <span>{checking ? 'Checking...' : 'Re-check Status'}</span>
-          </Button>
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            {status?.pluginSourcePath ? (
+              <Button
+                type="button"
+                variant={state === 'not-installed' ? 'primary' : 'default'}
+                disabled={installing || checking}
+                onClick={() => void onInstallPlugin()}
+              >
+                <Icon
+                  icon={installing ? 'heroicons:arrow-path' : 'heroicons:arrow-down-tray'}
+                  className={`h-3.5 w-3.5 ${installing ? 'animate-spin' : ''}`}
+                />
+                <span>
+                  {installing
+                    ? 'Installing...'
+                    : state === 'not-installed'
+                      ? 'Install Plugin'
+                      : 'Update Plugin'}
+                </span>
+              </Button>
+            ) : null}
+
+            <Button
+              type="button"
+              variant="default"
+              disabled={checking || installing}
+              onClick={() => void onRecheck()}
+            >
+              <Icon
+                icon="heroicons:arrow-path"
+                className={`h-3.5 w-3.5 ${checking ? 'animate-spin' : ''}`}
+              />
+              <span>{checking ? 'Checking...' : 'Re-check Status'}</span>
+            </Button>
+          </div>
 
           <Button type="button" variant="ghost" onClick={onClose}>
             Close

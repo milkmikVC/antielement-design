@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { APP_VERSION } from '@antielement/shared';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
@@ -44,7 +45,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
 
   const server = new McpServer({
     name: 'antielement-design-studio',
-    version: '0.2.0',
+    version: APP_VERSION,
   });
 
   server.registerResource(
@@ -227,7 +228,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     {
       title: 'Upsert Single-Layer Canvas Artifact',
       description:
-        'Create or replace a self-contained single-layer canvas HTML artifact (with labeled [data-ae-frame] frames at 1440px/390px) and broadcast hot reload to Electron.',
+        'Create or update a self-contained single-layer canvas HTML artifact (with labeled [data-ae-frame] frames at 1440px/390px) and broadcast hot reload to Electron. When revising an existing design, exploring follow-up variants, or adding related pages/screens, reuse the existing artifactId (call get_artifact first, then edit frames in place or append new [data-ae-frame] frames) instead of creating a new artifactId unless the topic is unrelated or the user explicitly asks for a separate artifact.',
       inputSchema: {
         projectId: z.string().min(1),
         artifactId: z.string().min(1),
@@ -289,6 +290,37 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
           projectId,
           artifactId,
         });
+      }),
+  );
+
+  server.registerTool(
+    'open_artifact',
+    {
+      title: 'Open Artifact in Desktop Canvas',
+      description:
+        'Navigate the Antielement Design Electron desktop app to open a specific artifact canvas (and optionally focus a [data-ae-frame]). If the desktop app is already showing that artifact, it stays in place without resetting the view. Call this as the final step after creating or modifying an artifact so the user lands directly on the updated canvas.',
+      inputSchema: {
+        projectId: z.string().min(1),
+        artifactId: z.string().min(1),
+        frameId: z
+          .string()
+          .optional()
+          .describe('Optional [data-ae-frame] ID to focus on the canvas'),
+        focusWindow: z
+          .boolean()
+          .optional()
+          .describe('Bring the desktop window to the foreground (defaults to false)'),
+      },
+    },
+    ({ projectId, artifactId, frameId, focusWindow }) =>
+      runTool(async () => {
+        const result = await proxy.openArtifact({ projectId, artifactId, frameId, focusWindow });
+        const text = !result.opened
+          ? `Requested opening "${projectId}/${artifactId}", but no Antielement Design desktop window is currently connected.`
+          : result.alreadyActive
+            ? `Antielement Design is already showing "${projectId}/${artifactId}" ("${result.artifactTitle}").`
+            : `Opened "${projectId}/${artifactId}" ("${result.artifactTitle}") in Antielement Design desktop canvas.`;
+        return toolSuccess(text, { ...result });
       }),
   );
 

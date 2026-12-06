@@ -1,15 +1,17 @@
 {
   "name": "@antielement/mcp-server",
   "version": "0.1.0",
+  "license": "GPL-3.0-only",
   "private": true,
   "type": "module",
-  "main": "./dist/index.js",
+  "main": "./dist/index.mjs",
   "bin": {
-    "antielement-mcp": "./dist/index.js"
+    "antielement-mcp": "./dist/index.mjs"
   },
   "scripts": {
+    "build:server": "node scripts/build-server.mjs",
     "build:ui": "node scripts/build-ui.mjs",
-    "build": "tsc && pnpm run build:ui",
+    "build": "node scripts/build-server.mjs && node scripts/build-ui.mjs",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.ui.json"
   },
   "dependencies": {

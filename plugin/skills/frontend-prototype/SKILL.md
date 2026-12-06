@@ -71,5 +71,5 @@ Every Artifact exposing visual parameters **must** embed a valid JSON object ins
 ## 4. Mandatory `data-dc-id` Anchors & Iteration Safety
 
 - Place stable kebab-case `data-dc-id` attributes on major regions and interactive controls (e.g., `data-dc-id="top-nav"`, `data-dc-id="hero-cta"`, `data-dc-id="pricing-tier-pro"`).
-- When updating an existing Artifact, call `get_artifact` first and preserve the user's current `TWEAK_DEFAULTS` values inside `/*EDITMODE-BEGIN*/.../*EDITMODE-END*/`.
-- Persist the final HTML via `upsert_artifact`.
+- When revising a design, adding follow-up option variants, or adding new screens/pages in the same flow, **reuse the existing `artifactId`**: call `get_artifact` first, edit existing `<section data-ae-frame>` blocks in place or append new `<section data-ae-frame>` frames inside the same HTML document, preserve untouched frames and the user's current `TWEAK_DEFAULTS` inside `/*EDITMODE-BEGIN*/.../*EDITMODE-END*/`, and persist back to the **same `artifactId`** via `upsert_artifact`. Do not fork a new `artifactId` unless the topic is unrelated or the user explicitly asks for a separate Artifact.
+- After `upsert_artifact`, call `open_artifact` (`{ projectId, artifactId }`, plus optional `frameId`) as the final step so the desktop app opens directly on the updated canvas if the user isn't already viewing it.

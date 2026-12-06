@@ -47,6 +47,14 @@ Place each option inside `<body>` as a `<section data-ae-frame>` element—the s
 - **Single-layer discipline**: Never draw simulated studio toolbars, nested frames, or fake window chrome inside a page unless the user literally asked to design an IDE/studio tool.
 - Author every option strictly using **`frontend-prototype`** standards (`/*EDITMODE-BEGIN*/` defaults, `postMessage` handshake, `antielement:tweaks`, `data-dc-id` anchors) and persist via **`upsert_artifact`**.
 
-## 3. Present Comparison
+## 3. Iterative Refinement & Follow-up Variations
 
-Call `open_studio_pane` if helpful, and give a concise 3-bullet comparison highlighting the tradeoff of each option so the user can inspect `1:1 Focus` in Electron or pin comments directly on any frame.
+When the user responds with feedback on an option or wants follow-up variations (for example, refining Option C into C1, C2, and C3), **never create a new Artifact just to keep the old one untouched**:
+
+1. Call `get_artifact` on the current `artifactId` first to read the latest HTML and preserve existing `/*EDITMODE-BEGIN*/` defaults.
+2. Either edit the targeted `<section data-ae-frame>` in place or append the new variation `<section data-ae-frame>` frames inside the **same Artifact** (alongside existing frames, or replacing superseded frames if requested/needed to keep the canvas clean).
+3. Persist via `upsert_artifact` using the **same `artifactId`**.
+
+## 4. Present Comparison
+
+Call `open_artifact` (`{ projectId, artifactId }`) so the Electron desktop canvas opens this Artifact if it isn't active yet, call `open_studio_pane` if helpful, and give a concise 3-bullet comparison highlighting the tradeoff of each option so the user can inspect `1:1 Focus` in Electron or pin comments directly on any frame.

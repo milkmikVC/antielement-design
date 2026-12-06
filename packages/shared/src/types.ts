@@ -68,6 +68,14 @@ export interface AntigravityIntegrationStatus {
   mcpLastSeenAt: string | null;
 }
 
+export interface PluginInstallResult {
+  ok: boolean;
+  mode?: 'copied' | 'symlink-preserved';
+  installPath?: string;
+  antigravity?: AntigravityIntegrationStatus;
+  error?: string;
+}
+
 export type DaemonWsEvent =
   | { type: 'projects.updated'; projects: ProjectManifest[] }
   | { type: 'project.updated'; projectId: string; manifest: ProjectManifest }
@@ -75,7 +83,15 @@ export type DaemonWsEvent =
   | { type: 'artifact.updated'; projectId: string; artifactId: string; updatedAt: string }
   | { type: 'artifact.deleted'; projectId: string; artifactId: string }
   | { type: 'comments.updated'; projectId: string; artifactId: string; comments: CommentItem[] }
-  | { type: 'mcp.connected'; lastSeenAt: string };
+  | { type: 'mcp.connected'; lastSeenAt: string }
+  | {
+      type: 'studio.openArtifact';
+      projectId: string;
+      artifactId: string;
+      frameId?: string | null;
+      focusWindow?: boolean;
+      manifest: ProjectManifest;
+    };
 
 export interface CreateProjectInput {
   id: string;
@@ -190,6 +206,23 @@ export interface SetStudioContextInput {
   frameId?: string | null;
 }
 
+export interface OpenArtifactRequest {
+  projectId: string;
+  artifactId: string;
+  frameId?: string | null;
+  focusWindow?: boolean;
+}
+
+export interface OpenArtifactResult {
+  opened: boolean;
+  alreadyActive: boolean;
+  connectedClients: number;
+  projectId: string;
+  artifactId: string;
+  artifactTitle: string;
+  frameId?: string | null;
+}
+
 export type ExportFormat =
   | 'frame-png-1x'
   | 'frame-png-2x'
@@ -229,5 +262,26 @@ export interface ExportArtifactResult {
   ok: boolean;
   canceled?: boolean;
   filePath?: string;
+  error?: string;
+}
+
+export interface ThumbnailLookupRequest {
+  projectId: string;
+  artifactId: string;
+  updatedAt: string;
+}
+
+export interface ThumbnailRenderRequest extends ThumbnailLookupRequest {
+  html: string;
+  width: number;
+  height: number;
+}
+
+export interface ThumbnailResult {
+  ok: boolean;
+  hit?: boolean;
+  dataUrl?: string;
+  width?: number;
+  height?: number;
   error?: string;
 }
