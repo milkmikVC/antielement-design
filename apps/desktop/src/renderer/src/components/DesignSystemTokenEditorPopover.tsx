@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Icon } from '@iconify/react';
 import type { DesignSystemTokenPatch } from '@antielement/shared';
 import { useI18n } from '../i18n';
+import { FloatingDismissLayer } from './ui/floating-layer';
 
 export interface DsEditorColorState {
   editorKind: 'color';
@@ -179,7 +180,6 @@ export const DesignSystemTokenEditorPopover: React.FC<DesignSystemTokenEditorPop
   onClose,
 }) => {
   const { t } = useI18n();
-  const rootRef = useRef<HTMLDivElement | null>(null);
   const svRef = useRef<HTMLDivElement | null>(null);
   const hueRef = useRef<HTMLDivElement | null>(null);
   const alphaRef = useRef<HTMLDivElement | null>(null);
@@ -221,8 +221,14 @@ export const DesignSystemTokenEditorPopover: React.FC<DesignSystemTokenEditorPop
 
   const latestColorRef = useRef(editor.editorKind === 'color' ? editor.value : '');
   const typeCommitTimerRef = useRef<number | null>(null);
+  const pendingPatchRef = useRef<DesignSystemTokenPatch | null>(null);
 
   useEffect(() => {
+    if (typeCommitTimerRef.current !== null) {
+      window.clearTimeout(typeCommitTimerRef.current);
+      typeCommitTimerRef.current = null;
+    }
+    pendingPatchRef.current = null;
     if (editor.editorKind === 'color') {
       const parsed = parseColorToHsva(editor.value);
       const { r, g, b } = hsvaToRgba(parsed.h, parsed.s, parsed.v, parsed.a);
@@ -245,26 +251,26 @@ export const DesignSystemTokenEditorPopover: React.FC<DesignSystemTokenEditorPop
   }, [editor]);
 
   useEffect(() => {
-    const handlePointerDown = (e: PointerEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
-        onClose();
-      }
-    };
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
-      }
-    };
-    window.addEventListener('pointerdown', handlePointerDown);
-    window.addEventListener('keydown', handleKeyDown);
     return () => {
-      window.removeEventListener('pointerdown', handlePointerDown);
-      window.removeEventListener('keydown', handleKeyDown);
       if (typeCommitTimerRef.current !== null) {
         window.clearTimeout(typeCommitTimerRef.current);
+        typeCommitTimerRef.current = null;
       }
     };
-  }, [onClose]);
+  }, []);
+
+  const handleClose = () => {
+    if (typeCommitTimerRef.current !== null) {
+      window.clearTimeout(typeCommitTimerRef.current);
+      typeCommitTimerRef.current = null;
+    }
+    if (pendingPatchRef.current) {
+      const pending = pendingPatchRef.current;
+      pendingPatchRef.current = null;
+      onCommit(pending);
+    }
+    onClose();
+  };
 
   const popWidth = editor.editorKind === 'color' ? 276 : 292;
   const popHeight = editor.editorKind === 'color' ? 302 : 230;
@@ -290,7 +296,10 @@ export const DesignSystemTokenEditorPopover: React.FC<DesignSystemTokenEditorPop
     };
     onLiveUpdate(patch);
     if (shouldCommit) {
+      pendingPatchRef.current = null;
       onCommit(patch);
+    } else {
+      pendingPatchRef.current = patch;
     }
   };
 
@@ -392,11 +401,18 @@ export const DesignSystemTokenEditorPopover: React.FC<DesignSystemTokenEditorPop
 
     if (typeCommitTimerRef.current !== null) {
       window.clearTimeout(typeCommitTimerRef.current);
+      typeCommitTimerRef.current = null;
     }
     if (immediateCommit) {
+      pendingPatchRef.current = null;
       onCommit(patch);
     } else {
-      typeCommitTimerRef.current = window.setTimeout(() => onCommit(patch), 240);
+      pendingPatchRef.current = patch;
+      typeCommitTimerRef.current = window.setTimeout(() => {
+        typeCommitTimerRef.current = null;
+        pendingPatchRef.current = null;
+        onCommit(patch);
+      }, 240);
     }
   };
 
@@ -408,9 +424,9 @@ export const DesignSystemTokenEditorPopover: React.FC<DesignSystemTokenEditorPop
     const hasEyeDropper = typeof (window as unknown as { EyeDropper?: unknown }).EyeDropper === 'function';
 
     return (
-      <div
-        ref={rootRef}
-        className="ae-pop-in absolute z-40 w-[276px] rounded-[16px] border border-border-strong bg-surface p-3.5 shadow-[var(--ae-shadow-float)] select-none"
+      <FloatingDismissLayer
+        onDismiss={handleClose}
+        className="ae-pop-in absolute w-[276px] rounded-[16px] border border-border-strong bg-surface p-3.5 shadow-[var(--ae-shadow-float)] select-none"
         style={{ left: `${left}px`, top: `${top}px` }}
       >
         {/* 2D Saturation / Value Canvas */}
@@ -549,7 +565,7 @@ export const DesignSystemTokenEditorPopover: React.FC<DesignSystemTokenEditorPop
             <span className="ml-0.5 text-[11px] text-subtle-foreground">%</span>
           </div>
         </div>
-      </div>
+      </FloatingDismissLayer>
     );
   }
 
@@ -565,9 +581,9 @@ export const DesignSystemTokenEditorPopover: React.FC<DesignSystemTokenEditorPop
   // --- Typography ("Text") Popover ---
   const familyEntries = Object.entries(editor.families || {});
   return (
-    <div
-      ref={rootRef}
-      className="ae-pop-in absolute z-40 w-[292px] rounded-[16px] border border-border-strong bg-surface p-3.5 shadow-[var(--ae-shadow-float)] select-none"
+    <FloatingDismissLayer
+      onDismiss={handleClose}
+      className="ae-pop-in absolute w-[292px] rounded-[16px] border border-border-strong bg-surface p-3.5 shadow-[var(--ae-shadow-float)] select-none"
       style={{ left: `${left}px`, top: `${top}px` }}
     >
       <div className="mb-3 flex items-center justify-between">
@@ -576,7 +592,7 @@ export const DesignSystemTokenEditorPopover: React.FC<DesignSystemTokenEditorPop
         </span>
         <button
           type="button"
-          onClick={onClose}
+          onClick={handleClose}
           aria-label={t('dsTokenEditor.closeTypeAria')}
           className="inline-grid h-6 w-6 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-surface-hover hover:text-foreground"
         >
@@ -699,6 +715,6 @@ export const DesignSystemTokenEditorPopover: React.FC<DesignSystemTokenEditorPop
           </span>
         </label>
       </div>
-    </div>
+    </FloatingDismissLayer>
   );
 };

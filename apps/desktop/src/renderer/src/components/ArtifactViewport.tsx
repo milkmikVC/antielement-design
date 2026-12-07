@@ -286,9 +286,22 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
     syncIframeState();
   }, [toolMode, studioTheme, comments, highlightedCommentId, runtimeI18n, artifactLocked, locks]);
 
+  const dsEditorRef = useRef(dsEditor);
+  dsEditorRef.current = dsEditor;
+
+  const dismissDsEditor = () => {
+    if (dsEditorRef.current) {
+      iframeRef.current?.contentWindow?.postMessage(
+        { type: '__studio_ds_close_editor' },
+        '*',
+      );
+    }
+    setDsEditor(null);
+  };
+
   useEffect(() => {
     if (artifactLocked) {
-      setDsEditor(null);
+      dismissDsEditor();
       setDraft(null);
     }
   }, [artifactLocked]);
@@ -296,6 +309,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
   useEffect(() => {
     if (toolMode !== 'interact') {
       setContextMenu(null);
+      dismissDsEditor();
     }
   }, [toolMode]);
 

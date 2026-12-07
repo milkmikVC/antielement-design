@@ -13,5 +13,6 @@
 ## 工程原则
 
 - 遵循架构决策：Electron 独立桌面端不内置第二套 LLM 对话框，Antigravity 为唯一 AI 大脑；本地文件 Artifact 目录为单一事实源。
+- 桌面端浮层与弹框硬规则（详见 `docs/contributing/desktop-overlays.md`）：凡下拉、菜单、选色/选字体等浮层必须复用 `ui/popover.tsx`（DOM 触发）或 `ui/floating-layer.tsx`（`FloatingDismissLayer`，坐标/iframe 触发），全屏模态遮罩必须含 `ae-no-drag` 并支持点击外部与 `Escape` 关闭；严禁在业务组件中手写 `window/document.addEventListener('pointerdown'|'mousedown'|'click', ...)` 处理外部点击收起（由 `floating-layer.test.ts` 强制守护）。
 - 变更影响架构边界、协议、工具契约或阶段状态时，在同一变更中同步更新对应文档。
 - 分支与合并规范：日常开发均在 `dev` 或功能分支进行，严禁直接向 `main` 提交或推送；所有合入 `main` 的变更必须通过 Pull Request（PR）完成。
