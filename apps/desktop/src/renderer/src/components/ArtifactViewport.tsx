@@ -3,6 +3,7 @@ import { Icon } from '@iconify/react';
 import type {
   CommentAnchor,
   CommentItem,
+  DesignSystemTokenPatch,
   ExportFormat,
   ExportProgressEvent,
 } from '@antielement/shared';
@@ -15,6 +16,11 @@ import type {
 import googleSansLatinExtUrl from '../assets/fonts/google-sans-latin-ext.woff2?url';
 import googleSansLatinUrl from '../assets/fonts/google-sans-latin.woff2?url';
 import { ArtboardExportMenu, type ArtboardExportTarget } from './ArtboardExportMenu';
+import {
+  DesignSystemTokenEditorPopover,
+  type DsEditorState,
+  type DsTypeLiveView,
+} from './DesignSystemTokenEditorPopover';
 import { ElementSelectionToolbar } from './ElementSelectionToolbar';
 import { Button } from './ui/button';
 import { Textarea } from './ui/textarea';
@@ -41,6 +47,7 @@ interface PendingCommentDraft {
 interface ArtifactViewportProps {
   artifactId: string;
   html: string;
+  isDesignSystem?: boolean;
   toolMode: CanvasToolMode;
   studioTheme: StudioTheme;
   comments: CommentItem[];
@@ -67,6 +74,7 @@ interface ArtifactViewportProps {
     hasOverrides?: boolean;
   }) => void;
   onApplyElementStyle: (patch: Record<string, string | null>) => void;
+  onDsTokenCommit?: (patch: DesignSystemTokenPatch) => Promise<void>;
   onToggleProperties: () => void;
   onEditModeAvailable: () => void;
   onOpenFullWindow: (frame: CanvasFrameInfo) => void;
@@ -77,6 +85,7 @@ interface ArtifactViewportProps {
 export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
   artifactId,
   html,
+  isDesignSystem = false,
   toolMode,
   studioTheme,
   comments,
@@ -92,6 +101,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
   onElementSelect,
   onSelectionRectChange,
   onApplyElementStyle,
+  onDsTokenCommit,
   onToggleProperties,
   onEditModeAvailable,
   onOpenFullWindow,
@@ -102,6 +112,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [draft, setDraft] = useState<PendingCommentDraft | null>(null);
   const [exportMenuTarget, setExportMenuTarget] = useState<ArtboardExportTarget | null>(null);
+  const [dsEditor, setDsEditor] = useState<DsEditorState | null>(null);
   const [commentText, setCommentText] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>({
@@ -114,6 +125,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
     onPinSelect,
     onElementSelect,
     onSelectionRectChange,
+    onDsTokenCommit,
     onEditModeAvailable,
     onOpenFullWindow,
   });
@@ -122,6 +134,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
     onPinSelect,
     onElementSelect,
     onSelectionRectChange,
+    onDsTokenCommit,
     onEditModeAvailable,
     onOpenFullWindow,
   };
@@ -142,8 +155,8 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
     if (!html) {
       return '';
     }
-    return injectSingleCanvasRuntime(html, { fontFaceCss });
-  }, [html, fontFaceCss]);
+    return injectSingleCanvasRuntime(html, { fontFaceCss, isDesignSystem });
+  }, [html, fontFaceCss, isDesignSystem]);
 
   const syncIframeState = () => {
     const win = iframeRef.current?.contentWindow;
@@ -169,6 +182,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
   useEffect(() => {
     setDraft(null);
     setExportMenuTarget(null);
+    setDsEditor(null);
     setCommentText('');
   }, [artifactId]);
 
@@ -268,6 +282,39 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
           y: Math.max(16, Math.min(maxH - 188, clientY + 12)),
         });
         setCommentText('');
+      } else if (data.type === '__studio_ds_open_editor' && data.rect) {
+        const rect = data.rect as DsEditorState['rect'];
+        if (data.editorKind === 'color' && typeof data.tokenName === 'string') {
+          setDsEditor({
+            editorKind: 'color',
+            tokenName: data.tokenName,
+            value: typeof data.value === 'string' ? data.value : '#000000',
+            rect,
+          });
+        } else if (
+          data.editorKind === 'type' &&
+          typeof data.groupName === 'string' &&
+          typeof data.styleName === 'string'
+        ) {
+          setDsEditor({
+            editorKind: 'type',
+            groupName: data.groupName,
+            styleName: data.styleName,
+            familyKey: typeof data.familyKey === 'string' ? data.familyKey : 'sans',
+            familyLabel: typeof data.familyLabel === 'string' ? data.familyLabel : 'Sans',
+            families:
+              data.families && typeof data.families === 'object'
+                ? (data.families as Record<string, string>)
+                : { sans: 'system-ui, sans-serif' },
+            fontSize: typeof data.fontSize === 'string' ? data.fontSize : '14px',
+            lineHeight: typeof data.lineHeight === 'string' ? data.lineHeight : '20px',
+            fontWeight: typeof data.fontWeight === 'string' ? data.fontWeight : '500',
+            letterSpacing: typeof data.letterSpacing === 'string' ? data.letterSpacing : '0em',
+            rect,
+          });
+        }
+      } else if (data.type === '__studio_ds_token_commit' && data.patch) {
+        void cbs.onDsTokenCommit?.(data.patch as DesignSystemTokenPatch);
       }
     };
 
@@ -329,7 +376,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
         onLoad={syncIframeState}
       />
 
-      {toolMode === 'interact' && selectedElement && !draft ? (
+      {!isDesignSystem && toolMode === 'interact' && selectedElement && !draft ? (
         <ElementSelectionToolbar
           selection={selectedElement}
           stageWidth={stageSize.width}
@@ -338,6 +385,34 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
           onApplyStyle={onApplyElementStyle}
           onComment={handleOpenCommentFromSelection}
           onToggleProperties={onToggleProperties}
+        />
+      ) : null}
+
+      {isDesignSystem && dsEditor && toolMode === 'interact' ? (
+        <DesignSystemTokenEditorPopover
+          editor={dsEditor}
+          stageWidth={stageSize.width}
+          stageHeight={stageSize.height}
+          onLiveUpdate={(patch: DesignSystemTokenPatch, typeView?: DsTypeLiveView) => {
+            iframeRef.current?.contentWindow?.postMessage(
+              {
+                type: '__studio_ds_live_token_update',
+                patch,
+                ...(typeView ? { view: typeView } : {}),
+              },
+              '*',
+            );
+          }}
+          onCommit={(patch) => {
+            void callbacksRef.current.onDsTokenCommit?.(patch);
+          }}
+          onClose={() => {
+            setDsEditor(null);
+            iframeRef.current?.contentWindow?.postMessage(
+              { type: '__studio_ds_close_editor' },
+              '*',
+            );
+          }}
         />
       ) : null}
 

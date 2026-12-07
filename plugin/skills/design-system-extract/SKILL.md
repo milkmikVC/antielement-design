@@ -15,9 +15,12 @@ Create or upgrade a **structured Design System v2** that serves as the single so
 
 When a local repository (`workspacePath` or active workspace) is available:
 1. Search for CSS variables (`:root`, `@theme`), Tailwind configs (`tailwind.config.*`), shadow/elevation constants, typography scale definitions, layout width constants, motion/easing tokens, icon/SVG assets, and reusable UI primitives.
-2. Audit **WCAG contrast** where foreground/background pairs are tightly defined, and record real usage notes (`usage`) on color, typography, spacing, radius, shadow, and layout tokens.
-3. Inspect codebase localization/copy rules, interactive states (`hover`, `focus-visible`, `disabled`), icon library rules, and code import conventions so they are captured cleanly in `readme` (not pasted as prose walls onto the visual canvas).
-4. If no codebase exists, derive an intentional, domain-appropriate visual identity from the user's brief (never fall back to generic purple/indigo SaaS defaults).
+2. **Mandatory Font Discovery & Bundling**:
+   - Search for `@font-face` declarations, `*.woff2` / `*.woff` / `*.ttf` / `*.otf` font files in the repo (e.g. `src/assets/fonts/`, `public/fonts/`), or `@fontsource*` packages in `node_modules/`.
+   - Always pass discovered local font files via `fonts: [{ family, sourcePath, weight, style, unicodeRange }]` to `upsert_design_system_package` so real fonts are bundled into `design-system/fonts/` and embedded as `@font-face` in `tokens.css` (never omit font files when they exist locally; if fonts come only from an external CDN or system stack, document that in `readme` under Known Caveats / Out-of-Sync).
+3. Audit **WCAG contrast** where foreground/background pairs are tightly defined, and record real usage notes (`usage`) on color, typography, spacing, radius, shadow, and layout tokens.
+4. Inspect codebase localization/copy rules, interactive states (`hover`, `focus-visible`, `disabled`), icon library rules, and code import conventions so they are captured cleanly in `readme` (not pasted as prose walls onto the visual canvas).
+5. If no codebase exists, derive an intentional, domain-appropriate visual identity from the user's brief (never fall back to generic purple/indigo SaaS defaults).
 
 ## 2. Structured Design System v2 Schema (`upsert_design_system_package`)
 

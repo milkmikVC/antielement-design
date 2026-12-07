@@ -826,4 +826,119 @@ describe('local daemon server', () => {
       package: { schemaVersion: 2, title: 'Upgraded System' },
     });
   });
+
+  it('bundles binary fonts into design-system/fonts/ and patches color, type, and spacing tokens via PATCH', async () => {
+    const { baseUrl, homeDir } = await setupTestDaemon();
+
+    await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'font-ds-proj', name: 'Font DS Project' }),
+    });
+
+    const fontFixturePath = path.join(homeDir, 'custom-sans.woff2');
+    await fs.writeFile(fontFixturePath, Buffer.from('wOF2-mock-font-bytes'));
+
+    const putRes = await fetch(`${baseUrl}/api/projects/font-ds-proj/design-system/package`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        artifactId: 'font-ds',
+        title: 'Font DS',
+        tokens: {
+          color: { tokens: [{ name: 'ae-accent', value: '#c86446', usage: 'Accent' }] },
+          type: {
+            families: { sans: "'Custom Sans', sans-serif" },
+            groups: [
+              {
+                name: 'Interface',
+                family: 'sans',
+                styles: [
+                  { name: 'aeBody', fontSize: '14px', lineHeight: '20px', fontWeight: 500, letterSpacing: '0em', sample: 'Hello' },
+                ],
+              },
+            ],
+          },
+          spacing: { tokens: [{ name: 'space-4', value: '16px', usage: 'Grid gap' }] },
+        },
+        fonts: [
+          {
+            family: 'Custom Sans',
+            sourcePath: fontFixturePath,
+            weight: '400 700',
+            style: 'normal',
+            unicodeRange: 'U+0000-00FF',
+          },
+        ],
+        readme: '# Font DS\n',
+      }),
+    });
+    expect(putRes.status).toBe(200);
+    const putData = (await putRes.json()) as {
+      package: { files: Array<{ path: string; kind: string }> };
+    };
+    expect(putData.package.files.some((f) => f.path === 'fonts/custom-sans.woff2' && f.kind === 'font')).toBe(true);
+
+    const artRes = await fetch(`${baseUrl}/api/projects/font-ds-proj/artifacts/font-ds`);
+    const artDetail = (await artRes.json()) as ArtifactDetail;
+    expect(artDetail.html).toContain("font-family: \"Custom Sans\"");
+    expect(artDetail.html).toContain('data:font/woff2;base64,');
+    expect(artDetail.html).toContain('unicode-range: U+0000-00FF');
+    expect(artDetail.html).toContain('data-ds-token-edit="color"');
+    expect(artDetail.html).toContain('data-ds-token-edit="type"');
+    expect(artDetail.html).toContain('data-ds-token-edit="simple"');
+
+    // Patch color, typography, and spacing tokens
+    const patchColorRes = await fetch(
+      `${baseUrl}/api/projects/font-ds-proj/artifacts/font-ds/design-system/tokens`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind: 'color', name: 'ae-accent', value: '#1a73e8' }),
+      },
+    );
+    expect(patchColorRes.status).toBe(200);
+
+    const patchTypeRes = await fetch(
+      `${baseUrl}/api/projects/font-ds-proj/artifacts/font-ds/design-system/tokens`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'type',
+          groupName: 'Interface',
+          styleName: 'aeBody',
+          fontSize: '18px',
+          fontWeight: 600,
+          lineHeight: '26px',
+          letterSpacing: '-0.01em',
+        }),
+      },
+    );
+    expect(patchTypeRes.status).toBe(200);
+
+    const patchSpacingRes = await fetch(
+      `${baseUrl}/api/projects/font-ds-proj/artifacts/font-ds/design-system/tokens`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind: 'simple', category: 'spacing', name: 'space-4', value: '24px' }),
+      },
+    );
+    expect(patchSpacingRes.status).toBe(200);
+
+    const updatedArtRes = await fetch(`${baseUrl}/api/projects/font-ds-proj/artifacts/font-ds`);
+    const updatedArt = (await updatedArtRes.json()) as ArtifactDetail;
+    expect(updatedArt.html).toContain('--ae-accent: #1a73e8;');
+    expect(updatedArt.html).toContain('--space-4: 24px;');
+    expect(updatedArt.html).toContain('font-size:18px;');
+
+    const updatedTokensFile = await fetch(
+      `${baseUrl}/api/projects/font-ds-proj/design-system/file?path=tokens.json&artifactId=font-ds`,
+    );
+    const updatedTokensPayload = (await updatedTokensFile.json()) as { content: string };
+    expect(updatedTokensPayload.content).toContain('#1a73e8');
+    expect(updatedTokensPayload.content).toContain('"24px"');
+    expect(updatedTokensPayload.content).toContain('"18px"');
+  });
 });

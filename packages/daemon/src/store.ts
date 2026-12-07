@@ -27,7 +27,11 @@ import {
   type CreateProjectInput,
   type DaemonInfo,
   type DesignSystemFilePayload,
+  type DesignSystemFontInput,
   type DesignSystemPackage,
+  type DesignSystemTokenPatch,
+  type DesignSystemTokens,
+  type DesignSystemTypeFont,
   type ProjectManifest,
   type ProjectSnapshot,
   type UpdateArtifactMetaInput,
@@ -37,7 +41,10 @@ import {
   type UpsertDesignSystemPackageInput,
   type UpsertDesignSystemPackageResult,
 } from '@antielement/shared';
-import { buildFromPackageInput } from './designSystemBuilder.js';
+import {
+  buildFromPackageInput,
+  rebuildDesignSystemFromFiles,
+} from './designSystemBuilder.js';
 
 export class StoreError extends Error {
   readonly statusCode: 400 | 404 | 409;
@@ -963,6 +970,93 @@ export async function readDesignSystemFile(
   throw new StoreError(404, `Design system file "${safeRel}" not found.`);
 }
 
+const MAX_FONT_FILE_BYTES = 8 * 1024 * 1024;
+const ALLOWED_FONT_EXTS = new Set(['.woff2', '.woff', '.ttf', '.otf']);
+
+async function resolveInputFonts(
+  fontsInput: DesignSystemFontInput[] | undefined,
+): Promise<{ fontBuffers: Map<string, Buffer>; typeFonts: DesignSystemTypeFont[] }> {
+  const fontBuffers = new Map<string, Buffer>();
+  const typeFonts: DesignSystemTypeFont[] = [];
+  if (!fontsInput || fontsInput.length === 0) {
+    return { fontBuffers, typeFonts };
+  }
+
+  for (const entry of fontsInput) {
+    if (!entry?.family?.trim()) continue;
+    let buf: Buffer | null = null;
+    let fileBasename = entry.file ? path.posix.basename(entry.file.replace(/\\/g, '/')) : '';
+
+    if (entry.sourcePath?.trim()) {
+      const srcPath = path.resolve(entry.sourcePath.trim());
+      const ext = path.extname(srcPath).toLowerCase();
+      if (!ALLOWED_FONT_EXTS.has(ext)) {
+        throw new StoreError(400, `Unsupported font extension "${ext}" in "${entry.sourcePath}".`);
+      }
+      const stat = await fs.stat(srcPath).catch(() => null);
+      if (!stat || !stat.isFile()) {
+        throw new StoreError(400, `Font file "${entry.sourcePath}" not found.`);
+      }
+      if (stat.size > MAX_FONT_FILE_BYTES) {
+        throw new StoreError(400, `Font file "${entry.sourcePath}" exceeds 8MB limit.`);
+      }
+      buf = await fs.readFile(srcPath);
+      if (!fileBasename) {
+        fileBasename = path.basename(srcPath);
+      }
+    } else if (entry.contentBase64?.trim()) {
+      const raw = entry.contentBase64.replace(/^data:[^;]+;base64,/i, '').trim();
+      buf = Buffer.from(raw, 'base64');
+      if (buf.byteLength > MAX_FONT_FILE_BYTES) {
+        throw new StoreError(400, `Font payload for "${entry.family}" exceeds 8MB limit.`);
+      }
+      if (!fileBasename) {
+        fileBasename = `${sanitizeDesignSystemSlug(entry.family)}.woff2`;
+      }
+    }
+
+    let relPath: string | undefined;
+    if (buf && fileBasename) {
+      const ext = path.posix.extname(fileBasename).toLowerCase() || '.woff2';
+      const safeBase =
+        path.posix.basename(fileBasename, ext).replace(/[^a-zA-Z0-9._-]+/g, '-') || 'font';
+      relPath = normalizeSafeRelPath(`fonts/${safeBase}${ext}`);
+      fontBuffers.set(relPath, buf);
+    } else if (entry.file?.trim()) {
+      relPath = normalizeSafeRelPath(entry.file.trim());
+    }
+
+    typeFonts.push({
+      family: entry.family.trim(),
+      ...(relPath ? { file: relPath } : {}),
+      ...(entry.weight ? { weight: entry.weight } : {}),
+      ...(entry.style ? { style: entry.style } : {}),
+      ...(entry.unicodeRange ? { unicodeRange: entry.unicodeRange } : {}),
+    });
+  }
+
+  return { fontBuffers, typeFonts };
+}
+
+async function readDesignSystemDirFiles(dir: string): Promise<Map<string, Buffer>> {
+  const files = new Map<string, Buffer>();
+  async function walk(curr: string, rel: string): Promise<void> {
+    const entries = await fs.readdir(curr, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.name === DS_PACKAGE_INDEX_FILE || entry.name === '.DS_Store') continue;
+      const abs = path.join(curr, entry.name);
+      const nextRel = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        await walk(abs, nextRel);
+      } else if (entry.isFile()) {
+        files.set(nextRel, await fs.readFile(abs));
+      }
+    }
+  }
+  await walk(dir, '');
+  return files;
+}
+
 export async function upsertDesignSystemPackage(
   projectId: string,
   input: UpsertDesignSystemPackageInput,
@@ -972,7 +1066,33 @@ export async function upsertDesignSystemPackage(
     throw new StoreError(400, 'Design system package must include a valid "tokens" object.');
   }
 
-  const built = buildFromPackageInput(input);
+  const { fontBuffers, typeFonts } = await resolveInputFonts(input.fonts);
+  const existingFonts = input.tokens.type?.fonts ?? [];
+  const mergedFonts =
+    typeFonts.length > 0
+      ? [
+          ...existingFonts.filter(
+            (ef) => !typeFonts.some((tf) => tf.file && ef.file === tf.file),
+          ),
+          ...typeFonts,
+        ]
+      : existingFonts;
+
+  const nextInput: UpsertDesignSystemPackageInput =
+    mergedFonts.length > 0
+      ? {
+          ...input,
+          tokens: {
+            ...input.tokens,
+            type: {
+              ...(input.tokens.type ?? {}),
+              fonts: mergedFonts,
+            },
+          },
+        }
+      : input;
+
+  const built = buildFromPackageInput(nextInput, fontBuffers);
   const syncToProject = input.syncToProject !== false;
   const generateArtifact = input.generateArtifact !== false;
 
@@ -1047,6 +1167,121 @@ export async function upsertDesignSystemPackage(
       package: built.pkg,
       ...(artifactResult ? { artifact: artifactResult } : {}),
       syncedDesignMd: syncToProject,
+    };
+  });
+}
+
+export async function patchDesignSystemToken(
+  projectId: string,
+  artifactId: string,
+  patch: DesignSystemTokenPatch,
+  homeDir?: string,
+): Promise<{ updatedAt: string; package: DesignSystemPackage; syncedDesignMd: boolean }> {
+  assertSafeIdOrThrow(artifactId, 'artifactId');
+  if (!patch || typeof patch !== 'object' || !('kind' in patch)) {
+    throw new StoreError(400, 'Invalid design system token patch payload.');
+  }
+
+  return withProjectLock(projectId, homeDir, async () => {
+    const manifest = await readManifestOrThrow(projectId, homeDir);
+    const metaIndex = manifest.artifacts.findIndex((a) => a.id === artifactId);
+    if (metaIndex < 0) {
+      throw new StoreError(404, `Artifact "${artifactId}" not found in project "${projectId}".`);
+    }
+    const meta = manifest.artifacts[metaIndex]!;
+    const artDsDir = getArtifactDesignSystemDir(projectId, artifactId, homeDir);
+    const existingPkg = await readDesignSystemPackage(artDsDir);
+    if (!existingPkg) {
+      throw new StoreError(400, 'Token patching is only supported for structured Design System v2 artifacts.');
+    }
+
+    const files = await readDesignSystemDirFiles(artDsDir);
+    const rawTokensBuf = files.get('tokens.json');
+    if (!rawTokensBuf) {
+      throw new StoreError(404, 'tokens.json not found in design system package.');
+    }
+
+    const tokens = JSON.parse(rawTokensBuf.toString('utf8')) as DesignSystemTokens;
+    let mutated = false;
+
+    if (patch.kind === 'color') {
+      const hit = (tokens.color?.tokens ?? []).find((t) => t.name === patch.name);
+      if (!hit) {
+        throw new StoreError(404, `Color token "${patch.name}" not found.`);
+      }
+      hit.value = String(patch.value);
+      mutated = true;
+    } else if (patch.kind === 'type') {
+      const grp = (tokens.type?.groups ?? []).find((g) => g.name === patch.groupName);
+      if (!grp) {
+        throw new StoreError(404, `Typography group "${patch.groupName}" not found.`);
+      }
+      const st = (grp.styles ?? []).find((s) => s.name === patch.styleName);
+      if (!st) {
+        throw new StoreError(404, `Typography style "${patch.styleName}" not found.`);
+      }
+      if (patch.family !== undefined && patch.family.trim()) {
+        if (tokens.type?.families?.[patch.family]) {
+          grp.family = patch.family;
+        } else {
+          const famKey = patch.family
+            .trim()
+            .toLowerCase()
+            .replace(/[^a-z0-9_-]+/g, '-')
+            .replace(/^-+|-+$/g, '') || 'custom';
+          tokens.type = tokens.type ?? {};
+          tokens.type.families = tokens.type.families ?? {};
+          if (!tokens.type.families[famKey]) {
+            tokens.type.families[famKey] = `${JSON.stringify(patch.family.trim())}, system-ui, sans-serif`;
+          }
+          grp.family = famKey;
+        }
+      }
+      if (patch.fontSize !== undefined) st.fontSize = patch.fontSize;
+      if (patch.lineHeight !== undefined) st.lineHeight = patch.lineHeight;
+      if (patch.fontWeight !== undefined) st.fontWeight = patch.fontWeight;
+      if (patch.letterSpacing !== undefined) st.letterSpacing = patch.letterSpacing;
+      mutated = true;
+    } else if (patch.kind === 'simple') {
+      const cat = tokens[patch.category];
+      const hit = cat?.tokens?.find((t) => t.name === patch.name);
+      if (!hit) {
+        throw new StoreError(404, `Token "${patch.category}.${patch.name}" not found.`);
+      }
+      hit.value = patch.value;
+      mutated = true;
+    }
+
+    if (!mutated) {
+      throw new StoreError(400, 'No token changes applied.');
+    }
+
+    files.set('tokens.json', Buffer.from(JSON.stringify(tokens, null, 2) + '\n', 'utf8'));
+    const rebuilt = rebuildDesignSystemFromFiles(files, {
+      source: existingPkg.source,
+      titleOverride: existingPkg.title,
+    });
+
+    const now = new Date().toISOString();
+    await writeFileAtomic(getArtifactHtmlPath(projectId, artifactId, homeDir), rebuilt.html);
+    await writeDesignSystemPackageFiles(artDsDir, rebuilt.pkg, rebuilt.filesToWrite);
+
+    const projDsDir = getProjectDesignSystemDir(projectId, homeDir);
+    const projPkg = await readDesignSystemPackage(projDsDir);
+    const shouldSyncProject = Boolean(projPkg && projPkg.title === existingPkg.title);
+    if (shouldSyncProject) {
+      await writeDesignSystemPackageFiles(projDsDir, rebuilt.pkg, rebuilt.filesToWrite);
+      await writeFileAtomic(getProjectDesignSystemPath(projectId, homeDir), rebuilt.designMd);
+    }
+
+    meta.updatedAt = now;
+    manifest.updatedAt = now;
+    await writeManifest(manifest, homeDir);
+
+    return {
+      updatedAt: now,
+      package: rebuilt.pkg,
+      syncedDesignMd: shouldSyncProject,
     };
   });
 }

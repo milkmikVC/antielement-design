@@ -271,6 +271,7 @@ export function synthesizeTokensCss(
     lines.push(`  src: url('${bufferToDataUri(buf, mime)}') format('${format}');`);
     if (font.weight) lines.push(`  font-weight: ${font.weight};`);
     if (font.style) lines.push(`  font-style: ${font.style};`);
+    if (font.unicodeRange) lines.push(`  unicode-range: ${font.unicodeRange};`);
     lines.push(`  font-display: swap;`);
     lines.push(`}`);
   }
@@ -381,17 +382,22 @@ function preparePreviewHtml(
     .filter(Boolean)
     .join('\n');
 
-  if (!injectedStyles) {
-    return html;
+  const liveVarScript = `<script data-ae-ds-live="1">window.addEventListener('message',function(e){var d=e&&e.data;if(d&&d.type==='__ae_ds_set_var'&&d.cssVar){document.documentElement.style.setProperty(d.cssVar,String(d.value||''));}});<\/script>`;
+
+  if (injectedStyles) {
+    if (/<head\b[^>]*>/i.test(html)) {
+      html = html.replace(/<head\b([^>]*)>/i, `<head$1>\n${injectedStyles}`);
+    } else if (/<html\b[^>]*>/i.test(html)) {
+      html = html.replace(/<html\b([^>]*)>/i, `<html$1>\n<head>\n${injectedStyles}\n</head>`);
+    } else {
+      html = `${injectedStyles}\n${html}`;
+    }
   }
 
-  if (/<head\b[^>]*>/i.test(html)) {
-    return html.replace(/<head\b([^>]*)>/i, `<head$1>\n${injectedStyles}`);
+  if (/<\/body>/i.test(html)) {
+    return html.replace(/<\/body>/i, `${liveVarScript}\n</body>`);
   }
-  if (/<html\b[^>]*>/i.test(html)) {
-    return html.replace(/<html\b([^>]*)>/i, `<html$1>\n<head>\n${injectedStyles}\n</head>`);
-  }
-  return `${injectedStyles}\n${html}`;
+  return `${html}\n${liveVarScript}`;
 }
 
 function categorizeColorToken(token: DesignSystemColorToken): string {
@@ -428,6 +434,27 @@ function parseNumericSize(val: unknown): number | null {
 function cleanUsageSnippet(usage?: string): string {
   if (!usage) return '';
   return usage.replace(/`([^`]+)`/g, '$1').trim();
+}
+
+function extractPrimaryFontLabel(familyCss: string): string {
+  const first = (familyCss.split(',')[0] ?? '').trim();
+  return first.replace(/^['"]+|['"]+$/g, '') || 'System UI';
+}
+
+function splitNumericUnit(val: string | number): { num: string; unit: string } | null {
+  const raw = String(val ?? '').trim();
+  const match = raw.match(/^(-?\d+(?:\.\d+)?)\s*(px|rem|em|%|ms|s)?$/i);
+  if (!match?.[1]) return null;
+  return {
+    num: match[1],
+    unit: match[2] ?? '',
+  };
+}
+
+function formatNumericSizePill(val: string | number): string {
+  const parsed = splitNumericUnit(val);
+  if (!parsed) return String(val ?? '');
+  return parsed.num;
 }
 
 function buildDesignMdFromSystem(
@@ -626,7 +653,16 @@ function buildVisualCanvasHtml(options: {
             const contrast = extractContrastBadge(c.usage);
             return `
             <div class="ds-color-card">
-              <div class="ds-color-swatch" style="background:${escapeHtmlAttr(c.value)};"></div>
+              <div
+                class="ds-color-swatch"
+                role="button"
+                tabindex="0"
+                title="Edit ${escapeHtmlAttr(c.name)}"
+                data-ds-token-edit="color"
+                data-token-name="${escapeHtmlAttr(c.name)}"
+                data-token-value="${escapeHtmlAttr(c.value)}"
+                style="background:${escapeHtmlAttr(c.value)};"
+              ></div>
               <div class="ds-color-info">
                 <div class="ds-color-head">
                   <code class="ds-token-name">--${escapeHtmlText(c.name)}</code>
@@ -636,7 +672,16 @@ function buildVisualCanvasHtml(options: {
                       : ''
                   }
                 </div>
-                <div class="ds-token-val">${escapeHtmlText(c.value)}</div>
+                <button
+                  type="button"
+                  class="ds-pill ds-color-pill"
+                  data-ds-token-edit="color"
+                  data-token-name="${escapeHtmlAttr(c.name)}"
+                  data-token-value="${escapeHtmlAttr(c.value)}"
+                >
+                  <span class="ds-pill-dot" style="background:${escapeHtmlAttr(c.value)};"></span>
+                  <span class="ds-pill-label">${escapeHtmlText(c.value)}</span>
+                </button>
                 ${
                   c.usage
                     ? `<div class="ds-token-usage">${escapeHtmlText(cleanUsageSnippet(c.usage))}</div>`
@@ -700,6 +745,9 @@ function buildVisualCanvasHtml(options: {
 
     const groupsHtml = typeGroups
       .map((grp: DesignSystemTypeGroup) => {
+        const famKey = grp.family || 'sans';
+        const famCss = grp.family ? typeFamilies[grp.family] ?? palette.fontSans : palette.fontSans;
+        const famLabel = extractPrimaryFontLabel(famCss);
         const famRef = grp.family ? `var(--font-${grp.family}, ${palette.fontSans})` : palette.fontSans;
         const rows = grp.styles
           .map((st) => {
@@ -712,25 +760,43 @@ function buildVisualCanvasHtml(options: {
             ]
               .filter(Boolean)
               .join(' · ');
+            const styleKey = `${grp.name}::${st.name}`;
+            const sizeShort = formatNumericSizePill(st.fontSize);
             return `
             <div class="ds-type-row">
               <div class="ds-type-meta-col">
                 <code class="ds-token-name">${escapeHtmlText(st.name)}</code>
-                <div class="ds-token-val">${escapeHtmlText(metaLine)}</div>
+                <div class="ds-token-val" data-ds-type-meta="${escapeHtmlAttr(styleKey)}">${escapeHtmlText(metaLine)}</div>
                 ${
                   st.usage
                     ? `<div class="ds-token-usage">${escapeHtmlText(cleanUsageSnippet(st.usage))}</div>`
                     : ''
                 }
               </div>
-              <div
-                class="ds-type-specimen"
-                style="font-family:${escapeHtmlAttr(famRef)};font-size:${escapeHtmlAttr(st.fontSize)};${
-                  st.lineHeight !== undefined ? `line-height:${escapeHtmlAttr(st.lineHeight)};` : ''
-                }${st.fontWeight !== undefined ? `font-weight:${escapeHtmlAttr(st.fontWeight)};` : ''}${
-                  st.letterSpacing !== undefined ? `letter-spacing:${escapeHtmlAttr(st.letterSpacing)};` : ''
-                }"
-              >${escapeHtmlText(sampleText)}</div>
+              <div class="ds-type-specimen-col">
+                <div
+                  class="ds-type-specimen"
+                  data-ds-type-specimen="${escapeHtmlAttr(styleKey)}"
+                  style="font-family:${escapeHtmlAttr(famRef)};font-size:${escapeHtmlAttr(st.fontSize)};${
+                    st.lineHeight !== undefined ? `line-height:${escapeHtmlAttr(st.lineHeight)};` : ''
+                  }${st.fontWeight !== undefined ? `font-weight:${escapeHtmlAttr(st.fontWeight)};` : ''}${
+                    st.letterSpacing !== undefined ? `letter-spacing:${escapeHtmlAttr(st.letterSpacing)};` : ''
+                  }"
+                >${escapeHtmlText(sampleText)}</div>
+                <button
+                  type="button"
+                  class="ds-pill ds-type-pill"
+                  data-ds-token-edit="type"
+                  data-group-name="${escapeHtmlAttr(grp.name)}"
+                  data-style-name="${escapeHtmlAttr(st.name)}"
+                  data-family-key="${escapeHtmlAttr(famKey)}"
+                  data-family-label="${escapeHtmlAttr(famLabel)}"
+                  data-font-size="${escapeHtmlAttr(st.fontSize)}"
+                  data-line-height="${escapeHtmlAttr(st.lineHeight ?? '')}"
+                  data-font-weight="${escapeHtmlAttr(st.fontWeight ?? '400')}"
+                  data-letter-spacing="${escapeHtmlAttr(st.letterSpacing ?? '0em')}"
+                >${escapeHtmlText(`${famLabel} · ${sizeShort}`)}</button>
+              </div>
             </div>`;
           })
           .join('');
@@ -819,6 +885,31 @@ function buildVisualCanvasHtml(options: {
     });
   };
 
+  const renderNumericPill = (
+    category: 'spacing' | 'radius' | 'layout' | 'squircle' | 'motion',
+    token: DesignSystemSimpleToken,
+  ): string => {
+    const parsed = splitNumericUnit(token.value);
+    if (!parsed) {
+      return `<div class="ds-token-val">${escapeHtmlText(token.value)}</div>`;
+    }
+    return `
+      <label class="ds-px-pill" data-ds-px-wrap="${escapeHtmlAttr(token.name)}">
+        <input
+          type="text"
+          inputmode="decimal"
+          class="ds-px-input"
+          value="${escapeHtmlAttr(parsed.num)}"
+          aria-label="${escapeHtmlAttr(token.name)}"
+          data-ds-token-edit="simple"
+          data-token-category="${escapeHtmlAttr(category)}"
+          data-token-name="${escapeHtmlAttr(token.name)}"
+          data-token-unit="${escapeHtmlAttr(parsed.unit)}"
+        />
+        ${parsed.unit ? `<span class="ds-px-unit">${escapeHtmlText(parsed.unit)}</span>` : ''}
+      </label>`;
+  };
+
   addSimpleScaleFrame(
     'ds-spacing',
     'Spacing',
@@ -833,10 +924,10 @@ function buildVisualCanvasHtml(options: {
           <div class="ds-scale-row">
             <div class="ds-scale-label">
               <code class="ds-token-name">--${escapeHtmlText(t.name)}</code>
-              <span class="ds-token-val">${escapeHtmlText(t.value)}</span>
+              ${renderNumericPill('spacing', t)}
             </div>
             <div class="ds-scale-visual">
-              <div class="ds-spacing-bar" style="width:${barW}px;"></div>
+              <div class="ds-spacing-bar" data-ds-spacing-bar="${escapeHtmlAttr(t.name)}" style="width:${barW}px;"></div>
             </div>
             <div class="ds-scale-usage">${escapeHtmlText(cleanUsageSnippet(t.usage))}</div>
           </div>`;
@@ -862,11 +953,12 @@ function buildVisualCanvasHtml(options: {
             <div class="ds-radius-demo-wrap">
               <div
                 class="ds-radius-box"
+                data-ds-radius-box="${escapeHtmlAttr(t.name)}"
                 style="border-radius:${escapeHtmlAttr(t.value)};${isSquircle ? 'corner-shape:superellipse(1.5);' : ''}"
               ></div>
             </div>
             <code class="ds-token-name">--${escapeHtmlText(t.name)}</code>
-            <div class="ds-token-val">${escapeHtmlText(t.value)}</div>
+            ${renderNumericPill('radius', t)}
             ${t.usage ? `<div class="ds-token-usage">${escapeHtmlText(cleanUsageSnippet(t.usage))}</div>` : ''}
           </div>`;
         })
@@ -874,7 +966,7 @@ function buildVisualCanvasHtml(options: {
       return `<div class="ds-card-grid-3">${cards}</div>`;
     },
     980,
-    Math.max(460, 220 + Math.ceil((tokens?.radius?.tokens?.length ?? 0) / 3) * 185),
+    Math.max(460, 220 + Math.ceil((tokens?.radius?.tokens?.length ?? 0) / 3) * 195),
   );
 
   addSimpleScaleFrame(
@@ -919,13 +1011,16 @@ function buildVisualCanvasHtml(options: {
                 <div class="ds-token-val" style="margin-top:8px;">Native superellipse(1.5) · 18px</div>
               </div>
               <div>
-                <div class="ds-squircle-sample" style="border-radius:${(18 * factor).toFixed(1)}px;"></div>
-                <div class="ds-token-val" style="margin-top:8px;">Fallback × ${escapeHtmlText(t.value)} · ${(18 * factor).toFixed(1)}px</div>
+                <div class="ds-squircle-sample" data-ds-squircle-fallback="${escapeHtmlAttr(t.name)}" style="border-radius:${(18 * factor).toFixed(1)}px;"></div>
+                <div class="ds-token-val" style="margin-top:8px;">Fallback × ${escapeHtmlText(t.value)}</div>
               </div>
             </div>
-            <div style="margin-top:14px;">
-              <code class="ds-token-name">--${escapeHtmlText(t.name)} = ${escapeHtmlText(t.value)}</code>
-              ${t.usage ? `<div class="ds-token-usage">${escapeHtmlText(cleanUsageSnippet(t.usage))}</div>` : ''}
+            <div style="margin-top:14px;display:flex;align-items:center;justify-content:space-between;gap:12px;">
+              <div>
+                <code class="ds-token-name">--${escapeHtmlText(t.name)}</code>
+                ${t.usage ? `<div class="ds-token-usage">${escapeHtmlText(cleanUsageSnippet(t.usage))}</div>` : ''}
+              </div>
+              ${renderNumericPill('squircle', t)}
             </div>
           </div>`,
         )
@@ -933,7 +1028,7 @@ function buildVisualCanvasHtml(options: {
       return `<div>${cards}</div>`;
     },
     840,
-    440,
+    460,
   );
 
   addSimpleScaleFrame(
@@ -951,10 +1046,10 @@ function buildVisualCanvasHtml(options: {
           <div class="ds-layout-row">
             <div class="ds-scale-label">
               <code class="ds-token-name">--${escapeHtmlText(t.name)}</code>
-              <span class="ds-token-val">${escapeHtmlText(t.value)}</span>
+              ${renderNumericPill('layout', t)}
             </div>
             <div class="ds-layout-track">
-              <div class="ds-layout-fill" style="width:${pct}%;"></div>
+              <div class="ds-layout-fill" data-ds-layout-bar="${escapeHtmlAttr(t.name)}" style="width:${pct}%;"></div>
             </div>
             <div class="ds-scale-usage">${escapeHtmlText(cleanUsageSnippet(t.usage))}</div>
           </div>`;
@@ -977,7 +1072,7 @@ function buildVisualCanvasHtml(options: {
           (t) => `
           <div class="ds-token-card">
             <code class="ds-token-name">--${escapeHtmlText(t.name)}</code>
-            <div class="ds-token-val ds-mono-wrap" style="margin-top:6px;">${escapeHtmlText(t.value)}</div>
+            ${renderNumericPill('motion', t)}
             ${t.usage ? `<div class="ds-token-usage">${escapeHtmlText(cleanUsageSnippet(t.usage))}</div>` : ''}
           </div>`,
         )
@@ -985,7 +1080,7 @@ function buildVisualCanvasHtml(options: {
       return `<div class="ds-card-grid-3">${cards}</div>`;
     },
     960,
-    Math.max(420, 210 + Math.ceil((tokens?.motion?.tokens?.length ?? 0) / 3) * 140),
+    Math.max(420, 210 + Math.ceil((tokens?.motion?.tokens?.length ?? 0) / 3) * 150),
   );
 
   // --- Row 3+: Components grouped by @dsCard group ---
@@ -1607,23 +1702,319 @@ ${tokensCss}
         text-overflow: ellipsis;
         white-space: nowrap;
       }
+      .ds-color-swatch {
+        cursor: pointer;
+        transition: opacity 120ms ease;
+      }
+      .ds-color-swatch:hover {
+        opacity: 0.92;
+      }
+      .ds-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        height: 28px;
+        padding: 0 10px 0 7px;
+        border-radius: 999px;
+        border: 1px solid ${palette.border};
+        background: ${palette.sectionBg};
+        color: ${palette.text};
+        font-family: ${palette.fontSans};
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
+        max-width: 100%;
+      }
+      .ds-pill:hover {
+        border-color: rgba(26, 115, 232, 0.45);
+        background: ${palette.surfaceBg};
+      }
+      .ds-pill[data-active="1"] {
+        border-color: #1a73e8;
+        box-shadow: 0 0 0 2px rgba(26, 115, 232, 0.18);
+        background: ${palette.surfaceBg};
+      }
+      .ds-color-pill {
+        align-self: flex-start;
+        margin: 2px 0;
+      }
+      .ds-pill-dot {
+        width: 14px;
+        height: 14px;
+        border-radius: 4px;
+        border: 1px solid rgba(17, 19, 24, 0.14);
+        flex-shrink: 0;
+      }
+      .ds-pill-label {
+        font-family: ${palette.fontMono};
+        font-size: 11.5px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .ds-type-specimen-col {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 8px;
+        min-width: 0;
+      }
+      .ds-type-pill {
+        padding: 0 11px;
+        font-size: 12px;
+      }
+      .ds-px-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        height: 28px;
+        min-width: 82px;
+        max-width: 118px;
+        padding: 0 9px;
+        border-radius: 999px;
+        border: 1px solid ${palette.border};
+        background: ${palette.sectionBg};
+        transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
+      }
+      .ds-px-pill:focus-within {
+        border-color: #1a73e8;
+        box-shadow: 0 0 0 2px rgba(26, 115, 232, 0.18);
+        background: ${palette.surfaceBg};
+      }
+      .ds-px-input {
+        width: 100%;
+        min-width: 28px;
+        border: 0;
+        background: transparent;
+        outline: none;
+        font-family: ${palette.fontMono};
+        font-size: 12px;
+        font-weight: 600;
+        color: ${palette.text};
+      }
+      .ds-px-unit {
+        font-family: ${palette.fontMono};
+        font-size: 11px;
+        color: ${palette.subtle};
+        user-select: none;
+        flex-shrink: 0;
+      }
     </style>
   </head>
   <body>
     ${frames.join('\n')}
     <script>
       const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/${escapeJsonForHtml(tweakDefaults)}/*EDITMODE-END*/;
+      const DS_TYPE_FAMILIES = ${escapeJsonForHtml(typeFamilies)};
       const tweakState = Object.assign({}, TWEAK_DEFAULTS);
       function applyTweaks() {
         const root = document.documentElement;
         root.style.setProperty('--ae-ds-accent', String(tweakState.accentColor || ${JSON.stringify(palette.primary)}));
         root.setAttribute('data-dark', tweakState.dark ? 'true' : 'false');
       }
-      window.addEventListener('message', () => {});
       window.addEventListener('antielement:tweaks', (event) => {
         Object.assign(tweakState, event.detail || {});
         applyTweaks();
       });
+
+      function broadcastDsCssVar(cssVar, value) {
+        document.documentElement.style.setProperty(cssVar, String(value || ''));
+        document.querySelectorAll('iframe.ds-card-frame').forEach((frame) => {
+          try {
+            if (frame.contentWindow) {
+              frame.contentWindow.postMessage({ type: '__ae_ds_set_var', cssVar, value }, '*');
+            }
+          } catch (_e) {}
+        });
+      }
+
+      function setActiveEditorTrigger(el) {
+        document.querySelectorAll('[data-ds-token-edit][data-active="1"]').forEach((node) => {
+          node.removeAttribute('data-active');
+        });
+        if (el) el.setAttribute('data-active', '1');
+      }
+
+      function applySimpleTokenDom(category, name, rawValue) {
+        broadcastDsCssVar('--' + name, rawValue);
+        const numMatch = String(rawValue).trim().match(/^(-?\\d+(?:\\.\\d+)?)\\s*(px|rem|em|%|ms|s)?$/i);
+        const numVal = numMatch ? parseFloat(numMatch[1]) : NaN;
+        const unit = numMatch ? (numMatch[2] || '') : '';
+        const pxVal = Number.isFinite(numVal) ? (unit.toLowerCase() === 'rem' ? numVal * 16 : numVal) : NaN;
+        if (category === 'spacing' && Number.isFinite(pxVal)) {
+          const bar = document.querySelector('[data-ds-spacing-bar="' + CSS.escape(name) + '"]');
+          if (bar) bar.style.width = Math.max(4, Math.min(240, pxVal * 3)) + 'px';
+        } else if (category === 'radius') {
+          const box = document.querySelector('[data-ds-radius-box="' + CSS.escape(name) + '"]');
+          if (box) box.style.borderRadius = String(rawValue);
+        } else if (category === 'layout' && Number.isFinite(pxVal)) {
+          const lbar = document.querySelector('[data-ds-layout-bar="' + CSS.escape(name) + '"]');
+          if (lbar) lbar.style.width = Math.max(12, Math.min(100, Math.round((pxVal / 900) * 100))) + '%';
+        } else if (category === 'squircle' && Number.isFinite(numVal)) {
+          const sq = document.querySelector('[data-ds-squircle-fallback="' + CSS.escape(name) + '"]');
+          if (sq) sq.style.borderRadius = (18 * numVal).toFixed(1) + 'px';
+        }
+      }
+
+      function applyColorTokenDom(name, value) {
+        broadcastDsCssVar('--' + name, value);
+        document.querySelectorAll('[data-ds-token-edit="color"]').forEach((el) => {
+          if (el.getAttribute('data-token-name') !== name) return;
+          el.setAttribute('data-token-value', value);
+          if (el.classList.contains('ds-color-swatch')) {
+            el.style.background = value;
+          } else {
+            const dot = el.querySelector('.ds-pill-dot');
+            const lbl = el.querySelector('.ds-pill-label');
+            if (dot) dot.style.background = value;
+            if (lbl) lbl.textContent = value;
+          }
+        });
+      }
+
+      function applyTypeTokenDom(payload) {
+        const key = payload.groupName + '::' + payload.styleName;
+        const spec = document.querySelector('[data-ds-type-specimen="' + CSS.escape(key) + '"]');
+        const meta = document.querySelector('[data-ds-type-meta="' + CSS.escape(key) + '"]');
+        let pill = null;
+        document.querySelectorAll('[data-ds-token-edit="type"]').forEach((el) => {
+          if (el.getAttribute('data-group-name') === payload.groupName && el.getAttribute('data-style-name') === payload.styleName) {
+            pill = el;
+          }
+        });
+        const famCss = payload.familyCss || (payload.familyKey && DS_TYPE_FAMILIES[payload.familyKey]) || '';
+        const famLabel = payload.familyLabel || (famCss ? famCss.split(',')[0].replace(/['"]/g, '').trim() : '');
+        if (spec) {
+          if (famCss) spec.style.fontFamily = famCss;
+          if (payload.fontSize !== undefined && payload.fontSize !== '') spec.style.fontSize = String(payload.fontSize);
+          if (payload.lineHeight !== undefined && payload.lineHeight !== '') spec.style.lineHeight = String(payload.lineHeight);
+          if (payload.fontWeight !== undefined && payload.fontWeight !== '') spec.style.fontWeight = String(payload.fontWeight);
+          if (payload.letterSpacing !== undefined && payload.letterSpacing !== '') spec.style.letterSpacing = String(payload.letterSpacing);
+        }
+        if (meta) {
+          const parts = [
+            payload.fontSize ? String(payload.fontSize) : '',
+            payload.lineHeight ? 'LH ' + payload.lineHeight : '',
+            payload.fontWeight !== undefined && payload.fontWeight !== '' ? 'W' + payload.fontWeight : '',
+            payload.letterSpacing ? 'LS ' + payload.letterSpacing : ''
+          ].filter(Boolean);
+          meta.textContent = parts.join(' · ');
+        }
+        if (pill) {
+          if (payload.familyKey) pill.setAttribute('data-family-key', String(payload.familyKey));
+          if (famLabel) pill.setAttribute('data-family-label', famLabel);
+          if (payload.fontSize !== undefined) pill.setAttribute('data-font-size', String(payload.fontSize));
+          if (payload.lineHeight !== undefined) pill.setAttribute('data-line-height', String(payload.lineHeight));
+          if (payload.fontWeight !== undefined) pill.setAttribute('data-font-weight', String(payload.fontWeight));
+          if (payload.letterSpacing !== undefined) pill.setAttribute('data-letter-spacing', String(payload.letterSpacing));
+          const sizeNum = String(payload.fontSize || '').replace(/px$/i, '').trim();
+          pill.textContent = (famLabel || pill.getAttribute('data-family-label') || 'Sans') + ' · ' + sizeNum;
+        }
+      }
+
+      document.addEventListener('click', (event) => {
+        const trigger = event.target && event.target.closest ? event.target.closest('[data-ds-token-edit="color"], [data-ds-token-edit="type"]') : null;
+        if (!trigger) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const kind = trigger.getAttribute('data-ds-token-edit');
+        const r = trigger.getBoundingClientRect();
+        const rect = { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+        setActiveEditorTrigger(trigger);
+        if (kind === 'color') {
+          window.parent.postMessage({
+            type: '__studio_ds_open_editor',
+            editorKind: 'color',
+            tokenName: trigger.getAttribute('data-token-name'),
+            value: trigger.getAttribute('data-token-value'),
+            rect: rect
+          }, '*');
+        } else if (kind === 'type') {
+          window.parent.postMessage({
+            type: '__studio_ds_open_editor',
+            editorKind: 'type',
+            groupName: trigger.getAttribute('data-group-name'),
+            styleName: trigger.getAttribute('data-style-name'),
+            familyKey: trigger.getAttribute('data-family-key') || 'sans',
+            familyLabel: trigger.getAttribute('data-family-label') || 'Sans',
+            families: DS_TYPE_FAMILIES,
+            fontSize: trigger.getAttribute('data-font-size') || '14px',
+            lineHeight: trigger.getAttribute('data-line-height') || '20px',
+            fontWeight: trigger.getAttribute('data-font-weight') || '500',
+            letterSpacing: trigger.getAttribute('data-letter-spacing') || '0em',
+            rect: rect
+          }, '*');
+        }
+      });
+
+      const simpleCommitTimers = {};
+      function emitSimpleCommit(inputEl, immediate) {
+        const category = inputEl.getAttribute('data-token-category');
+        const name = inputEl.getAttribute('data-token-name');
+        const unit = inputEl.getAttribute('data-token-unit') || '';
+        const rawNum = inputEl.value.trim();
+        if (!category || !name || !/^-?\\d+(?:\\.\\d+)?$/.test(rawNum)) return;
+        const fullValue = rawNum + unit;
+        applySimpleTokenDom(category, name, fullValue);
+        if (simpleCommitTimers[name]) clearTimeout(simpleCommitTimers[name]);
+        const send = () => {
+          window.parent.postMessage({
+            type: '__studio_ds_token_commit',
+            patch: { kind: 'simple', category: category, name: name, value: fullValue }
+          }, '*');
+        };
+        if (immediate) send();
+        else simpleCommitTimers[name] = setTimeout(send, 260);
+      }
+
+      document.addEventListener('input', (event) => {
+        const inp = event.target && event.target.closest ? event.target.closest('.ds-px-input') : null;
+        if (!inp) return;
+        emitSimpleCommit(inp, false);
+      });
+
+      document.addEventListener('keydown', (event) => {
+        const inp = event.target && event.target.closest ? event.target.closest('.ds-px-input') : null;
+        if (!inp) return;
+        if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+          event.preventDefault();
+          const cur = parseFloat(inp.value);
+          if (!Number.isFinite(cur)) return;
+          const unit = inp.getAttribute('data-token-unit') || '';
+          const step = (!unit && Math.abs(cur) < 2) ? 0.01 : (event.shiftKey ? 4 : 1);
+          const next = event.key === 'ArrowUp' ? cur + step : cur - step;
+          inp.value = String(Number(next.toFixed(3)));
+          emitSimpleCommit(inp, false);
+        } else if (event.key === 'Enter') {
+          emitSimpleCommit(inp, true);
+          inp.blur();
+        }
+      });
+
+      document.addEventListener('change', (event) => {
+        const inp = event.target && event.target.closest ? event.target.closest('.ds-px-input') : null;
+        if (!inp) return;
+        emitSimpleCommit(inp, true);
+      });
+
+      window.addEventListener('message', (event) => {
+        const d = event.data;
+        if (!d || typeof d !== 'object') return;
+        if (d.type === '__studio_ds_live_token_update' && d.patch) {
+          const p = d.patch;
+          if (p.kind === 'color') {
+            applyColorTokenDom(p.name, p.value);
+          } else if (p.kind === 'type') {
+            applyTypeTokenDom(d.view || p);
+          } else if (p.kind === 'simple') {
+            applySimpleTokenDom(p.category, p.name, p.value);
+          }
+        } else if (d.type === '__studio_ds_close_editor') {
+          setActiveEditorTrigger(null);
+        }
+      });
+
       window.parent.postMessage({ type: '__edit_mode_available' }, '*');
       applyTweaks();
     </script>
@@ -1827,7 +2218,7 @@ function finalizePackageAndBuild(options: {
 
 export function buildFromClaudeDesignSystemBundle(
   bundleFiles: Map<string, Buffer>,
-  options?: { titleOverride?: string },
+  options?: { titleOverride?: string; source?: 'claude-design' | 'antielement' },
 ): BuiltDesignSystemOutput {
   const filesToWrite = new Map<string, Buffer>(bundleFiles);
 
@@ -1972,7 +2363,7 @@ export function buildFromClaudeDesignSystemBundle(
   }
 
   return finalizePackageAndBuild({
-    source: 'claude-design',
+    source: options?.source ?? 'claude-design',
     title,
     namespace: dsJson.namespace,
     tagline: dsJson.tagline,
@@ -1990,13 +2381,28 @@ export function buildFromClaudeDesignSystemBundle(
   });
 }
 
-export function buildFromPackageInput(input: UpsertDesignSystemPackageInput): BuiltDesignSystemOutput {
+export function rebuildDesignSystemFromFiles(
+  files: Map<string, Buffer>,
+  options?: { source?: 'claude-design' | 'antielement'; titleOverride?: string },
+): BuiltDesignSystemOutput {
+  return buildFromClaudeDesignSystemBundle(files, options);
+}
+
+export function buildFromPackageInput(
+  input: UpsertDesignSystemPackageInput,
+  extraFontBuffers?: Map<string, Buffer>,
+): BuiltDesignSystemOutput {
   const title =
     input.title?.trim() ||
     input.tokens?.name?.trim() ||
     'Design System';
 
   const filesToWrite = new Map<string, Buffer>();
+  if (extraFontBuffers) {
+    for (const [relPath, buf] of extraFontBuffers.entries()) {
+      filesToWrite.set(normalizePosix(relPath), buf);
+    }
+  }
   const tokensJsonStr = JSON.stringify(input.tokens, null, 2) + '\n';
   filesToWrite.set('tokens.json', Buffer.from(tokensJsonStr, 'utf8'));
 

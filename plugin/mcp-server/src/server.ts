@@ -280,6 +280,20 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
         namespace: z.string().optional(),
         tagline: z.string().optional(),
         tokens: z.record(z.unknown()).describe('Structured DesignSystemTokens object (color, type, spacing, radius, shadow, squircle, layout, motion)'),
+        fonts: z
+          .array(
+            z.object({
+              family: z.string().min(1),
+              file: z.string().optional().describe('Optional filename inside fonts/, e.g. "fonts/google-sans.woff2"'),
+              sourcePath: z.string().optional().describe('Absolute local path to a .woff2/.woff/.ttf/.otf font file in the codebase or node_modules'),
+              contentBase64: z.string().optional().describe('Optional base64-encoded font binary if not using sourcePath'),
+              weight: z.string().optional(),
+              style: z.string().optional(),
+              unicodeRange: z.string().optional(),
+            }),
+          )
+          .optional()
+          .describe('Real font binary files discovered in the codebase to bundle into design-system/fonts/ and embed as @font-face'),
         readme: z.string().optional().describe('Engineering & visual guidelines Markdown (stored in README.md and synced to DESIGN.md, kept off the canvas)'),
         bundleCss: z.string().optional(),
         typeDefs: z.string().optional(),

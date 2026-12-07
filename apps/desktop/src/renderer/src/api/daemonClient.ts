@@ -9,6 +9,8 @@ import type {
   DaemonInfo,
   DaemonWsEvent,
   DesignSystemFilePayload,
+  DesignSystemPackage,
+  DesignSystemTokenPatch,
   ImportArtifactInput,
   ImportArtifactResult,
   ProjectManifest,
@@ -38,6 +40,11 @@ export interface DaemonClient {
     relPath: string,
     artifactId?: string,
   ) => Promise<DesignSystemFilePayload>;
+  patchDesignSystemToken: (
+    projectId: string,
+    artifactId: string,
+    patch: DesignSystemTokenPatch,
+  ) => Promise<{ updatedAt: string; package: DesignSystemPackage; syncedDesignMd: boolean }>;
   getArtifact: (projectId: string, artifactId: string) => Promise<ArtifactDetail>;
   upsertArtifact: (
     projectId: string,
@@ -146,6 +153,19 @@ export function createDaemonClient(daemonInfo: DaemonInfo): DaemonClient {
       }
       return requestJson<DesignSystemFilePayload>(
         `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/design-system/file?${params.toString()}`,
+      );
+    },
+    patchDesignSystemToken(projectId, artifactId, patch) {
+      return requestJson<{
+        updatedAt: string;
+        package: DesignSystemPackage;
+        syncedDesignMd: boolean;
+      }>(
+        `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/design-system/tokens`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(patch),
+        },
       );
     },
     getArtifact(projectId, artifactId) {

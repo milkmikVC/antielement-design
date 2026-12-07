@@ -284,4 +284,49 @@ describe('injectSingleCanvasRuntime', () => {
     expect(runtimeBody).toContain('finishMarqueeSelection');
     expect(runtimeBody).toContain("stageEl.setAttribute('data-marquee', '1')");
   });
+
+  it('disables element selection in interact mode when isDesignSystem is true while keeping comment pinning', () => {
+    const dsCanvasHtml = injectSingleCanvasRuntime(
+      '<section data-ae-frame="ds-colors">Colors</section>',
+      { isDesignSystem: true },
+    );
+    expect(dsCanvasHtml).toContain('window.__AE_IS_DESIGN_SYSTEM__=true');
+    const runtimeMatch = dsCanvasHtml.match(/<script data-ae-runtime="1">([\s\S]*?)<\/script>/);
+    const runtimeBody = runtimeMatch![1]!;
+    expect(() => new Function(runtimeBody)).not.toThrow();
+    expect(runtimeBody).toContain("stage.setAttribute('data-ds', isDesignSystemArtifact ? '1' : '0')");
+    expect(runtimeBody).toContain('!isDesignSystemArtifact && !headerEl');
+    expect(runtimeBody).toContain('if (isDesignSystemArtifact) return;');
+  });
+
+  it('prevents hovering and selecting the outermost container in Fill view across parent & child iframes', () => {
+    const canvasHtml = injectSingleCanvasRuntime('<section data-ae-frame="a">Hello</section>');
+    const runtimeMatch = canvasHtml.match(/<script data-ae-runtime="1">([\s\S]*?)<\/script>/);
+    expect(runtimeMatch?.[1]).toBeTruthy();
+    const runtimeBody = runtimeMatch![1]!;
+    expect(() => new Function(runtimeBody)).not.toThrow();
+
+    const bridgeMatch = runtimeBody.match(
+      /var CHILD_BRIDGE_URI = "data:text\/javascript;charset=utf-8;base64,([^"]+)";/,
+    );
+    expect(bridgeMatch?.[1]).toBeTruthy();
+    const decodedBridgeJs = new TextDecoder().decode(
+      Uint8Array.from(atob(bridgeMatch![1]!), (c) => c.charCodeAt(0)),
+    );
+    expect(() => new Function(decodedBridgeJs)).not.toThrow();
+
+    // Parent runtime guards for Fill view outermost container
+    expect(runtimeBody).toContain('function isFillViewMode()');
+    expect(runtimeBody).toContain('function isOutermostNativeContainer(');
+    expect(runtimeBody).toContain('disallowRootSelect: isFillViewMode()');
+    expect(runtimeBody).toContain("data.type === '__ae_child_clear_selection'");
+    expect(runtimeBody).toContain('if (isFillViewMode() && isOutermostNativeContainer(el, frameBody, frameRoot))');
+    expect(runtimeBody).toContain("eff === 'interact' && isFillViewMode() && isOutermostNativeContainer(target, frameBody)");
+
+    // Child iframe bridge guards for Fill view outermost container
+    expect(decodedBridgeJs).toContain('disallowRootSelect');
+    expect(decodedBridgeJs).toContain('function isOutermostChildContainer(el)');
+    expect(decodedBridgeJs).toContain("window.parent.postMessage({ type: '__ae_child_clear_selection' }, '*')");
+    expect(decodedBridgeJs).toContain("disallowRootSelect && activeMode === 'interact' && isOutermostChildContainer(target)");
+  });
 });

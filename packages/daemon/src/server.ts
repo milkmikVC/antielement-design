@@ -8,6 +8,7 @@ import {
   type CreateProjectInput,
   type DaemonInfo,
   type DaemonWsEvent,
+  type DesignSystemTokenPatch,
   type ImportArtifactInput,
   type OpenArtifactResult,
   type StudioActiveView,
@@ -35,6 +36,7 @@ import {
   listComments,
   listProjects,
   patchArtifactEditMode,
+  patchDesignSystemToken,
   readDesignSystemFile,
   removeDaemonInfo,
   updateArtifactMeta,
@@ -512,6 +514,36 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
       if (parts.length === 6 && parts[5] === 'design-system' && method === 'GET') {
         const payload = await getArtifactDesignSystem(projectId, artifactId, homeDir);
         sendJson(res, 200, payload);
+        return;
+      }
+
+      if (
+        parts.length === 7 &&
+        parts[5] === 'design-system' &&
+        parts[6] === 'tokens' &&
+        method === 'PATCH'
+      ) {
+        const body = await readJsonBody(req);
+        const result = await patchDesignSystemToken(
+          projectId,
+          artifactId,
+          body as unknown as DesignSystemTokenPatch,
+          homeDir,
+        );
+        broadcast({
+          type: 'artifact.updated',
+          projectId,
+          artifactId,
+          updatedAt: result.updatedAt,
+        });
+        if (result.syncedDesignMd) {
+          broadcast({
+            type: 'designSystem.updated',
+            projectId,
+            updatedAt: result.updatedAt,
+          });
+        }
+        sendJson(res, 200, result);
         return;
       }
 

@@ -137,6 +137,17 @@ export interface DesignSystemTypeFont {
   file?: string;
   weight?: string;
   style?: string;
+  unicodeRange?: string;
+}
+
+export interface DesignSystemFontInput {
+  family: string;
+  file?: string;
+  sourcePath?: string;
+  contentBase64?: string;
+  weight?: string;
+  style?: string;
+  unicodeRange?: string;
 }
 
 export interface DesignSystemTypeStyle {
@@ -279,6 +290,7 @@ export interface UpsertDesignSystemPackageInput {
   tagline?: string;
   source?: 'claude-design' | 'antielement';
   tokens: DesignSystemTokens;
+  fonts?: DesignSystemFontInput[];
   readme?: string;
   bundleCss?: string;
   typeDefs?: string;
@@ -287,6 +299,25 @@ export interface UpsertDesignSystemPackageInput {
   syncToProject?: boolean;
   generateArtifact?: boolean;
 }
+
+export type DesignSystemTokenPatch =
+  | { kind: 'color'; name: string; value: string }
+  | {
+      kind: 'type';
+      groupName: string;
+      styleName: string;
+      family?: string;
+      fontSize?: string | number;
+      lineHeight?: string | number;
+      fontWeight?: string | number;
+      letterSpacing?: string | number;
+    }
+  | {
+      kind: 'simple';
+      category: 'spacing' | 'radius' | 'shadow' | 'squircle' | 'layout' | 'motion';
+      name: string;
+      value: string;
+    };
 
 export interface UpsertDesignSystemPackageResult {
   package: DesignSystemPackage;

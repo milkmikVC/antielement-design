@@ -12,6 +12,7 @@ import type {
   DaemonWsEvent,
   DesignSystemDocEntry,
   DesignSystemFileEntry,
+  DesignSystemTokenPatch,
   DesktopStatusSnapshot,
   ExportFormat,
   ExportProgressEvent,
@@ -1400,6 +1401,28 @@ export const App: React.FC = () => {
     [client, selectedProjectId],
   );
 
+  const handleCommitDsToken = useCallback(
+    async (patch: DesignSystemTokenPatch) => {
+      if (!client || !selectedProjectId || !selectedArtifactId) return;
+      try {
+        const res = await client.patchDesignSystemToken(selectedProjectId, selectedArtifactId, patch);
+        lastSelfSavedRef.current = {
+          projectId: selectedProjectId,
+          artifactId: selectedArtifactId,
+          updatedAt: res.updatedAt,
+        };
+        setDsState((prev) => (prev ? { ...prev, package: res.package } : prev));
+        setSaveState('saved');
+        setSaveError(null);
+      } catch (err) {
+        console.error('Failed to persist design system token:', err);
+        setSaveState('error');
+        setSaveError(err instanceof Error ? err.message : 'Failed to save token');
+      }
+    },
+    [client, selectedProjectId, selectedArtifactId],
+  );
+
   const activeFrameLabel = useMemo(() => {
     if (!focusedFrameId) {
       return frames[0]?.title ?? 'Overview';
@@ -2082,6 +2105,7 @@ export const App: React.FC = () => {
               <ArtifactViewport
                 artifactId={`${currentProject.id}/${artifactDetail.meta.id}`}
                 html={artifactDetail.html}
+                isDesignSystem={isDesignSystemArtifact}
                 toolMode={toolMode}
                 studioTheme={studioTheme}
                 comments={artifactDetail.comments}
@@ -2097,6 +2121,7 @@ export const App: React.FC = () => {
                 onElementSelect={handleElementSelect}
                 onSelectionRectChange={handleSelectionRectChange}
                 onApplyElementStyle={handleApplyElementStyle}
+                onDsTokenCommit={handleCommitDsToken}
                 onToggleProperties={handleToggleProperties}
                 onEditModeAvailable={handleEditModeAvailable}
                 onOpenFullWindow={handleOpenFullWindow}

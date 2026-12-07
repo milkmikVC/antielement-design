@@ -113,7 +113,7 @@
 Daemon 默认绑定 `127.0.0.1` 并在 `~/.antielement-design/daemon.json` 暴露端口与 PID；`/ws` 端点广播 `projects.updated`、`project.updated`、`designSystem.updated`、`artifact.updated`、`artifact.deleted`、`comments.updated` 与 `studio.openArtifact` 事件。
 
 - **健康与实时上下文**：`GET /healthz`、`GET|PUT /api/studio/context`、`POST /api/studio/open`、`GET|POST /api/projects`、`GET|PATCH|DELETE /api/projects/:projectId`
-- **设计系统**：`GET|PUT /api/projects/:projectId/design-system`、`GET|PUT /api/projects/:projectId/design-system/package`、`GET /api/projects/:projectId/design-system/file`、`GET /api/projects/:projectId/artifacts/:artifactId/design-system`
+- **设计系统**：`GET|PUT /api/projects/:projectId/design-system`、`GET|PUT /api/projects/:projectId/design-system/package`、`GET /api/projects/:projectId/design-system/file`、`GET /api/projects/:projectId/artifacts/:artifactId/design-system`、`PATCH /api/projects/:projectId/artifacts/:artifactId/design-system/tokens`
 - **Artifact 与 EDITMODE 回写**：
   - `GET|PUT|DELETE /api/projects/:projectId/artifacts/:artifactId`
   - `GET /api/projects/:projectId/artifacts/:artifactId/raw`（返回 `text/html` 与严格沙箱 CSP 头）

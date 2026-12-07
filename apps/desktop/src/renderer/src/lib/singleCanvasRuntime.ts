@@ -36,6 +36,7 @@ const CHILD_CANVAS_BRIDGE_JS = `(function () {
   var activeMode = 'interact';
   var isPlaying = false;
   var allowScroll = false;
+  var disallowRootSelect = false;
   var ptrDown = null;
   var middlePan = null;
   var hoverRafId = 0;
@@ -132,6 +133,52 @@ const CHILD_CANVAS_BRIDGE_JS = `(function () {
     var el = document.elementFromPoint(x, y);
     if (!el || el === document.documentElement) return document.body || el;
     return el;
+  }
+
+  function isIgnoredWrapperTag(tag) {
+    return /^(script|style|link|meta|noscript|helmet|template)$/i.test(tag || '');
+  }
+
+  function isLeafContainerTag(tag) {
+    return /^(img|svg|video|canvas|iframe|button|input|textarea|select|a|h1|h2|h3|h4|h5|h6|p|span|hr)$/i.test(tag || '');
+  }
+
+  function isOutermostChildContainer(el) {
+    if (!el || el === document.documentElement || el === document.body) return true;
+    if (!document.body || !document.body.contains(el)) return false;
+    var viewW = window.innerWidth || document.documentElement.clientWidth || 1440;
+    var viewH = window.innerHeight || document.documentElement.clientHeight || 900;
+    var bodyRect = document.body.getBoundingClientRect();
+    var refW = Math.max(1, Math.min(bodyRect.width || viewW, viewW));
+    var refH = Math.max(1, Math.min(bodyRect.height || viewH, viewH));
+    var curr = document.body;
+    for (var depth = 0; depth < 5 && curr; depth++) {
+      var visibleInFlow = [];
+      for (var i = 0; i < curr.children.length; i++) {
+        var child = curr.children[i];
+        var tag = child.tagName ? child.tagName.toLowerCase() : '';
+        if (isIgnoredWrapperTag(tag)) continue;
+        var cs = window.getComputedStyle(child);
+        if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+        if (cs.position === 'fixed' || cs.position === 'absolute') continue;
+        var rect = child.getBoundingClientRect();
+        if (cs.display !== 'contents' && (rect.width < 2 || rect.height < 2)) continue;
+        visibleInFlow.push({ el: child, cs: cs, rect: rect, tag: tag });
+        if (visibleInFlow.length > 1) break;
+      }
+      if (visibleInFlow.length !== 1) break;
+      var only = visibleInFlow[0];
+      if (only.cs.display === 'contents') {
+        if (el === only.el) return true;
+        curr = only.el;
+        continue;
+      }
+      if (isLeafContainerTag(only.tag) || only.el.children.length === 0) break;
+      if (only.rect.width < refW * 0.94 || only.rect.height < refH * 0.94) break;
+      if (el === only.el) return true;
+      curr = only.el;
+    }
+    return false;
   }
 
   function classifyElement(el, cs) {
@@ -295,6 +342,7 @@ const CHILD_CANVAS_BRIDGE_JS = `(function () {
       rect: { left: r.left, top: r.top, width: r.width, height: r.height },
       viewW: viewW,
       viewH: viewH,
+      isOutermost: isOutermostChildContainer(target),
       styles: readComputedStyles(target),
       hasOverrides: Boolean(hasOverrides)
     };
@@ -376,14 +424,15 @@ const CHILD_CANVAS_BRIDGE_JS = `(function () {
     return rootStop;
   }
 
-  function pickElementInMarquee(rootEl, rect) {
-    if (!rootEl) return document.body;
+  function pickElementInMarquee(rootEl, rect, excludeOutermost) {
+    if (!rootEl) return excludeOutermost ? null : document.body;
     var all = rootEl.querySelectorAll ? Array.prototype.slice.call(rootEl.querySelectorAll('*')) : [];
     var contained = [];
     var tol = 2;
     for (var i = 0; i < all.length; i++) {
       var el = all[i];
       if (isIgnoredMarqueeEl(el)) continue;
+      if (excludeOutermost && isOutermostChildContainer(el)) continue;
       var cs = window.getComputedStyle(el);
       if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') === 0) continue;
       var r = el.getBoundingClientRect();
@@ -405,13 +454,17 @@ const CHILD_CANVAS_BRIDGE_JS = `(function () {
         return true;
       });
       if (topContained.length === 1) return topContained[0];
-      if (topContained.length > 1) return findLowestCommonAncestor(topContained, rootEl);
+      if (topContained.length > 1) {
+        var lca = findLowestCommonAncestor(topContained, rootEl);
+        if (!excludeOutermost || (lca && !isOutermostChildContainer(lca))) return lca;
+      }
     }
     var bestEl = null;
     var bestArea = Infinity;
     for (var k = 0; k < all.length; k++) {
       var cand = all[k];
       if (isIgnoredMarqueeEl(cand)) continue;
+      if (excludeOutermost && isOutermostChildContainer(cand)) continue;
       var ccs = window.getComputedStyle(cand);
       if (ccs.display === 'none' || ccs.visibility === 'hidden' || parseFloat(ccs.opacity || '1') === 0) continue;
       var cr = cand.getBoundingClientRect();
@@ -424,7 +477,7 @@ const CHILD_CANVAS_BRIDGE_JS = `(function () {
         }
       }
     }
-    return bestEl || rootEl;
+    return bestEl || (excludeOutermost ? null : rootEl);
   }
 
   window.addEventListener('message', function (event) {
@@ -434,12 +487,17 @@ const CHILD_CANVAS_BRIDGE_JS = `(function () {
       activeMode = data.mode === 'hand' || data.mode === 'comment' ? data.mode : 'interact';
       isPlaying = Boolean(data.playing);
       allowScroll = Boolean(data.allowScroll);
+      disallowRootSelect = Boolean(data.disallowRootSelect);
       if (ptrDown && ptrDown.dragged) {
         endChildMarquee(ptrDown.cx, ptrDown.cy, true);
       } else {
         ptrDown = null;
       }
-      lastHoverTarget = null;
+      if (disallowRootSelect && activeMode === 'interact' && lastHoverTarget && isOutermostChildContainer(lastHoverTarget)) {
+        clearHoverNotification();
+      } else {
+        lastHoverTarget = null;
+      }
       document.documentElement.style.cursor = !isPlaying && activeMode === 'comment'
         ? 'crosshair'
         : (!isPlaying && activeMode === 'interact' ? 'default' : '');
@@ -453,7 +511,7 @@ const CHILD_CANVAS_BRIDGE_JS = `(function () {
       var target = document.body;
       var cx = viewW / 2;
       var cy = viewH / 2;
-      if (!data.selectRoot) {
+      if (disallowRootSelect || !data.selectRoot) {
         var x1 = Math.max(0, Math.min(viewW, Number(data.x1Ratio || 0) * viewW));
         var y1 = Math.max(0, Math.min(viewH, Number(data.y1Ratio || 0) * viewH));
         var x2 = Math.max(0, Math.min(viewW, Number(data.x2Ratio || 0) * viewW));
@@ -464,7 +522,12 @@ const CHILD_CANVAS_BRIDGE_JS = `(function () {
           right: Math.max(x1, x2),
           bottom: Math.max(y1, y2)
         };
-        target = pickElementInMarquee(document.body, localRect) || document.body;
+        target = pickElementInMarquee(document.body, localRect, disallowRootSelect);
+        if (disallowRootSelect && (!target || isOutermostChildContainer(target))) {
+          window.parent.postMessage({ type: '__ae_child_clear_selection' }, '*');
+          return;
+        }
+        target = target || document.body;
         var tr = target.getBoundingClientRect();
         cx = tr.left + tr.width / 2;
         cy = tr.top + tr.height / 2;
@@ -514,7 +577,7 @@ const CHILD_CANVAS_BRIDGE_JS = `(function () {
     hoverRafId = 0;
     if (!isInteractiveMode() || !lastHoverPtr) return;
     var target = resolveTarget(lastHoverPtr.x, lastHoverPtr.y);
-    if (!target) {
+    if (!target || (disallowRootSelect && activeMode === 'interact' && isOutermostChildContainer(target))) {
       lastHoverTarget = null;
       if (!lastHoverSentNull) {
         lastHoverSentNull = true;
@@ -682,6 +745,10 @@ const CHILD_CANVAS_BRIDGE_JS = `(function () {
     if (activeMode === 'comment') {
       window.parent.postMessage(buildPickPayload('__ae_child_pick', target, e.clientX, e.clientY, false), '*');
     } else if (activeMode === 'interact') {
+      if (disallowRootSelect && isOutermostChildContainer(target)) {
+        window.parent.postMessage({ type: '__ae_child_clear_selection' }, '*');
+        return;
+      }
       var sel = (!target || target === document.body || target === document.documentElement) ? 'frame' : buildSelector(target);
       var styleEl = document.querySelector('style[data-ae-overrides="1"]');
       var rules = styleEl ? parseOverrideRules(styleEl.textContent || '') : {};
@@ -949,6 +1016,10 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     pointer-events: auto !important;
     user-select: none !important;
     cursor: default !important;
+  }
+  #ae-canvas-stage[data-ds="1"][data-mode="interact"] .ae-frame-body:not([data-playing="1"]) .ds-px-input {
+    user-select: text !important;
+    cursor: text !important;
   }
   .ae-frame-body:not([data-playing="1"]) iframe.ds-card-frame {
     pointer-events: none !important;
@@ -1359,6 +1430,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
 
   var MIN_ZOOM = 0.08;
   var MAX_ZOOM = 2.0;
+  var isDesignSystemArtifact = Boolean(window.__AE_IS_DESIGN_SYSTEM__ || document.querySelector('[data-ds-token-edit]'));
   var mode = 'interact';
   var spaceHeld = false;
   var viewport = { x: 48, y: 36, zoom: 1 };
@@ -1569,7 +1641,8 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
             type: '__ae_child_set_mode',
             mode: effectiveMode(),
             playing: Boolean(playingFrameId && playingFrameId === entry.frameId),
-            allowScroll: Boolean(canvasViewMode === 'single' && singleFitMode === 'fill' && viewport.zoom <= 1.001)
+            allowScroll: Boolean(canvasViewMode === 'single' && singleFitMode === 'fill' && viewport.zoom <= 1.001),
+            disallowRootSelect: isFillViewMode()
           }, '*');
         }
       } catch (_e) {
@@ -1644,6 +1717,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     var stage = document.createElement('div');
     stage.id = 'ae-canvas-stage';
     stage.setAttribute('data-mode', 'interact');
+    stage.setAttribute('data-ds', isDesignSystemArtifact ? '1' : '0');
 
     var world = document.createElement('div');
     world.id = 'ae-canvas-world';
@@ -2198,6 +2272,19 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
 
     applyTransform({ syncState: true, immediateReport: true, includeFrames: true });
 
+    if (singleFitMode === 'fill') {
+      outerLastHoverTarget = null;
+      if (hoverBox) hoverBox.style.display = 'none';
+      if (selectedTarget) {
+        var isRootSelected = selectedTarget.kind === 'child'
+          ? Boolean(selectedTarget.selector === 'frame' || selectedTarget.isOutermost)
+          : isOutermostNativeContainer(selectedTarget.el, selectedTarget.frameBody, selectedTarget.frameRoot);
+        if (isRootSelected) {
+          clearSelection();
+        }
+      }
+    }
+
     if (selectedTarget && selectedTarget.kind === 'child' && selectedTarget.entry && selectedTarget.entry.iframe && selectedTarget.entry.iframe.contentWindow) {
       requestAnimationFrame(function () {
         try {
@@ -2386,12 +2473,17 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     return selectionBox;
   }
 
+  function isFillViewMode() {
+    return canvasViewMode === 'single' && singleFitMode === 'fill';
+  }
+
   function effectiveMode() {
     return spaceHeld ? 'hand' : mode;
   }
 
   function syncChildModes() {
     var eff = effectiveMode();
+    var disallowRoot = isFillViewMode();
     for (var i = 0; i < childIframes.length; i++) {
       try {
         var entry = childIframes[i];
@@ -2401,7 +2493,8 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
             type: '__ae_child_set_mode',
             mode: eff,
             playing: Boolean(playingFrameId && playingFrameId === entry.frameId),
-            allowScroll: Boolean(canvasViewMode === 'single' && singleFitMode === 'fill' && viewport.zoom <= 1.001)
+            allowScroll: Boolean(canvasViewMode === 'single' && singleFitMode === 'fill' && viewport.zoom <= 1.001),
+            disallowRootSelect: disallowRoot
           }, '*');
         }
       } catch (_e) {
@@ -2783,11 +2876,63 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     return undefined;
   }
 
+  function isIgnoredNativeWrapperTag(tag) {
+    return /^(script|style|link|meta|noscript|helmet|template)$/i.test(tag || '');
+  }
+
+  function isNativeLeafContainerTag(tag) {
+    return /^(img|svg|video|canvas|iframe|button|input|textarea|select|a|h1|h2|h3|h4|h5|h6|p|span|hr)$/i.test(tag || '');
+  }
+
+  function isOutermostNativeContainer(el, frameBody, frameRoot) {
+    var root = frameRoot || (frameBody && frameBody.querySelector ? frameBody.querySelector('[data-ae-frame]') : null) || frameBody;
+    if (!el || !frameBody || el === frameBody || el === root) return true;
+    if (!root || !root.contains || !root.contains(el)) return false;
+    var rootRect = root.getBoundingClientRect();
+    var stageH = stageEl ? (stageEl.clientHeight || window.innerHeight || 800) : (window.innerHeight || 800);
+    var scaledStageH = stageH * Math.max(0.1, viewport.zoom || 1);
+    var refW = Math.max(1, rootRect.width);
+    var refH = Math.max(1, Math.min(rootRect.height || scaledStageH, scaledStageH));
+    var curr = root;
+    for (var depth = 0; depth < 5 && curr; depth++) {
+      var visibleInFlow = [];
+      for (var i = 0; i < curr.children.length; i++) {
+        var child = curr.children[i];
+        var tag = child.tagName ? child.tagName.toLowerCase() : '';
+        if (isIgnoredNativeWrapperTag(tag)) continue;
+        if (child.classList && (child.classList.contains('ae-pin-layer') || child.classList.contains('ae-frame-skeleton'))) continue;
+        var cs = window.getComputedStyle(child);
+        if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+        if (cs.position === 'fixed' || cs.position === 'absolute') continue;
+        var rect = child.getBoundingClientRect();
+        if (cs.display !== 'contents' && (rect.width < 2 || rect.height < 2)) continue;
+        visibleInFlow.push({ el: child, cs: cs, rect: rect, tag: tag });
+        if (visibleInFlow.length > 1) break;
+      }
+      if (visibleInFlow.length !== 1) break;
+      var only = visibleInFlow[0];
+      if (only.cs.display === 'contents') {
+        if (el === only.el) return true;
+        curr = only.el;
+        continue;
+      }
+      if (isNativeLeafContainerTag(only.tag) || only.el.children.length === 0) break;
+      if (only.rect.width < refW * 0.94 || only.rect.height < refH * 0.94) break;
+      if (el === only.el) return true;
+      curr = only.el;
+    }
+    return false;
+  }
+
   function selectNativeElement(frameBody, target, clientX, clientY) {
     clearMultiSelection();
     var frameId = frameBody.getAttribute('data-frame-body') || 'main';
     var frameRoot = frameBody.querySelector('[data-ae-frame]') || frameBody;
     var el = (!target || target === frameBody) ? frameRoot : target;
+    if (isFillViewMode() && isOutermostNativeContainer(el, frameBody, frameRoot)) {
+      clearSelection();
+      return;
+    }
     var isRoot = el === frameRoot;
     var bodyRect = frameBody.getBoundingClientRect();
     var xRatio = Math.min(1, Math.max(0, (clientX - bodyRect.left) / Math.max(bodyRect.width, 1)));
@@ -2858,7 +3003,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     return rootStop;
   }
 
-  function pickNativeElementInMarquee(frameRoot, rect) {
+  function pickNativeElementInMarquee(frameRoot, rect, excludeOutermost, frameBody) {
     if (!frameRoot) return null;
     var all = frameRoot.querySelectorAll ? Array.prototype.slice.call(frameRoot.querySelectorAll('*')) : [];
     var contained = [];
@@ -2866,6 +3011,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     for (var i = 0; i < all.length; i++) {
       var el = all[i];
       if (isIgnoredNativeMarqueeEl(el)) continue;
+      if (excludeOutermost && isOutermostNativeContainer(el, frameBody, frameRoot)) continue;
       var cs = window.getComputedStyle(el);
       if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') === 0) continue;
       var r = el.getBoundingClientRect();
@@ -2887,13 +3033,17 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
         return true;
       });
       if (topContained.length === 1) return topContained[0];
-      if (topContained.length > 1) return findNativeLowestCommonAncestor(topContained, frameRoot);
+      if (topContained.length > 1) {
+        var lca = findNativeLowestCommonAncestor(topContained, frameRoot);
+        if (!excludeOutermost || (lca && !isOutermostNativeContainer(lca, frameBody, frameRoot))) return lca;
+      }
     }
     var bestEl = null;
     var bestArea = Infinity;
     for (var k = 0; k < all.length; k++) {
       var cand = all[k];
       if (isIgnoredNativeMarqueeEl(cand)) continue;
+      if (excludeOutermost && isOutermostNativeContainer(cand, frameBody, frameRoot)) continue;
       var ccs = window.getComputedStyle(cand);
       if (ccs.display === 'none' || ccs.visibility === 'hidden' || parseFloat(ccs.opacity || '1') === 0) continue;
       var cr = cand.getBoundingClientRect();
@@ -2906,7 +3056,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
         }
       }
     }
-    return bestEl || frameRoot;
+    return bestEl || (excludeOutermost ? null : frameRoot);
   }
 
   function finishMarqueeSelection(rect) {
@@ -2960,17 +3110,23 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
           y1Ratio: Math.max(0, Math.min(1, (rect.top - ir.top) / h)),
           x2Ratio: Math.max(0, Math.min(1, (rect.right - ir.left) / w)),
           y2Ratio: Math.max(0, Math.min(1, (rect.bottom - ir.top) / h)),
-          selectRoot: coverage >= 0.85
+          selectRoot: !isFillViewMode() && coverage >= 0.85
         }, '*');
       }
       return;
     }
     var frameRoot = fBody.querySelector('[data-ae-frame]') || fBody;
-    if (coverage >= 0.85) {
+    var disallowFillRoot = isFillViewMode();
+    if (!disallowFillRoot && coverage >= 0.85) {
       selectNativeElement(fBody, fBody, fRect.left + fRect.width / 2, fRect.top + fRect.height / 2);
       return;
     }
-    var pickedEl = pickNativeElementInMarquee(frameRoot, rect) || frameRoot;
+    var pickedEl = pickNativeElementInMarquee(frameRoot, rect, disallowFillRoot, fBody);
+    if (disallowFillRoot && (!pickedEl || isOutermostNativeContainer(pickedEl, fBody, frameRoot))) {
+      clearSelection();
+      return;
+    }
+    pickedEl = pickedEl || frameRoot;
     var pr = pickedEl.getBoundingClientRect();
     selectNativeElement(fBody, pickedEl, pr.left + pr.width / 2, pr.top + pr.height / 2);
   }
@@ -3067,7 +3223,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
       return;
     }
 
-    if (e.button === 0 && eff === 'interact' && !headerEl && !pinEl && !playingBody) {
+    if (e.button === 0 && eff === 'interact' && !isDesignSystemArtifact && !headerEl && !pinEl && !playingBody) {
       e.preventDefault();
       cancelActiveParentMarquee();
       var startX = e.clientX;
@@ -3163,7 +3319,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
   function flushOuterHover() {
     outerHoverRafId = 0;
     var eff = effectiveMode();
-    if ((eff !== 'comment' && eff !== 'interact') || !outerLastHoverPtr) return;
+    if ((eff !== 'comment' && (eff !== 'interact' || isDesignSystemArtifact)) || !outerLastHoverPtr) return;
     if (isStageBusy()) return;
     ensureHoverBox();
     var target = document.elementFromPoint(outerLastHoverPtr.x, outerLastHoverPtr.y);
@@ -3175,7 +3331,8 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
       target === selectionBox ||
       target === marqueeBox ||
       target.classList.contains('ae-comment-pin') ||
-      target.classList.contains('ae-frame-iframe')
+      target.classList.contains('ae-frame-iframe') ||
+      (eff === 'interact' && isFillViewMode() && isOutermostNativeContainer(target, frameBody))
     ) {
       outerLastHoverTarget = null;
       hoverBox.style.display = 'none';
@@ -3194,7 +3351,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
 
   document.addEventListener('pointermove', function (e) {
     var eff = effectiveMode();
-    if (eff !== 'comment' && eff !== 'interact') return;
+    if (eff !== 'comment' && (eff !== 'interact' || isDesignSystemArtifact)) return;
     if (isStageBusy()) return;
     outerLastHoverPtr = { x: e.clientX, y: e.clientY };
     if (!outerHoverRafId) {
@@ -3210,6 +3367,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     if (!frameBody) return;
     if (frameBody.getAttribute('data-playing') === '1') return;
     if (eff === 'interact') {
+      if (isDesignSystemArtifact) return;
       e.preventDefault();
       e.stopPropagation();
       return;
@@ -3352,12 +3510,21 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
           clientX: cx,
           clientY: cy
         }, '*');
+      } else if (data.type === '__ae_child_clear_selection') {
+        if (effectiveMode() === 'interact') {
+          clearSelection();
+        }
       } else if (data.type === '__ae_child_select') {
         if (effectiveMode() !== 'interact') return;
+        var sSelector = data.selector || 'frame';
+        var sOutermost = Boolean(data.isOutermost || sSelector === 'frame');
+        if (isFillViewMode() && sOutermost) {
+          clearSelection();
+          return;
+        }
         clearMultiSelection();
         if (hoverBox) hoverBox.style.display = 'none';
         var sDcId = data.dcId || undefined;
-        var sSelector = data.selector || 'frame';
         var sText = data.text || '';
         var sXRatio = Number(data.xRatio || 0);
         var sYRatio = Number(data.yRatio || 0);
@@ -3366,6 +3533,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
           kind: 'child',
           entry: childEntry,
           selector: sSelector,
+          isOutermost: sOutermost,
           lastRect: data.rect || { left: 0, top: 0, width: childEntry.width, height: childEntry.height },
           lastViewW: Number(data.viewW) || childEntry.width,
           lastViewH: Number(data.viewH) || childEntry.height
@@ -3475,7 +3643,8 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
               type: '__ae_child_set_mode',
               mode: effectiveMode(),
               playing: Boolean(playingFrameId && playingFrameId === childEntry.frameId),
-              allowScroll: Boolean(canvasViewMode === 'single' && singleFitMode === 'fill' && viewport.zoom <= 1.001)
+              allowScroll: Boolean(canvasViewMode === 'single' && singleFitMode === 'fill' && viewport.zoom <= 1.001),
+              disallowRootSelect: isFillViewMode()
             }, '*');
           }
         } catch (_e) {}
@@ -3616,7 +3785,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
  */
 export function injectSingleCanvasRuntime(
   html: string,
-  options?: { fontFaceCss?: string },
+  options?: { fontFaceCss?: string; isDesignSystem?: boolean },
 ): string {
   if (html.includes('data-ae-runtime="1"')) {
     return html;
@@ -3624,7 +3793,10 @@ export function injectSingleCanvasRuntime(
   const fontBlock = options?.fontFaceCss
     ? `<style data-ae-font-style="1">${options.fontFaceCss}</style>\n`
     : '';
-  const payload = fontBlock + RUNTIME_SCRIPT;
+  const dsFlagBlock = options?.isDesignSystem
+    ? `<script data-ae-ds-flag="1">window.__AE_IS_DESIGN_SYSTEM__=true;</script>\n`
+    : '';
+  const payload = fontBlock + dsFlagBlock + RUNTIME_SCRIPT;
   const closeBodyIndex = html.lastIndexOf('</body>');
   if (closeBodyIndex !== -1) {
     return html.slice(0, closeBodyIndex) + payload + '\n' + html.slice(closeBodyIndex);
