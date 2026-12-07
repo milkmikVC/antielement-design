@@ -1,7 +1,8 @@
-import React, { useEffect, useRef } from 'react';
+import React from 'react';
 import { Icon } from '@iconify/react';
 import type { ExportFormat, ExportProgressEvent } from '@antielement/shared';
 import { useI18n } from '../i18n';
+import { FloatingDismissLayer } from './ui/floating-layer';
 
 export interface ArtboardExportTarget {
   frameId: string;
@@ -34,27 +35,6 @@ export const ArtboardExportMenu: React.FC<ArtboardExportMenuProps> = ({
   onClose,
 }) => {
   const { t } = useI18n();
-  const menuRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    menuRef.current?.focus({ preventScroll: true });
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
-      }
-    };
-    const onPointerDown = (e: PointerEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('pointerdown', onPointerDown, true);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('pointerdown', onPointerDown, true);
-    };
-  }, [onClose]);
 
   const width = Math.max(240, Math.round(target.width || 1440));
   const menuW = 318;
@@ -66,29 +46,12 @@ export const ArtboardExportMenu: React.FC<ArtboardExportMenuProps> = ({
     'flex w-full cursor-pointer flex-col items-start rounded-[10px] px-3 py-2 text-left transition-colors hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-55';
 
   return (
-    <>
-      <div
-        aria-hidden="true"
-        className="fixed inset-0 z-40 bg-transparent"
-        onPointerDown={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          onClose();
-        }}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          onClose();
-        }}
-      />
-      <div
-        ref={menuRef}
-        tabIndex={-1}
-        onPointerDown={(e) => e.stopPropagation()}
-        onClick={(e) => e.stopPropagation()}
-        style={{ left: `${left}px`, top: `${top}px`, width: `${menuW}px` }}
-        className="ae-pop-in absolute z-50 rounded-2xl border border-border-strong bg-surface p-1.5 text-foreground shadow-[0_14px_40px_rgba(17,19,24,0.16)] outline-none"
-      >
+    <FloatingDismissLayer
+      onDismiss={onClose}
+      dismissDisabled={exporting}
+      style={{ left: `${left}px`, top: `${top}px`, width: `${menuW}px` }}
+      className="ae-pop-in absolute rounded-2xl border border-border-strong bg-surface p-1.5 text-foreground shadow-[0_14px_40px_rgba(17,19,24,0.16)]"
+    >
       <div className="mb-1 flex items-center justify-between gap-2 px-3 pt-1.5 pb-1">
         <span className="truncate text-[12px] font-semibold text-muted-foreground">
           {target.title}
@@ -200,7 +163,6 @@ export const ArtboardExportMenu: React.FC<ArtboardExportMenuProps> = ({
           {t('export.entireArtifactDesc')}
         </span>
       </button>
-      </div>
-    </>
+    </FloatingDismissLayer>
   );
 };

@@ -142,7 +142,7 @@ export const AntigravitySetupDialog: React.FC<AntigravitySetupDialogProps> = ({
       aria-modal="true"
       aria-labelledby="ae-agy-dialog-title"
       onClick={onClose}
-      className="ae-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-xs"
+      className="ae-fade-in ae-no-drag fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-xs"
     >
       <div
         onClick={(e) => e.stopPropagation()}
