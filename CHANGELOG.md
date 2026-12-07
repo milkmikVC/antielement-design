@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-08
+
+### 中文
+
+优化桌面端浮层、选色器、字体编辑器与各类弹框的点击收起交互体验。
+
+#### 修复
+- 修复设计系统选色器与字体编辑器打开后，点击画布区域、顶部标题栏或按 Esc 键无法关闭的问题，并在关闭时自动保存已输入的数值改动。
+- 修复画板导出菜单、顶部下拉菜单右键点击以及导入与各类确认弹框在顶部拖拽区域点击时无法正常关闭的问题。
+
+### English
+
+Improved outside-click and Escape dismissal reliability across desktop popovers, token editors, and modal dialogs.
+
+#### Fixed
+- Fixed Design System color and typography editors not closing when clicking the canvas, titlebar, or pressing Escape, while preserving pending input edits on dismiss.
+- Fixed artboard export menus, toolbar popovers on right-click, and import/confirmation dialogs not dismissing cleanly when clicking outside or along the top window drag bar.
+
 ## [0.1.2] - 2026-12-08
 
 ### 中文
