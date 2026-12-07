@@ -1,12 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '@iconify/react';
 import type {
+  ArtifactLocks,
   CommentAnchor,
   CommentItem,
+  DesignSystemTokenPatch,
   ExportFormat,
   ExportProgressEvent,
 } from '@antielement/shared';
-import { injectSingleCanvasRuntime } from '../lib/singleCanvasRuntime';
+import { useI18n } from '../i18n';
+import {
+  injectSingleCanvasRuntime,
+  type CanvasRuntimeI18nStrings,
+} from '../lib/singleCanvasRuntime';
 import type {
   ComputedElementStyles,
   SelectedElementInfo,
@@ -15,6 +21,16 @@ import type {
 import googleSansLatinExtUrl from '../assets/fonts/google-sans-latin-ext.woff2?url';
 import googleSansLatinUrl from '../assets/fonts/google-sans-latin.woff2?url';
 import { ArtboardExportMenu, type ArtboardExportTarget } from './ArtboardExportMenu';
+import {
+  CanvasContextMenu,
+  type CanvasContextAction,
+  type CanvasContextMenuState,
+} from './CanvasContextMenu';
+import {
+  DesignSystemTokenEditorPopover,
+  type DsEditorState,
+  type DsTypeLiveView,
+} from './DesignSystemTokenEditorPopover';
 import { ElementSelectionToolbar } from './ElementSelectionToolbar';
 import { Button } from './ui/button';
 import { Textarea } from './ui/textarea';
@@ -38,9 +54,15 @@ interface PendingCommentDraft {
   y: number;
 }
 
+export type CanvasShortcutAction = CanvasContextAction | 'undo' | 'redo';
+export type { CanvasContextAction, CanvasContextMenuState };
+
 interface ArtifactViewportProps {
   artifactId: string;
   html: string;
+  isDesignSystem?: boolean;
+  artifactLocked: boolean;
+  locks: ArtifactLocks;
   toolMode: CanvasToolMode;
   studioTheme: StudioTheme;
   comments: CommentItem[];
@@ -50,6 +72,10 @@ interface ArtifactViewportProps {
   totalFrames: number;
   exporting: boolean;
   exportProgress: ExportProgressEvent | null;
+  canPasteForTarget: (targetKind: 'artifact' | 'frame' | 'element') => boolean;
+  hasCopiedProperties: boolean;
+  copyingPng: boolean;
+  canDeleteContextTarget: (menu: CanvasContextMenuState) => boolean;
   registerIframe: (iframe: HTMLIFrameElement | null) => void;
   onViewportStateChange: (state: {
     zoom: number;
@@ -61,13 +87,35 @@ interface ArtifactViewportProps {
   }) => void;
   onPinSelect: (commentId: string) => void;
   onElementSelect: (selection: SelectedElementInfo | null) => void;
+  onFrameContainerSelect: (
+    frame: {
+      frameId: string;
+      frameTitle: string;
+      isLocked: boolean;
+      styles?: ComputedElementStyles;
+    } | null,
+  ) => void;
+  onFrameStylesUpdated: (frameId: string, styles: ComputedElementStyles) => void;
+  onContextAction: (action: CanvasContextAction, menu: CanvasContextMenuState) => void;
+  onCanvasShortcut: (action: CanvasShortcutAction) => void;
+  onSelectionLockChange: (isLocked: boolean) => void;
   onSelectionRectChange: (payload: {
     rect: SelectionScreenRect;
     styles?: ComputedElementStyles;
     hasOverrides?: boolean;
   }) => void;
   onApplyElementStyle: (patch: Record<string, string | null>) => void;
+  onDsTokenCommit?: (patch: DesignSystemTokenPatch) => Promise<void>;
   onToggleProperties: () => void;
+  onToggleArtifactLock: () => void;
+  onToggleFrameLock: (frameId: string) => void;
+  onToggleElementLock: (entry: {
+    frameId: string;
+    selector: string;
+    dcId?: string;
+    label?: string;
+  }) => void;
+  onLockBlockedNotice: (message: string) => void;
   onEditModeAvailable: () => void;
   onOpenFullWindow: (frame: CanvasFrameInfo) => void;
   onExportArtboard: (format: ExportFormat, frameId: string) => Promise<void>;
@@ -77,6 +125,9 @@ interface ArtifactViewportProps {
 export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
   artifactId,
   html,
+  isDesignSystem = false,
+  artifactLocked,
+  locks,
   toolMode,
   studioTheme,
   comments,
@@ -86,22 +137,42 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
   totalFrames,
   exporting,
   exportProgress,
+  canPasteForTarget,
+  hasCopiedProperties,
+  copyingPng,
+  canDeleteContextTarget,
   registerIframe,
   onViewportStateChange,
   onPinSelect,
   onElementSelect,
+  onFrameContainerSelect,
+  onFrameStylesUpdated,
+  onContextAction,
+  onCanvasShortcut,
+  onSelectionLockChange,
   onSelectionRectChange,
   onApplyElementStyle,
+  onDsTokenCommit,
   onToggleProperties,
+  onToggleArtifactLock: _onToggleArtifactLock,
+  onToggleFrameLock,
+  onToggleElementLock,
+  onLockBlockedNotice,
   onEditModeAvailable,
   onOpenFullWindow,
   onExportArtboard,
   onCreateComment,
 }) => {
+  const { t } = useI18n();
+  const tRef = useRef(t);
+  tRef.current = t;
   const stageRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [draft, setDraft] = useState<PendingCommentDraft | null>(null);
   const [exportMenuTarget, setExportMenuTarget] = useState<ArtboardExportTarget | null>(null);
+  const [dsEditor, setDsEditor] = useState<DsEditorState | null>(null);
+  const [contextMenu, setContextMenu] = useState<CanvasContextMenuState | null>(null);
+  const [transforming, setTransforming] = useState(false);
   const [commentText, setCommentText] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>({
@@ -113,7 +184,14 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
     onViewportStateChange,
     onPinSelect,
     onElementSelect,
+    onFrameContainerSelect,
+    onFrameStylesUpdated,
+    onCanvasShortcut,
+    onSelectionLockChange,
     onSelectionRectChange,
+    onDsTokenCommit,
+    onToggleFrameLock,
+    onLockBlockedNotice,
     onEditModeAvailable,
     onOpenFullWindow,
   });
@@ -121,12 +199,23 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
     onViewportStateChange,
     onPinSelect,
     onElementSelect,
+    onFrameContainerSelect,
+    onFrameStylesUpdated,
+    onCanvasShortcut,
+    onSelectionLockChange,
     onSelectionRectChange,
+    onDsTokenCommit,
+    onToggleFrameLock,
+    onLockBlockedNotice,
     onEditModeAvailable,
     onOpenFullWindow,
   };
   const stageWidthRef = useRef(stageSize.width);
   stageWidthRef.current = stageSize.width;
+  const stageHeightRef = useRef(stageSize.height);
+  stageHeightRef.current = stageSize.height;
+  const artifactLockedRef = useRef(artifactLocked);
+  artifactLockedRef.current = artifactLocked;
 
   const fontFaceCss = useMemo(() => {
     const base = typeof window !== 'undefined' ? window.location.href : 'http://localhost/';
@@ -138,12 +227,34 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
     ].join('\n');
   }, []);
 
+  const runtimeI18n = useMemo<CanvasRuntimeI18nStrings>(
+    () => ({
+      play: t('runtime.play'),
+      exitPlay: t('runtime.exitPlay'),
+      openFullWindow: t('runtime.openFullWindow'),
+      exportArtboard: t('runtime.exportArtboard'),
+      backToOverview: t('runtime.backToOverview'),
+      exitPlayAndOverview: t('runtime.exitPlayAndOverview'),
+      lockPage: t('runtime.lockPage'),
+      unlockPage: t('runtime.unlockPage'),
+      artifactLocked: t('runtime.artifactLocked'),
+      lockedSuffix: t('runtime.lockedSuffix'),
+    }),
+    [t],
+  );
+  const runtimeI18nRef = useRef(runtimeI18n);
+  runtimeI18nRef.current = runtimeI18n;
+
   const injectedHtml = useMemo(() => {
     if (!html) {
       return '';
     }
-    return injectSingleCanvasRuntime(html, { fontFaceCss });
-  }, [html, fontFaceCss]);
+    return injectSingleCanvasRuntime(html, {
+      fontFaceCss,
+      isDesignSystem,
+      i18n: runtimeI18nRef.current,
+    });
+  }, [html, fontFaceCss, isDesignSystem]);
 
   const syncIframeState = () => {
     const win = iframeRef.current?.contentWindow;
@@ -152,6 +263,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
     }
     win.postMessage({ type: '__studio_set_mode', mode: toolMode }, '*');
     win.postMessage({ type: '__studio_set_theme', theme: studioTheme }, '*');
+    win.postMessage({ type: '__studio_set_i18n', strings: runtimeI18n }, '*');
     win.postMessage(
       {
         type: '__studio_sync_comments',
@@ -160,15 +272,75 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
       },
       '*',
     );
+    win.postMessage(
+      {
+        type: '__studio_sync_locks',
+        artifactLocked,
+        locks,
+      },
+      '*',
+    );
   };
 
   useEffect(() => {
     syncIframeState();
-  }, [toolMode, studioTheme, comments, highlightedCommentId]);
+  }, [toolMode, studioTheme, comments, highlightedCommentId, runtimeI18n, artifactLocked, locks]);
+
+  useEffect(() => {
+    if (artifactLocked) {
+      setDsEditor(null);
+      setDraft(null);
+    }
+  }, [artifactLocked]);
+
+  useEffect(() => {
+    if (toolMode !== 'interact') {
+      setContextMenu(null);
+    }
+  }, [toolMode]);
+
+  useEffect(() => {
+    if (!contextMenu) {
+      return;
+    }
+    const isInsideMenu = (target: EventTarget | null) =>
+      target instanceof Element && Boolean(target.closest('[data-ae-context-menu="1"]'));
+    const onDismissPointer = (e: PointerEvent) => {
+      if (isInsideMenu(e.target)) {
+        return;
+      }
+      setContextMenu(null);
+    };
+    const onDismissWheel = (e: WheelEvent) => {
+      if (isInsideMenu(e.target)) {
+        return;
+      }
+      setContextMenu(null);
+    };
+    const onDismissKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setContextMenu(null);
+      }
+    };
+    const onDismissBlur = () => setContextMenu(null);
+    window.addEventListener('pointerdown', onDismissPointer, true);
+    window.addEventListener('wheel', onDismissWheel, true);
+    window.addEventListener('keydown', onDismissKey, true);
+    window.addEventListener('blur', onDismissBlur);
+    return () => {
+      window.removeEventListener('pointerdown', onDismissPointer, true);
+      window.removeEventListener('wheel', onDismissWheel, true);
+      window.removeEventListener('keydown', onDismissKey, true);
+      window.removeEventListener('blur', onDismissBlur);
+    };
+  }, [contextMenu]);
 
   useEffect(() => {
     setDraft(null);
     setExportMenuTarget(null);
+    setDsEditor(null);
+    setContextMenu(null);
+    setTransforming(false);
     setCommentText('');
   }, [artifactId]);
 
@@ -242,8 +414,90 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
           x: cx,
           y: cy,
         });
+      } else if (data.type === '__studio_viewport_transform_active') {
+        setTransforming(Boolean(data.active));
+      } else if (data.type === '__studio_dismiss_context_menu') {
+        setContextMenu(null);
       } else if (data.type === '__studio_element_selected') {
-        cbs.onElementSelect((data.selection as SelectedElementInfo | null) ?? null);
+        const nextSel = (data.selection as SelectedElementInfo | null) ?? null;
+        if (nextSel) {
+          setContextMenu(null);
+        }
+        cbs.onElementSelect(nextSel);
+      } else if (data.type === '__studio_frame_selected') {
+        if (typeof data.frameId === 'string') {
+          cbs.onFrameContainerSelect({
+            frameId: data.frameId,
+            frameTitle: typeof data.frameTitle === 'string' ? data.frameTitle : data.frameId,
+            isLocked: Boolean(data.isLocked),
+            styles: data.styles as ComputedElementStyles | undefined,
+          });
+        } else {
+          cbs.onFrameContainerSelect(null);
+        }
+      } else if (
+        data.type === '__studio_frame_styles_updated' &&
+        typeof data.frameId === 'string' &&
+        data.styles
+      ) {
+        cbs.onFrameStylesUpdated(data.frameId, data.styles as ComputedElementStyles);
+      } else if (data.type === '__studio_canvas_shortcut' && typeof data.action === 'string') {
+        cbs.onCanvasShortcut(data.action as CanvasShortcutAction);
+      } else if (data.type === '__studio_selection_lock_state') {
+        cbs.onSelectionLockChange(Boolean(data.isLocked));
+      } else if (data.type === '__studio_toggle_frame_lock' && typeof data.frameId === 'string') {
+        cbs.onToggleFrameLock(data.frameId);
+      } else if (data.type === '__studio_lock_blocked') {
+        const noticeKey =
+          data.scope === 'artifact'
+            ? 'canvas.noticeCommentArtifactLocked'
+            : data.scope === 'frame'
+              ? 'canvas.noticeCommentPageGenericLocked'
+              : 'canvas.noticeCommentElementLocked';
+        cbs.onLockBlockedNotice(tRef.current(noticeKey));
+      } else if (data.type === '__studio_context_menu') {
+        const cx = typeof data.clientX === 'number' ? data.clientX : 200;
+        const cy = typeof data.clientY === 'number' ? data.clientY : 160;
+        const elRectRaw = data.elementRect as
+          | { x?: unknown; y?: unknown; width?: unknown; height?: unknown }
+          | undefined;
+        setContextMenu({
+          targetKind:
+            data.targetKind === 'artifact'
+              ? 'artifact'
+              : data.targetKind === 'frame'
+                ? 'frame'
+                : 'element',
+          frameId: typeof data.frameId === 'string' ? data.frameId : undefined,
+          frameTitle: typeof data.frameTitle === 'string' ? data.frameTitle : undefined,
+          frameIndex: typeof data.frameIndex === 'number' ? data.frameIndex : undefined,
+          totalFrames: typeof data.totalFrames === 'number' ? data.totalFrames : undefined,
+          selector: typeof data.selector === 'string' ? data.selector : undefined,
+          dcId: typeof data.dcId === 'string' ? data.dcId : undefined,
+          label: typeof data.label === 'string' ? data.label : undefined,
+          styles: data.styles as ComputedElementStyles | undefined,
+          elementRect:
+            elRectRaw &&
+            typeof elRectRaw.x === 'number' &&
+            typeof elRectRaw.y === 'number' &&
+            typeof elRectRaw.width === 'number' &&
+            typeof elRectRaw.height === 'number'
+              ? {
+                  x: elRectRaw.x,
+                  y: elRectRaw.y,
+                  width: elRectRaw.width,
+                  height: elRectRaw.height,
+                }
+              : undefined,
+          outerHtml: typeof data.outerHtml === 'string' ? data.outerHtml : undefined,
+          canMoveFirst: typeof data.canMoveFirst === 'boolean' ? data.canMoveFirst : undefined,
+          canMoveLast: typeof data.canMoveLast === 'boolean' ? data.canMoveLast : undefined,
+          isLocked: Boolean(data.isLocked),
+          frameLocked: Boolean(data.frameLocked),
+          artifactLocked: Boolean(data.artifactLocked),
+          x: cx,
+          y: cy,
+        });
       } else if (data.type === '__studio_selection_rect' && data.rect) {
         cbs.onSelectionRectChange({
           rect: data.rect as SelectionScreenRect,
@@ -268,6 +522,47 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
           y: Math.max(16, Math.min(maxH - 188, clientY + 12)),
         });
         setCommentText('');
+      } else if (data.type === '__studio_ds_open_editor' && data.rect) {
+        if (artifactLockedRef.current) {
+          cbs.onLockBlockedNotice(tRef.current('canvas.noticeDsLockedEditTokens'));
+          return;
+        }
+        const rect = data.rect as DsEditorState['rect'];
+        if (data.editorKind === 'color' && typeof data.tokenName === 'string') {
+          setDsEditor({
+            editorKind: 'color',
+            tokenName: data.tokenName,
+            value: typeof data.value === 'string' ? data.value : '#000000',
+            rect,
+          });
+        } else if (
+          data.editorKind === 'type' &&
+          typeof data.groupName === 'string' &&
+          typeof data.styleName === 'string'
+        ) {
+          setDsEditor({
+            editorKind: 'type',
+            groupName: data.groupName,
+            styleName: data.styleName,
+            familyKey: typeof data.familyKey === 'string' ? data.familyKey : 'sans',
+            familyLabel: typeof data.familyLabel === 'string' ? data.familyLabel : 'Sans',
+            families:
+              data.families && typeof data.families === 'object'
+                ? (data.families as Record<string, string>)
+                : { sans: 'system-ui, sans-serif' },
+            fontSize: typeof data.fontSize === 'string' ? data.fontSize : '14px',
+            lineHeight: typeof data.lineHeight === 'string' ? data.lineHeight : '20px',
+            fontWeight: typeof data.fontWeight === 'string' ? data.fontWeight : '500',
+            letterSpacing: typeof data.letterSpacing === 'string' ? data.letterSpacing : '0em',
+            rect,
+          });
+        }
+      } else if (data.type === '__studio_ds_token_commit' && data.patch) {
+        if (artifactLockedRef.current) {
+          cbs.onLockBlockedNotice(tRef.current('canvas.noticeDsLockedEditTokens'));
+          return;
+        }
+        void cbs.onDsTokenCommit?.(data.patch as DesignSystemTokenPatch);
       }
     };
 
@@ -329,7 +624,13 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
         onLoad={syncIframeState}
       />
 
-      {toolMode === 'interact' && selectedElement && !draft ? (
+      {!isDesignSystem &&
+      !artifactLocked &&
+      toolMode === 'interact' &&
+      selectedElement &&
+      !draft &&
+      !contextMenu &&
+      !transforming ? (
         <ElementSelectionToolbar
           selection={selectedElement}
           stageWidth={stageSize.width}
@@ -338,6 +639,60 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
           onApplyStyle={onApplyElementStyle}
           onComment={handleOpenCommentFromSelection}
           onToggleProperties={onToggleProperties}
+          onToggleLock={() =>
+            onToggleElementLock({
+              frameId: selectedElement.frameId,
+              selector: selectedElement.selector,
+              dcId: selectedElement.dcId,
+              label: selectedElement.label,
+            })
+          }
+        />
+      ) : null}
+
+      {contextMenu ? (
+        <CanvasContextMenu
+          menu={contextMenu}
+          isDesignSystem={isDesignSystem}
+          stageWidth={stageSize.width}
+          stageHeight={stageSize.height}
+          canPaste={canPasteForTarget(contextMenu.targetKind)}
+          hasCopiedProperties={hasCopiedProperties}
+          copyingPng={copyingPng}
+          canDeleteTarget={canDeleteContextTarget(contextMenu)}
+          onAction={(action) => {
+            const target = contextMenu;
+            setContextMenu(null);
+            onContextAction(action, target);
+          }}
+        />
+      ) : null}
+
+      {isDesignSystem && dsEditor && toolMode === 'interact' ? (
+        <DesignSystemTokenEditorPopover
+          editor={dsEditor}
+          stageWidth={stageSize.width}
+          stageHeight={stageSize.height}
+          onLiveUpdate={(patch: DesignSystemTokenPatch, typeView?: DsTypeLiveView) => {
+            iframeRef.current?.contentWindow?.postMessage(
+              {
+                type: '__studio_ds_live_token_update',
+                patch,
+                ...(typeView ? { view: typeView } : {}),
+              },
+              '*',
+            );
+          }}
+          onCommit={(patch) => {
+            void callbacksRef.current.onDsTokenCommit?.(patch);
+          }}
+          onClose={() => {
+            setDsEditor(null);
+            iframeRef.current?.contentWindow?.postMessage(
+              { type: '__studio_ds_close_editor' },
+              '*',
+            );
+          }}
         />
       ) : null}
 
@@ -374,7 +729,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
               size="icon"
               className="h-6 w-6 text-muted-foreground"
               onClick={() => setDraft(null)}
-              aria-label="Cancel comment"
+              aria-label={t('viewport.cancelCommentAria')}
             >
               <Icon icon="heroicons:x-mark" className="h-3.5 w-3.5" />
             </Button>
@@ -384,7 +739,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
               autoFocus
               rows={3}
               className="min-h-[76px] resize-y"
-              placeholder="Write comment for Antigravity..."
+              placeholder={t('viewport.commentPlaceholder')}
               value={commentText}
               onChange={(e) => setCommentText(e.target.value)}
               onKeyDown={(e) => {
@@ -396,10 +751,10 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
               }}
             />
             <div className="mt-2 flex items-center justify-between gap-2">
-              <span className="text-[11px] text-subtle-foreground">Cmd+Enter to pin</span>
+              <span className="text-[11px] text-subtle-foreground">{t('viewport.pinHint')}</span>
               <div className="flex items-center gap-1.5">
                 <Button variant="ghost" size="xs" onClick={() => setDraft(null)}>
-                  Cancel
+                  {t('common.cancel')}
                 </Button>
                 <Button
                   type="submit"
@@ -407,7 +762,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
                   size="xs"
                   disabled={submitting || !commentText.trim()}
                 >
-                  {submitting ? 'Pinning...' : 'Add Comment'}
+                  {submitting ? t('viewport.pinning') : t('viewport.addComment')}
                 </Button>
               </div>
             </div>

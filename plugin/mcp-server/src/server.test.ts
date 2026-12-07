@@ -93,6 +93,7 @@ describe('studio MCP server end-to-end', () => {
     expect(byName.has('open_artifact')).toBe(true);
     expect(byName.has('import_claude_bundle')).toBe(true);
     expect(byName.has('patch_artifact_editmode')).toBe(true);
+    expect(byName.has('patch_artifact_frame')).toBe(true);
     expect(byName.has('list_comments')).toBe(true);
     expect(byName.has('resolve_comment')).toBe(true);
 
@@ -107,11 +108,7 @@ describe('studio MCP server end-to-end', () => {
       },
     });
 
-    for (const appTool of [
-      'app_get_studio_state',
-      'app_get_artifact_preview',
-      'app_update_comment_status',
-    ]) {
+    for (const appTool of ['app_get_studio_state', 'app_update_comment_status']) {
       expect(byName.get(appTool)?._meta).toMatchObject({
         ui: { visibility: ['app'] },
       });
@@ -211,12 +208,6 @@ describe('studio MCP server end-to-end', () => {
       activeArtifactId: 'landing',
     });
 
-    const appPreview = await client.callTool({
-      name: 'app_get_artifact_preview',
-      arguments: { projectId: 'mcp-e2e', artifactId: 'landing' },
-    });
-    expect((appPreview.structuredContent as { html: string }).html).toContain('hero-main');
-
     await client.callTool({
       name: 'resolve_comment',
       arguments: { projectId: 'mcp-e2e', artifactId: 'landing', commentId: comment.id },
@@ -287,6 +278,7 @@ describe('studio MCP server end-to-end', () => {
         projectId: 'mcp-e2e',
         artifactId: 'landing',
         frameId: 'hero',
+        locale: 'zh-CN',
       }),
     });
 
@@ -302,6 +294,15 @@ describe('studio MCP server end-to-end', () => {
     expect(
       (activeFromElectron.structuredContent as { openComments: unknown[] }).openComments,
     ).toHaveLength(1);
+
+    const syncedPaneState = await client.callTool({
+      name: 'app_get_studio_state',
+      arguments: {},
+    });
+    expect(syncedPaneState.structuredContent).toMatchObject({
+      daemonOnline: true,
+      appLocale: 'zh-CN',
+    });
 
     // Returning to Home clears Electron active artifact -> falls back to latest open comments
     await fetch(`${baseUrl}/api/studio/context`, {
@@ -386,5 +387,197 @@ describe('studio MCP server end-to-end', () => {
       projectId: 'mcp-e2e',
       artifactId: 'landing',
     });
+
+    // Structured Design System v2 MCP tools
+    const upsertDsPkg = await client.callTool({
+      name: 'upsert_design_system_package',
+      arguments: {
+        projectId: 'mcp-e2e',
+        artifactId: 'core-ds',
+        title: 'MCP Core DS',
+        tokens: {
+          color: {
+            tokens: [{ name: 'ae-accent', value: '#c86446', usage: 'Primary terracotta accent' }],
+          },
+          spacing: {
+            tokens: [{ name: 'space-4', value: '16px', usage: 'Base grid spacing' }],
+          },
+        },
+        readme: '# MCP Core DS\n\n## Rules\n\n- Keep chrome monochrome.\n',
+        componentPreviews: [
+          {
+            name: 'PrimaryButton',
+            group: 'Actions',
+            subtitle: 'Main CTA',
+            height: 140,
+            html: '<!doctype html><html><body><button style="background:var(--ae-accent)">Run</button></body></html>',
+            readme: '# PrimaryButton\n\nSingle CTA per screen.\n',
+          },
+        ],
+      },
+    });
+    expect(upsertDsPkg.isError).toBeFalsy();
+    expect(upsertDsPkg.structuredContent).toMatchObject({
+      projectId: 'mcp-e2e',
+      syncedDesignMd: true,
+      artifact: { meta: { id: 'core-ds', kind: 'design-system', designSystemVersion: 2 } },
+      package: { schemaVersion: 2, title: 'MCP Core DS', componentCount: 1 },
+    });
+
+    const getDsPkg = await client.callTool({
+      name: 'get_design_system_package',
+      arguments: { projectId: 'mcp-e2e', artifactId: 'core-ds' },
+    });
+    expect(getDsPkg.isError).toBeFalsy();
+    expect(getDsPkg.structuredContent).toMatchObject({
+      isLegacy: false,
+      package: { title: 'MCP Core DS', componentCount: 1 },
+    });
+
+    const getDsFile = await client.callTool({
+      name: 'get_design_system_file',
+      arguments: { projectId: 'mcp-e2e', artifactId: 'core-ds', path: 'tokens.json' },
+    });
+    expect(getDsFile.isError).toBeFalsy();
+    expect(getDsFile.structuredContent).toMatchObject({
+      path: 'tokens.json',
+      encoding: 'utf8',
+    });
+
+    const getDsMd = await client.callTool({
+      name: 'get_design_system',
+      arguments: { projectId: 'mcp-e2e' },
+    });
+    expect(getDsMd.structuredContent).toMatchObject({
+      locked: false,
+      hasStructuredPackage: true,
+      packageTitle: 'MCP Core DS',
+      componentCount: 1,
+    });
+  });
+
+  it('enforces lock protections via MCP and supports patch_artifact_frame alongside locked frames', async () => {
+    const { client, baseUrl } = await setupMcpAndDaemon();
+
+    await client.callTool({
+      name: 'create_project',
+      arguments: { id: 'mcp-lock', name: 'MCP Lock Project' },
+    });
+
+    await client.callTool({
+      name: 'upsert_artifact',
+      arguments: {
+        projectId: 'mcp-lock',
+        artifactId: 'flow',
+        title: 'Flow',
+        html: `<!doctype html><html><body>
+          <section data-ae-frame="home" data-title="Home" data-width="1440"><h1 data-dc-id="h1">Locked Home</h1></section>
+          <section data-ae-frame="sub" data-title="Sub" data-width="1440"><div data-dc-id="keep">Keep me</div><p>Editable</p></section>
+          <script>const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{"radius":12}/*EDITMODE-END*/;</script>
+        </body></html>`,
+      },
+    });
+
+    // User locks frame "home" and element "keep" in frame "sub" via Desktop/Daemon HTTP
+    await fetch(`${baseUrl}/api/projects/mcp-lock/artifacts/flow/locks`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        frames: ['home'],
+        elements: [
+          {
+            frameId: 'sub',
+            dcId: 'keep',
+            selector: '[data-dc-id="keep"]',
+            label: 'Keep Block',
+            lockedAt: '2026-12-07T00:00:00Z',
+          },
+        ],
+      }),
+    });
+
+    const artState = await client.callTool({
+      name: 'get_artifact',
+      arguments: { projectId: 'mcp-lock', artifactId: 'flow' },
+    });
+    expect(artState.structuredContent).toMatchObject({
+      locks: {
+        frames: ['home'],
+        elements: [{ frameId: 'sub', dcId: 'keep' }],
+      },
+    });
+    expect((artState.content[0] as { text: string }).text).toContain('Locked frames: [home]');
+
+    // Attempting to patch the locked frame returns isError: true
+    const lockedFramePatch = await client.callTool({
+      name: 'patch_artifact_frame',
+      arguments: {
+        projectId: 'mcp-lock',
+        artifactId: 'flow',
+        frameId: 'home',
+        html: '<h1>Overwritten</h1>',
+      },
+    });
+    expect(lockedFramePatch.isError).toBe(true);
+    expect((lockedFramePatch.content[0] as { text: string }).text).toContain('locked');
+
+    // Attempting to overwrite the locked element in "sub" returns isError: true
+    const lockedElPatch = await client.callTool({
+      name: 'patch_artifact_frame',
+      arguments: {
+        projectId: 'mcp-lock',
+        artifactId: 'flow',
+        frameId: 'sub',
+        html: '<div data-dc-id="keep">Mutated!</div><p>Edited</p>',
+      },
+    });
+    expect(lockedElPatch.isError).toBe(true);
+
+    // Patching unlocked portion of "sub" succeeds while keeping "home" and "keep" untouched
+    const validPatch = await client.callTool({
+      name: 'patch_artifact_frame',
+      arguments: {
+        projectId: 'mcp-lock',
+        artifactId: 'flow',
+        frameId: 'sub',
+        html: '<div data-dc-id="keep">Keep me</div><p>Updated sibling!</p>',
+      },
+    });
+    expect(validPatch.isError).toBeFalsy();
+
+    // Appending a new frame via patch_artifact_frame works too
+    const appendPatch = await client.callTool({
+      name: 'patch_artifact_frame',
+      arguments: {
+        projectId: 'mcp-lock',
+        artifactId: 'flow',
+        frameId: 'pricing',
+        title: 'Pricing',
+        html: '<div>Pricing</div>',
+        createIfMissing: true,
+      },
+    });
+    expect(appendPatch.isError).toBeFalsy();
+    expect(appendPatch.structuredContent).toMatchObject({ created: true, frameId: 'pricing' });
+
+    // Lock Design System via Daemon HTTP -> MCP get_design_system reports locked & upsert_design_system fails
+    await fetch(`${baseUrl}/api/projects/mcp-lock`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ designSystemLocked: true }),
+    });
+    const dsRes = await client.callTool({
+      name: 'get_design_system',
+      arguments: { projectId: 'mcp-lock' },
+    });
+    expect(dsRes.structuredContent).toMatchObject({ locked: true });
+    expect((dsRes.content[0] as { text: string }).text).toContain('LOCKED');
+
+    const dsWriteRes = await client.callTool({
+      name: 'upsert_design_system',
+      arguments: { projectId: 'mcp-lock', content: '# Mutated DS' },
+    });
+    expect(dsWriteRes.isError).toBe(true);
+    expect((dsWriteRes.content[0] as { text: string }).text).toContain('locked');
   });
 });

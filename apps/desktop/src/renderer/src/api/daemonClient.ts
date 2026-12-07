@@ -1,12 +1,17 @@
 import type {
   ActiveStudioContext,
+  ArtifactDesignSystemResponse,
   ArtifactDetail,
+  ArtifactLocks,
   ArtifactMeta,
   CommentItem,
   CreateCommentInput,
   CreateProjectInput,
   DaemonInfo,
   DaemonWsEvent,
+  DesignSystemFilePayload,
+  DesignSystemPackage,
+  DesignSystemTokenPatch,
   ImportArtifactInput,
   ImportArtifactResult,
   ProjectManifest,
@@ -14,6 +19,7 @@ import type {
   SetStudioContextInput,
   UpdateArtifactMetaInput,
   UpdateCommentInput,
+  UpdateProjectInput,
   UpsertArtifactInput,
 } from '@antielement/shared';
 
@@ -22,11 +28,26 @@ export interface DaemonClient {
   setStudioContext: (input: SetStudioContextInput) => Promise<{ context: ActiveStudioContext }>;
   listProjects: () => Promise<ProjectManifest[]>;
   createProject: (input: CreateProjectInput) => Promise<ProjectManifest>;
+  updateProject: (projectId: string, input: UpdateProjectInput) => Promise<ProjectManifest>;
   getProjectSnapshot: (projectId: string) => Promise<ProjectSnapshot>;
   upsertDesignSystem: (
     projectId: string,
     content: string,
   ) => Promise<{ content: string; updatedAt: string }>;
+  getArtifactDesignSystem: (
+    projectId: string,
+    artifactId: string,
+  ) => Promise<ArtifactDesignSystemResponse>;
+  getDesignSystemFile: (
+    projectId: string,
+    relPath: string,
+    artifactId?: string,
+  ) => Promise<DesignSystemFilePayload>;
+  patchDesignSystemToken: (
+    projectId: string,
+    artifactId: string,
+    patch: DesignSystemTokenPatch,
+  ) => Promise<{ updatedAt: string; package: DesignSystemPackage; syncedDesignMd: boolean }>;
   getArtifact: (projectId: string, artifactId: string) => Promise<ArtifactDetail>;
   upsertArtifact: (
     projectId: string,
@@ -48,6 +69,11 @@ export interface DaemonClient {
     artifactId: string,
     edits: Record<string, unknown>,
   ) => Promise<{ merged: Record<string, unknown>; updatedAt: string }>;
+  upsertArtifactLocks: (
+    projectId: string,
+    artifactId: string,
+    locks: ArtifactLocks,
+  ) => Promise<{ locks: ArtifactLocks }>;
   createComment: (
     projectId: string,
     artifactId: string,
@@ -109,6 +135,16 @@ export function createDaemonClient(daemonInfo: DaemonInfo): DaemonClient {
       });
       return data.project;
     },
+    async updateProject(projectId, input) {
+      const data = await requestJson<{ project: ProjectManifest }>(
+        `${baseUrl}/api/projects/${encodeURIComponent(projectId)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(input),
+        },
+      );
+      return data.project;
+    },
     getProjectSnapshot(projectId) {
       return requestJson<ProjectSnapshot>(
         `${baseUrl}/api/projects/${encodeURIComponent(projectId)}`,
@@ -120,6 +156,33 @@ export function createDaemonClient(daemonInfo: DaemonInfo): DaemonClient {
         {
           method: 'PUT',
           body: JSON.stringify({ content }),
+        },
+      );
+    },
+    getArtifactDesignSystem(projectId, artifactId) {
+      return requestJson<ArtifactDesignSystemResponse>(
+        `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/design-system`,
+      );
+    },
+    getDesignSystemFile(projectId, relPath, artifactId) {
+      const params = new URLSearchParams({ path: relPath });
+      if (artifactId) {
+        params.set('artifactId', artifactId);
+      }
+      return requestJson<DesignSystemFilePayload>(
+        `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/design-system/file?${params.toString()}`,
+      );
+    },
+    patchDesignSystemToken(projectId, artifactId, patch) {
+      return requestJson<{
+        updatedAt: string;
+        package: DesignSystemPackage;
+        syncedDesignMd: boolean;
+      }>(
+        `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/design-system/tokens`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(patch),
         },
       );
     },
@@ -167,6 +230,15 @@ export function createDaemonClient(daemonInfo: DaemonInfo): DaemonClient {
         {
           method: 'PATCH',
           body: JSON.stringify({ edits }),
+        },
+      );
+    },
+    upsertArtifactLocks(projectId, artifactId, locks) {
+      return requestJson<{ locks: ArtifactLocks }>(
+        `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/locks`,
+        {
+          method: 'PUT',
+          body: JSON.stringify(locks),
         },
       );
     },

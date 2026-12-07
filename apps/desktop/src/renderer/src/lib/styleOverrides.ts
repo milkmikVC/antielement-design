@@ -23,6 +23,8 @@ export interface ComputedElementStyles {
   opacity: string;
   display: string;
   gap: string;
+  transform?: string;
+  borderStyle?: string;
 }
 
 export interface SelectionScreenRect {
@@ -44,6 +46,7 @@ export interface SelectedElementInfo {
   rect: SelectionScreenRect;
   styles: ComputedElementStyles;
   hasOverrides?: boolean;
+  isLocked?: boolean;
 }
 
 export const OVERRIDE_STYLE_MARKER = 'data-ae-overrides="1"';
@@ -238,4 +241,136 @@ export function upsertStyleOverrideInArtifactHtml(
       ? `[data-ae-frame="${safeFrameId}"]`
       : `[data-ae-frame="${safeFrameId}"] ${selector}`;
   return upsertOverrideStyleTagInDoc(html, scopedSelector, patch, reset);
+}
+
+export function parseTransformFlipState(transform?: string): { flipX: boolean; flipY: boolean } {
+  const raw = (transform ?? '').trim().toLowerCase();
+  if (!raw || raw === 'none') {
+    return { flipX: false, flipY: false };
+  }
+
+  let flipX = false;
+  let flipY = false;
+
+  const scaleMatch = raw.match(/\bscale\(\s*([^,)]+)\s*(?:,\s*([^)]+)\s*)?\)/);
+  if (scaleMatch) {
+    const sx = Number(scaleMatch[1]);
+    const sy = scaleMatch[2] !== undefined ? Number(scaleMatch[2]) : sx;
+    if (Number.isFinite(sx) && sx < 0) flipX = !flipX;
+    if (Number.isFinite(sy) && sy < 0) flipY = !flipY;
+  }
+
+  const scaleXMatch = raw.match(/\bscalex\(\s*([^)]+)\s*\)/);
+  if (scaleXMatch) {
+    const sx = Number(scaleXMatch[1]);
+    if (Number.isFinite(sx) && sx < 0) flipX = !flipX;
+  }
+
+  const scaleYMatch = raw.match(/\bscaley\(\s*([^)]+)\s*\)/);
+  if (scaleYMatch) {
+    const sy = Number(scaleYMatch[1]);
+    if (Number.isFinite(sy) && sy < 0) flipY = !flipY;
+  }
+
+  const matrixMatch = raw.match(/\bmatrix\(\s*([^)]+)\s*\)/);
+  if (matrixMatch?.[1]) {
+    const parts = matrixMatch[1].split(',').map((p) => Number(p.trim()));
+    if (parts.length >= 4) {
+      if (Number.isFinite(parts[0]) && parts[0]! < 0) flipX = !flipX;
+      if (Number.isFinite(parts[3]) && parts[3]! < 0) flipY = !flipY;
+    }
+  }
+
+  const matrix3dMatch = raw.match(/\bmatrix3d\(\s*([^)]+)\s*\)/);
+  if (matrix3dMatch?.[1]) {
+    const parts = matrix3dMatch[1].split(',').map((p) => Number(p.trim()));
+    if (parts.length >= 6) {
+      if (Number.isFinite(parts[0]) && parts[0]! < 0) flipX = !flipX;
+      if (Number.isFinite(parts[5]) && parts[5]! < 0) flipY = !flipY;
+    }
+  }
+
+  return { flipX, flipY };
+}
+
+export function computeToggleFlipPatch(
+  transform: string | undefined,
+  axis: 'horizontal' | 'vertical',
+): Record<string, string | null> {
+  const curr = parseTransformFlipState(transform);
+  const nextX = axis === 'horizontal' ? !curr.flipX : curr.flipX;
+  const nextY = axis === 'vertical' ? !curr.flipY : curr.flipY;
+
+  if (!nextX && !nextY) {
+    return { transform: null };
+  }
+  if (nextX && nextY) {
+    return { transform: 'scale(-1, -1)' };
+  }
+  if (nextX) {
+    return { transform: 'scaleX(-1)' };
+  }
+  return { transform: 'scaleY(-1)' };
+}
+
+export function computeSwapFillAndStrokePatch(
+  styles: ComputedElementStyles,
+): Record<string, string | null> {
+  const currentFill = rgbToHex(styles.backgroundColor || 'transparent') || 'transparent';
+  const borderWidthNum = parseFloat(styles.borderWidth || '0');
+  const currentStroke =
+    Number.isFinite(borderWidthNum) && borderWidthNum > 0
+      ? rgbToHex(styles.borderColor || 'transparent') || 'transparent'
+      : 'transparent';
+
+  const nextFill = currentStroke || 'transparent';
+  const nextStroke = currentFill || 'transparent';
+
+  const patch: Record<string, string | null> = {
+    backgroundColor: nextFill,
+    borderColor: nextStroke,
+  };
+
+  if (nextStroke === 'transparent') {
+    patch.borderWidth = '0px';
+  } else {
+    if (!Number.isFinite(borderWidthNum) || borderWidthNum <= 0) {
+      patch.borderWidth = '1px';
+    }
+    if (!styles.borderStyle || styles.borderStyle === 'none') {
+      patch.borderStyle = 'solid';
+    }
+  }
+
+  return patch;
+}
+
+const COPYABLE_STYLE_KEYS: Array<keyof ComputedElementStyles> = [
+  'backgroundColor',
+  'color',
+  'borderColor',
+  'borderWidth',
+  'borderRadius',
+  'opacity',
+  'padding',
+  'fontFamily',
+  'fontSize',
+  'fontWeight',
+  'lineHeight',
+  'letterSpacing',
+  'textAlign',
+  'gap',
+];
+
+export function extractCopyableStyleProperties(
+  styles: ComputedElementStyles,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const key of COPYABLE_STYLE_KEYS) {
+    const val = styles[key];
+    if (typeof val === 'string' && val.trim().length > 0) {
+      out[key] = val.trim();
+    }
+  }
+  return out;
 }

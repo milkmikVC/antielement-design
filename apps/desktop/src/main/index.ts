@@ -2,32 +2,39 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { app, BrowserWindow, ipcMain, nativeImage, nativeTheme } from 'electron';
+import { app, BrowserWindow, ipcMain, Menu, nativeImage, nativeTheme, type MenuItemConstructorOptions } from 'electron';
 import { listProjects, startDaemon, type DaemonInstance } from '@antielement/daemon';
-import type {
-  AntigravityConnectionState,
-  AntigravityIntegrationStatus,
-  DaemonInfo,
-  DesktopStatusSnapshot,
-  ExportArtifactRequest,
-  PluginInstallResult,
-  ProjectManifest,
-  ThumbnailLookupRequest,
-  ThumbnailRenderRequest,
+import {
+  APP_VERSION,
+  getDaemonInfoPath,
+  isNewerVersion,
+  type AntigravityConnectionState,
+  type AntigravityIntegrationStatus,
+  type AppUpdateState,
+  type CopyPngToClipboardRequest,
+  type DaemonInfo,
+  type DesktopStatusSnapshot,
+  type ExportArtifactRequest,
+  type PluginInstallResult,
+  type ProjectManifest,
+  type ThumbnailLookupRequest,
+  type ThumbnailRenderRequest,
 } from '@antielement/shared';
-import { getDaemonInfoPath } from '@antielement/shared';
-import { exportArtifactNative } from './exporter.js';
+import { copyFramePngToClipboard, exportArtifactNative } from './exporter.js';
 import {
   disposeThumbnailWorker,
   getCachedThumbnail,
   renderArtifactThumbnail,
 } from './thumbnails.js';
+import { createAppUpdater } from './updater.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_DAEMON_PORT = 47821;
 
 let ownedDaemon: DaemonInstance | null = null;
 let ensureInFlight: Promise<DesktopStatusSnapshot> | null = null;
+let autoSyncedPluginVersion: string | null = null;
+let appUpdater: ReturnType<typeof createAppUpdater> | null = null;
 
 async function fileExists(targetPath: string): Promise<boolean> {
   try {
@@ -61,6 +68,18 @@ async function resolvePluginSourcePath(): Promise<string | null> {
   return null;
 }
 
+async function readPluginManifestVersion(dir: string): Promise<string | null> {
+  try {
+    const raw = await fs.readFile(path.join(dir, 'plugin.json'), 'utf8');
+    const parsed = JSON.parse(raw) as { version?: unknown };
+    return typeof parsed.version === 'string' && parsed.version.trim()
+      ? parsed.version.trim()
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 async function probeAntigravityStatus(
   mcpLastSeenAt: string | null,
 ): Promise<AntigravityIntegrationStatus> {
@@ -68,13 +87,28 @@ async function probeAntigravityStatus(
   const pluginInstallPath = path.join(home, '.gemini', 'config', 'plugins', 'antielement-design');
   const pluginSourcePath = await resolvePluginSourcePath();
 
-  const [hasManifest, hasMcpConfig, hasMjsEntry, hasJsEntry] = await Promise.all([
+  const [hasManifest, hasMcpConfig, hasMjsEntry, hasJsEntry, installLstat] = await Promise.all([
     fileExists(path.join(pluginInstallPath, 'plugin.json')),
     fileExists(path.join(pluginInstallPath, 'mcp_config.json')),
     fileExists(path.join(pluginInstallPath, 'mcp-server', 'dist', 'index.mjs')),
     fileExists(path.join(pluginInstallPath, 'mcp-server', 'dist', 'index.js')),
+    fs.lstat(pluginInstallPath).catch(() => null),
   ]);
   const pluginInstalled = hasManifest && hasMcpConfig && (hasMjsEntry || hasJsEntry);
+  const pluginIsSymlink = Boolean(installLstat?.isSymbolicLink());
+
+  const [pluginInstalledVersion, pluginBundledVersionRaw] = await Promise.all([
+    pluginInstalled ? readPluginManifestVersion(pluginInstallPath) : Promise.resolve(null),
+    pluginSourcePath ? readPluginManifestVersion(pluginSourcePath) : Promise.resolve(null),
+  ]);
+  const pluginBundledVersion = pluginBundledVersionRaw ?? APP_VERSION;
+  const pluginOutdated = Boolean(
+    pluginInstalled &&
+      !pluginIsSymlink &&
+      pluginInstalledVersion &&
+      pluginBundledVersion &&
+      isNewerVersion(pluginBundledVersion, pluginInstalledVersion),
+  );
 
   let pluginDisabled = false;
   try {
@@ -105,6 +139,11 @@ async function probeAntigravityStatus(
     pluginDisabled,
     pluginInstallPath,
     pluginSourcePath,
+    pluginInstalledVersion,
+    pluginBundledVersion,
+    pluginOutdated,
+    pluginIsSymlink,
+    pluginAutoSyncedVersion: autoSyncedPluginVersion,
     mcpConnected,
     mcpLastSeenAt,
   };
@@ -200,6 +239,9 @@ async function installAntigravityPlugin(): Promise<PluginInstallResult> {
     await fs.rename(stagingPath, installPath);
 
     const antigravity = await probeAntigravityStatus(await readCurrentMcpLastSeenAt());
+    if (antigravity.pluginInstalled && !antigravity.pluginOutdated) {
+      autoSyncedPluginVersion = null;
+    }
     return { ok: true, mode: 'copied', installPath, antigravity };
   } catch (err) {
     await fs.rm(stagingPath, { recursive: true, force: true }).catch(() => {});
@@ -410,6 +452,115 @@ function createMainWindow(iconPath?: string | null): BrowserWindow {
   return mainWindow;
 }
 
+function broadcastUpdateState(nextState: AppUpdateState): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+      win.webContents.send('antielement:update-state', nextState);
+    }
+  }
+}
+
+async function maybeAutoSyncOutdatedPlugin(): Promise<void> {
+  try {
+    const status = await probeAntigravityStatus(await readCurrentMcpLastSeenAt());
+    if (
+      status.pluginInstalled &&
+      status.pluginOutdated &&
+      !status.pluginIsSymlink &&
+      status.pluginSourcePath
+    ) {
+      const res = await installAntigravityPlugin();
+      if (res.ok) {
+        autoSyncedPluginVersion =
+          res.antigravity?.pluginInstalledVersion ?? status.pluginBundledVersion ?? APP_VERSION;
+      }
+    }
+  } catch {
+    // Non-fatal: manual Install/Update button remains available.
+  }
+}
+
+function setupApplicationMenu(devIconPath: string | null): void {
+  const triggerOpenUpdatesDialog = () => {
+    const existing = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+    if (!existing || existing.isDestroyed()) {
+      const created = createMainWindow(devIconPath);
+      created.webContents.once('did-finish-load', () => {
+        if (!created.isDestroyed() && !created.webContents.isDestroyed()) {
+          created.webContents.send('antielement:open-updates-dialog');
+        }
+      });
+      return;
+    }
+    if (existing.isMinimized()) {
+      existing.restore();
+    }
+    existing.show();
+    existing.focus();
+    if (!existing.webContents.isDestroyed()) {
+      existing.webContents.send('antielement:open-updates-dialog');
+    }
+  };
+
+  const template: MenuItemConstructorOptions[] = [];
+  if (process.platform === 'darwin') {
+    template.push({
+      label: app.name,
+      submenu: [
+        { role: 'about' },
+        {
+          label: 'Check for Updates…',
+          click: triggerOpenUpdatesDialog,
+        },
+        { type: 'separator' },
+        { role: 'services' },
+        { type: 'separator' },
+        { role: 'hide' },
+        { role: 'hideOthers' },
+        { role: 'unhide' },
+        { type: 'separator' },
+        { role: 'quit' },
+      ],
+    });
+  }
+
+  const sendHistoryAction = (action: 'undo' | 'redo') => {
+    const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+    if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+      win.webContents.send('antielement:history-action', action);
+    }
+  };
+
+  template.push(
+    {
+      label: 'Edit',
+      submenu: [
+        {
+          label: 'Undo',
+          accelerator: 'CmdOrCtrl+Z',
+          click: () => sendHistoryAction('undo'),
+        },
+        {
+          label: 'Redo',
+          accelerator: process.platform === 'darwin' ? 'Shift+Cmd+Z' : 'Ctrl+Y',
+          click: () => sendHistoryAction('redo'),
+        },
+        { type: 'separator' },
+        { role: 'cut' },
+        { role: 'copy' },
+        { role: 'paste' },
+        { role: 'pasteAndMatchStyle' },
+        { role: 'delete' },
+        { role: 'selectAll' },
+      ],
+    },
+    { role: 'viewMenu' },
+    { role: 'windowMenu' },
+  );
+
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
 app.commandLine.appendSwitch('disable-features', 'IsolateSandboxedIframes');
 
 void app.whenReady().then(async () => {
@@ -418,9 +569,26 @@ void app.whenReady().then(async () => {
   if (process.platform === 'darwin' && devIconPath && app.dock) {
     app.dock.setIcon(nativeImage.createFromPath(devIconPath));
   }
+
+  appUpdater = createAppUpdater({
+    onStateChange: broadcastUpdateState,
+    requestQuit: () => app.quit(),
+  });
+
+  setupApplicationMenu(devIconPath);
+
   ipcMain.handle('antielement:get-status', async () => probeDaemonStatus());
   ipcMain.handle('antielement:ensure-daemon', async () => ensureDaemonRunning());
   ipcMain.handle('antielement:install-plugin', async () => installAntigravityPlugin());
+  ipcMain.handle('antielement:get-update-state', async () => appUpdater!.getState());
+  ipcMain.handle(
+    'antielement:check-for-updates',
+    async (_event, opts?: { silent?: boolean }) => appUpdater!.checkForUpdates(opts),
+  );
+  ipcMain.handle('antielement:download-update', async () => appUpdater!.downloadUpdate());
+  ipcMain.handle('antielement:cancel-update-download', async () => appUpdater!.cancelDownload());
+  ipcMain.handle('antielement:install-update', async () => appUpdater!.installUpdate());
+  ipcMain.handle('antielement:open-release-page', async () => appUpdater!.openReleasePage());
   ipcMain.handle('antielement:export-artifact', async (event, req: ExportArtifactRequest) => {
     const owner = BrowserWindow.fromWebContents(event.sender);
     return exportArtifactNative(req, owner, (progress) => {
@@ -428,6 +596,18 @@ void app.whenReady().then(async () => {
         event.sender.send('antielement:export-progress', progress);
       }
     });
+  });
+  ipcMain.handle(
+    'antielement:copy-png-to-clipboard',
+    async (_event, req: CopyPngToClipboardRequest) => copyFramePngToClipboard(req),
+  );
+  ipcMain.handle('antielement:native-edit-action', (event, action: 'undo' | 'redo') => {
+    if (event.sender.isDestroyed()) return;
+    if (action === 'undo') {
+      event.sender.undo();
+    } else {
+      event.sender.redo();
+    }
   });
   ipcMain.handle('antielement:get-cached-thumbnail', async (_event, req: ThumbnailLookupRequest) =>
     getCachedThumbnail(req),
@@ -451,6 +631,7 @@ void app.whenReady().then(async () => {
     }
   });
 
+  void maybeAutoSyncOutdatedPlugin();
   void ensureDaemonRunning();
   createMainWindow(devIconPath);
 

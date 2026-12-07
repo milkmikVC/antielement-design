@@ -245,4 +245,156 @@ describe('injectSingleCanvasRuntime', () => {
     expect(batch.get('b')).toBe(buildFullWindowHtml(bundleHtml, 'b', '/*font*/'));
     expect(batch.get('a')).toContain('/*font*/');
   });
+
+  it('uses marquee box-select in interact mode and middle-click grabbing pan across parent & child iframes', () => {
+    const canvasHtml = injectSingleCanvasRuntime('<section data-ae-frame="a">Hello</section>');
+    const runtimeMatch = canvasHtml.match(/<script data-ae-runtime="1">([\s\S]*?)<\/script>/);
+    expect(runtimeMatch?.[1]).toBeTruthy();
+    const runtimeBody = runtimeMatch![1]!;
+    expect(() => new Function(runtimeBody)).not.toThrow();
+
+    const bridgeMatch = runtimeBody.match(
+      /var CHILD_BRIDGE_URI = "data:text\/javascript;charset=utf-8;base64,([^"]+)";/,
+    );
+    expect(bridgeMatch?.[1]).toBeTruthy();
+    const decodedBridgeJs = new TextDecoder().decode(
+      Uint8Array.from(atob(bridgeMatch![1]!), (c) => c.charCodeAt(0)),
+    );
+    expect(() => new Function(decodedBridgeJs)).not.toThrow();
+
+    // Child bridge: middle-click pan in all modes + grabbing cursor + marquee selection
+    expect(decodedBridgeJs).not.toContain('if (e.button === 1) return;');
+    expect(decodedBridgeJs).toContain('__ae_child_pan_start');
+    expect(decodedBridgeJs).toContain('__ae_child_pan_end');
+    expect(decodedBridgeJs).toContain('data-ae-panning');
+    expect(decodedBridgeJs).toContain('cursor: grabbing !important');
+    expect(decodedBridgeJs).toContain('__ae_child_marquee_start');
+    expect(decodedBridgeJs).toContain('__ae_child_marquee_move');
+    expect(decodedBridgeJs).toContain('__ae_child_marquee_end');
+    expect(decodedBridgeJs).toContain('__ae_child_marquee_select');
+    expect(decodedBridgeJs).toContain('pickElementInMarquee');
+    expect(decodedBridgeJs).not.toContain('if (ptrDown && activeMode === \'interact\') {\n      var dist');
+
+    // Parent runtime: marquee box, multi-frame box, grabbing cursor during parent/child pan
+    expect(canvasHtml).toContain('#ae-marquee-box');
+    expect(canvasHtml).toContain('.ae-multi-sel-box');
+    expect(canvasHtml).toContain('#ae-canvas-stage[data-panning="1"]');
+    expect(canvasHtml).toContain('#ae-canvas-stage[data-child-panning="1"]');
+    expect(canvasHtml).toContain('#ae-canvas-stage[data-marquee="1"]');
+    expect(runtimeBody).toContain('finishMarqueeSelection');
+    expect(runtimeBody).toContain("stageEl.setAttribute('data-marquee', '1')");
+  });
+
+  it('disables element selection in interact mode when isDesignSystem is true while keeping comment pinning', () => {
+    const dsCanvasHtml = injectSingleCanvasRuntime(
+      '<section data-ae-frame="ds-colors">Colors</section>',
+      { isDesignSystem: true },
+    );
+    expect(dsCanvasHtml).toContain('window.__AE_IS_DESIGN_SYSTEM__=true');
+    const runtimeMatch = dsCanvasHtml.match(/<script data-ae-runtime="1">([\s\S]*?)<\/script>/);
+    const runtimeBody = runtimeMatch![1]!;
+    expect(() => new Function(runtimeBody)).not.toThrow();
+    expect(runtimeBody).toContain("stage.setAttribute('data-ds', isDesignSystemArtifact ? '1' : '0')");
+    expect(runtimeBody).toContain('!isDesignSystemArtifact && !headerEl');
+    expect(runtimeBody).toContain('if (isDesignSystemArtifact) return;');
+  });
+
+  it('prevents hovering and selecting the outermost container in Fill view across parent & child iframes', () => {
+    const canvasHtml = injectSingleCanvasRuntime('<section data-ae-frame="a">Hello</section>');
+    const runtimeMatch = canvasHtml.match(/<script data-ae-runtime="1">([\s\S]*?)<\/script>/);
+    expect(runtimeMatch?.[1]).toBeTruthy();
+    const runtimeBody = runtimeMatch![1]!;
+    expect(() => new Function(runtimeBody)).not.toThrow();
+
+    const bridgeMatch = runtimeBody.match(
+      /var CHILD_BRIDGE_URI = "data:text\/javascript;charset=utf-8;base64,([^"]+)";/,
+    );
+    expect(bridgeMatch?.[1]).toBeTruthy();
+    const decodedBridgeJs = new TextDecoder().decode(
+      Uint8Array.from(atob(bridgeMatch![1]!), (c) => c.charCodeAt(0)),
+    );
+    expect(() => new Function(decodedBridgeJs)).not.toThrow();
+
+    // Parent runtime guards for Fill view outermost container
+    expect(runtimeBody).toContain('function isFillViewMode()');
+    expect(runtimeBody).toContain('function isOutermostNativeContainer(');
+    expect(runtimeBody).toContain('disallowRootSelect: isFillViewMode()');
+    expect(runtimeBody).toContain("data.type === '__ae_child_clear_selection'");
+    expect(runtimeBody).toContain('else if (isFillViewMode() && isOutermostNativeContainer(el, frameBody, frameRoot))');
+    expect(runtimeBody).toContain("eff === 'interact' && isFillViewMode() && isOutermostNativeContainer(target, frameBody)");
+
+    // Child iframe bridge guards for Fill view outermost container
+    expect(decodedBridgeJs).toContain('disallowRootSelect');
+    expect(decodedBridgeJs).toContain('function isOutermostChildContainer(el)');
+    expect(decodedBridgeJs).toContain("window.parent.postMessage({ type: '__ae_child_clear_selection' }, '*')");
+    expect(decodedBridgeJs).toContain("disallowRootSelect && activeMode === 'interact' && isOutermostChildContainer(target)");
+  });
+
+  it('embeds 4-layer lock synchronization, locked-ancestor promotion, and context menu hooks in parent and child runtimes', () => {
+    const canvasHtml = injectSingleCanvasRuntime(
+      '<section data-ae-frame="home" data-title="Home">Hello</section>',
+    );
+    const runtimeMatch = canvasHtml.match(/<script data-ae-runtime="1">([\s\S]*?)<\/script>/);
+    expect(runtimeMatch?.[1]).toBeTruthy();
+    const runtimeBody = runtimeMatch![1]!;
+    expect(() => new Function(runtimeBody)).not.toThrow();
+
+    const bridgeMatch = runtimeBody.match(
+      /var CHILD_BRIDGE_URI = "data:text\/javascript;charset=utf-8;base64,([^"]+)";/,
+    );
+    expect(bridgeMatch?.[1]).toBeTruthy();
+    const decodedBridgeJs = new TextDecoder().decode(
+      Uint8Array.from(atob(bridgeMatch![1]!), (c) => c.charCodeAt(0)),
+    );
+    expect(() => new Function(decodedBridgeJs)).not.toThrow();
+
+    expect(canvasHtml).toContain('.ae-lock-btn[data-locked="1"]');
+    expect(canvasHtml).toContain('#ae-selection-box[data-locked="1"]');
+    expect(runtimeBody).toContain('__studio_sync_locks');
+    expect(runtimeBody).toContain('__studio_toggle_frame_lock');
+    expect(runtimeBody).toContain('__studio_context_menu');
+    expect(runtimeBody).toContain('__studio_lock_blocked');
+    expect(runtimeBody).toContain('findOutermostLockedNativeAncestor');
+
+    expect(decodedBridgeJs).toContain('__ae_child_set_locks');
+    expect(decodedBridgeJs).toContain('__ae_child_context_menu');
+    expect(decodedBridgeJs).toContain('__ae_child_lock_blocked');
+    expect(decodedBridgeJs).toContain('findOutermostLockedChildAncestor');
+  });
+
+  it('defaults right-click to page container selection while preserving left-selected element right-click and shortcuts', () => {
+    const canvasHtml = injectSingleCanvasRuntime(
+      '<section data-ae-frame="home" data-title="Home"><button>Action</button></section>',
+    );
+    const runtimeMatch = canvasHtml.match(/<script data-ae-runtime="1">([\s\S]*?)<\/script>/);
+    expect(runtimeMatch?.[1]).toBeTruthy();
+    const runtimeBody = runtimeMatch![1]!;
+    expect(() => new Function(runtimeBody)).not.toThrow();
+
+    const bridgeMatch = runtimeBody.match(
+      /var CHILD_BRIDGE_URI = "data:text\/javascript;charset=utf-8;base64,([^"]+)";/,
+    );
+    expect(bridgeMatch?.[1]).toBeTruthy();
+    const decodedBridgeJs = new TextDecoder().decode(
+      Uint8Array.from(atob(bridgeMatch![1]!), (c) => c.charCodeAt(0)),
+    );
+    expect(() => new Function(decodedBridgeJs)).not.toThrow();
+
+    expect(runtimeBody).toContain('function selectFrameContainer(');
+    expect(runtimeBody).toContain("type: '__studio_frame_selected'");
+    expect(runtimeBody).toContain("type: '__studio_canvas_shortcut'");
+    expect(runtimeBody).toContain("type: '__studio_dismiss_context_menu'");
+    expect(runtimeBody).toContain("selectedTarget.kind === 'frame-container'");
+    expect(decodedBridgeJs).toContain('activeSelectedEl');
+    expect(decodedBridgeJs).toContain('__ae_child_clear_active_el');
+    expect(decodedBridgeJs).toContain('__ae_child_shortcut');
+    expect(decodedBridgeJs).toContain('__ae_child_dismiss_context_menu');
+    expect(decodedBridgeJs).toContain("return 'undo'");
+    expect(decodedBridgeJs).toContain("return 'redo'");
+    expect(runtimeBody).toContain("return 'undo'");
+    expect(runtimeBody).toContain("return 'redo'");
+    expect(runtimeBody).toContain('translate3d(');
+    expect(runtimeBody).toContain('data-zooming');
+    expect(runtimeBody).toContain('__studio_viewport_transform_active');
+  });
 });

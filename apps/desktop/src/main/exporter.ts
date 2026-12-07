@@ -1,17 +1,21 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { BrowserWindow, dialog, screen } from 'electron';
+import { BrowserWindow, app, clipboard, dialog, nativeImage, screen } from 'electron';
 import { strToU8, zip, type AsyncZipOptions } from 'fflate';
 import { PDFDocument } from 'pdf-lib';
 import {
   getArtifactCommentsPath,
   getProjectDesignSystemPath,
+  normalizeLocale,
+  type CopyPngToClipboardRequest,
+  type CopyPngToClipboardResult,
   type ExportArtifactRequest,
   type ExportArtifactResult,
   type ExportFormat,
   type ExportFrameEntry,
   type ExportProgressEvent,
+  type SupportedLocale,
 } from '@antielement/shared';
 
 function slugifyFilename(input: string): string {
@@ -25,10 +29,40 @@ function slugifyFilename(input: string): string {
   );
 }
 
-function getSaveDialogOptions(request: ExportArtifactRequest): {
+const EXPORTER_LABELS: Record<
+  SupportedLocale,
+  {
+    dialogTitle: string;
+    pngFilter: string;
+    pdfFilter: string;
+    htmlFilter: string;
+    zipFilter: string;
+  }
+> = {
+  en: {
+    dialogTitle: 'Export Artifact',
+    pngFilter: 'PNG Image',
+    pdfFilter: 'PDF Document',
+    htmlFilter: 'HTML Web Page',
+    zipFilter: 'ZIP Archive',
+  },
+  'zh-CN': {
+    dialogTitle: '导出设计稿',
+    pngFilter: 'PNG 图片',
+    pdfFilter: 'PDF 文档',
+    htmlFilter: 'HTML 网页',
+    zipFilter: 'ZIP 压缩包',
+  },
+};
+
+function getSaveDialogOptions(
+  request: ExportArtifactRequest,
+  locale: SupportedLocale,
+): {
   defaultFilename: string;
   filters: Array<{ name: string; extensions: string[] }>;
 } {
+  const labels = EXPORTER_LABELS[locale] ?? EXPORTER_LABELS.en;
   const artifactSlug = slugifyFilename(request.artifactTitle || request.artifactId || 'artifact');
   const targetFrame =
     request.frames.find((f) => f.id === request.targetFrameId) ?? request.frames[0];
@@ -38,43 +72,43 @@ function getSaveDialogOptions(request: ExportArtifactRequest): {
     case 'frame-png-1x':
       return {
         defaultFilename: `${frameSlug}.png`,
-        filters: [{ name: 'PNG Image', extensions: ['png'] }],
+        filters: [{ name: labels.pngFilter, extensions: ['png'] }],
       };
     case 'frame-png-2x':
       return {
         defaultFilename: `${frameSlug}@2x.png`,
-        filters: [{ name: 'PNG Image', extensions: ['png'] }],
+        filters: [{ name: labels.pngFilter, extensions: ['png'] }],
       };
     case 'frame-pdf':
       return {
         defaultFilename: `${frameSlug}.pdf`,
-        filters: [{ name: 'PDF Document', extensions: ['pdf'] }],
+        filters: [{ name: labels.pdfFilter, extensions: ['pdf'] }],
       };
     case 'frame-html':
       return {
         defaultFilename: `${frameSlug}.html`,
-        filters: [{ name: 'HTML Web Page', extensions: ['html'] }],
+        filters: [{ name: labels.htmlFilter, extensions: ['html'] }],
       };
     case 'all-pdf':
       return {
         defaultFilename: `${artifactSlug}-artboards.pdf`,
-        filters: [{ name: 'PDF Document', extensions: ['pdf'] }],
+        filters: [{ name: labels.pdfFilter, extensions: ['pdf'] }],
       };
     case 'all-png-zip-1x':
     case 'all-png-zip-2x':
       return {
         defaultFilename: `${artifactSlug}-artboards-png.zip`,
-        filters: [{ name: 'ZIP Archive', extensions: ['zip'] }],
+        filters: [{ name: labels.zipFilter, extensions: ['zip'] }],
       };
     case 'artifact-html':
       return {
         defaultFilename: `${artifactSlug}.html`,
-        filters: [{ name: 'HTML Web Page', extensions: ['html'] }],
+        filters: [{ name: labels.htmlFilter, extensions: ['html'] }],
       };
     case 'artifact-zip':
       return {
         defaultFilename: `${artifactSlug}-project.zip`,
-        filters: [{ name: 'ZIP Archive', extensions: ['zip'] }],
+        filters: [{ name: labels.zipFilter, extensions: ['zip'] }],
       };
   }
 }
@@ -237,6 +271,7 @@ async function renderSingleFrameOffscreen(
   mode: 'png' | 'pdf',
   scale: number,
   displayScale: number,
+  clipRect?: CopyPngToClipboardRequest['clipRect'],
 ): Promise<Buffer> {
   const tmpFile = path.join(tmpDir, `frame-${index}.html`);
   await fs.writeFile(tmpFile, frame.html, 'utf8');
@@ -253,13 +288,41 @@ async function renderSingleFrameOffscreen(
   await waitForPaint(win, 450);
 
   if (mode === 'png') {
-    const targetW = width * scale;
-    const targetH = fullHeight * scale;
-    if (scale === 2 && displayScale < 2) {
+    const zoomApplied = scale === 2 && displayScale < 2 ? 2 : 1;
+    if (zoomApplied === 2) {
       win.webContents.setZoomFactor(2);
       win.setContentSize(width * 2, fullHeight * 2);
       await waitForPaint(win, 450);
     }
+
+    if (clipRect && clipRect.width > 0 && clipRect.height > 0) {
+      const clampedX = Math.max(0, Math.min(width - 1, Math.floor(clipRect.x)));
+      const clampedY = Math.max(0, Math.min(fullHeight - 1, Math.floor(clipRect.y)));
+      const clampedW = Math.max(1, Math.min(width - clampedX, Math.ceil(clipRect.width)));
+      const clampedH = Math.max(1, Math.min(fullHeight - clampedY, Math.ceil(clipRect.height)));
+      const captureRect = {
+        x: Math.round(clampedX * zoomApplied),
+        y: Math.round(clampedY * zoomApplied),
+        width: Math.max(1, Math.round(clampedW * zoomApplied)),
+        height: Math.max(1, Math.round(clampedH * zoomApplied)),
+      };
+      const image = await withTimeout(
+        win.webContents.capturePage(captureRect),
+        15_000,
+        'capturePage',
+      );
+      const targetW = Math.max(1, Math.round(clampedW * scale));
+      const targetH = Math.max(1, Math.round(clampedH * scale));
+      const size = image.getSize();
+      const finalImage =
+        size.width !== targetW || size.height !== targetH
+          ? image.resize({ width: targetW, height: targetH, quality: 'best' })
+          : image;
+      return finalImage.toPNG();
+    }
+
+    const targetW = width * scale;
+    const targetH = fullHeight * scale;
     const image = await withTimeout(win.webContents.capturePage(), 15_000, 'capturePage');
     const size = image.getSize();
     const finalImage =
@@ -408,11 +471,12 @@ export async function exportArtifactNative(
   onProgress?: (ev: ExportProgressEvent) => void,
 ): Promise<ExportArtifactResult> {
   try {
-    const { defaultFilename, filters } = getSaveDialogOptions(request);
+    const locale = normalizeLocale(request.locale ?? app.getLocale());
+    const { defaultFilename, filters } = getSaveDialogOptions(request, locale);
     const defaultPath = path.join(os.homedir(), 'Downloads', defaultFilename);
 
     const dialogOpts: Electron.SaveDialogOptions = {
-      title: 'Export Artifact',
+      title: EXPORTER_LABELS[locale].dialogTitle,
       defaultPath,
       filters,
       showsTagField: false,
@@ -528,5 +592,64 @@ export async function exportArtifactNative(
       ok: false,
       error: err instanceof Error ? err.message : 'Export failed.',
     };
+  }
+}
+
+/**
+ * Renders a frame (or an element sub-rectangle within it) offscreen to PNG
+ * and writes the resulting image directly to the OS clipboard.
+ */
+export async function copyFramePngToClipboard(
+  request: CopyPngToClipboardRequest,
+): Promise<CopyPngToClipboardResult> {
+  const scale = request.scale === 1 ? 1 : 2;
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'antielement-copy-png-'));
+  let win: BrowserWindow | null = null;
+
+  try {
+    const displayScale = screen.getPrimaryDisplay().scaleFactor || 1;
+    win = new BrowserWindow({
+      show: false,
+      width: 1440,
+      height: 900,
+      useContentSize: true,
+      backgroundColor: '#ffffff',
+      webPreferences: {
+        offscreen: true,
+        backgroundThrottling: false,
+        partition: 'antielement-export',
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+    win.webContents.setFrameRate(60);
+
+    const pngBuf = await renderSingleFrameOffscreen(
+      win,
+      tmpDir,
+      request.frame,
+      0,
+      'png',
+      scale,
+      displayScale,
+      request.clipRect,
+    );
+    const img = nativeImage.createFromBuffer(pngBuf);
+    if (img.isEmpty()) {
+      return { ok: false, error: 'Captured PNG image was empty.' };
+    }
+    clipboard.writeImage(img);
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to copy PNG to clipboard.',
+    };
+  } finally {
+    if (win && !win.isDestroyed()) {
+      win.destroy();
+    }
+    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
   }
 }

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Icon } from '@iconify/react';
 import type { ArtifactKind, ImportArtifactInput, ProjectManifest } from '@antielement/shared';
+import { useI18n } from '../i18n';
 import { sanitizeErrorForUser } from '../lib/errorSanitizer';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
@@ -36,11 +37,13 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
   onClose,
   onImport,
 }) => {
+  const { locale, t } = useI18n();
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [projectChoice, setProjectChoice] = useState<string>('');
   const [newProjectName, setNewProjectName] = useState('');
   const [titleOverride, setTitleOverride] = useState('');
   const [kind, setKind] = useState<ArtifactKind>('design');
+  const [kindManuallySet, setKindManuallySet] = useState(false);
   const [syncDesignSystem, setSyncDesignSystem] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -65,10 +68,12 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
       const base = initialFile.name.replace(/\.(html?|zip)$/i, '');
       setTitleOverride(base);
       setKind(/design[\s_-]*system|tokens/i.test(base) ? 'design-system' : 'design');
+      setKindManuallySet(false);
     } else {
       setSelectedFile(null);
       setTitleOverride('');
       setKind('design');
+      setKindManuallySet(false);
     }
   }, [open, initialFile, defaultProjectId, projects]);
 
@@ -91,6 +96,7 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
     if (/design[\s_-]*system|tokens/i.test(base)) {
       setKind('design-system');
     }
+    setKindManuallySet(false);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -100,7 +106,7 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
     }
     const lowerName = selectedFile.name.toLowerCase();
     if (!lowerName.endsWith('.html') && !lowerName.endsWith('.htm') && !lowerName.endsWith('.zip')) {
-      setError('Please select a Claude Design .html or .zip export.');
+      setError(t('import.invalidExt'));
       return;
     }
 
@@ -115,7 +121,7 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
           zipBase64: arrayBufferToBase64(buf),
           filename: selectedFile.name,
           title: titleOverride.trim() || undefined,
-          kind,
+          kind: kindManuallySet ? kind : undefined,
           syncDesignSystem,
         };
       } else {
@@ -131,7 +137,7 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
       }
 
       const creatingNew = projectChoice === '__new__' || projects.length === 0;
-      const cleanName = newProjectName.trim() || 'Claude Design Imports';
+      const cleanName = newProjectName.trim() || t('import.defaultImportProjectName');
       const targetId = creatingNew
         ? cleanName
             .toLowerCase()
@@ -146,7 +152,7 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
       onClose();
     } catch (err) {
       console.error('Import failed:', err);
-      setError(sanitizeErrorForUser(err, 'import').message);
+      setError(sanitizeErrorForUser(err, 'import', locale).message);
     } finally {
       setSubmitting(false);
     }
@@ -158,14 +164,17 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
         <div className="mb-4 flex items-start justify-between gap-2">
           <div>
             <h2 className="text-[15px] font-semibold tracking-[-0.02em] text-foreground">
-              Import from Claude Design
+              {t('import.title')}
             </h2>
             <p className="mt-0.5 text-[12px] text-muted-foreground">
-              Supports exported standalone <code className="font-mono">.html</code> or Handoff{' '}
-              <code className="font-mono">.zip</code> bundles.
+              {t('import.subtitlePrefix')}
+              <code className="font-mono">.html</code>
+              {t('import.subtitleMiddle')}
+              <code className="font-mono">.zip</code>
+              {t('import.subtitleSuffix')}
             </p>
           </div>
-          <Button variant="ghost" size="icon" onClick={onClose} aria-label="Close import dialog">
+          <Button variant="ghost" size="icon" onClick={onClose} aria-label={t('import.closeAria')}>
             <Icon icon="heroicons:x-mark" className="h-4 w-4" />
           </Button>
         </div>
@@ -191,10 +200,10 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
               <>
                 <Icon icon="heroicons:arrow-up-tray" className="mb-1.5 h-4 w-4 text-muted-foreground" />
                 <span className="text-[12.5px] font-medium text-foreground">
-                  Choose .html or .zip file
+                  {t('import.chooseFile')}
                 </span>
                 <span className="mt-0.5 text-[11px] text-muted-foreground">
-                  Preserves assets, tokens, and EDITMODE tweaks
+                  {t('import.chooseFileHint')}
                 </span>
               </>
             )}
@@ -202,7 +211,7 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
 
           <div className="space-y-1.5">
             <label className="text-[11.5px] font-medium text-muted-foreground">
-              Target Project
+              {t('import.targetProject')}
             </label>
             <select
               value={projectChoice}
@@ -214,13 +223,13 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
                   {p.name} ({p.artifacts.length})
                 </option>
               ))}
-              <option value="__new__">+ Create new project...</option>
+              <option value="__new__">{t('import.createNewProjectOption')}</option>
             </select>
             {projectChoice === '__new__' || projects.length === 0 ? (
               <Input
                 value={newProjectName}
                 onChange={(e) => setNewProjectName(e.target.value)}
-                placeholder="New project name..."
+                placeholder={t('import.newProjectPlaceholder')}
                 className="mt-1.5"
               />
             ) : null}
@@ -228,39 +237,47 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
 
           <div className="space-y-1.5">
             <label className="text-[11.5px] font-medium text-muted-foreground">
-              Artifact Title
+              {t('import.artifactTitle')}
             </label>
             <Input
               value={titleOverride}
               onChange={(e) => setTitleOverride(e.target.value)}
-              placeholder="Auto-detected from HTML title or filename"
+              placeholder={t('import.artifactTitlePlaceholder')}
             />
           </div>
 
           <div className="flex items-center justify-between gap-3">
-            <span className="text-[12px] font-medium text-muted-foreground">Artifact Type</span>
+            <span className="text-[12px] font-medium text-muted-foreground">
+              {t('import.artifactType')}
+            </span>
             <div className="flex items-center gap-0.5 rounded-[9px] border border-border bg-black/[0.045] p-0.5">
               <button
                 type="button"
-                onClick={() => setKind('design')}
+                onClick={() => {
+                  setKind('design');
+                  setKindManuallySet(true);
+                }}
                 className={`cursor-pointer rounded-[7px] px-2.5 py-1 text-[11.5px] font-medium ${
                   kind === 'design'
                     ? 'bg-surface text-foreground shadow-xs'
                     : 'text-muted-foreground'
                 }`}
               >
-                Design
+                {t('common.design')}
               </button>
               <button
                 type="button"
-                onClick={() => setKind('design-system')}
+                onClick={() => {
+                  setKind('design-system');
+                  setKindManuallySet(true);
+                }}
                 className={`cursor-pointer rounded-[7px] px-2.5 py-1 text-[11.5px] font-medium ${
                   kind === 'design-system'
                     ? 'bg-surface text-ds-fg shadow-xs'
                     : 'text-muted-foreground'
                 }`}
               >
-                Design System
+                {t('common.designSystem')}
               </button>
             </div>
           </div>
@@ -269,10 +286,10 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
             <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-surface-elevated px-3 py-2">
               <div>
                 <div className="text-[12px] font-medium text-foreground">
-                  Sync README.md to DESIGN.md
+                  {t('import.syncDsTitle')}
                 </div>
                 <div className="text-[11px] text-muted-foreground">
-                  Append bundle design notes into project DESIGN.md
+                  {t('import.syncDsDesc')}
                 </div>
               </div>
               <Switch checked={syncDesignSystem} onCheckedChange={setSyncDesignSystem} />
@@ -287,7 +304,7 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
 
           <div className="flex justify-end gap-2 pt-1">
             <Button variant="ghost" onClick={onClose}>
-              Cancel
+              {t('common.cancel')}
             </Button>
             <Button
               type="submit"
@@ -295,7 +312,7 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
               disabled={submitting || !selectedFile}
               className="bg-[#14161b] text-white hover:bg-[#232730]"
             >
-              {submitting ? 'Importing...' : 'Import Artifact'}
+              {submitting ? t('import.importing') : t('import.submit')}
             </Button>
           </div>
         </form>

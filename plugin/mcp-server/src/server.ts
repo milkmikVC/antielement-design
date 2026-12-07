@@ -159,9 +159,15 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     ({ projectId }) =>
       runTool(async () => {
         const snapshot = await proxy.getProjectSnapshot(projectId);
+        const dsLocked = Boolean(
+          snapshot.project.designSystemLocked ||
+            snapshot.project.artifacts.some((a) => a.kind === 'design-system' && a.locked),
+        );
+        const lockedArtifacts = snapshot.project.artifacts.filter((a) => a.locked).length;
+        const lockNote = `Design System: ${dsLocked ? 'LOCKED' : 'UNLOCKED (evolving)'}${lockedArtifacts > 0 ? `, ${lockedArtifacts} locked artifact(s)` : ''}`;
         return toolSuccess(
-          `Project "${snapshot.project.id}" has ${snapshot.project.artifacts.length} artifact(s).`,
-          { ...snapshot },
+          `Project "${snapshot.project.id}" has ${snapshot.project.artifacts.length} artifact(s) (${lockNote}).`,
+          { ...snapshot, designSystemLocked: dsLocked },
         );
       }),
   );
@@ -170,15 +176,35 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     'get_design_system',
     {
       title: 'Get DESIGN.md',
-      description: 'Read the DESIGN.md brand and token contract for a design project.',
+      description:
+        'Read the DESIGN.md brand, token contract, and lock status for a design project (also reports if a structured v2 design-system package exists).',
       inputSchema: {
         projectId: z.string().min(1),
       },
     },
     ({ projectId }) =>
       runTool(async () => {
-        const content = await proxy.getDesignSystem(projectId);
-        return toolSuccess(content || '(empty DESIGN.md)', { projectId, content });
+        const [dsState, pkgState] = await Promise.all([
+          proxy.getDesignSystem(projectId),
+          proxy.getDesignSystemPackage(projectId).catch(() => null),
+        ]);
+        const hasV2 = Boolean(pkgState?.package);
+        const lockBanner = dsState.locked
+          ? '[Design System Status: LOCKED — frozen baseline, do not modify]'
+          : '[Design System Status: UNLOCKED — evolving, ask user before syncing major updates]';
+        return toolSuccess(`${lockBanner}\n\n${dsState.content || '(empty DESIGN.md)'}`, {
+          projectId,
+          content: dsState.content,
+          locked: dsState.locked,
+          hasStructuredPackage: hasV2,
+          ...(pkgState?.package
+            ? {
+                packageTitle: pkgState.package.title,
+                componentCount: pkgState.package.componentCount ?? 0,
+                assetCount: pkgState.package.assetCount ?? 0,
+              }
+            : {}),
+        });
       }),
   );
 
@@ -203,11 +229,137 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
   );
 
   server.registerTool(
+    'get_design_system_package',
+    {
+      title: 'Get Structured Design System Package (v2)',
+      description:
+        'Fetch the full structured Design System v2 package (tokens, component index, asset inventory, nav, and docs) for a project or a specific design-system artifact.',
+      inputSchema: {
+        projectId: z.string().min(1),
+        artifactId: z
+          .string()
+          .optional()
+          .describe('Optional design-system artifactId; omit to read the project-level design-system/ package'),
+      },
+    },
+    ({ projectId, artifactId }) =>
+      runTool(async () => {
+        const res = await proxy.getDesignSystemPackage(projectId, artifactId);
+        const lockLabel = res.locked ? ' [LOCKED]' : ' [UNLOCKED]';
+        const summary = res.package
+          ? `Design System v2 "${res.package.title}"${lockLabel} (${res.package.componentCount ?? 0} components, ${res.package.assetCount ?? 0} assets, ${res.package.files.length} files).`
+          : `Legacy Design System (v1)${lockLabel} for "${projectId}"${artifactId ? `/${artifactId}` : ''}: no structured v2 package yet.`;
+        return toolSuccess(summary, { projectId, ...res });
+      }),
+  );
+
+  server.registerTool(
+    'get_design_system_file',
+    {
+      title: 'Read File Inside Design System Package',
+      description:
+        'Read a specific file (such as tokens.json, components/bundle.css, components/index.d.ts, component README.md, or SVG asset) from the structured design-system/ directory.',
+      inputSchema: {
+        projectId: z.string().min(1),
+        path: z.string().min(1).describe('Relative path inside design-system/, e.g. "tokens.json" or "components/bundle.css"'),
+        artifactId: z.string().optional(),
+      },
+    },
+    ({ projectId, path: relPath, artifactId }) =>
+      runTool(async () => {
+        const file = await proxy.getDesignSystemFile(projectId, relPath, artifactId);
+        return toolSuccess(`Read "${file.path}" (${file.size} bytes, ${file.mimeType}).`, {
+          projectId,
+          ...file,
+        });
+      }),
+  );
+
+  server.registerTool(
+    'upsert_design_system_package',
+    {
+      title: 'Upsert Structured Design System Package (v2)',
+      description:
+        'Create or upgrade a structured Design System v2 package (tokens, README guidelines, bundle.css, typeDefs, @dsCard component previews, and SVG asset groups), sync DESIGN.md + design-system/, and generate the visual-only Design System canvas artifact.',
+      inputSchema: {
+        projectId: z.string().min(1),
+        artifactId: z
+          .string()
+          .optional()
+          .describe('Optional existing or new design-system artifactId (pass existing ID to upgrade a legacy v1 system in place)'),
+        title: z.string().optional(),
+        namespace: z.string().optional(),
+        tagline: z.string().optional(),
+        tokens: z.record(z.unknown()).describe('Structured DesignSystemTokens object (color, type, spacing, radius, shadow, squircle, layout, motion)'),
+        fonts: z
+          .array(
+            z.object({
+              family: z.string().min(1),
+              file: z.string().optional().describe('Optional filename inside fonts/, e.g. "fonts/google-sans.woff2"'),
+              sourcePath: z.string().optional().describe('Absolute local path to a .woff2/.woff/.ttf/.otf font file in the codebase or node_modules'),
+              contentBase64: z.string().optional().describe('Optional base64-encoded font binary if not using sourcePath'),
+              weight: z.string().optional(),
+              style: z.string().optional(),
+              unicodeRange: z.string().optional(),
+            }),
+          )
+          .optional()
+          .describe('Real font binary files discovered in the codebase to bundle into design-system/fonts/ and embed as @font-face'),
+        readme: z.string().optional().describe('Engineering & visual guidelines Markdown (stored in README.md and synced to DESIGN.md, kept off the canvas)'),
+        bundleCss: z.string().optional(),
+        typeDefs: z.string().optional(),
+        componentPreviews: z
+          .array(
+            z.object({
+              name: z.string().min(1),
+              group: z.string().optional(),
+              subtitle: z.string().optional(),
+              height: z.number().optional(),
+              html: z.string().min(1),
+              readme: z.string().optional(),
+            }),
+          )
+          .optional(),
+        assetGroups: z
+          .record(
+            z.object({
+              name: z.string().min(1),
+              tile: z.enum(['xs', 's', 'm', 'l']).optional(),
+              readme: z.string().optional(),
+              files: z.array(
+                z.object({
+                  name: z.string().min(1),
+                  content: z.string(),
+                  encoding: z.enum(['utf8', 'base64']).optional(),
+                  mimeType: z.string().optional(),
+                }),
+              ),
+            }),
+          )
+          .optional(),
+        syncToProject: z.boolean().optional(),
+        generateArtifact: z.boolean().optional(),
+      },
+    },
+    ({ projectId, tokens, ...rest }) =>
+      runTool(async () => {
+        const result = await proxy.upsertDesignSystemPackage(projectId, {
+          ...rest,
+          tokens: tokens as never,
+        });
+        return toolSuccess(
+          `Saved Design System v2 "${result.package.title}" (${result.package.componentCount ?? 0} components, ${result.package.assetCount ?? 0} assets)${result.artifact ? ` as artifact "${result.artifact.meta.id}"` : ''}.`,
+          { projectId, ...result },
+        );
+      }),
+  );
+
+  server.registerTool(
     'get_artifact',
     {
-      title: 'Get Artifact HTML, Defaults & Comments',
+      title: 'Get Artifact HTML, Defaults, Comments & Locks',
       description:
-        'Fetch an artifact metadata, full single-layer canvas HTML source, /*EDITMODE-BEGIN*/ defaults, and comments.',
+        'Fetch an artifact metadata (including locked state), full single-layer canvas HTML source, /*EDITMODE-BEGIN*/ defaults, comments, and frame/element locks.',
       inputSchema: {
         projectId: z.string().min(1),
         artifactId: z.string().min(1),
@@ -216,8 +368,22 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     ({ projectId, artifactId }) =>
       runTool(async () => {
         const detail = await proxy.getArtifact(projectId, artifactId);
+        const lockParts: string[] = [];
+        if (detail.meta.locked) {
+          lockParts.push('LOCKED ARTIFACT (do not modify)');
+        }
+        if (detail.locks.frames.length > 0) {
+          lockParts.push(`Locked frames: [${detail.locks.frames.join(', ')}]`);
+        }
+        if (detail.locks.elements.length > 0) {
+          const elDesc = detail.locks.elements
+            .map((e) => `${e.frameId}:${e.dcId ? `#${e.dcId}` : e.selector}${e.label ? ` (${e.label})` : ''}`)
+            .join(', ');
+          lockParts.push(`Locked elements: [${elDesc}]`);
+        }
+        const lockSummary = lockParts.length > 0 ? ` — ${lockParts.join('; ')}` : '';
         return toolSuccess(
-          `Artifact "${artifactId}" (${detail.html.length} chars, ${detail.comments.length} comments).`,
+          `Artifact "${artifactId}" (${detail.html.length} chars, ${detail.comments.length} comments${lockSummary}).`,
           { ...detail },
         );
       }),
@@ -246,6 +412,34 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
         return toolSuccess(`Saved artifact "${artifactId}" ("${result.meta.title}").`, {
           ...result,
         });
+      }),
+  );
+
+  server.registerTool(
+    'patch_artifact_frame',
+    {
+      title: 'Patch or Append Single Frame in Artifact',
+      description:
+        'Surgically replace a single [data-ae-frame] block (or append a new frame with createIfMissing: true) inside an existing Artifact without touching untouched/locked sibling frames, /*EDITMODE-BEGIN*/ defaults, or bundle assets. Prefer this over upsert_artifact when revising one frame or adding a page to an Artifact with locked frames/elements.',
+      inputSchema: {
+        projectId: z.string().min(1),
+        artifactId: z.string().min(1),
+        frameId: z.string().min(1),
+        html: z.string().min(1).describe('Replacement HTML for the target frame (either full <section data-ae-frame="..."> wrapper or inner HTML)'),
+        title: z.string().optional(),
+        note: z.string().optional(),
+        width: z.number().optional(),
+        height: z.number().optional(),
+        createIfMissing: z.boolean().optional().describe('Set true to append a new frame if frameId does not exist yet'),
+      },
+    },
+    ({ projectId, artifactId, frameId, ...input }) =>
+      runTool(async () => {
+        const result = await proxy.patchArtifactFrame(projectId, artifactId, frameId, input);
+        return toolSuccess(
+          `${result.created ? 'Appended' : 'Patched'} frame "${result.frameId}" in artifact "${artifactId}".`,
+          { projectId, artifactId, ...result },
+        );
       }),
   );
 
@@ -348,8 +542,9 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
           resolved.otherArtifactsWithOpenComments.length > 0
             ? ` (${resolved.otherArtifactsWithOpenComments.length} other artifact(s) also have open comments)`
             : '';
+        const lockedNote = resolved.artifact.locked ? ' [LOCKED ARTIFACT]' : '';
         return toolSuccess(
-          `Resolved "${resolved.projectId}/${resolved.artifact.id}" ("${resolved.artifact.title}", ${sourceLabel}): ${resolved.openComments.length} open comment(s)${extraNote}.`,
+          `Resolved "${resolved.projectId}/${resolved.artifact.id}" ("${resolved.artifact.title}", ${sourceLabel}${lockedNote}): ${resolved.openComments.length} open comment(s)${extraNote}.`,
           { ...resolved },
         );
       }),
@@ -522,28 +717,6 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
       runTool(async () => {
         const state = await proxy.getStudioState(projectId, artifactId);
         return toolSuccess(state.daemonOnline ? 'OK' : state.error ?? 'Offline', { ...state });
-      }),
-  );
-
-  server.registerTool(
-    'app_get_artifact_preview',
-    {
-      title: 'App: Get Artifact Preview HTML',
-      description: 'Internal app-only tool to load full artifact HTML on demand for mini-preview.',
-      inputSchema: {
-        projectId: z.string().min(1),
-        artifactId: z.string().min(1),
-      },
-      _meta: {
-        ui: {
-          visibility: ['app'],
-        },
-      },
-    },
-    ({ projectId, artifactId }) =>
-      runTool(async () => {
-        const detail = await proxy.getArtifact(projectId, artifactId);
-        return toolSuccess(`Loaded "${artifactId}".`, { ...detail });
       }),
   );
 

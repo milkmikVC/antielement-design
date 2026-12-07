@@ -3,21 +3,29 @@ import path from 'node:path';
 import { unzipSync } from 'fflate';
 import {
   extractEditModeDefaults,
+  getArtifactDesignSystemDir,
+  getProjectDesignSystemDir,
   type ArtifactKind,
   type ImportArtifactInput,
   type ImportArtifactResult,
 } from '@antielement/shared';
 import {
+  buildFromClaudeDesignSystemBundle,
+  isClaudeDesignSystemBundle,
+} from './designSystemBuilder.js';
+import {
   getDesignSystem,
   getProjectManifest,
+  isProjectDesignSystemLocked,
   StoreError,
   upsertArtifact,
   upsertDesignSystem,
+  writeDesignSystemPackageFiles,
 } from './store.js';
 
 const MAX_UNCOMPRESSED_BYTES = 30 * 1024 * 1024;
-const MAX_DIR_DEPTH = 4;
-const MAX_DIR_FILES = 200;
+const MAX_DIR_DEPTH = 6;
+const MAX_DIR_FILES = 600;
 
 const MIME_BY_EXT: Record<string, string> = {
   '.png': 'image/png',
@@ -442,6 +450,66 @@ export async function importClaudeArtifact(
             return readDirectoryFiles(input.sourcePath);
           })();
 
+    if (isClaudeDesignSystemBundle(files)) {
+      const built = buildFromClaudeDesignSystemBundle(files, {
+        titleOverride: input.title,
+      });
+      const requestedId = input.artifactId?.trim()
+        ? sanitizeArtifactSlug(input.artifactId)
+        : allocateUniqueArtifactId(
+            sanitizeArtifactSlug(built.pkg.title || filenameHint || 'imported-design-system'),
+            existingIds,
+          );
+      const kind = input.kind ?? 'design-system';
+      const saved = await upsertArtifact(
+        projectId,
+        requestedId,
+        {
+          title: built.pkg.title || requestedId,
+          description: built.pkg.tagline || 'Imported Claude Design System',
+          kind,
+          designSystemVersion: 2,
+          html: built.html,
+        },
+        homeDir,
+      );
+
+      await writeDesignSystemPackageFiles(
+        getArtifactDesignSystemDir(projectId, requestedId, homeDir),
+        built.pkg,
+        built.filesToWrite,
+      );
+
+      let syncedDesignMd = false;
+      if (input.syncDesignSystem !== false && !isProjectDesignSystemLocked(saved.manifest)) {
+        await writeDesignSystemPackageFiles(
+          getProjectDesignSystemDir(projectId, homeDir),
+          built.pkg,
+          built.filesToWrite,
+        );
+        await upsertDesignSystem(projectId, built.designMd, homeDir);
+        syncedDesignMd = true;
+      }
+
+      let editModeDefaults: Record<string, unknown> | null = saved.editModeDefaults;
+      if (!editModeDefaults) {
+        try {
+          editModeDefaults = extractEditModeDefaults(built.html);
+        } catch {
+          editModeDefaults = null;
+        }
+      }
+
+      return {
+        meta: saved.meta,
+        manifest: saved.manifest,
+        editModeDefaults,
+        importedAssets: built.importedAssets,
+        syncedDesignMd,
+        frameCount: countFrames(built.html),
+      };
+    }
+
     const htmlPaths = Array.from(files.keys())
       .filter((k) => /\.html?$/i.test(k))
       .sort((a, b) => a.localeCompare(b));
@@ -604,7 +672,7 @@ export async function importClaudeArtifact(
   );
 
   let syncedDesignMd = false;
-  if (input.syncDesignSystem && readmeContent) {
+  if (input.syncDesignSystem && readmeContent && !isProjectDesignSystemLocked(saved.manifest)) {
     const existingDs = await getDesignSystem(projectId, homeDir);
     const nextDs = existingDs.trim()
       ? `${existingDs.trim()}\n\n---\n\n<!-- Imported from ${inferredTitle} -->\n\n${readmeContent}\n`

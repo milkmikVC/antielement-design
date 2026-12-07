@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '@iconify/react';
 import type {
   AntigravityIntegrationStatus,
+  AppUpdateState,
   ArtifactDetail,
   ArtifactKind,
   ArtifactMeta,
@@ -10,12 +11,15 @@ import type {
 import { APP_VERSION } from '@antielement/shared/version';
 import googleSansLatinExtUrl from '../assets/fonts/google-sans-latin-ext.woff2?url';
 import googleSansLatinUrl from '../assets/fonts/google-sans-latin.woff2?url';
+import { useI18n, type DesktopMessages } from '../i18n';
+import type { Translator } from '@antielement/shared/i18n';
 import { buildThumbnailHtml, type ThumbnailPreviewPayload } from '../lib/singleCanvasRuntime';
 import {
   ArtifactActionMenu,
   DeleteArtifactDialog,
   RenameArtifactDialog,
 } from './ArtifactActionMenu';
+import { LanguageSwitcher } from './LanguageSwitcher';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
@@ -37,9 +41,11 @@ interface HomeViewProps {
   daemonPort?: number;
   daemonBaseUrl?: string;
   antigravityStatus: AntigravityIntegrationStatus | null;
+  updateState?: AppUpdateState | null;
   busyAction: boolean;
   onOpenArtifact: (projectId: string, artifactId: string) => void;
   onTogglePin: (projectId: string, artifact: ArtifactMeta) => Promise<void>;
+  onToggleLock: (projectId: string, artifact: ArtifactMeta) => Promise<void>;
   onRenameArtifact: (projectId: string, artifact: ArtifactMeta, nextTitle: string) => Promise<void>;
   onDuplicateArtifact: (projectId: string, artifact: ArtifactMeta) => Promise<void>;
   onMoveArtifact: (
@@ -55,21 +61,21 @@ interface HomeViewProps {
   onOpenChangelog: () => void;
 }
 
-function formatRelativeTime(iso: string): string {
+function formatRelativeTime(iso: string, t: Translator<DesktopMessages>): string {
   const diffSec = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
   if (Number.isNaN(diffSec) || diffSec < 60) {
-    return 'just now';
+    return t('home.timeJustNow');
   }
   const mins = Math.floor(diffSec / 60);
   if (mins < 60) {
-    return `${mins}m ago`;
+    return t('home.timeMinutesAgo', { count: mins });
   }
   const hrs = Math.floor(mins / 60);
   if (hrs < 24) {
-    return `${hrs}h ago`;
+    return t('home.timeHoursAgo', { count: hrs });
   }
   const days = Math.floor(hrs / 24);
-  return `${days}d ago`;
+  return t('home.timeDaysAgo', { count: days });
 }
 
 const MAX_THUMBNAIL_IMAGE_CACHE = 48;
@@ -158,6 +164,7 @@ const ArtifactThumbnailFallback: React.FC<{ artifact: ArtifactMeta; compact?: bo
   artifact,
   compact = false,
 }) => {
+  const { t } = useI18n();
   const isDs = artifact.kind === 'design-system';
 
   if (compact) {
@@ -174,7 +181,7 @@ const ArtifactThumbnailFallback: React.FC<{ artifact: ArtifactMeta; compact?: bo
   return (
     <div className="flex h-full w-full flex-col justify-between p-3 text-left">
       <div className="flex items-center justify-between text-[10px] font-medium text-muted-foreground">
-        <span>{isDs ? 'DESIGN SYSTEM' : 'CANVAS'}</span>
+        <span>{isDs ? t('common.designSystemBadge') : t('common.canvasBadge')}</span>
         <Icon
           icon={isDs ? 'heroicons:swatch' : 'heroicons:rectangle-stack'}
           className="h-3.5 w-3.5 text-subtle-foreground"
@@ -508,9 +515,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
   daemonPort,
   daemonBaseUrl,
   antigravityStatus,
+  updateState,
   busyAction,
   onOpenArtifact,
   onTogglePin,
+  onToggleLock,
   onRenameArtifact,
   onDuplicateArtifact,
   onMoveArtifact,
@@ -521,6 +530,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onOpenAntigravityGuide,
   onOpenChangelog,
 }) => {
+  const { t } = useI18n();
   const fontFaceCss = useMemo(() => {
     const base = typeof window !== 'undefined' ? window.location.href : 'http://localhost/';
     const extHref = new URL(googleSansLatinExtUrl, base).href;
@@ -580,9 +590,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
         document.execCommand('copy');
         document.body.removeChild(area);
       }
-      showToast(`Copied "${value}"`);
+      showToast(t('home.toastCopied', { value }));
     } catch {
-      showToast(`ID: ${value}`);
+      showToast(t('home.toastId', { value }));
     }
   };
 
@@ -629,7 +639,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
       return;
     }
     if (newMode === 'project' || projects.length === 0) {
-      await onCreateProject(newName.trim() || 'Untitled Studio Project');
+      await onCreateProject(newName.trim() || t('home.defaultProjectTitle'));
     } else {
       const targetProj = projects[0]?.id;
       if (!targetProj) {
@@ -638,7 +648,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
       await onCreateStarterArtifact(
         targetProj,
         newMode,
-        newName.trim() || (newMode === 'design-system' ? 'Core Design System' : 'Untitled Screen'),
+        newName.trim() ||
+          (newMode === 'design-system'
+            ? t('home.defaultDsTitle')
+            : t('home.defaultArtifactTitle')),
       );
     }
     setNewName('');
@@ -659,18 +672,28 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const agyConnected = agyState === 'connected';
   const agyDotClass =
     agyState === 'connected'
-      ? 'bg-success'
+      ? antigravityStatus?.pluginOutdated
+        ? 'bg-amber-500'
+        : 'bg-success'
       : agyState === 'needs-restart'
         ? 'bg-amber-500'
         : 'bg-accent';
   const agyTitle =
     agyState === 'connected'
-      ? `Antigravity MCP connected (Daemon :${daemonPort ?? 'live'})`
+      ? antigravityStatus?.pluginOutdated
+        ? t('home.agyConnectedOutdatedTooltip', {
+            version: antigravityStatus.pluginBundledVersion ?? '',
+          })
+        : t('home.agyConnectedTooltip', {
+            port: daemonPort ?? t('home.agyConnectedPortLive'),
+          })
       : agyState === 'needs-restart'
-        ? 'Plugin installed — click for restart & starter prompt'
+        ? t('home.agyNeedsRestartTooltip')
         : agyState === 'disabled'
-          ? 'Antigravity plugin disabled — click to re-enable'
-          : 'Antigravity plugin not installed — click for setup prompt';
+          ? t('home.agyDisabledTooltip')
+          : t('home.agyNotInstalledTooltip');
+  const hasUpdateBadge =
+    updateState?.status === 'available' || updateState?.status === 'ready-to-install';
 
   return (
     <div
@@ -687,7 +710,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
       }}
       onDrop={handleDrop}
     >
-      {/* Topbar: Wordmark + Artifacts Count | Import + New */}
+      {/* Topbar: Wordmark + Artifacts Count | Language + Antigravity + Import + New */}
       <header className="ae-drag-region flex h-[54px] shrink-0 items-center justify-between gap-4 pl-[84px] pr-5">
         <div className="flex min-w-0 items-center gap-3.5">
           <div className="flex shrink-0 items-center gap-2 select-none">
@@ -698,24 +721,43 @@ export const HomeView: React.FC<HomeViewProps> = ({
             <button
               type="button"
               onClick={onOpenChangelog}
-              title="What's New / Release Notes"
-              aria-label="Open release notes"
-              className="cursor-pointer rounded-full border border-border bg-surface px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground transition-colors hover:border-border-strong hover:text-foreground"
+              title={
+                hasUpdateBadge && updateState?.release
+                  ? t('home.updateAvailableTooltip', { version: updateState.release.version })
+                  : t('home.releaseNotesTooltip')
+              }
+              aria-label={t('home.releaseNotesAria')}
+              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium tabular-nums transition-colors ${
+                hasUpdateBadge
+                  ? 'border-accent/35 bg-accent/10 text-accent hover:border-accent/55'
+                  : 'border-border bg-surface text-muted-foreground hover:border-border-strong hover:text-foreground'
+              }`}
             >
-              v{APP_VERSION}
+              <span>v{APP_VERSION}</span>
+              {hasUpdateBadge ? (
+                <>
+                  <span className="h-1.5 w-1.5 rounded-full bg-accent" />
+                  <span>
+                    {updateState?.status === 'ready-to-install'
+                      ? t('home.updateBadgeRestart')
+                      : t('home.updateBadgeUpdate')}
+                  </span>
+                </>
+              ) : null}
             </button>
           </div>
           <div className="h-4 w-px shrink-0 bg-border" />
           <div className="inline-flex h-8.5 items-center gap-2 rounded-[10px] border border-border bg-surface px-3 text-[13.5px] font-semibold shadow-xs">
-            <span>Artifacts</span>
+            <span>{t('home.artifacts')}</span>
             <span className="text-[12px] font-medium tabular-nums text-subtle-foreground">
               {allEntries.length}
             </span>
           </div>
         </div>
 
-        {/* Right: Antigravity Guide + Import + New */}
+        {/* Right: Language Switcher + Antigravity Guide + Import + New */}
         <div className="flex items-center gap-2.5">
+          <LanguageSwitcher variant="icon" />
           <Button
             variant="default"
             size="default"
@@ -728,7 +770,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             onClick={onOpenAntigravityGuide}
           >
             <span className={`h-2 w-2 rounded-full ${agyDotClass}`} />
-            <span>{agyConnected ? 'Antigravity' : 'Start from Antigravity'}</span>
+            <span>{agyConnected ? t('home.antigravity') : t('home.startFromAntigravity')}</span>
           </Button>
           <Button
             variant="default"
@@ -737,7 +779,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             onClick={() => onOpenImport()}
           >
             <Icon icon="heroicons:arrow-up-tray" className="h-4 w-4" />
-            <span>Import</span>
+            <span>{t('home.import')}</span>
           </Button>
 
           <Popover open={newMenuOpen} onOpenChange={setNewMenuOpen}>
@@ -748,7 +790,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 className="h-8.5 rounded-[10px] bg-[#14161b] px-3.5 text-[13.5px] text-white shadow-xs hover:bg-[#232730] hover:brightness-100"
               >
                 <Icon icon="heroicons:plus" className="h-4 w-4" />
-                <span>New</span>
+                <span>{t('home.new')}</span>
               </Button>
             </PopoverTrigger>
             <PopoverContent align="end" className="w-76 rounded-2xl p-3">
@@ -762,7 +804,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       : 'text-muted-foreground'
                   }`}
                 >
-                  Project
+                  {t('home.newTabProject')}
                 </button>
                 {projects.length > 0 ? (
                   <>
@@ -775,7 +817,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                           : 'text-muted-foreground'
                       }`}
                     >
-                      Design
+                      {t('home.newTabDesign')}
                     </button>
                     <button
                       type="button"
@@ -786,7 +828,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                           : 'text-muted-foreground'
                       }`}
                     >
-                      Design System
+                      {t('home.newTabDesignSystem')}
                     </button>
                   </>
                 ) : null}
@@ -799,15 +841,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   onChange={(e) => setNewName(e.target.value)}
                   placeholder={
                     newMode === 'project' || projects.length === 0
-                      ? 'Project name (e.g. Checkout Revamp)...'
+                      ? t('home.newProjectPlaceholder')
                       : newMode === 'design-system'
-                        ? 'Design System title...'
-                        : 'Artifact title...'
+                        ? t('home.newDsPlaceholder')
+                        : t('home.newArtifactPlaceholder')
                   }
                 />
                 <div className="flex justify-end gap-1.5">
                   <Button variant="ghost" size="xs" onClick={() => setNewMenuOpen(false)}>
-                    Cancel
+                    {t('common.cancel')}
                   </Button>
                   <Button
                     type="submit"
@@ -816,7 +858,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     disabled={busyAction}
                     className="bg-[#14161b] text-white hover:bg-[#232730]"
                   >
-                    {busyAction ? 'Creating...' : 'Create'}
+                    {busyAction ? t('common.creating') : t('common.create')}
                   </Button>
                 </div>
               </form>
@@ -830,9 +872,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
         {dragActive ? (
           <div className="absolute inset-3 z-40 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-accent bg-surface/95 backdrop-blur-sm">
             <Icon icon="heroicons:arrow-up-tray" className="mb-2 h-6 w-6 text-accent" />
-            <div className="text-[14px] font-semibold">Drop Claude Design .html or .zip here</div>
+            <div className="text-[14px] font-semibold">{t('home.dropTitle')}</div>
             <div className="mt-1 text-[12px] text-muted-foreground">
-              Automatically imports assets, /*EDITMODE*/ tweaks, and Design System notes
+              {t('home.dropSubtitle')}
             </div>
           </div>
         ) : null}
@@ -843,11 +885,21 @@ export const HomeView: React.FC<HomeViewProps> = ({
             <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-baseline gap-3">
                 <h1 className="text-[20px] font-semibold tracking-[-0.02em] text-foreground">
-                  Artifacts
+                  {t('home.artifacts')}
                 </h1>
                 <span className="text-[13.5px] tabular-nums text-muted-foreground">
-                  {projects.length} {projects.length === 1 ? 'project' : 'projects'} ·{' '}
-                  {filteredEntries.length} {filteredEntries.length === 1 ? 'artifact' : 'artifacts'}
+                  {t('home.countSummary', {
+                    projectCount: projects.length,
+                    projectUnit:
+                      projects.length === 1
+                        ? t('home.projectSingular')
+                        : t('home.projectPlural'),
+                    artifactCount: filteredEntries.length,
+                    artifactUnit:
+                      filteredEntries.length === 1
+                        ? t('home.artifactSingular')
+                        : t('home.artifactPlural'),
+                  })}
                 </span>
               </div>
 
@@ -859,7 +911,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       autoFocus
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Filter artifacts..."
+                      placeholder={t('home.filterPlaceholder')}
                       className="h-9 w-48 bg-transparent text-[13.5px] text-foreground placeholder:text-subtle-foreground focus:outline-none"
                     />
                     <button
@@ -869,7 +921,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                         setSearchOpen(false);
                       }}
                       className="cursor-pointer text-muted-foreground hover:text-foreground"
-                      aria-label="Clear search"
+                      aria-label={t('home.clearSearchAria')}
                     >
                       <Icon icon="heroicons:x-mark" className="h-3.5 w-3.5" />
                     </button>
@@ -880,7 +932,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     size="icon"
                     className="h-9 w-9 rounded-[10px]"
                     onClick={() => setSearchOpen(true)}
-                    aria-label="Search artifacts"
+                    aria-label={t('home.searchArtifactsAria')}
                   >
                     <Icon icon="heroicons:magnifying-glass" className="h-4 w-4" />
                   </Button>
@@ -892,7 +944,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       variant={activeFiltersCount > 0 ? 'active' : 'ghost'}
                       size="icon"
                       className="relative h-9 w-9 rounded-[10px]"
-                      aria-label="Filter and sort artifacts"
+                      aria-label={t('home.filterAndSortAria')}
                     >
                       <Icon icon="lucide:list-filter" className="h-4 w-4" />
                       {activeFiltersCount > 0 ? (
@@ -906,9 +958,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       onClick={() => setSortBy((s) => (s === 'updated' ? 'name' : 'updated'))}
                       className="flex w-full cursor-pointer items-center justify-between rounded-lg border-b border-border/80 px-3 py-3 text-[14px] hover:bg-black/[0.035]"
                     >
-                      <span>Sort by</span>
+                      <span>{t('home.sortBy')}</span>
                       <span className="flex items-center gap-1 text-[13.5px] text-muted-foreground">
-                        {sortBy === 'updated' ? 'Last updated' : 'Name A–Z'}
+                        {sortBy === 'updated' ? t('home.sortUpdated') : t('home.sortName')}
                         <Icon icon="heroicons:chevron-right" className="h-4 w-4" />
                       </span>
                     </button>
@@ -916,25 +968,29 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     <button
                       type="button"
                       onClick={() =>
-                        setTypeFilter((t) =>
-                          t === 'any' ? 'design-system' : t === 'design-system' ? 'design' : 'any',
+                        setTypeFilter((tVal) =>
+                          tVal === 'any'
+                            ? 'design-system'
+                            : tVal === 'design-system'
+                              ? 'design'
+                              : 'any',
                         )
                       }
                       className="flex w-full cursor-pointer items-center justify-between rounded-lg border-b border-border/80 px-3 py-3 text-[14px] hover:bg-black/[0.035]"
                     >
-                      <span>Type</span>
+                      <span>{t('home.type')}</span>
                       <span className="flex items-center gap-1 text-[13.5px] font-medium text-foreground">
                         {typeFilter === 'design-system'
-                          ? 'Design System'
+                          ? t('common.designSystem')
                           : typeFilter === 'design'
-                            ? 'Design'
-                            : 'Any'}
+                            ? t('common.design')
+                            : t('home.typeAny')}
                         <Icon icon="heroicons:chevron-right" className="h-4 w-4 text-muted-foreground" />
                       </span>
                     </button>
 
                     <div className="flex items-center justify-between px-3 py-3 text-[14px]">
-                      <span>Pinned</span>
+                      <span>{t('home.pinned')}</span>
                       <Switch checked={pinnedOnly} onCheckedChange={setPinnedOnly} />
                     </div>
                   </PopoverContent>
@@ -944,8 +1000,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setLayoutView('grid')}
-                    title="Grid view"
-                    aria-label="Grid view"
+                    title={t('home.gridView')}
+                    aria-label={t('home.gridView')}
                     className={`inline-grid h-8 w-8.5 cursor-pointer place-items-center rounded-[7px] transition-all ${
                       layoutView === 'grid'
                         ? 'bg-surface text-foreground shadow-xs'
@@ -957,8 +1013,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setLayoutView('list')}
-                    title="List view"
-                    aria-label="List view"
+                    title={t('home.listView')}
+                    aria-label={t('home.listView')}
                     className={`inline-grid h-8 w-8.5 cursor-pointer place-items-center rounded-[7px] transition-all ${
                       layoutView === 'list'
                         ? 'bg-surface text-foreground shadow-xs'
@@ -978,38 +1034,40 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   <Icon icon="heroicons:folder-plus" className="h-4.5 w-4.5" />
                 </div>
                 <h2 className="text-[15px] font-semibold tracking-[-0.015em]">
-                  Your Workspace is Empty
+                  {t('home.emptyWorkspaceTitle')}
                 </h2>
                 <p className="mt-1.5 text-[12.5px] text-muted-foreground">
-                  Create a starter project, import a Claude Design <code className="font-mono">.html</code> / <code className="font-mono">.zip</code>, or push directly from Antigravity.
+                  {t('home.emptyWorkspaceDesc')}
                 </p>
                 <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
                   <Button variant="default" onClick={onOpenAntigravityGuide}>
                     <span className={`h-2 w-2 rounded-full ${agyDotClass}`} />
-                    Start from Antigravity
+                    {t('home.startFromAntigravity')}
                   </Button>
                   <Button variant="default" onClick={() => onOpenImport()}>
                     <Icon icon="heroicons:arrow-up-tray" className="h-4 w-4" />
-                    Import HTML / ZIP
+                    {t('home.importHtmlZip')}
                   </Button>
                   <Button
                     variant="primary"
                     disabled={busyAction}
                     className="bg-[#14161b] text-white hover:bg-[#232730]"
-                    onClick={() => void onCreateProject('Atelier Starter')}
+                    onClick={() => void onCreateProject(t('home.starterProjectName'))}
                   >
                     <Icon icon="heroicons:plus" className="h-4 w-4" />
-                    {busyAction ? 'Creating...' : 'New Project'}
+                    {busyAction ? t('common.creating') : t('home.newProject')}
                   </Button>
                 </div>
               </div>
             ) : filteredEntries.length === 0 ? (
               <div className="mx-auto mt-12 max-w-[420px] rounded-2xl border border-dashed border-border-strong p-6 text-center">
-                <p className="text-[13.5px] font-semibold text-foreground">No matching artifacts</p>
+                <p className="text-[13.5px] font-semibold text-foreground">
+                  {t('home.noMatchingTitle')}
+                </p>
                 <p className="mt-1 text-[12px] text-muted-foreground">
                   {allEntries.length === 0
-                    ? 'Drag & drop a Claude Design .html / .zip here or create a starter screen.'
-                    : 'Clear active search or type filters to view all artifacts.'}
+                    ? t('home.noMatchingEmptyDesc')
+                    : t('home.noMatchingFilterDesc')}
                 </p>
                 <div className="mt-4 flex justify-center gap-2">
                   {allEntries.length > 0 ? (
@@ -1021,7 +1079,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                         setSearchQuery('');
                       }}
                     >
-                      Reset Filters
+                      {t('home.resetFilters')}
                     </Button>
                   ) : (
                     <Button
@@ -1030,12 +1088,16 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       onClick={() => {
                         const targetProj = projects[0]?.id;
                         if (targetProj) {
-                          void onCreateStarterArtifact(targetProj, 'design', 'Starter Directions');
+                          void onCreateStarterArtifact(
+                            targetProj,
+                            'design',
+                            t('home.starterArtifactTitle'),
+                          );
                         }
                       }}
                     >
                       <Icon icon="heroicons:plus" className="h-4 w-4" />
-                      Load Starter Artifact
+                      {t('home.loadStarterArtifact')}
                     </Button>
                   )}
                 </div>
@@ -1072,10 +1134,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
                             projects={projects}
                             busy={busyAction}
                             onTogglePin={() => onTogglePin(project.id, artifact)}
+                            onToggleLock={() => onToggleLock(project.id, artifact)}
                             onOpenRename={() => setRenameTarget({ project, artifact })}
                             onDuplicate={async () => {
                               await onDuplicateArtifact(project.id, artifact);
-                              showToast(`Duplicated "${artifact.title}"`);
+                              showToast(t('home.toastDuplicated', { title: artifact.title }));
                             }}
                             onCopyId={() => handleCopyArtifactId(project, artifact)}
                             onMoveToProject={async (targetProjectId) => {
@@ -1083,7 +1146,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                                 projects.find((p) => p.id === targetProjectId)?.name ??
                                 targetProjectId;
                               await onMoveArtifact(project.id, artifact, targetProjectId);
-                              showToast(`Moved to ${targetName}`);
+                              showToast(t('home.toastMovedTo', { target: targetName }));
                             }}
                             onOpenDelete={() => setDeleteTarget({ project, artifact })}
                           />
@@ -1096,6 +1159,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
                             <span className="truncate text-[15px] font-semibold tracking-[-0.02em] text-foreground">
                               {artifact.title}
                             </span>
+                            {artifact.locked ? (
+                              <span title={t('common.locked')}>
+                                <Icon
+                                  icon="lucide:lock"
+                                  className="h-3.5 w-3.5 shrink-0 text-amber-600"
+                                />
+                              </span>
+                            ) : null}
                             {artifact.pinned ? (
                               <Icon
                                 icon="lucide:pin"
@@ -1106,14 +1177,16 @@ export const HomeView: React.FC<HomeViewProps> = ({
                           <div className="mt-0.5 flex items-center gap-1.5 text-[13px] text-muted-foreground">
                             <span className="truncate">{project.name}</span>
                             <span>·</span>
-                            <span className="shrink-0">{formatRelativeTime(artifact.updatedAt)}</span>
+                            <span className="shrink-0">
+                              {formatRelativeTime(artifact.updatedAt, t)}
+                            </span>
                           </div>
                         </div>
 
                         {isDs ? (
                           <span className="inline-flex shrink-0 items-center gap-1 rounded-[6px] border border-black/[0.08] bg-black/[0.04] px-2 py-0.5 text-[11.5px] font-medium tracking-[-0.01em] text-[#3c404b]">
                             <Icon icon="heroicons:swatch" className="h-3 w-3 text-[#6c717d]" />
-                            <span>Design System</span>
+                            <span>{t('common.designSystem')}</span>
                           </span>
                         ) : null}
                       </div>
@@ -1125,11 +1198,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
               /* Frameless List View: zero outer table box */
               <div>
                 <div className="grid grid-cols-[2.2fr_1.2fr_0.9fr_0.7fr_104px] border-b border-border px-3 pb-2.5 text-[12px] font-medium tracking-wide text-subtle-foreground">
-                  <span>ARTIFACT</span>
-                  <span>PROJECT</span>
-                  <span>TYPE</span>
-                  <span>UPDATED</span>
-                  <span className="text-right">ACTION</span>
+                  <span>{t('home.tableColArtifact')}</span>
+                  <span>{t('home.tableColProject')}</span>
+                  <span>{t('home.tableColType')}</span>
+                  <span>{t('home.tableColUpdated')}</span>
+                  <span className="text-right">{t('home.tableColAction')}</span>
                 </div>
                 {filteredEntries.map(({ project, artifact }) => {
                   const isDs = artifact.kind === 'design-system';
@@ -1152,6 +1225,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
                         <span className="truncate text-[14.5px] font-semibold tracking-[-0.02em] text-foreground">
                           {artifact.title}
                         </span>
+                        {artifact.locked ? (
+                          <span title={t('common.locked')}>
+                            <Icon icon="lucide:lock" className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                          </span>
+                        ) : null}
                         {artifact.pinned ? (
                           <Icon icon="lucide:pin" className="h-3.5 w-3.5 shrink-0 text-accent" />
                         ) : null}
@@ -1165,20 +1243,22 @@ export const HomeView: React.FC<HomeViewProps> = ({
                         {isDs ? (
                           <span className="inline-flex items-center gap-1 rounded-[6px] border border-black/[0.08] bg-black/[0.04] px-2 py-0.5 text-[11.5px] font-medium tracking-[-0.01em] text-[#3c404b]">
                             <Icon icon="heroicons:swatch" className="h-3 w-3 text-[#6c717d]" />
-                            <span>Design System</span>
+                            <span>{t('common.designSystem')}</span>
                           </span>
                         ) : (
-                          <span className="text-[13px] text-muted-foreground">Design</span>
+                          <span className="text-[13px] text-muted-foreground">
+                            {t('common.design')}
+                          </span>
                         )}
                       </div>
 
                       <span className="text-[13px] tabular-nums text-muted-foreground">
-                        {formatRelativeTime(artifact.updatedAt)}
+                        {formatRelativeTime(artifact.updatedAt, t)}
                       </span>
 
                       <div className="flex items-center justify-end gap-1.5">
                         <span className="text-[12.5px] font-medium text-accent opacity-0 transition-opacity group-hover:opacity-100">
-                          Open →
+                          {t('home.openArrow')}
                         </span>
                         <ArtifactActionMenu
                           variant="row"
@@ -1187,10 +1267,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
                           projects={projects}
                           busy={busyAction}
                           onTogglePin={() => onTogglePin(project.id, artifact)}
+                          onToggleLock={() => onToggleLock(project.id, artifact)}
                           onOpenRename={() => setRenameTarget({ project, artifact })}
                           onDuplicate={async () => {
                             await onDuplicateArtifact(project.id, artifact);
-                            showToast(`Duplicated "${artifact.title}"`);
+                            showToast(t('home.toastDuplicated', { title: artifact.title }));
                           }}
                           onCopyId={() => handleCopyArtifactId(project, artifact)}
                           onMoveToProject={async (targetProjectId) => {
@@ -1198,7 +1279,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                               projects.find((p) => p.id === targetProjectId)?.name ??
                               targetProjectId;
                             await onMoveArtifact(project.id, artifact, targetProjectId);
-                            showToast(`Moved to ${targetName}`);
+                            showToast(t('home.toastMovedTo', { target: targetName }));
                           }}
                           onOpenDelete={() => setDeleteTarget({ project, artifact })}
                         />

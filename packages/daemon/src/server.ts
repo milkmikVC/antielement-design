@@ -2,19 +2,25 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
+  type ArtifactLocks,
   APP_VERSION,
+  SUPPORTED_LOCALES,
   type ActiveStudioContext,
   type CreateCommentInput,
   type CreateProjectInput,
   type DaemonInfo,
   type DaemonWsEvent,
+  type DesignSystemTokenPatch,
   type ImportArtifactInput,
   type OpenArtifactResult,
+  type PatchArtifactFrameInput,
   type StudioActiveView,
+  type SupportedLocale,
   type UpdateArtifactMetaInput,
   type UpdateCommentInput,
   type UpdateProjectInput,
   type UpsertArtifactInput,
+  type UpsertDesignSystemPackageInput,
 } from '@antielement/shared';
 import { importClaudeArtifact } from './importer.js';
 import {
@@ -26,19 +32,30 @@ import {
   deleteProject,
   ensureGlobalDirs,
   getArtifact,
+  getArtifactDesignSystem,
+  getArtifactLocks,
   getDesignSystem,
+  getProjectDesignSystemPackage,
   getProjectManifest,
   getProjectSnapshot,
+  isProjectDesignSystemLocked,
   listComments,
   listProjects,
   patchArtifactEditMode,
+  patchArtifactFrame,
+  patchDesignSystemToken,
+  readDesignSystemFile,
+  readStudioSettings,
   removeDaemonInfo,
   updateArtifactMeta,
   updateComment,
   updateProject,
   upsertArtifact,
+  upsertArtifactLocks,
   upsertDesignSystem,
+  upsertDesignSystemPackage,
   writeDaemonInfo,
+  writeStudioSettings,
 } from './store.js';
 
 export const DAEMON_VERSION = APP_VERSION;
@@ -60,9 +77,9 @@ export interface DaemonInstance {
 }
 
 class HttpRequestError extends Error {
-  readonly statusCode: 400 | 413;
+  readonly statusCode: 400 | 403 | 413;
 
-  constructor(statusCode: 400 | 413, message: string) {
+  constructor(statusCode: 400 | 403 | 413, message: string) {
     super(message);
     this.name = 'HttpRequestError';
     this.statusCode = statusCode;
@@ -156,6 +173,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
   let info: DaemonInfo | null = null;
   let wss!: WebSocketServer;
   let activeContext: ActiveStudioContext | null = null;
+  let persistedLocale: SupportedLocale | undefined = (await readStudioSettings(homeDir))?.locale;
   let lastMcpSeenAt: string | null = null;
   let lastMcpBroadcastMs = 0;
 
@@ -210,7 +228,10 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
 
     if (pathname === '/api/studio/context') {
       if (method === 'GET') {
-        sendJson(res, 200, { context: activeContext });
+        sendJson(res, 200, {
+          context: activeContext,
+          ...(persistedLocale ? { locale: persistedLocale } : {}),
+        });
         return;
       }
       if (method === 'PUT') {
@@ -228,11 +249,22 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
         } else if (rawView !== undefined) {
           throw new HttpRequestError(400, 'Invalid "view" in studio context.');
         }
+        if (body.locale !== undefined) {
+          if (
+            typeof body.locale !== 'string' ||
+            !(SUPPORTED_LOCALES as readonly string[]).includes(body.locale)
+          ) {
+            throw new HttpRequestError(400, 'Invalid "locale" in studio context.');
+          }
+          persistedLocale = body.locale as SupportedLocale;
+          await writeStudioSettings({ locale: persistedLocale }, homeDir);
+        }
         activeContext = {
           view: nextView,
           projectId: nextProjectId,
           artifactId: nextArtifactId,
           frameId: nextFrameId,
+          ...(persistedLocale ? { locale: persistedLocale } : {}),
           updatedAt: new Date().toISOString(),
         };
         sendJson(res, 200, { context: activeContext });
@@ -292,6 +324,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
           projectId,
           artifactId,
           frameId: frameId ?? null,
+          ...(persistedLocale ? { locale: persistedLocale } : {}),
           updatedAt: new Date().toISOString(),
         };
       }
@@ -342,6 +375,15 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
       }
       if (method === 'PATCH') {
         const body = await readJsonBody(req);
+        if (
+          req.headers['x-antielement-client'] === 'antigravity-mcp' &&
+          body.designSystemLocked !== undefined
+        ) {
+          throw new HttpRequestError(
+            403,
+            'Lock state can only be changed by the user in Antielement Design.',
+          );
+        }
         const project = await updateProject(
           projectId,
           body as unknown as UpdateProjectInput,
@@ -365,8 +407,11 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
     // /api/projects/:projectId/design-system
     if (parts.length === 4 && parts[3] === 'design-system') {
       if (method === 'GET') {
-        const content = await getDesignSystem(projectId, homeDir);
-        sendJson(res, 200, { content });
+        const [content, manifest] = await Promise.all([
+          getDesignSystem(projectId, homeDir),
+          getProjectManifest(projectId, homeDir),
+        ]);
+        sendJson(res, 200, { content, locked: isProjectDesignSystemLocked(manifest) });
         return;
       }
       if (method === 'PUT') {
@@ -380,6 +425,50 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
         sendJson(res, 200, result);
         return;
       }
+    }
+
+    // /api/projects/:projectId/design-system/package
+    if (parts.length === 5 && parts[3] === 'design-system' && parts[4] === 'package') {
+      if (method === 'GET') {
+        const payload = await getProjectDesignSystemPackage(projectId, homeDir);
+        sendJson(res, 200, payload);
+        return;
+      }
+      if (method === 'PUT') {
+        const body = await readJsonBody(req, 32 * 1024 * 1024);
+        const result = await upsertDesignSystemPackage(
+          projectId,
+          body as unknown as UpsertDesignSystemPackageInput,
+          homeDir,
+        );
+        if (result.syncedDesignMd) {
+          broadcast({
+            type: 'designSystem.updated',
+            projectId,
+            updatedAt: result.package.syncedAt ?? new Date().toISOString(),
+          });
+        }
+        if (result.artifact) {
+          broadcast({
+            type: 'artifact.updated',
+            projectId,
+            artifactId: result.artifact.meta.id,
+            updatedAt: result.artifact.meta.updatedAt,
+          });
+          broadcast({ type: 'project.updated', projectId, manifest: result.artifact.manifest });
+        }
+        sendJson(res, 200, result);
+        return;
+      }
+    }
+
+    // /api/projects/:projectId/design-system/file
+    if (parts.length === 5 && parts[3] === 'design-system' && parts[4] === 'file' && method === 'GET') {
+      const relPath = url.searchParams.get('path') ?? '';
+      const artifactIdParam = url.searchParams.get('artifactId') ?? undefined;
+      const payload = await readDesignSystemFile(projectId, relPath, artifactIdParam, homeDir);
+      sendJson(res, 200, payload);
+      return;
     }
 
     // /api/projects/:projectId/import
@@ -441,6 +530,15 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
         }
         if (method === 'PATCH') {
           const body = await readJsonBody(req);
+          if (
+            req.headers['x-antielement-client'] === 'antigravity-mcp' &&
+            body.locked !== undefined
+          ) {
+            throw new HttpRequestError(
+              403,
+              'Lock state can only be changed by the user in Antielement Design.',
+            );
+          }
           const result = await updateArtifactMeta(
             projectId,
             artifactId,
@@ -458,6 +556,94 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
           sendJson(res, 200, { deleted: true });
           return;
         }
+      }
+
+      if (parts.length === 6 && parts[5] === 'locks') {
+        if (method === 'GET') {
+          const locks = await getArtifactLocks(projectId, artifactId, homeDir);
+          sendJson(res, 200, { locks });
+          return;
+        }
+        if (method === 'PUT') {
+          if (req.headers['x-antielement-client'] === 'antigravity-mcp') {
+            throw new HttpRequestError(
+              403,
+              'Lock state can only be changed by the user in Antielement Design.',
+            );
+          }
+          const body = await readJsonBody(req);
+          const locks = await upsertArtifactLocks(
+            projectId,
+            artifactId,
+            body as unknown as ArtifactLocks,
+            homeDir,
+          );
+          broadcast({ type: 'locks.updated', projectId, artifactId, locks });
+          sendJson(res, 200, { locks });
+          return;
+        }
+      }
+
+      if (parts.length === 7 && parts[5] === 'frames' && parts[6] && method === 'PATCH') {
+        const frameId = decodeSegment(parts[6]);
+        const body = await readJsonBody(req);
+        const result = await patchArtifactFrame(
+          projectId,
+          artifactId,
+          frameId,
+          body as unknown as PatchArtifactFrameInput,
+          homeDir,
+        );
+        broadcast({
+          type: 'artifact.updated',
+          projectId,
+          artifactId,
+          updatedAt: result.manifest.updatedAt,
+        });
+        broadcast({ type: 'project.updated', projectId, manifest: result.manifest });
+        sendJson(res, 200, {
+          meta: result.meta,
+          frameId: result.frameId,
+          created: result.created,
+          editModeDefaults: result.editModeDefaults,
+        });
+        return;
+      }
+
+      if (parts.length === 6 && parts[5] === 'design-system' && method === 'GET') {
+        const payload = await getArtifactDesignSystem(projectId, artifactId, homeDir);
+        sendJson(res, 200, payload);
+        return;
+      }
+
+      if (
+        parts.length === 7 &&
+        parts[5] === 'design-system' &&
+        parts[6] === 'tokens' &&
+        method === 'PATCH'
+      ) {
+        const body = await readJsonBody(req);
+        const result = await patchDesignSystemToken(
+          projectId,
+          artifactId,
+          body as unknown as DesignSystemTokenPatch,
+          homeDir,
+        );
+        broadcast({
+          type: 'artifact.updated',
+          projectId,
+          artifactId,
+          updatedAt: result.updatedAt,
+        });
+        if (result.syncedDesignMd) {
+          broadcast({
+            type: 'designSystem.updated',
+            projectId,
+            updatedAt: result.updatedAt,
+          });
+        }
+        sendJson(res, 200, result);
+        return;
       }
 
       if (parts.length === 6 && parts[5] === 'raw' && method === 'GET') {
@@ -520,6 +706,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
               projectId,
               artifactId,
               frameId: result.comment.anchor.frameId ?? activeContext?.frameId ?? null,
+              ...(persistedLocale ? { locale: persistedLocale } : {}),
               updatedAt: result.comment.updatedAt,
             };
             broadcast({

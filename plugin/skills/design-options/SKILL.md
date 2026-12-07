@@ -51,9 +51,9 @@ Place each option inside `<body>` as a `<section data-ae-frame>` element—the s
 
 When the user responds with feedback on an option or wants follow-up variations (for example, refining Option C into C1, C2, and C3), **never create a new Artifact just to keep the old one untouched**:
 
-1. Call `get_artifact` on the current `artifactId` first to read the latest HTML and preserve existing `/*EDITMODE-BEGIN*/` defaults.
-2. Either edit the targeted `<section data-ae-frame>` in place or append the new variation `<section data-ae-frame>` frames inside the **same Artifact** (alongside existing frames, or replacing superseded frames if requested/needed to keep the canvas clean).
-3. Persist via `upsert_artifact` using the **same `artifactId`**.
+1. Call `get_artifact` on the current `artifactId` first to read the latest HTML, `meta.locked`, `locks` (`frames`, `elements`), and `/*EDITMODE-BEGIN*/` defaults. Respect any locked frames or locked elements (if the user asks to edit a locked target, ask them to unlock it in **Antielement Design** first).
+2. Prefer `patch_artifact_frame` to update a single unlocked `<section data-ae-frame>` or append a new variation frame (`createIfMissing: true`) without touching locked/untouched sibling frames; or use `upsert_artifact` when revising multiple unlocked frames together.
+3. Persist via `patch_artifact_frame` or `upsert_artifact` using the **same `artifactId`**.
 
 ## 4. Present Comparison
 

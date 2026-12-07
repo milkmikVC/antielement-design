@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Icon } from '@iconify/react';
+import { useI18n } from '../i18n';
 import type { SelectedElementInfo } from '../lib/styleOverrides';
 import { Button } from './ui/button';
 import { Slider } from './ui/slider';
@@ -8,10 +9,12 @@ export type SaveState = 'idle' | 'saving' | 'saved' | 'error';
 
 interface PropertiesDrawerProps {
   selection: SelectedElementInfo | null;
+  artifactLocked?: boolean;
   saveState: SaveState;
   saveError: string | null;
   onApplyStyle: (patch: Record<string, string | null>) => void;
   onResetElement: () => void;
+  onToggleLock?: () => void;
   onRetrySave: () => void;
   onClose: () => void;
 }
@@ -24,15 +27,6 @@ const FONT_FAMILIES = [
   'Inter',
   'JetBrains Mono',
   'system-ui',
-];
-
-const FONT_WEIGHTS = [
-  { label: 'Light (300)', value: '300' },
-  { label: 'Regular (400)', value: '400' },
-  { label: 'Medium (500)', value: '500' },
-  { label: 'Semibold (600)', value: '600' },
-  { label: 'Bold (700)', value: '700' },
-  { label: 'ExtraBold (800)', value: '800' },
 ];
 
 const DraftInput: React.FC<{
@@ -76,32 +70,44 @@ const DraftInput: React.FC<{
 
 export const PropertiesDrawer: React.FC<PropertiesDrawerProps> = ({
   selection,
+  artifactLocked = false,
   saveState,
   saveError,
   onApplyStyle,
   onResetElement,
+  onToggleLock,
   onRetrySave,
   onClose,
 }) => {
+  const { t } = useI18n();
+  const fontWeights = [
+    { label: t('properties.weightLight'), value: '300' },
+    { label: t('properties.weightRegular'), value: '400' },
+    { label: t('properties.weightMedium'), value: '500' },
+    { label: t('properties.weightSemibold'), value: '600' },
+    { label: t('properties.weightBold'), value: '700' },
+    { label: t('properties.weightExtraBold'), value: '800' },
+  ];
+
   if (!selection) {
     return (
       <aside
-        aria-label="Element Properties"
+        aria-label={t('properties.asideAria')}
         className="ae-glass ae-drawer-in absolute top-3.5 right-3.5 bottom-3.5 z-25 flex w-[328px] max-w-[calc(100vw-28px)] flex-col overflow-hidden rounded-[16px] border border-border-strong shadow-[var(--ae-shadow-float)]"
       >
         <div className="flex items-center justify-between border-b border-border px-4 py-3.5">
           <span className="text-[14.5px] font-semibold tracking-[-0.015em] text-foreground">
-            Properties
+            {t('properties.title')}
           </span>
-          <Button variant="ghost" size="icon" onClick={onClose} aria-label="Close Properties">
+          <Button variant="ghost" size="icon" onClick={onClose} aria-label={t('properties.closeAria')}>
             <Icon icon="heroicons:x-mark" className="h-4 w-4" />
           </Button>
         </div>
         <div className="flex flex-1 flex-col items-center justify-center p-6 text-center">
           <Icon icon="lucide:mouse-pointer-2" className="mb-2 h-6 w-6 text-subtle-foreground" />
-          <div className="text-[13px] font-medium text-foreground">No Element Selected</div>
+          <div className="text-[13px] font-medium text-foreground">{t('properties.emptyTitle')}</div>
           <p className="mt-1 text-[12px] text-muted-foreground">
-            Click any element in Cursor mode to inspect and edit its typography, layout, and appearance.
+            {t('properties.emptyDesc')}
           </p>
         </div>
       </aside>
@@ -128,9 +134,11 @@ export const PropertiesDrawer: React.FC<PropertiesDrawerProps> = ({
         ? `${tagName} #${selection.dcId}`
         : `${tagName} · ${selection.frameId}`;
 
+  const isElementLocked = Boolean(selection.isLocked || artifactLocked);
+
   return (
     <aside
-      aria-label="Element Properties"
+      aria-label={t('properties.asideAria')}
       onPointerDown={(e) => e.stopPropagation()}
       className="ae-glass ae-drawer-in absolute top-3.5 right-3.5 bottom-3.5 z-25 flex w-[328px] max-w-[calc(100vw-28px)] flex-col overflow-hidden rounded-[16px] border border-border-strong shadow-[var(--ae-shadow-float)]"
     >
@@ -138,10 +146,14 @@ export const PropertiesDrawer: React.FC<PropertiesDrawerProps> = ({
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <span className="text-[14.5px] font-semibold tracking-[-0.015em] text-foreground">
-              Properties
+              {t('properties.title')}
             </span>
             <span className="rounded bg-surface-elevated px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground">
-              {elementKind === 'text' ? 'Text' : elementKind === 'text-box' ? 'Text Box' : 'Box'}
+              {elementKind === 'text'
+                ? t('properties.kindText')
+                : elementKind === 'text-box'
+                  ? t('properties.kindTextBox')
+                  : t('properties.kindBox')}
             </span>
           </div>
           <div className="mt-0.5 truncate text-[11.5px] text-muted-foreground">
@@ -149,30 +161,71 @@ export const PropertiesDrawer: React.FC<PropertiesDrawerProps> = ({
           </div>
         </div>
         <div className="flex items-center gap-1">
-          {selection.hasOverrides ? (
+          {!isElementLocked && selection.hasOverrides ? (
             <Button
               variant="ghost"
               size="xs"
               onClick={onResetElement}
-              title="Reset style overrides on this element"
+              title={t('properties.resetTitle')}
             >
-              Reset
+              {t('common.reset')}
             </Button>
           ) : null}
-          <Button variant="ghost" size="icon" onClick={onClose} aria-label="Close Properties">
+          {onToggleLock && !artifactLocked ? (
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={onToggleLock}
+              title={isElementLocked ? t('properties.unlockElement') : t('properties.lockElement')}
+              aria-label={isElementLocked ? t('properties.unlockElement') : t('properties.lockElement')}
+              className={isElementLocked ? 'text-amber-600' : undefined}
+            >
+              <Icon
+                icon={isElementLocked ? 'lucide:lock' : 'lucide:lock-open'}
+                className="h-3.5 w-3.5"
+              />
+            </Button>
+          ) : null}
+          <Button variant="ghost" size="icon" onClick={onClose} aria-label={t('properties.closeAria')}>
             <Icon icon="heroicons:x-mark" className="h-4 w-4" />
           </Button>
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3.5">
+      {isElementLocked ? (
+        <div className="flex items-center justify-between gap-2 border-b border-amber-500/25 bg-amber-500/[0.08] px-4 py-2 text-[12px]">
+          <span className="flex items-center gap-1.5 font-medium text-amber-800">
+            <Icon icon="lucide:lock" className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+            <span>
+              {artifactLocked
+                ? t('properties.artifactLockedBanner')
+                : t('properties.elementLockedBanner')}
+            </span>
+          </span>
+          {onToggleLock && !artifactLocked ? (
+            <button
+              type="button"
+              onClick={onToggleLock}
+              className="cursor-pointer rounded-md bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-800 hover:bg-amber-500/25"
+            >
+              {t('common.unlock')}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      <div
+        className={`min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3.5 ${
+          isElementLocked ? 'pointer-events-none opacity-50 select-none' : ''
+        }`}
+      >
         {/* Text Section */}
         {showTextFirst ? (
           <section className="space-y-2.5">
-            <div className="text-[12px] font-semibold text-foreground">Text</div>
+            <div className="text-[12px] font-semibold text-foreground">{t('properties.sectionText')}</div>
 
             <div className="grid grid-cols-[72px_1fr] items-center gap-2">
-              <span className="text-[12px] text-muted-foreground">Font</span>
+              <span className="text-[12px] text-muted-foreground">{t('properties.font')}</span>
               <select
                 value={styles.fontFamily}
                 onChange={(e) => onApplyStyle({ fontFamily: e.target.value })}
@@ -187,13 +240,13 @@ export const PropertiesDrawer: React.FC<PropertiesDrawerProps> = ({
             </div>
 
             <div className="grid grid-cols-[72px_1fr] items-center gap-2">
-              <span className="text-[12px] text-muted-foreground">Weight</span>
+              <span className="text-[12px] text-muted-foreground">{t('properties.weight')}</span>
               <select
                 value={styles.fontWeight}
                 onChange={(e) => onApplyStyle({ fontWeight: e.target.value })}
                 className="h-8 rounded-lg border border-border bg-surface px-2 text-[12px] text-foreground outline-none focus:border-accent"
               >
-                {FONT_WEIGHTS.map((w) => (
+                {fontWeights.map((w) => (
                   <option key={w.value} value={w.value}>
                     {w.label}
                   </option>
@@ -202,7 +255,7 @@ export const PropertiesDrawer: React.FC<PropertiesDrawerProps> = ({
             </div>
 
             <div className="grid grid-cols-[72px_1fr] items-center gap-2">
-              <span className="text-[12px] text-muted-foreground">Size</span>
+              <span className="text-[12px] text-muted-foreground">{t('properties.size')}</span>
               <DraftInput
                 value={String(Math.round(parseFloat(styles.fontSize) || 14))}
                 suffix="px"
@@ -214,7 +267,7 @@ export const PropertiesDrawer: React.FC<PropertiesDrawerProps> = ({
             </div>
 
             <div className="grid grid-cols-[72px_1fr_1fr] items-center gap-2">
-              <span className="text-[12px] text-muted-foreground">Spacing</span>
+              <span className="text-[12px] text-muted-foreground">{t('properties.spacing')}</span>
               <DraftInput
                 value={styles.lineHeight}
                 suffix="lh"
@@ -232,7 +285,7 @@ export const PropertiesDrawer: React.FC<PropertiesDrawerProps> = ({
             </div>
 
             <div className="grid grid-cols-[72px_1fr] items-center gap-2">
-              <span className="text-[12px] text-muted-foreground">Color</span>
+              <span className="text-[12px] text-muted-foreground">{t('properties.color')}</span>
               <div className="flex items-center gap-1.5">
                 <input
                   type="color"
@@ -252,7 +305,7 @@ export const PropertiesDrawer: React.FC<PropertiesDrawerProps> = ({
             </div>
 
             <div className="grid grid-cols-[72px_1fr] items-center gap-2">
-              <span className="text-[12px] text-muted-foreground">Align</span>
+              <span className="text-[12px] text-muted-foreground">{t('properties.align')}</span>
               <div className="flex items-center justify-between gap-1">
                 <div className="flex flex-1 items-center rounded-lg border border-border bg-surface p-0.5">
                   {(['left', 'center', 'right', 'justify'] as const).map((al) => (
@@ -265,7 +318,7 @@ export const PropertiesDrawer: React.FC<PropertiesDrawerProps> = ({
                           ? 'bg-[#e8f0fe] text-[#1a73e8]'
                           : 'text-muted-foreground hover:text-foreground'
                       }`}
-                      aria-label={`Align ${al}`}
+                      aria-label={t('properties.alignAria', { align: t(`align.${al}`) })}
                     >
                       <Icon icon={`lucide:align-${al}`} className="h-3.5 w-3.5" />
                     </button>
@@ -315,9 +368,9 @@ export const PropertiesDrawer: React.FC<PropertiesDrawerProps> = ({
 
         {/* Size Section */}
         <section className="space-y-2.5 border-t border-border pt-3.5">
-          <div className="text-[12px] font-semibold text-foreground">Size</div>
+          <div className="text-[12px] font-semibold text-foreground">{t('properties.sectionSize')}</div>
           <div className="grid grid-cols-[72px_1fr_1fr] items-center gap-2">
-            <span className="text-[12px] text-muted-foreground">W / H</span>
+            <span className="text-[12px] text-muted-foreground">{t('properties.wh')}</span>
             <DraftInput
               value={styles.width.replace(/px$/, '')}
               suffix="w"
@@ -339,9 +392,9 @@ export const PropertiesDrawer: React.FC<PropertiesDrawerProps> = ({
 
         {/* Layout Section */}
         <section className="space-y-2.5 border-t border-border pt-3.5">
-          <div className="text-[12px] font-semibold text-foreground">Layout</div>
+          <div className="text-[12px] font-semibold text-foreground">{t('properties.sectionLayout')}</div>
           <div className="grid grid-cols-[72px_1fr] items-center gap-2">
-            <span className="text-[12px] text-muted-foreground">Padding</span>
+            <span className="text-[12px] text-muted-foreground">{t('properties.padding')}</span>
             <DraftInput
               value={styles.padding}
               onCommit={(v) => {
@@ -350,7 +403,7 @@ export const PropertiesDrawer: React.FC<PropertiesDrawerProps> = ({
             />
           </div>
           <div className="grid grid-cols-[72px_1fr] items-center gap-2">
-            <span className="text-[12px] text-muted-foreground">Margin</span>
+            <span className="text-[12px] text-muted-foreground">{t('properties.margin')}</span>
             <DraftInput
               value={styles.margin}
               onCommit={(v) => {
@@ -359,7 +412,7 @@ export const PropertiesDrawer: React.FC<PropertiesDrawerProps> = ({
             />
           </div>
           <div className="grid grid-cols-[72px_1fr] items-center gap-2">
-            <span className="text-[12px] text-muted-foreground">Gap</span>
+            <span className="text-[12px] text-muted-foreground">{t('properties.gap')}</span>
             <DraftInput
               value={styles.gap}
               onCommit={(v) => {
@@ -371,10 +424,10 @@ export const PropertiesDrawer: React.FC<PropertiesDrawerProps> = ({
 
         {/* Appearance Section */}
         <section className="space-y-2.5 border-t border-border pt-3.5">
-          <div className="text-[12px] font-semibold text-foreground">Appearance</div>
+          <div className="text-[12px] font-semibold text-foreground">{t('properties.sectionAppearance')}</div>
 
           <div className="grid grid-cols-[72px_1fr] items-center gap-2">
-            <span className="text-[12px] text-muted-foreground">Fill</span>
+            <span className="text-[12px] text-muted-foreground">{t('properties.fill')}</span>
             <div className="flex items-center gap-1.5">
               <input
                 type="color"
@@ -397,16 +450,16 @@ export const PropertiesDrawer: React.FC<PropertiesDrawerProps> = ({
               <button
                 type="button"
                 onClick={() => onApplyStyle({ backgroundColor: 'transparent' })}
-                title="Transparent fill"
+                title={t('properties.transparentFillTitle')}
                 className="h-8 cursor-pointer rounded-lg border border-border px-2 text-[11px] text-muted-foreground hover:bg-surface-hover hover:text-foreground"
               >
-                None
+                {t('common.none')}
               </button>
             </div>
           </div>
 
           <div className="grid grid-cols-[72px_1fr] items-center gap-2">
-            <span className="text-[12px] text-muted-foreground">Border</span>
+            <span className="text-[12px] text-muted-foreground">{t('properties.border')}</span>
             <div className="flex items-center gap-1.5">
               <input
                 type="color"
@@ -449,7 +502,7 @@ export const PropertiesDrawer: React.FC<PropertiesDrawerProps> = ({
           </div>
 
           <div className="grid grid-cols-[72px_1fr] items-center gap-2">
-            <span className="text-[12px] text-muted-foreground">Radius</span>
+            <span className="text-[12px] text-muted-foreground">{t('properties.radius')}</span>
             <div className="flex items-center gap-2">
               <Slider
                 value={[Math.min(32, radiusNum)]}
@@ -472,7 +525,7 @@ export const PropertiesDrawer: React.FC<PropertiesDrawerProps> = ({
           </div>
 
           <div className="grid grid-cols-[72px_1fr] items-center gap-2">
-            <span className="text-[12px] text-muted-foreground">Opacity</span>
+            <span className="text-[12px] text-muted-foreground">{t('properties.opacity')}</span>
             <div className="flex items-center gap-2">
               <Slider
                 value={[opacityPct]}
@@ -496,22 +549,22 @@ export const PropertiesDrawer: React.FC<PropertiesDrawerProps> = ({
         {saveState === 'saving' ? (
           <span className="flex items-center gap-1.5 text-muted-foreground">
             <Icon icon="heroicons:arrow-path" className="h-3.5 w-3.5 animate-spin text-accent" />
-            <span>Saving changes...</span>
+            <span>{t('properties.savingChanges')}</span>
           </span>
         ) : saveState === 'error' ? (
           <div className="flex w-full items-center justify-between gap-2 text-danger">
-            <span className="truncate">{saveError || 'Failed to save changes'}</span>
+            <span className="truncate">{saveError || t('properties.failedToSave')}</span>
             <Button variant="ghost" size="xs" onClick={onRetrySave}>
-              Retry
+              {t('common.retry')}
             </Button>
           </div>
         ) : saveState === 'saved' ? (
           <span className="flex items-center gap-1.5 text-success">
             <Icon icon="heroicons:check-circle" className="h-3.5 w-3.5" />
-            <span>Saved to Artifact</span>
+            <span>{t('properties.savedToArtifact')}</span>
           </span>
         ) : (
-          <span className="text-subtle-foreground">Changes auto-save to Artifact HTML</span>
+          <span className="text-subtle-foreground">{t('properties.autoSaveHint')}</span>
         )}
       </div>
     </aside>

@@ -2,13 +2,19 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Icon } from '@iconify/react';
 import type {
   AntigravityIntegrationStatus,
+  AppUpdateState,
+  ArtifactDesignSystemResponse,
   ArtifactDetail,
   ArtifactKind,
+  ArtifactLocks,
   ArtifactMeta,
   CommentAnchor,
   CommentItem,
   DaemonInfo,
   DaemonWsEvent,
+  DesignSystemDocEntry,
+  DesignSystemFileEntry,
+  DesignSystemTokenPatch,
   DesktopStatusSnapshot,
   ExportFormat,
   ExportProgressEvent,
@@ -22,17 +28,26 @@ import { AntigravitySetupDialog } from './components/AntigravitySetupDialog';
 import { ArtifactExportPopover } from './components/ArtifactExportPopover';
 import {
   ArtifactViewport,
+  type CanvasContextAction,
+  type CanvasContextMenuState,
   type CanvasFrameInfo,
+  type CanvasShortcutAction,
   type CanvasToolMode,
   type CanvasViewMode,
   type SingleFitMode,
   type StudioTheme,
 } from './components/ArtifactViewport';
 import { ChangelogDialog } from './components/ChangelogDialog';
+import {
+  DesignSystemDocViewer,
+  type ActiveDesignSystemDoc,
+} from './components/DesignSystemDocViewer';
+import { DesignSystemSidebar } from './components/DesignSystemSidebar';
 import { ErrorDialog } from './components/ErrorDialog';
 import { FullWindowView, type FullWindowFitMode } from './components/FullWindowView';
 import { HomeView } from './components/HomeView';
 import { ImportDialog } from './components/ImportDialog';
+import { LanguageSwitcher } from './components/LanguageSwitcher';
 import { NotesDrawer } from './components/NotesDrawer';
 import { PropertiesDrawer, type SaveState } from './components/PropertiesDrawer';
 import { Button } from './components/ui/button';
@@ -40,13 +55,55 @@ import { Input } from './components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from './components/ui/popover';
 import { HomeSkeleton } from './components/ui/skeleton';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './components/ui/tooltip';
+import { useI18n } from './i18n';
+import {
+  createEmptyHistory,
+  popRedo,
+  popUndo,
+  pushHistory,
+  type ArtifactHistoryState,
+} from './lib/artifactHistory';
+import {
+  deleteElementInHtml,
+  deleteFrameInHtml,
+  duplicateElementInHtml,
+  duplicateFrameInHtml,
+  extractElementOuterHtml,
+  extractFrameBlock,
+  moveElementInHtml,
+  moveFrameInHtml,
+  pasteElementInHtml,
+  pasteFrameBlockInHtml,
+  wrapElementInHtml,
+  wrapFrameContentsInHtml,
+  type CopiedFramePayload,
+} from './lib/artifactDomOps';
 import { sanitizeErrorForUser, type UserFacingError } from './lib/errorSanitizer';
 import { buildFullWindowHtml, buildFullWindowHtmlBatch } from './lib/singleCanvasRuntime';
-import { STARTER_ARTIFACT_HTML, STARTER_DESIGN_MD } from './lib/starterTemplate';
 import {
+  STARTER_ARTIFACT_HTML,
+  STARTER_DESIGN_MD,
+  STARTER_DESIGN_SYSTEM_HTML,
+} from './lib/starterTemplate';
+import {
+  computeSwapFillAndStrokePatch,
+  computeToggleFlipPatch,
+  extractCopyableStyleProperties,
   upsertStyleOverrideInArtifactHtml,
+  type ComputedElementStyles,
   type SelectedElementInfo,
 } from './lib/styleOverrides';
+
+type CopiedCanvasItem =
+  | { kind: 'frame'; payload: CopiedFramePayload }
+  | { kind: 'element'; html: string };
+
+interface SelectedFrameContainerState {
+  frameId: string;
+  frameTitle: string;
+  isLocked: boolean;
+  styles?: ComputedElementStyles;
+}
 
 type StudioViewMode = 'home' | 'canvas' | 'full-window';
 type DialogErrorState = UserFacingError & {
@@ -66,6 +123,9 @@ function slugifyId(input: string): string {
 
 export const App: React.FC = () => {
   const studioTheme: StudioTheme = 'light';
+  const { locale, t } = useI18n();
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
 
   const [viewMode, setViewMode] = useState<StudioViewMode>('home');
   const [statusLoading, setStatusLoading] = useState(true);
@@ -89,9 +149,30 @@ export const App: React.FC = () => {
   const [notesOpen, setNotesOpen] = useState(false);
   const [propertiesOpen, setPropertiesOpen] = useState(false);
   const [selectedElement, setSelectedElement] = useState<SelectedElementInfo | null>(null);
+  const [selectedFrameContainer, setSelectedFrameContainer] =
+    useState<SelectedFrameContainerState | null>(null);
+  const [copiedCanvasItem, setCopiedCanvasItem] = useState<CopiedCanvasItem | null>(null);
+  const [copiedProperties, setCopiedProperties] = useState<Record<string, string> | null>(null);
+  const [copyingPng, setCopyingPng] = useState(false);
+  const copyingPngRef = useRef(false);
+  const handleCanvasShortcutRef = useRef<(action: CanvasShortcutAction) => void>(() => {});
+  const historyRef = useRef<ArtifactHistoryState>(createEmptyHistory());
+  const [historyCounts, setHistoryCounts] = useState<{ undo: number; redo: number }>({
+    undo: 0,
+    redo: 0,
+  });
+  const styleUndoBaselineRef = useRef<string | null>(null);
+  const historyBusyRef = useRef(false);
+  const lastHistoryTriggerRef = useRef(0);
+  const handleHistoryActionRef = useRef<(action: 'undo' | 'redo') => void>(() => {});
   const [saveState, setSaveState] = useState<SaveState>('idle');
   const [saveError, setSaveError] = useState<string | null>(null);
   const [highlightedCommentId, setHighlightedCommentId] = useState<string | null>(null);
+
+  const [dsSidebarOpen, setDsSidebarOpen] = useState(true);
+  const [dsState, setDsState] = useState<ArtifactDesignSystemResponse | null>(null);
+  const [dsLoading, setDsLoading] = useState(false);
+  const [activeDsDoc, setActiveDsDoc] = useState<ActiveDesignSystemDoc | null>(null);
 
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [frameMenuOpen, setFrameMenuOpen] = useState(false);
@@ -103,7 +184,7 @@ export const App: React.FC = () => {
     title: string;
     width: number;
     height: number;
-  }>({ frameId: null, title: 'Preview', width: 1440, height: 900 });
+  }>({ frameId: null, title: '', width: 1440, height: 900 });
   const [fullWindowFit, setFullWindowFit] = useState<FullWindowFitMode>('fit');
 
   const [importOpen, setImportOpen] = useState(false);
@@ -114,6 +195,7 @@ export const App: React.FC = () => {
   );
   const [setupOpen, setSetupOpen] = useState(false);
   const [changelogOpen, setChangelogOpen] = useState(false);
+  const [updateState, setUpdateState] = useState<AppUpdateState | null>(null);
   const [setupChecking, setSetupChecking] = useState(false);
   const [setupCheckError, setSetupCheckError] = useState<string | null>(null);
   const [installingPlugin, setInstallingPlugin] = useState(false);
@@ -125,6 +207,19 @@ export const App: React.FC = () => {
   const [exporting, setExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState<ExportProgressEvent | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [canvasNotice, setCanvasNotice] = useState<string | null>(null);
+  const canvasNoticeTimerRef = useRef<number | null>(null);
+
+  const showCanvasNotice = useCallback((message: string) => {
+    setCanvasNotice(message);
+    if (canvasNoticeTimerRef.current !== null) {
+      window.clearTimeout(canvasNoticeTimerRef.current);
+    }
+    canvasNoticeTimerRef.current = window.setTimeout(() => {
+      canvasNoticeTimerRef.current = null;
+      setCanvasNotice((prev) => (prev === message ? null : prev));
+    }, 2600);
+  }, []);
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const latestHtmlRef = useRef<{ projectId: string; artifactId: string; html: string } | null>(null);
@@ -230,7 +325,7 @@ export const App: React.FC = () => {
     } catch (err) {
       console.error('Studio startup connection error:', err);
       setDaemonInfo(null);
-      setStatusError(sanitizeErrorForUser(err, 'startup'));
+      setStatusError(sanitizeErrorForUser(err, 'startup', localeRef.current));
     } finally {
       setStatusLoading(false);
     }
@@ -252,11 +347,11 @@ export const App: React.FC = () => {
       }
       if (snap.error && snap.state !== 'connected') {
         console.error('Antigravity status check error:', snap.error);
-        setSetupCheckError(sanitizeErrorForUser(snap.error, 'setup').message);
+        setSetupCheckError(sanitizeErrorForUser(snap.error, 'setup', localeRef.current).message);
       }
     } catch (err) {
       console.error('Antigravity status inspect error:', err);
-      setSetupCheckError(sanitizeErrorForUser(err, 'setup').message);
+      setSetupCheckError(sanitizeErrorForUser(err, 'setup', localeRef.current).message);
     } finally {
       setSetupChecking(false);
     }
@@ -276,25 +371,111 @@ export const App: React.FC = () => {
       }
       if (!res.ok) {
         console.error('Plugin install error:', res.error);
-        setSetupCheckError(sanitizeErrorForUser(res.error ?? 'Install failed', 'setup').message);
+        setSetupCheckError(
+          sanitizeErrorForUser(res.error ?? 'Install failed', 'setup', localeRef.current).message,
+        );
         return;
       }
       setInstallNotice(
         res.mode === 'symlink-preserved'
-          ? 'Local plugin verified. Restart Antigravity to reload MCP tools.'
-          : 'Plugin installed to ~/.gemini/config/plugins/antielement-design. Restart Antigravity to activate.',
+          ? t('canvas.installNoticeSymlink')
+          : t('canvas.installNoticeCopied'),
       );
     } catch (err) {
       console.error('Plugin install exception:', err);
-      setSetupCheckError(sanitizeErrorForUser(err, 'setup').message);
+      setSetupCheckError(sanitizeErrorForUser(err, 'setup', localeRef.current).message);
     } finally {
       setInstallingPlugin(false);
     }
-  }, [installingPlugin]);
+  }, [installingPlugin, t]);
 
   useEffect(() => {
     void bootstrapConnection();
   }, [bootstrapConnection]);
+
+  useEffect(() => {
+    const api = window.antielement;
+    if (!api) {
+      return;
+    }
+
+    let mounted = true;
+    void api.getUpdateState?.().then((initial) => {
+      if (mounted && initial) {
+        setUpdateState(initial);
+      }
+    });
+
+    const unsubState = api.onUpdateState?.((next) => {
+      if (mounted) {
+        setUpdateState(next);
+      }
+    });
+
+    const unsubOpen = api.onOpenUpdatesDialog?.(() => {
+      if (!mounted) {
+        return;
+      }
+      setChangelogOpen(true);
+      setUpdateState((current) => {
+        if (!current || current.status === 'idle' || current.status === 'up-to-date' || current.status === 'error') {
+          void api.checkForUpdates?.({ silent: false }).then((res) => {
+            if (mounted && res?.state) {
+              setUpdateState(res.state);
+            }
+          });
+        }
+        return current;
+      });
+    });
+
+    const timer = window.setTimeout(() => {
+      void api.checkForUpdates?.({ silent: true }).then((res) => {
+        if (mounted && res?.state) {
+          setUpdateState(res.state);
+        }
+      });
+    }, 4000);
+
+    return () => {
+      mounted = false;
+      window.clearTimeout(timer);
+      unsubState?.();
+      unsubOpen?.();
+    };
+  }, []);
+
+  const handleCheckUpdates = useCallback(async () => {
+    const res = await window.antielement?.checkForUpdates?.({ silent: false });
+    if (res?.state) {
+      setUpdateState(res.state);
+    }
+  }, []);
+
+  const handleDownloadUpdate = useCallback(async () => {
+    const res = await window.antielement?.downloadUpdate?.();
+    if (res?.state) {
+      setUpdateState(res.state);
+    }
+  }, []);
+
+  const handleCancelUpdateDownload = useCallback(async () => {
+    const res = await window.antielement?.cancelUpdateDownload?.();
+    if (res?.state) {
+      setUpdateState(res.state);
+    }
+  }, []);
+
+  const handleInstallUpdate = useCallback(async () => {
+    const res = await window.antielement?.installUpdate?.();
+    if (res?.state) {
+      setUpdateState(res.state);
+    }
+  }, []);
+
+  const handleOpenReleasePage = useCallback(async () => {
+    await window.antielement?.openReleasePage?.();
+  }, []);
 
   const currentProject = useMemo(
     () => projects.find((p) => p.id === selectedProjectId) ?? null,
@@ -315,13 +496,32 @@ export const App: React.FC = () => {
     });
   }, [currentProject]);
 
+  const loadArtifactDesignSystem = useCallback(
+    async (projectId: string, artifactId: string) => {
+      if (!client) return;
+      setDsLoading(true);
+      try {
+        const res = await client.getArtifactDesignSystem(projectId, artifactId);
+        setDsState(res);
+      } catch {
+        setDsState(null);
+      } finally {
+        setDsLoading(false);
+      }
+    },
+    [client],
+  );
+
   const loadArtifact = useCallback(async () => {
     if (!client || !selectedProjectId || !selectedArtifactId) {
       setArtifactDetail(null);
+      setDsState(null);
+      setActiveDsDoc(null);
       return;
     }
     setArtifactLoading(true);
     setDialogError(null);
+    setActiveDsDoc(null);
     try {
       const detail = await client.getArtifact(selectedProjectId, selectedArtifactId);
       if (saveTimerRef.current !== null) {
@@ -329,6 +529,9 @@ export const App: React.FC = () => {
         saveTimerRef.current = null;
       }
       pendingStyleOpsRef.current.clear();
+      styleUndoBaselineRef.current = null;
+      historyRef.current = createEmptyHistory();
+      setHistoryCounts({ undo: 0, redo: 0 });
       setArtifactDetail(detail);
       latestHtmlRef.current = {
         projectId: selectedProjectId,
@@ -336,25 +539,32 @@ export const App: React.FC = () => {
         html: detail.html,
       };
       setSelectedElement(null);
+      setSelectedFrameContainer(null);
       setSaveState('idle');
       setSaveError(null);
       setFrames([]);
       setFocusedFrameId(null);
       setCanvasViewMode('overview');
       setPlayingFrameId(null);
+      if (detail.meta.kind === 'design-system') {
+        void loadArtifactDesignSystem(selectedProjectId, selectedArtifactId);
+      } else {
+        setDsState(null);
+      }
     } catch (err) {
       console.error('Failed to load artifact:', err);
       setDialogError({
-        ...sanitizeErrorForUser(err, 'load-artifact'),
+        ...sanitizeErrorForUser(err, 'load-artifact', localeRef.current),
         onRetry: () => {
           void loadArtifact();
         },
       });
       setArtifactDetail(null);
+      setDsState(null);
     } finally {
       setArtifactLoading(false);
     }
-  }, [client, selectedProjectId, selectedArtifactId]);
+  }, [client, selectedProjectId, selectedArtifactId, loadArtifactDesignSystem]);
 
   useEffect(() => {
     void loadArtifact();
@@ -376,11 +586,20 @@ export const App: React.FC = () => {
         projectId: viewMode !== 'home' ? selectedProjectId : null,
         artifactId: viewMode !== 'home' ? selectedArtifactId : null,
         frameId: activeFrame,
+        locale,
       })
       .catch(() => {
         // Ignore transient context sync errors while daemon reconnects.
       });
-  }, [client, viewMode, selectedProjectId, selectedArtifactId, focusedFrameId, fullWindowFrame.frameId]);
+  }, [
+    client,
+    viewMode,
+    selectedProjectId,
+    selectedArtifactId,
+    focusedFrameId,
+    fullWindowFrame.frameId,
+    locale,
+  ]);
 
   useEffect(() => {
     if (!daemonInfo || !client) {
@@ -398,6 +617,25 @@ export const App: React.FC = () => {
               ? prev.map((p) => (p.id === event.projectId ? event.manifest : p))
               : [event.manifest, ...prev],
           );
+          if (event.projectId === selectedProjectId && selectedArtifactId) {
+            const nextMeta = event.manifest.artifacts.find((a) => a.id === selectedArtifactId);
+            if (nextMeta) {
+              setArtifactDetail((prev) => (prev ? { ...prev, meta: nextMeta } : prev));
+              if (nextMeta.kind === 'design-system') {
+                setDsState((prev) =>
+                  prev
+                    ? { ...prev, locked: Boolean(nextMeta.locked || event.manifest.designSystemLocked) }
+                    : prev,
+                );
+              }
+            }
+          }
+        } else if (
+          event.type === 'locks.updated' &&
+          event.projectId === selectedProjectId &&
+          event.artifactId === selectedArtifactId
+        ) {
+          setArtifactDetail((prev) => (prev ? { ...prev, locks: event.locks } : prev));
         } else if (
           event.type === 'artifact.updated' &&
           event.projectId === selectedProjectId &&
@@ -426,6 +664,13 @@ export const App: React.FC = () => {
             return;
           }
           void loadArtifact();
+        } else if (
+          event.type === 'designSystem.updated' &&
+          event.projectId === selectedProjectId &&
+          selectedArtifactId &&
+          artifactDetail?.meta.kind === 'design-system'
+        ) {
+          void loadArtifactDesignSystem(selectedProjectId, selectedArtifactId);
         } else if (
           event.type === 'artifact.deleted' &&
           event.projectId === selectedProjectId &&
@@ -496,6 +741,8 @@ export const App: React.FC = () => {
     selectedProjectId,
     selectedArtifactId,
     loadArtifact,
+    loadArtifactDesignSystem,
+    artifactDetail?.meta.kind,
     refreshProjects,
     sendCanvasCommand,
   ]);
@@ -515,26 +762,80 @@ export const App: React.FC = () => {
       if (tag === 'input' || tag === 'textarea' || target?.isContentEditable) {
         return;
       }
-      if (e.key === 'v' || e.key === 'V') {
-        setToolMode('interact');
-      } else if (e.key === 'h' || e.key === 'H') {
-        setToolMode('hand');
-      } else if (e.key === 'c' || e.key === 'C') {
-        setToolMode('comment');
-      } else if (e.key === '0') {
-        sendCanvasCommand({ cmd: 'set-view-mode', viewMode: 'overview' });
-      } else if (e.key === '1') {
-        sendCanvasCommand({ cmd: 'set-view-mode', viewMode: 'single' });
-      } else if (e.key === 'Escape') {
+      const mod = Boolean(e.metaKey || e.ctrlKey);
+      const shift = Boolean(e.shiftKey);
+      const alt = Boolean(e.altKey);
+
+      if (!mod && !shift && !alt) {
+        if (e.key === 'v' || e.key === 'V') {
+          setToolMode('interact');
+          return;
+        }
+        if (e.key === 'h' || e.key === 'H') {
+          setToolMode('hand');
+          return;
+        }
+        if (e.key === 'c' || e.key === 'C') {
+          setToolMode('comment');
+          return;
+        }
+        if (e.key === '0') {
+          sendCanvasCommand({ cmd: 'set-view-mode', viewMode: 'overview' });
+          return;
+        }
+        if (e.key === '1') {
+          sendCanvasCommand({ cmd: 'set-view-mode', viewMode: 'single' });
+          return;
+        }
+      }
+
+      if (e.key === 'Escape') {
         setNotesOpen(false);
         setSwitcherOpen(false);
         setFrameMenuOpen(false);
         setZoomMenuOpen(false);
+        return;
+      }
+
+      if (toolMode === 'interact' && !playingFrameId) {
+        const code = e.code || '';
+        let action: CanvasShortcutAction | null = null;
+        if (mod && shift && !alt && code === 'KeyZ') {
+          action = 'redo';
+        } else if (mod && !shift && !alt && (code === 'KeyZ' || code === 'KeyY')) {
+          action = code === 'KeyY' ? 'redo' : 'undo';
+        } else if (selectedElement || selectedFrameContainer) {
+          if (mod && alt && !shift) {
+            if (code === 'KeyC') action = 'copy-properties';
+            else if (code === 'KeyV') action = 'paste-properties';
+          } else if (mod && shift && !alt && code === 'KeyC') {
+            action = 'copy-png';
+          } else if (mod && !shift && !alt) {
+            if (code === 'KeyX') action = 'cut';
+            else if (code === 'KeyC') action = 'copy';
+            else if (code === 'KeyV') action = 'paste';
+            else if (code === 'KeyD') action = 'duplicate';
+            else if (code === 'KeyL') action = 'toggle-lock';
+          } else if (!mod && !alt && shift) {
+            if (code === 'KeyH') action = 'flip-h';
+            else if (code === 'KeyV') action = 'flip-v';
+            else if (code === 'KeyX') action = 'swap-fill-stroke';
+            else if (code === 'KeyA') action = 'wrap-flex';
+          } else if (!mod && !alt && !shift) {
+            if (code === 'BracketRight' || e.key === ']') action = 'move-last';
+            else if (code === 'BracketLeft' || e.key === '[') action = 'move-first';
+            else if (e.key === 'Backspace' || e.key === 'Delete') action = 'delete';
+          }
+        }
+        if (action) {
+          e.preventDefault();
+          handleCanvasShortcutRef.current(action);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [viewMode, sendCanvasCommand]);
+  }, [viewMode, toolMode, playingFrameId, selectedElement, selectedFrameContainer, sendCanvasCommand]);
 
   const handleOpenArtifactFromHome = (projectId: string, artifactId: string) => {
     setSelectedProjectId(projectId);
@@ -550,7 +851,7 @@ export const App: React.FC = () => {
     setBusyAction(true);
     setDialogError(null);
     try {
-      const cleanName = targetName.trim() || 'Atelier Starter';
+      const cleanName = targetName.trim() || t('home.starterProjectName');
       const existingIds = new Set(projects.map((p) => p.id));
       let projectId = slugifyId(cleanName);
       let suffix = 2;
@@ -564,7 +865,7 @@ export const App: React.FC = () => {
         designSystem: STARTER_DESIGN_MD,
       });
       await client.upsertArtifact(projectId, 'starter-directions', {
-        title: 'Starter Directions',
+        title: t('home.starterArtifactTitle'),
         description: 'Responsive landing & workbench directions',
         kind: 'design',
         html: STARTER_ARTIFACT_HTML,
@@ -576,7 +877,7 @@ export const App: React.FC = () => {
       setSwitcherOpen(false);
     } catch (err) {
       console.error('Failed to create project:', err);
-      setDialogError(sanitizeErrorForUser(err, 'create-project'));
+      setDialogError(sanitizeErrorForUser(err, 'create-project', locale));
     } finally {
       setBusyAction(false);
     }
@@ -594,7 +895,8 @@ export const App: React.FC = () => {
     setDialogError(null);
     try {
       const cleanTitle =
-        title?.trim() || (kind === 'design-system' ? 'Core Design System' : 'Untitled Screen');
+        title?.trim() ||
+        (kind === 'design-system' ? t('home.defaultDsTitle') : t('home.defaultArtifactTitle'));
       const targetProj = projects.find((p) => p.id === projectId);
       const existingIds = new Set((targetProj?.artifacts ?? []).map((a) => a.id));
       let artId = slugifyId(cleanTitle);
@@ -606,7 +908,7 @@ export const App: React.FC = () => {
       await client.upsertArtifact(projectId, artId, {
         title: cleanTitle,
         kind,
-        html: STARTER_ARTIFACT_HTML,
+        html: kind === 'design-system' ? STARTER_DESIGN_SYSTEM_HTML : STARTER_ARTIFACT_HTML,
       });
       await refreshProjects(client);
       setSelectedProjectId(projectId);
@@ -614,7 +916,7 @@ export const App: React.FC = () => {
       setViewMode('canvas');
     } catch (err) {
       console.error('Failed to create artifact:', err);
-      setDialogError(sanitizeErrorForUser(err, 'create-artifact'));
+      setDialogError(sanitizeErrorForUser(err, 'create-artifact', locale));
     } finally {
       setBusyAction(false);
     }
@@ -631,9 +933,168 @@ export const App: React.FC = () => {
       await refreshProjects(client);
     } catch (err) {
       console.error('Failed to update pin status:', err);
-      setDialogError(sanitizeErrorForUser(err, 'save'));
+      setDialogError(sanitizeErrorForUser(err, 'save', locale));
     }
   };
+
+  const handleToggleArtifactLock = useCallback(
+    async (projectId: string, artifact: ArtifactMeta) => {
+      if (!client) {
+        return;
+      }
+      const nextLocked = !artifact.locked;
+      try {
+        const res = await client.updateArtifactMeta(projectId, artifact.id, {
+          locked: nextLocked,
+        });
+        setProjects((prev) =>
+          prev.map((p) =>
+            p.id === projectId
+              ? {
+                  ...p,
+                  ...(artifact.kind === 'design-system'
+                    ? nextLocked ||
+                      p.artifacts.some(
+                        (a) => a.id !== artifact.id && a.kind === 'design-system' && a.locked,
+                      )
+                      ? { designSystemLocked: true }
+                      : { designSystemLocked: undefined }
+                    : {}),
+                  artifacts: p.artifacts.map((a) => (a.id === artifact.id ? res.meta : a)),
+                }
+              : p,
+          ),
+        );
+        if (selectedProjectId === projectId && selectedArtifactId === artifact.id) {
+          setArtifactDetail((prev) => (prev ? { ...prev, meta: res.meta } : prev));
+          if (artifact.kind === 'design-system') {
+            setDsState((prev) => (prev ? { ...prev, locked: nextLocked } : prev));
+          }
+          if (nextLocked) {
+            setSelectedElement(null);
+            setSelectedFrameContainer(null);
+          }
+          showCanvasNotice(
+            nextLocked
+              ? t(
+                  artifact.kind === 'design-system'
+                    ? 'canvas.noticeDsLocked'
+                    : 'canvas.noticeArtifactLocked',
+                )
+              : t(
+                  artifact.kind === 'design-system'
+                    ? 'canvas.noticeDsUnlocked'
+                    : 'canvas.noticeArtifactUnlocked',
+                ),
+          );
+        }
+      } catch (err) {
+        console.error('Failed to update lock status:', err);
+        setDialogError(sanitizeErrorForUser(err, 'save', localeRef.current));
+      }
+    },
+    [client, selectedProjectId, selectedArtifactId, showCanvasNotice, t],
+  );
+
+  const handleToggleFrameLock = useCallback(
+    async (frameId: string) => {
+      if (!client || !selectedProjectId || !selectedArtifactId || !artifactDetail) {
+        return;
+      }
+      if (artifactDetail.meta.locked) {
+        showCanvasNotice(t('canvas.noticeArtifactLockedUnlockFirst'));
+        return;
+      }
+      const currentLocks: ArtifactLocks = artifactDetail.locks ?? { frames: [], elements: [] };
+      const isLocked = currentLocks.frames.includes(frameId);
+      const nextLocks: ArtifactLocks = {
+        ...currentLocks,
+        frames: isLocked
+          ? currentLocks.frames.filter((id) => id !== frameId)
+          : [...currentLocks.frames, frameId],
+      };
+      try {
+        const res = await client.upsertArtifactLocks(
+          selectedProjectId,
+          selectedArtifactId,
+          nextLocks,
+        );
+        setArtifactDetail((prev) => (prev ? { ...prev, locks: res.locks } : prev));
+        if (!isLocked && selectedElement?.frameId === frameId) {
+          setSelectedElement(null);
+        }
+        setSelectedFrameContainer((prev) =>
+          prev && prev.frameId === frameId ? { ...prev, isLocked: !isLocked } : prev,
+        );
+        showCanvasNotice(
+          isLocked
+            ? t('canvas.noticePageUnlocked', { frameId })
+            : t('canvas.noticePageLocked', { frameId }),
+        );
+      } catch (err) {
+        console.error('Failed to update frame lock:', err);
+        setDialogError(sanitizeErrorForUser(err, 'save', localeRef.current));
+      }
+    },
+    [client, selectedProjectId, selectedArtifactId, artifactDetail, selectedElement, showCanvasNotice, t],
+  );
+
+  const handleToggleElementLock = useCallback(
+    async (entry: { frameId: string; selector: string; dcId?: string; label?: string }) => {
+      if (!client || !selectedProjectId || !selectedArtifactId || !artifactDetail) {
+        return;
+      }
+      if (artifactDetail.meta.locked) {
+        showCanvasNotice(t('canvas.noticeArtifactLockedUnlockFirst'));
+        return;
+      }
+      const currentLocks: ArtifactLocks = artifactDetail.locks ?? { frames: [], elements: [] };
+      const matchesEntry = (item: ArtifactLocks['elements'][number]) =>
+        item.frameId === entry.frameId &&
+        ((entry.dcId && item.dcId === entry.dcId) ||
+          (!entry.dcId && !item.dcId && item.selector === entry.selector) ||
+          item.selector === entry.selector);
+      const alreadyLocked = currentLocks.elements.some(matchesEntry);
+      const nextElements = alreadyLocked
+        ? currentLocks.elements.filter((item) => !matchesEntry(item))
+        : [
+            ...currentLocks.elements,
+            {
+              frameId: entry.frameId,
+              ...(entry.dcId ? { dcId: entry.dcId } : {}),
+              selector: entry.selector,
+              ...(entry.label ? { label: entry.label } : {}),
+              lockedAt: new Date().toISOString(),
+            },
+          ];
+      const nextLocks: ArtifactLocks = {
+        ...currentLocks,
+        elements: nextElements,
+      };
+      try {
+        const res = await client.upsertArtifactLocks(
+          selectedProjectId,
+          selectedArtifactId,
+          nextLocks,
+        );
+        setArtifactDetail((prev) => (prev ? { ...prev, locks: res.locks } : prev));
+        setSelectedElement((prev) =>
+          prev &&
+          prev.frameId === entry.frameId &&
+          ((entry.dcId && prev.dcId === entry.dcId) || prev.selector === entry.selector)
+            ? { ...prev, isLocked: !alreadyLocked }
+            : prev,
+        );
+        showCanvasNotice(
+          alreadyLocked ? t('canvas.noticeElementUnlocked') : t('canvas.noticeElementLocked'),
+        );
+      } catch (err) {
+        console.error('Failed to update element lock:', err);
+        setDialogError(sanitizeErrorForUser(err, 'save', localeRef.current));
+      }
+    },
+    [client, selectedProjectId, selectedArtifactId, artifactDetail, showCanvasNotice, t],
+  );
 
   const handleRenameArtifact = async (
     projectId: string,
@@ -680,7 +1141,7 @@ export const App: React.FC = () => {
       await refreshProjects(client);
     } catch (err) {
       console.error('Failed to duplicate artifact:', err);
-      setDialogError(sanitizeErrorForUser(err, 'duplicate-artifact'));
+      setDialogError(sanitizeErrorForUser(err, 'duplicate-artifact', locale));
       throw err;
     } finally {
       setBusyAction(false);
@@ -737,7 +1198,7 @@ export const App: React.FC = () => {
       }
     } catch (err) {
       console.error('Failed to move artifact:', err);
-      setDialogError(sanitizeErrorForUser(err, 'move-artifact'));
+      setDialogError(sanitizeErrorForUser(err, 'move-artifact', locale));
       throw err;
     } finally {
       setBusyAction(false);
@@ -781,6 +1242,27 @@ export const App: React.FC = () => {
       if (!client || !selectedProjectId || !selectedArtifactId) {
         return;
       }
+      if (artifactDetail?.meta.locked) {
+        showCanvasNotice(t('canvas.noticeCommentArtifactLocked'));
+        return;
+      }
+      const frameId = anchor.frameId?.trim();
+      if (frameId && artifactDetail?.locks?.frames.includes(frameId)) {
+        showCanvasNotice(t('canvas.noticeCommentPageLocked', { frameId }));
+        return;
+      }
+      if (
+        frameId &&
+        artifactDetail?.locks?.elements.some(
+          (le) =>
+            le.frameId === frameId &&
+            ((le.dcId && anchor.dcId && le.dcId === anchor.dcId) ||
+              (le.selector && anchor.selector && le.selector === anchor.selector)),
+        )
+      ) {
+        showCanvasNotice(t('canvas.noticeCommentElementLocked'));
+        return;
+      }
       try {
         const res = await client.createComment(selectedProjectId, selectedArtifactId, { anchor, body });
         setArtifactDetail((prev) => {
@@ -799,11 +1281,11 @@ export const App: React.FC = () => {
         setNotesOpen(true);
       } catch (err) {
         console.error('Failed to create comment:', err);
-        setDialogError(sanitizeErrorForUser(err, 'comment'));
+        setDialogError(sanitizeErrorForUser(err, 'comment', localeRef.current));
         throw err;
       }
     },
-    [client, selectedProjectId, selectedArtifactId],
+    [client, selectedProjectId, selectedArtifactId, artifactDetail, showCanvasNotice],
   );
 
   const handleToggleCommentStatus = async (comment: CommentItem) => {
@@ -825,7 +1307,7 @@ export const App: React.FC = () => {
       );
     } catch (err) {
       console.error('Failed to update comment status:', err);
-      setDialogError(sanitizeErrorForUser(err, 'comment'));
+      setDialogError(sanitizeErrorForUser(err, 'comment', locale));
     }
   };
 
@@ -858,6 +1340,15 @@ export const App: React.FC = () => {
       }
     }
     pendingStyleOpsRef.current.clear();
+    const baseline = styleUndoBaselineRef.current;
+    styleUndoBaselineRef.current = null;
+    if (baseline !== null && baseline !== nextHtml) {
+      historyRef.current = pushHistory(historyRef.current, baseline);
+      setHistoryCounts({
+        undo: historyRef.current.past.length,
+        redo: historyRef.current.future.length,
+      });
+    }
     latestHtmlRef.current = { ...snap, html: nextHtml };
   }, []);
 
@@ -886,7 +1377,7 @@ export const App: React.FC = () => {
     } catch (err) {
       console.error('Failed to persist artifact edits:', err);
       setSaveState('error');
-      setSaveError(sanitizeErrorForUser(err, 'save').message);
+      setSaveError(sanitizeErrorForUser(err, 'save', localeRef.current).message);
     }
   }, [client, flushPendingStyleOpsToLatestHtml]);
 
@@ -902,29 +1393,49 @@ export const App: React.FC = () => {
     }, 420);
   }, [persistLatestHtml]);
 
-  const handleApplyElementStyle = useCallback(
-    (patch: Record<string, string | null>) => {
-      if (!selectedElement || !currentProject || !artifactDetail) {
+  const applyStylePatchToTarget = useCallback(
+    (frameId: string, selector: string, patch: Record<string, string | null>) => {
+      if (!currentProject || !artifactDetail || artifactDetail.meta.locked) {
         return;
       }
       iframeRef.current?.contentWindow?.postMessage(
         {
           type: '__studio_apply_element_style',
-          frameId: selectedElement.frameId,
-          selector: selectedElement.selector,
+          frameId,
+          selector,
           patch,
         },
         '*',
       );
+      const mergeStyles = (
+        prevStyles: ComputedElementStyles,
+      ): ComputedElementStyles => {
+        const next = { ...prevStyles } as Record<string, string | undefined>;
+        for (const [k, v] of Object.entries(patch)) {
+          if (v === null) {
+            delete next[k];
+          } else {
+            next[k] = v;
+          }
+        }
+        return next as unknown as ComputedElementStyles;
+      };
       setSelectedElement((prev) =>
-        prev
+        prev && prev.frameId === frameId && prev.selector === selector
           ? {
               ...prev,
               hasOverrides: true,
-              styles: { ...prev.styles, ...patch } as SelectedElementInfo['styles'],
+              styles: mergeStyles(prev.styles),
             }
           : prev,
       );
+      if (selector === 'frame') {
+        setSelectedFrameContainer((prev) =>
+          prev && prev.frameId === frameId && prev.styles
+            ? { ...prev, styles: mergeStyles(prev.styles) }
+            : prev,
+        );
+      }
       if (!latestHtmlRef.current) {
         latestHtmlRef.current = {
           projectId: currentProject.id,
@@ -932,23 +1443,48 @@ export const App: React.FC = () => {
           html: artifactDetail.html,
         };
       }
-      const opKey = `${selectedElement.frameId}::${selectedElement.selector}`;
+      if (styleUndoBaselineRef.current === null) {
+        styleUndoBaselineRef.current = latestHtmlRef.current.html;
+      }
+      const opKey = `${frameId}::${selector}`;
       const prevOp = pendingStyleOpsRef.current.get(opKey);
       pendingStyleOpsRef.current.set(opKey, {
         projectId: currentProject.id,
         artifactId: artifactDetail.meta.id,
-        frameId: selectedElement.frameId,
-        selector: selectedElement.selector,
+        frameId,
+        selector,
         patch: prevOp ? { ...prevOp.patch, ...patch } : { ...patch },
         reset: Boolean(prevOp?.reset),
       });
       scheduleStyleSave();
     },
-    [selectedElement, currentProject, artifactDetail, scheduleStyleSave],
+    [currentProject, artifactDetail, scheduleStyleSave],
+  );
+
+  const handleApplyElementStyle = useCallback(
+    (patch: Record<string, string | null>) => {
+      if (
+        !selectedElement ||
+        !currentProject ||
+        !artifactDetail ||
+        artifactDetail.meta.locked ||
+        selectedElement.isLocked
+      ) {
+        return;
+      }
+      applyStylePatchToTarget(selectedElement.frameId, selectedElement.selector, patch);
+    },
+    [selectedElement, currentProject, artifactDetail, applyStylePatchToTarget],
   );
 
   const handleResetElementStyle = useCallback(() => {
-    if (!selectedElement || !currentProject || !artifactDetail) {
+    if (
+      !selectedElement ||
+      !currentProject ||
+      !artifactDetail ||
+      artifactDetail.meta.locked ||
+      selectedElement.isLocked
+    ) {
       return;
     }
     iframeRef.current?.contentWindow?.postMessage(
@@ -966,6 +1502,9 @@ export const App: React.FC = () => {
         artifactId: artifactDetail.meta.id,
         html: artifactDetail.html,
       };
+    }
+    if (styleUndoBaselineRef.current === null) {
+      styleUndoBaselineRef.current = latestHtmlRef.current.html;
     }
     const opKey = `${selectedElement.frameId}::${selectedElement.selector}`;
     pendingStyleOpsRef.current.set(opKey, {
@@ -1004,6 +1543,7 @@ export const App: React.FC = () => {
     }
     setPropertiesOpen(false);
     setSelectedElement(null);
+    setSelectedFrameContainer(null);
     setViewMode('home');
   }, [persistLatestHtml]);
 
@@ -1013,7 +1553,9 @@ export const App: React.FC = () => {
         return;
       }
       if (!window.antielement?.exportArtifact) {
-        setDialogError(sanitizeErrorForUser(new Error('Native export bridge unavailable'), 'export'));
+        setDialogError(
+          sanitizeErrorForUser(new Error('Native export bridge unavailable'), 'export', localeRef.current),
+        );
         return;
       }
       if (saveTimerRef.current !== null || pendingStyleOpsRef.current.size > 0) {
@@ -1081,12 +1623,13 @@ export const App: React.FC = () => {
           rawHtml,
           frames: exportFrames,
           targetFrameId: resolvedTargetId,
+          locale: localeRef.current,
         });
         if (!res.ok) {
           if (!res.canceled && res.error) {
             console.error('Artifact export error:', res.error);
             setDialogError({
-              ...sanitizeErrorForUser(res.error, 'export'),
+              ...sanitizeErrorForUser(res.error, 'export', localeRef.current),
               onRetry: () => {
                 void handleExportArtifact(format, targetFrameId);
               },
@@ -1096,15 +1639,16 @@ export const App: React.FC = () => {
         }
         if (res.filePath) {
           const filename = res.filePath.split(/[\\/]/).pop() ?? res.filePath;
-          setExportNotice(`Exported ${filename}`);
+          const noticeText = t('canvas.exportedNotice', { filename });
+          setExportNotice(noticeText);
           window.setTimeout(() => {
-            setExportNotice((prev) => (prev === `Exported ${filename}` ? null : prev));
+            setExportNotice((prev) => (prev === noticeText ? null : prev));
           }, 3000);
         }
       } catch (err) {
         console.error('Artifact export exception:', err);
         setDialogError({
-          ...sanitizeErrorForUser(err, 'export'),
+          ...sanitizeErrorForUser(err, 'export', localeRef.current),
           onRetry: () => {
             void handleExportArtifact(format, targetFrameId);
           },
@@ -1138,7 +1682,7 @@ export const App: React.FC = () => {
       playingFrameId: string | null;
       frames?: CanvasFrameInfo[];
     }) => {
-      setZoom(state.zoom);
+      setZoom((prev) => (Math.round(prev * 100) === Math.round(state.zoom * 100) ? prev : state.zoom));
       setFocusedFrameId(state.focusedFrameId);
       setCanvasViewMode(state.viewMode);
       setSingleFitMode(state.singleFitMode);
@@ -1172,6 +1716,32 @@ export const App: React.FC = () => {
 
   const handleElementSelect = useCallback((nextSel: SelectedElementInfo | null) => {
     setSelectedElement(nextSel);
+    if (nextSel) {
+      setSelectedFrameContainer(null);
+    }
+  }, []);
+
+  const handleFrameContainerSelect = useCallback(
+    (frame: SelectedFrameContainerState | null) => {
+      setSelectedFrameContainer(frame);
+      if (frame) {
+        setSelectedElement(null);
+      }
+    },
+    [],
+  );
+
+  const handleFrameStylesUpdated = useCallback(
+    (frameId: string, styles: ComputedElementStyles) => {
+      setSelectedFrameContainer((prev) =>
+        prev && prev.frameId === frameId ? { ...prev, styles } : prev,
+      );
+    },
+    [],
+  );
+
+  const handleSelectionLockChange = useCallback((isLocked: boolean) => {
+    setSelectedElement((prev) => (prev ? { ...prev, isLocked } : prev));
   }, []);
 
   const handleSelectionRectChange = useCallback(
@@ -1225,6 +1795,630 @@ export const App: React.FC = () => {
     [handleExportArtifact],
   );
 
+  const getWorkingArtifactHtml = useCallback((): string | null => {
+    if (!currentProject || !artifactDetail) return null;
+    if (
+      latestHtmlRef.current &&
+      latestHtmlRef.current.projectId === currentProject.id &&
+      latestHtmlRef.current.artifactId === artifactDetail.meta.id
+    ) {
+      flushPendingStyleOpsToLatestHtml();
+      return latestHtmlRef.current.html;
+    }
+    return artifactDetail.html;
+  }, [currentProject, artifactDetail, flushPendingStyleOpsToLatestHtml]);
+
+  const persistMutatedHtml = useCallback(
+    async (
+      nextHtml: string,
+      successNotice?: string,
+      opts?: { clearSelection?: boolean; recordHistory?: boolean; beforeHtml?: string },
+    ): Promise<boolean> => {
+      if (!client || !currentProject || !artifactDetail) return false;
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      pendingStyleOpsRef.current.clear();
+      styleUndoBaselineRef.current = null;
+      setSaveState('saving');
+      setSaveError(null);
+      try {
+        const saved = await client.upsertArtifact(currentProject.id, artifactDetail.meta.id, {
+          html: nextHtml,
+        });
+        if (
+          opts?.recordHistory !== false &&
+          typeof opts?.beforeHtml === 'string' &&
+          opts.beforeHtml !== nextHtml
+        ) {
+          historyRef.current = pushHistory(historyRef.current, opts.beforeHtml);
+          setHistoryCounts({
+            undo: historyRef.current.past.length,
+            redo: historyRef.current.future.length,
+          });
+        }
+        latestHtmlRef.current = {
+          projectId: currentProject.id,
+          artifactId: artifactDetail.meta.id,
+          html: nextHtml,
+        };
+        lastSelfSavedRef.current = {
+          projectId: currentProject.id,
+          artifactId: artifactDetail.meta.id,
+          updatedAt: saved.meta.updatedAt,
+        };
+        setArtifactDetail((prev) =>
+          prev && prev.meta.id === artifactDetail.meta.id
+            ? { ...prev, html: nextHtml, meta: saved.meta }
+            : prev,
+        );
+        setSelectedElement(null);
+        setSelectedFrameContainer(null);
+        setSaveState('saved');
+        if (successNotice) {
+          showCanvasNotice(successNotice);
+        }
+        return true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/locked/i.test(msg)) {
+          showCanvasNotice(msg);
+        } else {
+          setSaveState('error');
+          setSaveError(sanitizeErrorForUser(err, 'save', localeRef.current).message);
+        }
+        return false;
+      }
+    },
+    [client, currentProject, artifactDetail, showCanvasNotice],
+  );
+
+  const canPasteForTarget = useCallback(
+    (targetKind: 'artifact' | 'frame' | 'element'): boolean => {
+      if (!copiedCanvasItem) return false;
+      if (copiedCanvasItem.kind === 'frame') {
+        return targetKind === 'frame';
+      }
+      return targetKind === 'frame' || targetKind === 'element';
+    },
+    [copiedCanvasItem],
+  );
+
+  const canDeleteContextTarget = useCallback(
+    (menu: CanvasContextMenuState): boolean => {
+      if (menu.artifactLocked || menu.frameLocked || menu.isLocked) return false;
+      if (menu.targetKind === 'artifact') return false;
+      if (menu.targetKind === 'frame') {
+        const total = Math.max(1, menu.totalFrames ?? frames.length);
+        const hasLockedChildren = Boolean(
+          artifactDetail?.locks?.elements.some((le) => le.frameId === menu.frameId),
+        );
+        return total > 1 && !hasLockedChildren;
+      }
+      return Boolean(menu.frameId && menu.selector && menu.selector !== 'frame');
+    },
+    [frames.length, artifactDetail?.locks?.elements],
+  );
+
+  const handleCanvasContextAction = useCallback(
+    async (action: CanvasContextAction, menu: CanvasContextMenuState) => {
+      if (!artifactDetail || !currentProject) return;
+
+      const isLockedTarget = menu.artifactLocked || menu.frameLocked || menu.isLocked;
+      const frameId = menu.frameId ?? frames[0]?.id ?? 'main';
+
+      if (action === 'toggle-lock') {
+        if (
+          artifactDetail.meta.kind === 'design-system' ||
+          menu.targetKind === 'artifact' ||
+          menu.artifactLocked
+        ) {
+          await handleToggleArtifactLock(currentProject.id, artifactDetail.meta);
+          return;
+        }
+        if (menu.targetKind === 'frame' && menu.frameId) {
+          await handleToggleFrameLock(menu.frameId);
+          return;
+        }
+        if (menu.targetKind === 'element' && menu.frameId && menu.selector) {
+          await handleToggleElementLock({
+            frameId: menu.frameId,
+            selector: menu.selector,
+            dcId: menu.dcId,
+            label: menu.label,
+          });
+          return;
+        }
+        return;
+      }
+
+      if (action === 'copy-png') {
+        if (copyingPngRef.current) return;
+        if (!window.antielement?.copyPngToClipboard) {
+          showCanvasNotice(
+            sanitizeErrorForUser(new Error('Native clipboard bridge unavailable'), 'export', localeRef.current).message,
+          );
+          return;
+        }
+        const rawHtml = getWorkingArtifactHtml();
+        if (!rawHtml) return;
+        const targetMeta = frames.find((f) => f.id === frameId) ?? {
+          id: frameId,
+          title: menu.frameTitle || frameId,
+          width: 1440,
+          height: 900,
+        };
+        const fullHtml = buildFullWindowHtml(rawHtml, frameId, exportFontCss);
+        copyingPngRef.current = true;
+        setCopyingPng(true);
+        try {
+          const res = await window.antielement.copyPngToClipboard({
+            frame: {
+              id: targetMeta.id,
+              title: targetMeta.title,
+              width: targetMeta.width,
+              height: targetMeta.height,
+              html: fullHtml,
+            },
+            scale: 2,
+            ...(menu.targetKind === 'element' && menu.elementRect
+              ? { clipRect: menu.elementRect }
+              : {}),
+          });
+          if (!res.ok) {
+            showCanvasNotice(res.error || t('contextMenu.copyPngFailed'));
+          } else {
+            showCanvasNotice(t('contextMenu.copiedPng'));
+          }
+        } catch (err) {
+          showCanvasNotice(
+            err instanceof Error ? err.message : t('contextMenu.copyPngFailed'),
+          );
+        } finally {
+          copyingPngRef.current = false;
+          setCopyingPng(false);
+        }
+        return;
+      }
+
+      if (action === 'copy-html') {
+        const rawHtml = getWorkingArtifactHtml();
+        if (!rawHtml) return;
+        let htmlText = '';
+        if (menu.targetKind === 'element' && menu.selector && menu.selector !== 'frame') {
+          htmlText =
+            extractElementOuterHtml(rawHtml, frameId, menu.selector) ?? menu.outerHtml ?? '';
+        } else {
+          htmlText = buildFullWindowHtml(rawHtml, frameId, exportFontCss);
+        }
+        if (!htmlText) {
+          showCanvasNotice(t('contextMenu.dynamicElementUnavailable'));
+          return;
+        }
+        try {
+          await navigator.clipboard.writeText(htmlText);
+          showCanvasNotice(t('contextMenu.copiedHtml'));
+        } catch {
+          showCanvasNotice(t('contextMenu.copyFailed'));
+        }
+        return;
+      }
+
+      if (action === 'copy-properties') {
+        if (!menu.styles) return;
+        setCopiedProperties(extractCopyableStyleProperties(menu.styles));
+        showCanvasNotice(t('contextMenu.copiedProperties'));
+        return;
+      }
+
+      if (isLockedTarget) {
+        showCanvasNotice(t('contextMenu.lockedNotice'));
+        return;
+      }
+
+      if (action === 'paste-properties') {
+        if (!copiedProperties) return;
+        const sel = menu.targetKind === 'element' && menu.selector ? menu.selector : 'frame';
+        applyStylePatchToTarget(frameId, sel, copiedProperties);
+        showCanvasNotice(t('contextMenu.pastedProperties'));
+        return;
+      }
+
+      if (action === 'flip-h' || action === 'flip-v') {
+        if (!menu.styles) return;
+        const sel = menu.targetKind === 'element' && menu.selector ? menu.selector : 'frame';
+        const patch = computeToggleFlipPatch(
+          menu.styles.transform,
+          action === 'flip-h' ? 'horizontal' : 'vertical',
+        );
+        applyStylePatchToTarget(frameId, sel, patch);
+        return;
+      }
+
+      if (action === 'swap-fill-stroke') {
+        if (!menu.styles) return;
+        const sel = menu.targetKind === 'element' && menu.selector ? menu.selector : 'frame';
+        const patch = computeSwapFillAndStrokePatch(menu.styles);
+        applyStylePatchToTarget(frameId, sel, patch);
+        return;
+      }
+
+      const rawHtml = getWorkingArtifactHtml();
+      if (!rawHtml) return;
+
+      if (action === 'copy') {
+        if (menu.targetKind === 'frame') {
+          const block = extractFrameBlock(rawHtml, frameId);
+          if (!block) {
+            showCanvasNotice(t('contextMenu.dynamicPageUnavailable'));
+            return;
+          }
+          setCopiedCanvasItem({ kind: 'frame', payload: block });
+          try {
+            await navigator.clipboard.writeText(block.blockHtml);
+          } catch {
+            // Non-fatal: in-app clipboard state is already updated.
+          }
+          showCanvasNotice(t('contextMenu.copiedPage'));
+          return;
+        }
+        if (menu.targetKind === 'element' && menu.selector) {
+          const snippet =
+            extractElementOuterHtml(rawHtml, frameId, menu.selector) ?? menu.outerHtml ?? '';
+          if (!snippet) {
+            showCanvasNotice(t('contextMenu.dynamicElementUnavailable'));
+            return;
+          }
+          setCopiedCanvasItem({ kind: 'element', html: snippet });
+          try {
+            await navigator.clipboard.writeText(snippet);
+          } catch {
+            // Non-fatal.
+          }
+          showCanvasNotice(t('contextMenu.copiedElement'));
+          return;
+        }
+        return;
+      }
+
+      if (action === 'cut') {
+        if (!canDeleteContextTarget(menu)) {
+          showCanvasNotice(t('contextMenu.cannotDeleteLastPage'));
+          return;
+        }
+        if (menu.targetKind === 'frame') {
+          const block = extractFrameBlock(rawHtml, frameId);
+          const del = deleteFrameInHtml(rawHtml, frameId);
+          if (!block || !del.ok) {
+            showCanvasNotice(t('contextMenu.dynamicPageUnavailable'));
+            return;
+          }
+          setCopiedCanvasItem({ kind: 'frame', payload: block });
+          await persistMutatedHtml(del.html, t('contextMenu.cutDone'), {
+            clearSelection: true,
+            beforeHtml: rawHtml,
+          });
+          return;
+        }
+        if (menu.targetKind === 'element' && menu.selector) {
+          const snippet =
+            extractElementOuterHtml(rawHtml, frameId, menu.selector) ?? menu.outerHtml ?? '';
+          const del = deleteElementInHtml(rawHtml, frameId, menu.selector);
+          if (!snippet || !del.ok) {
+            showCanvasNotice(t('contextMenu.dynamicElementUnavailable'));
+            return;
+          }
+          setCopiedCanvasItem({ kind: 'element', html: snippet });
+          await persistMutatedHtml(del.html, t('contextMenu.cutDone'), {
+            clearSelection: true,
+            beforeHtml: rawHtml,
+          });
+          return;
+        }
+        return;
+      }
+
+      if (action === 'paste') {
+        if (!copiedCanvasItem) return;
+        if (copiedCanvasItem.kind === 'frame') {
+          if (menu.targetKind !== 'frame') return;
+          const res = pasteFrameBlockInHtml(
+            rawHtml,
+            frameId,
+            copiedCanvasItem.payload,
+            t('contextMenu.copySuffix'),
+          );
+          if (!res.ok) {
+            showCanvasNotice(
+              res.reason === 'format-mismatch'
+                ? t('contextMenu.pasteFormatMismatch')
+                : t('contextMenu.dynamicPageUnavailable'),
+            );
+            return;
+          }
+          await persistMutatedHtml(res.html, t('contextMenu.pasted'), { beforeHtml: rawHtml });
+          return;
+        }
+        const targetSel = menu.targetKind === 'element' && menu.selector ? menu.selector : 'frame';
+        const res = pasteElementInHtml(rawHtml, frameId, targetSel, copiedCanvasItem.html);
+        if (!res.ok) {
+          showCanvasNotice(t('contextMenu.dynamicElementUnavailable'));
+          return;
+        }
+        await persistMutatedHtml(res.html, t('contextMenu.pasted'), { beforeHtml: rawHtml });
+        return;
+      }
+
+      if (action === 'duplicate') {
+        if (menu.targetKind === 'frame') {
+          const res = duplicateFrameInHtml(rawHtml, frameId, t('contextMenu.copySuffix'));
+          if (!res.ok) {
+            showCanvasNotice(t('contextMenu.dynamicPageUnavailable'));
+            return;
+          }
+          await persistMutatedHtml(res.html, t('contextMenu.duplicated'), { beforeHtml: rawHtml });
+          return;
+        }
+        if (menu.targetKind === 'element' && menu.selector) {
+          const res = duplicateElementInHtml(rawHtml, frameId, menu.selector);
+          if (!res.ok) {
+            showCanvasNotice(t('contextMenu.dynamicElementUnavailable'));
+            return;
+          }
+          await persistMutatedHtml(res.html, t('contextMenu.duplicated'), { beforeHtml: rawHtml });
+          return;
+        }
+        return;
+      }
+
+      if (action === 'move-first' || action === 'move-last') {
+        const pos = action === 'move-first' ? 'first' : 'last';
+        if (menu.targetKind === 'frame') {
+          const res = moveFrameInHtml(rawHtml, frameId, pos);
+          if (!res.ok) {
+            showCanvasNotice(t('contextMenu.dynamicPageUnavailable'));
+            return;
+          }
+          if (res.changed) {
+            await persistMutatedHtml(
+              res.html,
+              pos === 'first' ? t('contextMenu.movedFirst') : t('contextMenu.movedLast'),
+              { beforeHtml: rawHtml },
+            );
+          }
+          return;
+        }
+        if (menu.targetKind === 'element' && menu.selector) {
+          const res = moveElementInHtml(rawHtml, frameId, menu.selector, pos);
+          if (!res.ok) {
+            showCanvasNotice(t('contextMenu.dynamicElementUnavailable'));
+            return;
+          }
+          if (res.changed) {
+            await persistMutatedHtml(
+              res.html,
+              pos === 'first' ? t('contextMenu.movedFirst') : t('contextMenu.movedLast'),
+              { beforeHtml: rawHtml },
+            );
+          }
+          return;
+        }
+        return;
+      }
+
+      if (action === 'wrap-flex' || action === 'wrap-grid') {
+        const layout = action === 'wrap-flex' ? 'flex' : 'grid';
+        if (menu.targetKind === 'frame') {
+          const res = wrapFrameContentsInHtml(rawHtml, frameId, layout);
+          if (!res.ok) {
+            showCanvasNotice(t('contextMenu.dynamicPageUnavailable'));
+            return;
+          }
+          await persistMutatedHtml(
+            res.html,
+            layout === 'flex' ? t('contextMenu.wrappedFlex') : t('contextMenu.wrappedGrid'),
+            { beforeHtml: rawHtml },
+          );
+          return;
+        }
+        if (menu.targetKind === 'element' && menu.selector) {
+          const res = wrapElementInHtml(rawHtml, frameId, menu.selector, layout);
+          if (!res.ok) {
+            showCanvasNotice(t('contextMenu.dynamicElementUnavailable'));
+            return;
+          }
+          await persistMutatedHtml(
+            res.html,
+            layout === 'flex' ? t('contextMenu.wrappedFlex') : t('contextMenu.wrappedGrid'),
+            { clearSelection: true, beforeHtml: rawHtml },
+          );
+          return;
+        }
+        return;
+      }
+
+      if (action === 'delete') {
+        if (!canDeleteContextTarget(menu)) {
+          showCanvasNotice(t('contextMenu.cannotDeleteLastPage'));
+          return;
+        }
+        if (menu.targetKind === 'frame') {
+          const res = deleteFrameInHtml(rawHtml, frameId);
+          if (!res.ok) {
+            showCanvasNotice(
+              res.reason === 'last-frame'
+                ? t('contextMenu.cannotDeleteLastPage')
+                : t('contextMenu.dynamicPageUnavailable'),
+            );
+            return;
+          }
+          await persistMutatedHtml(res.html, t('contextMenu.deleted'), {
+            clearSelection: true,
+            beforeHtml: rawHtml,
+          });
+          return;
+        }
+        if (menu.targetKind === 'element' && menu.selector) {
+          const res = deleteElementInHtml(rawHtml, frameId, menu.selector);
+          if (!res.ok) {
+            showCanvasNotice(t('contextMenu.dynamicElementUnavailable'));
+            return;
+          }
+          await persistMutatedHtml(res.html, t('contextMenu.deleted'), {
+            clearSelection: true,
+            beforeHtml: rawHtml,
+          });
+        }
+      }
+    },
+    [
+      artifactDetail,
+      currentProject,
+      frames,
+      handleToggleArtifactLock,
+      handleToggleFrameLock,
+      handleToggleElementLock,
+      getWorkingArtifactHtml,
+      exportFontCss,
+      showCanvasNotice,
+      t,
+      copiedProperties,
+      applyStylePatchToTarget,
+      canDeleteContextTarget,
+      persistMutatedHtml,
+      copiedCanvasItem,
+    ],
+  );
+
+  const handleHistoryAction = useCallback(
+    async (action: 'undo' | 'redo') => {
+      const now = Date.now();
+      if (now - lastHistoryTriggerRef.current < 80) {
+        return;
+      }
+      lastHistoryTriggerRef.current = now;
+
+      if (
+        historyBusyRef.current ||
+        viewModeRef.current !== 'canvas' ||
+        !artifactDetail ||
+        !currentProject
+      ) {
+        return;
+      }
+      if (artifactDetail.meta.locked) {
+        showCanvasNotice(t('canvas.noticeArtifactLockedUnlockFirst'));
+        return;
+      }
+      const currentHtml = getWorkingArtifactHtml();
+      if (!currentHtml) return;
+
+      const step =
+        action === 'undo'
+          ? popUndo(historyRef.current, currentHtml)
+          : popRedo(historyRef.current, currentHtml);
+      if (!step) {
+        return;
+      }
+
+      historyBusyRef.current = true;
+      try {
+        const ok = await persistMutatedHtml(
+          step.targetHtml,
+          action === 'undo' ? t('canvas.undone') : t('canvas.redone'),
+          { recordHistory: false },
+        );
+        if (ok) {
+          historyRef.current = step.nextState;
+          setHistoryCounts({
+            undo: step.nextState.past.length,
+            redo: step.nextState.future.length,
+          });
+        }
+      } finally {
+        historyBusyRef.current = false;
+      }
+    },
+    [artifactDetail, currentProject, getWorkingArtifactHtml, persistMutatedHtml, showCanvasNotice, t],
+  );
+  handleHistoryActionRef.current = handleHistoryAction;
+
+  useEffect(() => {
+    if (!window.antielement?.onHistoryAction) {
+      return;
+    }
+    return window.antielement.onHistoryAction((action) => {
+      const activeEl = document.activeElement as HTMLElement | null;
+      const tag = activeEl?.tagName?.toLowerCase() ?? '';
+      if (
+        tag === 'input' ||
+        tag === 'textarea' ||
+        tag === 'select' ||
+        Boolean(activeEl?.isContentEditable)
+      ) {
+        void window.antielement?.nativeEditAction?.(action);
+        return;
+      }
+      void handleHistoryActionRef.current(action);
+    });
+  }, []);
+
+  const handleCanvasShortcut = useCallback(
+    (action: CanvasShortcutAction) => {
+      if (action === 'undo' || action === 'redo') {
+        void handleHistoryAction(action);
+        return;
+      }
+      if (!artifactDetail) return;
+      if (selectedElement) {
+        const frameIdx = frames.findIndex((f) => f.id === selectedElement.frameId);
+        void handleCanvasContextAction(action, {
+          targetKind: 'element',
+          frameId: selectedElement.frameId,
+          frameTitle: frames[frameIdx]?.title ?? selectedElement.frameId,
+          frameIndex: frameIdx,
+          totalFrames: Math.max(1, frames.length),
+          selector: selectedElement.selector,
+          dcId: selectedElement.dcId,
+          label: selectedElement.label,
+          styles: selectedElement.styles,
+          isLocked: Boolean(selectedElement.isLocked),
+          frameLocked: Boolean(artifactDetail.locks?.frames.includes(selectedElement.frameId)),
+          artifactLocked: Boolean(artifactDetail.meta.locked),
+          x: 0,
+          y: 0,
+        });
+        return;
+      }
+      if (selectedFrameContainer) {
+        const frameIdx = frames.findIndex((f) => f.id === selectedFrameContainer.frameId);
+        void handleCanvasContextAction(action, {
+          targetKind: 'frame',
+          frameId: selectedFrameContainer.frameId,
+          frameTitle: selectedFrameContainer.frameTitle,
+          frameIndex: frameIdx,
+          totalFrames: Math.max(1, frames.length),
+          styles: selectedFrameContainer.styles,
+          isLocked: selectedFrameContainer.isLocked,
+          frameLocked: selectedFrameContainer.isLocked,
+          artifactLocked: Boolean(artifactDetail.meta.locked),
+          x: 0,
+          y: 0,
+        });
+      }
+    },
+    [
+      artifactDetail,
+      selectedElement,
+      selectedFrameContainer,
+      frames,
+      handleCanvasContextAction,
+      handleHistoryAction,
+    ],
+  );
+  handleCanvasShortcutRef.current = handleCanvasShortcut;
+
   const handleDeleteComment = async (commentId: string) => {
     if (!client || !selectedProjectId || !selectedArtifactId) {
       return;
@@ -1236,7 +2430,7 @@ export const App: React.FC = () => {
       );
     } catch (err) {
       console.error('Failed to delete comment:', err);
-      setDialogError(sanitizeErrorForUser(err, 'comment'));
+      setDialogError(sanitizeErrorForUser(err, 'comment', locale));
     }
   };
 
@@ -1250,12 +2444,162 @@ export const App: React.FC = () => {
     [currentProject, selectedArtifactId],
   );
 
+  const isDesignSystemArtifact =
+    (artifactDetail?.meta.kind ?? currentArtifactMeta?.kind) === 'design-system';
+
+  const isArtifactLocked = Boolean(
+    artifactDetail?.meta.locked ?? currentArtifactMeta?.locked,
+  );
+
+  const isDesignSystemLocked = Boolean(
+    isArtifactLocked || dsState?.locked || currentProject?.designSystemLocked,
+  );
+
+  const handleSelectDsCanvasFrame = useCallback(
+    (frameId: string) => {
+      setActiveDsDoc(null);
+      sendCanvasCommand({ cmd: 'select-frame', frameId });
+    },
+    [sendCanvasCommand],
+  );
+
+  const handleOpenDsOverview = useCallback(() => {
+    setActiveDsDoc(null);
+    sendCanvasCommand({ cmd: 'set-view-mode', viewMode: 'overview' });
+  }, [sendCanvasCommand]);
+
+  const handleOpenDsDoc = useCallback((doc: DesignSystemDocEntry) => {
+    setActiveDsDoc({
+      id: doc.id,
+      title: doc.title,
+      path: doc.path,
+      format: doc.format,
+      content: doc.content,
+      frameId: doc.frameId,
+    });
+  }, []);
+
+  const handleOpenProjectDesignMd = useCallback(() => {
+    setActiveDsDoc({
+      id: 'project-design-md',
+      title: 'DESIGN.md',
+      path: 'DESIGN.md',
+      format: 'markdown',
+      content: dsState?.projectDesignMd ?? '',
+      isProjectDesignMd: true,
+    });
+  }, [dsState?.projectDesignMd]);
+
+  const handleOpenDsFile = useCallback(
+    async (file: DesignSystemFileEntry) => {
+      if (!client || !selectedProjectId || !selectedArtifactId) return;
+      const docId = `file:${file.path}`;
+      const format: ActiveDesignSystemDoc['format'] =
+        file.kind === 'markdown'
+          ? 'markdown'
+          : file.kind === 'svg'
+            ? 'svg'
+            : file.kind === 'font' || file.kind === 'image' || file.kind === 'other'
+              ? 'binary'
+              : 'code';
+      setActiveDsDoc({
+        id: docId,
+        title: file.path.split('/').pop() || file.path,
+        path: file.path,
+        format,
+        content: '',
+        loading: true,
+      });
+      try {
+        const payload = await client.getDesignSystemFile(
+          selectedProjectId,
+          file.path,
+          selectedArtifactId,
+        );
+        setActiveDsDoc({
+          id: docId,
+          title: file.path.split('/').pop() || file.path,
+          path: payload.path,
+          format,
+          content: payload.content,
+          mimeType: payload.mimeType,
+          encoding: payload.encoding,
+        });
+      } catch (err) {
+        setActiveDsDoc({
+          id: docId,
+          title: file.path.split('/').pop() || file.path,
+          path: file.path,
+          format,
+          content: '',
+          error: err instanceof Error ? err.message : 'Failed to load file',
+        });
+      }
+    },
+    [client, selectedProjectId, selectedArtifactId, artifactDetail, showCanvasNotice],
+  );
+
+  const handleSaveDesignMd = useCallback(
+    async (nextContent: string) => {
+      if (!client || !selectedProjectId) return;
+      if (isDesignSystemLocked) {
+        showCanvasNotice(t('canvas.noticeDsLockedEditMd'));
+        throw new Error('Design System is locked.');
+      }
+      await client.upsertDesignSystem(selectedProjectId, nextContent);
+      setDsState((prev) => (prev ? { ...prev, projectDesignMd: nextContent } : prev));
+      setActiveDsDoc((prev) =>
+        prev?.isProjectDesignMd ? { ...prev, content: nextContent } : prev,
+      );
+    },
+    [client, selectedProjectId, isDesignSystemLocked, showCanvasNotice, t],
+  );
+
+  const handleCommitDsToken = useCallback(
+    async (patch: DesignSystemTokenPatch) => {
+      if (!client || !selectedProjectId || !selectedArtifactId) return;
+      if (isDesignSystemLocked) {
+        showCanvasNotice(t('canvas.noticeDsLockedEditTokens'));
+        return;
+      }
+      try {
+        const res = await client.patchDesignSystemToken(selectedProjectId, selectedArtifactId, patch);
+        lastSelfSavedRef.current = {
+          projectId: selectedProjectId,
+          artifactId: selectedArtifactId,
+          updatedAt: res.updatedAt,
+        };
+        setDsState((prev) => (prev ? { ...prev, package: res.package } : prev));
+        setSaveState('saved');
+        setSaveError(null);
+      } catch (err) {
+        console.error('Failed to persist design system token:', err);
+        setSaveState('error');
+        setSaveError(sanitizeErrorForUser(err, 'save', localeRef.current).message);
+      }
+    },
+    [client, selectedProjectId, selectedArtifactId, artifactDetail, showCanvasNotice],
+  );
+
   const activeFrameLabel = useMemo(() => {
     if (!focusedFrameId) {
-      return frames[0]?.title ?? 'Overview';
+      return frames[0]?.title ?? t('canvas.overviewFallback');
     }
     return frames.find((f) => f.id === focusedFrameId)?.title ?? focusedFrameId;
-  }, [frames, focusedFrameId]);
+  }, [frames, focusedFrameId, t]);
+
+  const changelogDialog = (
+    <ChangelogDialog
+      open={changelogOpen}
+      onClose={() => setChangelogOpen(false)}
+      updateState={updateState}
+      onCheckUpdates={handleCheckUpdates}
+      onDownloadUpdate={handleDownloadUpdate}
+      onCancelDownload={handleCancelUpdateDownload}
+      onInstallUpdate={handleInstallUpdate}
+      onOpenReleasePage={handleOpenReleasePage}
+    />
+  );
 
   if (statusLoading) {
     return <HomeSkeleton />;
@@ -1270,7 +2614,7 @@ export const App: React.FC = () => {
           error={statusError}
           dismissible={false}
           retrying={statusLoading}
-          retryLabel="Start Service & Retry"
+          retryLabel={t('canvas.startServiceAndRetry')}
           onRetry={() => void bootstrapConnection()}
         />
       </>
@@ -1301,6 +2645,7 @@ export const App: React.FC = () => {
           onRetry={dialogError?.onRetry}
           onClose={() => setDialogError(null)}
         />
+        {changelogDialog}
       </>
     );
   }
@@ -1314,9 +2659,11 @@ export const App: React.FC = () => {
           daemonPort={daemonInfo?.port}
           daemonBaseUrl={client?.baseUrl}
           antigravityStatus={antigravityStatus}
+          updateState={updateState}
           busyAction={busyAction}
           onOpenArtifact={handleOpenArtifactFromHome}
           onTogglePin={handleTogglePin}
+          onToggleLock={handleToggleArtifactLock}
           onRenameArtifact={handleRenameArtifact}
           onDuplicateArtifact={handleDuplicateArtifact}
           onMoveArtifact={handleMoveArtifact}
@@ -1348,8 +2695,6 @@ export const App: React.FC = () => {
         <AntigravitySetupDialog
           open={setupOpen}
           status={antigravityStatus}
-          daemonPort={daemonInfo?.port}
-          wsConnected={wsConnected}
           checking={setupChecking}
           installing={installingPlugin}
           checkError={setupCheckError}
@@ -1358,7 +2703,7 @@ export const App: React.FC = () => {
           onInstallPlugin={handleInstallPlugin}
           onClose={() => setSetupOpen(false)}
         />
-        <ChangelogDialog open={changelogOpen} onClose={() => setChangelogOpen(false)} />
+        {changelogDialog}
         <ErrorDialog
           open={Boolean(dialogError)}
           error={dialogError}
@@ -1381,7 +2726,7 @@ export const App: React.FC = () => {
               type="button"
               onClick={handleReturnHome}
               className="flex shrink-0 cursor-pointer items-baseline gap-1.5 select-none p-0 text-[16px] leading-none transition-opacity hover:opacity-75"
-              title="Back to Home"
+              title={t('canvas.backToHome')}
             >
               <span className="font-semibold tracking-[-0.025em] text-foreground">Antielement</span>
               <span className="font-normal tracking-[-0.015em] text-muted-foreground">Design</span>
@@ -1396,11 +2741,30 @@ export const App: React.FC = () => {
                   onClick={handleReturnHome}
                 >
                   <Icon icon="heroicons:chevron-left" className="h-4 w-4" />
-                  <span>Artifacts</span>
+                  <span>{t('home.artifacts')}</span>
                 </Button>
               </TooltipTrigger>
-              <TooltipContent>Back to Home (⌘⇧H)</TooltipContent>
+              <TooltipContent>{t('canvas.backToHomeShortcut')}</TooltipContent>
             </Tooltip>
+
+            {isDesignSystemArtifact ? (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant={dsSidebarOpen ? 'active' : 'default'}
+                    size="icon"
+                    className="h-8.5 w-8.5 rounded-[10px] bg-surface shadow-xs"
+                    onClick={() => setDsSidebarOpen((v) => !v)}
+                    aria-label={t('canvas.toggleDsSidebarAria')}
+                  >
+                    <Icon icon="lucide:panel-left" className="h-4 w-4" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {dsSidebarOpen ? t('canvas.hideDsSidebar') : t('canvas.showDsSidebar')}
+                </TooltipContent>
+              </Tooltip>
+            ) : null}
 
             <Popover open={switcherOpen} onOpenChange={setSwitcherOpen}>
               <PopoverTrigger asChild>
@@ -1410,11 +2774,11 @@ export const App: React.FC = () => {
                   className="h-8.5 max-w-[340px] gap-1.5 rounded-[10px] px-3 text-[13.5px] text-foreground"
                 >
                   <span className="truncate font-normal text-muted-foreground">
-                    {currentProject?.name ?? 'Project'}
+                    {currentProject?.name ?? t('canvas.projectFallback')}
                   </span>
                   <span className="text-subtle-foreground">/</span>
                   <span className="truncate font-semibold">
-                    {currentArtifactMeta?.title ?? 'Select Artifact'}
+                    {currentArtifactMeta?.title ?? t('canvas.selectArtifactFallback')}
                   </span>
                   <Icon icon="heroicons:chevron-down" className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                 </Button>
@@ -1422,7 +2786,7 @@ export const App: React.FC = () => {
               <PopoverContent align="start" className="w-[332px] space-y-3 rounded-2xl p-3">
                 <div>
                   <div className="mb-1.5 px-1 text-[10.5px] font-semibold uppercase tracking-wider text-subtle-foreground">
-                    Projects
+                    {t('canvas.projectsLabel')}
                   </div>
                   <div className="max-h-32 space-y-1 overflow-y-auto">
                     {projects.map((proj) => (
@@ -1448,7 +2812,7 @@ export const App: React.FC = () => {
                 {currentProject ? (
                   <div className="border-t border-border pt-2.5">
                     <div className="mb-1.5 px-1 text-[10.5px] font-semibold uppercase tracking-wider text-subtle-foreground">
-                      Artifacts
+                      {t('canvas.artifactsLabel')}
                     </div>
                     <div className="max-h-36 space-y-1 overflow-y-auto">
                       {currentProject.artifacts.map((art) => (
@@ -1468,7 +2832,7 @@ export const App: React.FC = () => {
                           <span className="truncate">{art.title}</span>
                           {art.kind === 'design-system' ? (
                             <span className="rounded bg-ds-bg px-1.5 py-0.5 text-[10px] text-ds-fg">
-                              DS
+                              {t('common.dsShort')}
                             </span>
                           ) : null}
                         </button>
@@ -1490,7 +2854,7 @@ export const App: React.FC = () => {
                     <Input
                       value={newProjectName}
                       onChange={(e) => setNewProjectName(e.target.value)}
-                      placeholder="New project..."
+                      placeholder={t('canvas.newProjectPlaceholder')}
                       className="h-7 text-[11.5px]"
                     />
                     <Button
@@ -1534,27 +2898,33 @@ export const App: React.FC = () => {
                         : 'hover:bg-surface-hover'
                     }`}
                   >
-                    <span>All Frames (Overview)</span>
+                    <span>{t('canvas.allFramesOverview')}</span>
                     <span className="text-[12px] tabular-nums opacity-75">{frames.length}</span>
                   </button>
                   <div className="my-1 h-px bg-border" />
-                  {frames.map((frame) => (
-                    <button
-                      key={frame.id}
-                      type="button"
-                      onClick={() => {
-                        sendCanvasCommand({ cmd: 'select-frame', frameId: frame.id });
-                        setFrameMenuOpen(false);
-                      }}
-                      className={`flex w-full cursor-pointer items-center justify-between rounded-lg px-3 py-2 text-left text-[13.5px] ${
-                        focusedFrameId === frame.id
-                          ? 'bg-[#e8f0fe] font-medium text-[#1a73e8]'
-                          : 'hover:bg-surface-hover'
-                      }`}
-                    >
-                      <span className="truncate">{frame.title}</span>
-                    </button>
-                  ))}
+                  {frames.map((frame) => {
+                    const frameLocked = Boolean(artifactDetail?.locks?.frames.includes(frame.id));
+                    return (
+                      <button
+                        key={frame.id}
+                        type="button"
+                        onClick={() => {
+                          sendCanvasCommand({ cmd: 'select-frame', frameId: frame.id });
+                          setFrameMenuOpen(false);
+                        }}
+                        className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-[13.5px] ${
+                          focusedFrameId === frame.id
+                            ? 'bg-[#e8f0fe] font-medium text-[#1a73e8]'
+                            : 'hover:bg-surface-hover'
+                        }`}
+                      >
+                        <span className="truncate">{frame.title}</span>
+                        {frameLocked ? (
+                          <Icon icon="lucide:lock" className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                        ) : null}
+                      </button>
+                    );
+                  })}
                 </PopoverContent>
               </Popover>
             ) : null}
@@ -1571,12 +2941,12 @@ export const App: React.FC = () => {
                         ? 'bg-surface text-foreground shadow-xs'
                         : 'text-muted-foreground hover:text-foreground'
                     }`}
-                    aria-label="Canvas overview"
+                    aria-label={t('canvas.canvasOverviewAria')}
                   >
                     <Icon icon="heroicons:squares-2x2" className="h-4 w-4" />
                   </button>
                 </TooltipTrigger>
-                <TooltipContent>Canvas Overview (0)</TooltipContent>
+                <TooltipContent>{t('canvas.canvasOverviewTooltip')}</TooltipContent>
               </Tooltip>
 
               <Tooltip>
@@ -1589,12 +2959,12 @@ export const App: React.FC = () => {
                         ? 'bg-surface text-foreground shadow-xs'
                         : 'text-muted-foreground hover:text-foreground'
                     }`}
-                    aria-label="Single page prototype view"
+                    aria-label={t('canvas.singlePageAria')}
                   >
                     <Icon icon="heroicons:stop" className="h-4 w-4" />
                   </button>
                 </TooltipTrigger>
-                <TooltipContent>Single Page Prototype (1)</TooltipContent>
+                <TooltipContent>{t('canvas.singlePageTooltip')}</TooltipContent>
               </Tooltip>
             </div>
 
@@ -1611,12 +2981,12 @@ export const App: React.FC = () => {
                       ? 'bg-[#e8f0fe] text-[#1a73e8]'
                       : 'text-foreground hover:bg-black/[0.055]'
                   }`}
-                  aria-label="Browse tool (V)"
+                  aria-label={t('canvas.browseToolAria')}
                 >
                   <Icon icon="lucide:mouse-pointer-2" className="h-4 w-4" />
                 </button>
               </TooltipTrigger>
-              <TooltipContent>Browse Canvas (V)</TooltipContent>
+              <TooltipContent>{t('canvas.selectTooltip')}</TooltipContent>
             </Tooltip>
 
             <Tooltip>
@@ -1629,12 +2999,12 @@ export const App: React.FC = () => {
                       ? 'bg-[#e8f0fe] text-[#1a73e8]'
                       : 'text-foreground hover:bg-black/[0.055]'
                   }`}
-                  aria-label="Hand pan tool (H)"
+                  aria-label={t('canvas.handToolAria')}
                 >
                   <Icon icon="lucide:hand" className="h-4 w-4" />
                 </button>
               </TooltipTrigger>
-              <TooltipContent>Pan Canvas (H or Space)</TooltipContent>
+              <TooltipContent>{t('canvas.panTooltip')}</TooltipContent>
             </Tooltip>
 
             <Tooltip>
@@ -1647,13 +3017,55 @@ export const App: React.FC = () => {
                       ? 'bg-[#e8f0fe] text-[#1a73e8]'
                       : 'text-foreground hover:bg-black/[0.055]'
                   }`}
-                  aria-label="Pin comment tool (C)"
+                  aria-label={t('canvas.commentToolAria')}
                 >
                   <Icon icon="lucide:message-circle" className="h-4 w-4" />
                 </button>
               </TooltipTrigger>
-              <TooltipContent>Add Comment (C)</TooltipContent>
+              <TooltipContent>{t('canvas.addCommentTooltip')}</TooltipContent>
             </Tooltip>
+
+            {!isDesignSystemArtifact ? (
+              <>
+                <div className="mx-0.5 h-3.5 w-px bg-border" />
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      disabled={historyCounts.undo === 0 || isArtifactLocked}
+                      onClick={() => void handleHistoryAction('undo')}
+                      className={`inline-grid h-7 w-7 place-items-center rounded-[8px] transition-colors ${
+                        historyCounts.undo === 0 || isArtifactLocked
+                          ? 'cursor-default text-subtle-foreground/45'
+                          : 'cursor-pointer text-foreground hover:bg-black/[0.055]'
+                      }`}
+                      aria-label={t('canvas.undoAria')}
+                    >
+                      <Icon icon="lucide:undo-2" className="h-4 w-4" />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent>{t('canvas.undoTooltip')}</TooltipContent>
+                </Tooltip>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      disabled={historyCounts.redo === 0 || isArtifactLocked}
+                      onClick={() => void handleHistoryAction('redo')}
+                      className={`inline-grid h-7 w-7 place-items-center rounded-[8px] transition-colors ${
+                        historyCounts.redo === 0 || isArtifactLocked
+                          ? 'cursor-default text-subtle-foreground/45'
+                          : 'cursor-pointer text-foreground hover:bg-black/[0.055]'
+                      }`}
+                      aria-label={t('canvas.redoAria')}
+                    >
+                      <Icon icon="lucide:redo-2" className="h-4 w-4" />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent>{t('canvas.redoTooltip')}</TooltipContent>
+                </Tooltip>
+              </>
+            ) : null}
 
             <div className="mx-0.5 h-3.5 w-px bg-border" />
 
@@ -1669,7 +3081,7 @@ export const App: React.FC = () => {
                         : 'text-muted-foreground hover:text-foreground'
                     }`}
                   >
-                    Fill
+                    {t('canvas.fill')}
                   </button>
                   <button
                     type="button"
@@ -1680,7 +3092,7 @@ export const App: React.FC = () => {
                         : 'text-muted-foreground hover:text-foreground'
                     }`}
                   >
-                    Fit
+                    {t('canvas.fit')}
                   </button>
                 </div>
 
@@ -1694,7 +3106,11 @@ export const App: React.FC = () => {
                           ? 'bg-[#e8f0fe] text-[#1a73e8]'
                           : 'text-foreground hover:bg-black/[0.055]'
                       }`}
-                      aria-label={playingFrameId ? 'Exit prototype play' : 'Play prototype'}
+                      aria-label={
+                        playingFrameId
+                          ? t('canvas.exitPlayAria')
+                          : t('canvas.playPrototypeAria')
+                      }
                     >
                       <Icon
                         icon={playingFrameId ? 'lucide:square' : 'lucide:play'}
@@ -1703,7 +3119,9 @@ export const App: React.FC = () => {
                     </button>
                   </TooltipTrigger>
                   <TooltipContent>
-                    {playingFrameId ? 'Exit Play (Esc)' : 'Play Prototype'}
+                    {playingFrameId
+                      ? t('canvas.exitPlayTooltip')
+                      : t('canvas.playPrototypeTooltip')}
                   </TooltipContent>
                 </Tooltip>
 
@@ -1731,7 +3149,7 @@ export const App: React.FC = () => {
                   }}
                   className="flex w-full cursor-pointer items-center justify-between rounded-lg px-3 py-2 text-[13.5px] hover:bg-surface-hover"
                 >
-                  <span>Zoom In</span>
+                  <span>{t('canvas.zoomIn')}</span>
                   <span className="text-[12px] text-subtle-foreground">+</span>
                 </button>
                 <button
@@ -1742,7 +3160,7 @@ export const App: React.FC = () => {
                   }}
                   className="flex w-full cursor-pointer items-center justify-between rounded-lg px-3 py-2 text-[13.5px] hover:bg-surface-hover"
                 >
-                  <span>Zoom Out</span>
+                  <span>{t('canvas.zoomOut')}</span>
                   <span className="text-[12px] text-subtle-foreground">−</span>
                 </button>
                 {canvasViewMode === 'single' ? (
@@ -1755,7 +3173,7 @@ export const App: React.FC = () => {
                       }}
                       className="flex w-full cursor-pointer items-center justify-between rounded-lg px-3 py-2 text-[13.5px] hover:bg-surface-hover"
                     >
-                      <span>Fill Viewport</span>
+                      <span>{t('canvas.fillViewport')}</span>
                     </button>
                     <button
                       type="button"
@@ -1765,7 +3183,7 @@ export const App: React.FC = () => {
                       }}
                       className="flex w-full cursor-pointer items-center justify-between rounded-lg px-3 py-2 text-[13.5px] hover:bg-surface-hover"
                     >
-                      <span>Fit Artboard</span>
+                      <span>{t('canvas.fitArtboard')}</span>
                     </button>
                     <button
                       type="button"
@@ -1788,7 +3206,7 @@ export const App: React.FC = () => {
                       }}
                       className="flex w-full cursor-pointer items-center justify-between rounded-lg px-3 py-2 text-[13.5px] hover:bg-surface-hover"
                     >
-                      <span>Fit All</span>
+                      <span>{t('canvas.fitAll')}</span>
                       <span className="text-[12px] text-subtle-foreground">0</span>
                     </button>
                     <button
@@ -1799,7 +3217,7 @@ export const App: React.FC = () => {
                       }}
                       className="flex w-full cursor-pointer items-center justify-between rounded-lg px-3 py-2 text-[13.5px] hover:bg-surface-hover"
                     >
-                      <span>Single Page</span>
+                      <span>{t('canvas.singlePage')}</span>
                       <span className="text-[12px] text-subtle-foreground">1</span>
                     </button>
                   </>
@@ -1808,18 +3226,57 @@ export const App: React.FC = () => {
             </Popover>
           </div>
 
-          {/* Right: Tiny Live Dot + Download + Single Consolidated Inspector Icon (Heroicons list-bullet) */}
+          {/* Right: Tiny Live Dot + Language + Download + Comments */}
           <div className="flex items-center gap-2">
             <span
               title={
                 daemonInfo
-                  ? `Daemon ${wsConnected ? 'Live' : 'Reconnecting'} on :${daemonInfo.port}`
-                  : 'Daemon Disconnected'
+                  ? t('canvas.daemonStatus', {
+                      status: wsConnected
+                        ? t('canvas.daemonLive')
+                        : t('canvas.daemonReconnecting'),
+                      port: daemonInfo.port,
+                    })
+                  : t('canvas.daemonDisconnected')
               }
               className={`mr-0.5 h-2 w-2 rounded-full ${
                 wsConnected ? 'bg-success' : 'bg-accent'
               }`}
             />
+
+            <LanguageSwitcher variant="icon" />
+
+            {artifactDetail && currentProject ? (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className={
+                      isArtifactLocked
+                        ? 'h-8.5 w-8.5 rounded-[10px] text-amber-600 hover:bg-amber-500/[0.1] hover:text-amber-700'
+                        : 'h-8.5 w-8.5 rounded-[10px]'
+                    }
+                    onClick={() => void handleToggleArtifactLock(currentProject.id, artifactDetail.meta)}
+                    aria-label={
+                      isArtifactLocked
+                        ? t('canvas.unlockArtifactAria')
+                        : t('canvas.lockArtifactAria')
+                    }
+                  >
+                    <Icon
+                      icon={isArtifactLocked ? 'lucide:lock' : 'lucide:lock-open'}
+                      className="h-[17px] w-[17px]"
+                    />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {isArtifactLocked
+                    ? t(isDesignSystemArtifact ? 'canvas.unlockDsTooltip' : 'canvas.unlockArtifactTooltip')
+                    : t(isDesignSystemArtifact ? 'canvas.lockDsTooltip' : 'canvas.lockArtifactTooltip')}
+                </TooltipContent>
+              </Tooltip>
+            ) : null}
 
             {artifactDetail ? (
               <ArtifactExportPopover
@@ -1844,7 +3301,7 @@ export const App: React.FC = () => {
                       return next;
                     });
                   }}
-                  aria-label="Toggle Comments"
+                  aria-label={t('canvas.toggleCommentsAria')}
                 >
                   <Icon icon="lucide:message-circle-more" className="h-[18px] w-[18px]" />
                   {openCommentsCount > 0 ? (
@@ -1854,100 +3311,185 @@ export const App: React.FC = () => {
                   ) : null}
                 </Button>
               </TooltipTrigger>
-              <TooltipContent>Comments</TooltipContent>
+              <TooltipContent>{t('canvas.commentsTooltip')}</TooltipContent>
             </Tooltip>
           </div>
         </header>
 
-        {/* Elevated 18px Dot-Grid Canvas Stage (or Edge-to-Edge Prototype Stage in Single View) */}
-        <main
-          className={
-            canvasViewMode === 'single'
-              ? 'relative min-h-0 flex-1 overflow-hidden border-t border-border bg-surface'
-              : 'ae-dot-stage relative mx-2.5 mb-2.5 min-h-0 flex-1 overflow-hidden rounded-[18px] border border-border bg-surface shadow-[0_1px_2px_rgba(17,19,24,0.03),0_18px_44px_rgba(17,19,24,0.055)]'
-          }
-        >
-          {exportNotice ? (
-            <div className="ae-glass ae-toast-in absolute top-3 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-border-strong px-3 py-1.5 text-[12px] font-medium text-foreground shadow-lg">
-              <Icon icon="heroicons:check-circle" className="h-4 w-4 text-success" />
-              <span>{exportNotice}</span>
-            </div>
-          ) : null}
-
-          {!currentProject || !selectedArtifactId ? (
-            <div className="flex h-full w-full items-center justify-center p-6">
-              <div className="ae-glass ae-dialog-in w-full max-w-[400px] rounded-2xl border border-border-strong p-5 text-center shadow-[var(--ae-shadow-float)]">
-                <h2 className="text-[14px] font-semibold text-foreground">No Artifact Selected</h2>
-                <p className="mt-1.5 text-[12.5px] text-muted-foreground">
-                  Return to Home to select, create, or import an artifact.
-                </p>
-                <div className="mt-4 flex justify-center">
-                  <Button variant="primary" onClick={() => setViewMode('home')}>
-                    Back to Home
-                  </Button>
-                </div>
-              </div>
-            </div>
-          ) : artifactLoading && !artifactDetail ? (
-            <div className="ae-dot-stage h-full w-full" aria-label="Loading artifact" />
-          ) : artifactDetail ? (
-            <ArtifactViewport
-              artifactId={`${currentProject.id}/${artifactDetail.meta.id}`}
-              html={artifactDetail.html}
-              toolMode={toolMode}
-              studioTheme={studioTheme}
-              comments={artifactDetail.comments}
-              highlightedCommentId={highlightedCommentId}
-              selectedElement={selectedElement}
-              propertiesOpen={propertiesOpen}
-              totalFrames={Math.max(1, frames.length)}
-              exporting={exporting}
-              exportProgress={exportProgress}
-              registerIframe={registerIframe}
-              onViewportStateChange={handleViewportStateChange}
-              onPinSelect={handlePinSelect}
-              onElementSelect={handleElementSelect}
-              onSelectionRectChange={handleSelectionRectChange}
-              onApplyElementStyle={handleApplyElementStyle}
-              onToggleProperties={handleToggleProperties}
-              onEditModeAvailable={handleEditModeAvailable}
-              onOpenFullWindow={handleOpenFullWindow}
-              onExportArtboard={handleExportArtboard}
-              onCreateComment={handleCreateComment}
-            />
-          ) : null}
-
-          {propertiesOpen && artifactDetail && currentProject ? (
-            <PropertiesDrawer
-              selection={selectedElement}
-              saveState={saveState}
-              saveError={saveError}
-              onApplyStyle={handleApplyElementStyle}
-              onResetElement={handleResetElementStyle}
-              onRetrySave={() => void persistLatestHtml()}
-              onClose={() => setPropertiesOpen(false)}
-            />
-          ) : null}
-
-          {notesOpen && artifactDetail && currentProject ? (
-            <NotesDrawer
+        {/* Elevated 18px Dot-Grid Canvas Stage (with optional left Design System Sidebar) */}
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          {isDesignSystemArtifact && dsSidebarOpen && currentProject && artifactDetail ? (
+            <DesignSystemSidebar
               projectId={currentProject.id}
               artifactId={artifactDetail.meta.id}
               artifactTitle={artifactDetail.meta.title}
-              comments={artifactDetail.comments}
-              highlightedCommentId={highlightedCommentId}
-              onClose={() => setNotesOpen(false)}
-              onSelectComment={(comment) => {
-                setHighlightedCommentId(comment.id);
-                if (comment.anchor.frameId) {
-                  sendCanvasCommand({ cmd: 'focus-frame', frameId: comment.anchor.frameId });
-                }
-              }}
-              onToggleCommentStatus={handleToggleCommentStatus}
-              onDeleteComment={handleDeleteComment}
+              locked={isDesignSystemLocked}
+              dsState={dsState}
+              loading={dsLoading}
+              frames={frames}
+              focusedFrameId={focusedFrameId}
+              activeDocId={activeDsDoc?.id ?? null}
+              onSelectCanvasFrame={handleSelectDsCanvasFrame}
+              onOpenOverview={handleOpenDsOverview}
+              onOpenDoc={handleOpenDsDoc}
+              onOpenProjectDesignMd={handleOpenProjectDesignMd}
+              onOpenFile={(file) => void handleOpenDsFile(file)}
             />
           ) : null}
-        </main>
+
+          <main
+            className={
+              canvasViewMode === 'single'
+                ? 'relative min-h-0 flex-1 overflow-hidden border-t border-border bg-surface'
+                : 'ae-dot-stage relative mx-2.5 mb-2.5 min-h-0 flex-1 overflow-hidden rounded-[18px] border border-border bg-surface shadow-[0_1px_2px_rgba(17,19,24,0.03),0_18px_44px_rgba(17,19,24,0.055)]'
+            }
+          >
+            {exportNotice || canvasNotice ? (
+              <div className="ae-glass ae-toast-in absolute top-3 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-border-strong px-3 py-1.5 text-[12px] font-medium text-foreground shadow-lg">
+                <Icon
+                  icon={exportNotice ? 'heroicons:check-circle' : 'lucide:lock'}
+                  className={`h-4 w-4 ${exportNotice ? 'text-success' : 'text-amber-600'}`}
+                />
+                <span>{exportNotice ?? canvasNotice}</span>
+              </div>
+            ) : null}
+
+            {!currentProject || !selectedArtifactId ? (
+              <div className="flex h-full w-full items-center justify-center p-6">
+                <div className="ae-glass ae-dialog-in w-full max-w-[400px] rounded-2xl border border-border-strong p-5 text-center shadow-[var(--ae-shadow-float)]">
+                  <h2 className="text-[14px] font-semibold text-foreground">
+                    {t('canvas.noArtifactSelected')}
+                  </h2>
+                  <p className="mt-1.5 text-[12.5px] text-muted-foreground">
+                    {t('canvas.noArtifactDesc')}
+                  </p>
+                  <div className="mt-4 flex justify-center">
+                    <Button variant="primary" onClick={() => setViewMode('home')}>
+                      {t('canvas.backToHome')}
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            ) : artifactLoading && !artifactDetail ? (
+              <div
+                className="ae-dot-stage h-full w-full"
+                aria-label={t('canvas.loadingArtifactAria')}
+              />
+            ) : artifactDetail ? (
+              <ArtifactViewport
+                artifactId={`${currentProject.id}/${artifactDetail.meta.id}`}
+                html={artifactDetail.html}
+                isDesignSystem={isDesignSystemArtifact}
+                artifactLocked={isArtifactLocked}
+                locks={artifactDetail.locks ?? { frames: [], elements: [] }}
+                toolMode={toolMode}
+                studioTheme={studioTheme}
+                comments={artifactDetail.comments}
+                highlightedCommentId={highlightedCommentId}
+                selectedElement={selectedElement}
+                propertiesOpen={propertiesOpen}
+                totalFrames={Math.max(1, frames.length)}
+                exporting={exporting}
+                exportProgress={exportProgress}
+                canPasteForTarget={canPasteForTarget}
+                hasCopiedProperties={Boolean(copiedProperties)}
+                copyingPng={copyingPng}
+                canDeleteContextTarget={canDeleteContextTarget}
+                registerIframe={registerIframe}
+                onViewportStateChange={handleViewportStateChange}
+                onPinSelect={handlePinSelect}
+                onElementSelect={handleElementSelect}
+                onFrameContainerSelect={handleFrameContainerSelect}
+                onFrameStylesUpdated={handleFrameStylesUpdated}
+                onContextAction={(action, menu) => void handleCanvasContextAction(action, menu)}
+                onCanvasShortcut={handleCanvasShortcut}
+                onSelectionLockChange={handleSelectionLockChange}
+                onSelectionRectChange={handleSelectionRectChange}
+                onApplyElementStyle={handleApplyElementStyle}
+                onDsTokenCommit={handleCommitDsToken}
+                onToggleProperties={handleToggleProperties}
+                onToggleArtifactLock={() =>
+                  void handleToggleArtifactLock(currentProject.id, artifactDetail.meta)
+                }
+                onToggleFrameLock={(fid) => void handleToggleFrameLock(fid)}
+                onToggleElementLock={(entry) => void handleToggleElementLock(entry)}
+                onLockBlockedNotice={showCanvasNotice}
+                onEditModeAvailable={handleEditModeAvailable}
+                onOpenFullWindow={handleOpenFullWindow}
+                onExportArtboard={handleExportArtboard}
+                onCreateComment={handleCreateComment}
+              />
+            ) : null}
+
+            {activeDsDoc ? (
+              <DesignSystemDocViewer
+                doc={activeDsDoc}
+                locked={isDesignSystemLocked}
+                onUnlock={
+                  artifactDetail && currentProject
+                    ? () => void handleToggleArtifactLock(currentProject.id, artifactDetail.meta)
+                    : undefined
+                }
+                onClose={() => setActiveDsDoc(null)}
+                onJumpToFrame={(fid) => handleSelectDsCanvasFrame(fid)}
+                onSaveDesignMd={activeDsDoc.isProjectDesignMd ? handleSaveDesignMd : undefined}
+                onRetryLoad={
+                  activeDsDoc.id.startsWith('file:') && dsState?.package
+                    ? () => {
+                        const match = dsState.package?.files.find(
+                          (f) => f.path === activeDsDoc.path,
+                        );
+                        if (match) void handleOpenDsFile(match);
+                      }
+                    : undefined
+                }
+              />
+            ) : null}
+
+            {propertiesOpen && artifactDetail && currentProject ? (
+              <PropertiesDrawer
+                selection={selectedElement}
+                artifactLocked={isArtifactLocked}
+                saveState={saveState}
+                saveError={saveError}
+                onApplyStyle={handleApplyElementStyle}
+                onResetElement={handleResetElementStyle}
+                onToggleLock={
+                  selectedElement
+                    ? () =>
+                        void handleToggleElementLock({
+                          frameId: selectedElement.frameId,
+                          selector: selectedElement.selector,
+                          dcId: selectedElement.dcId,
+                          label: selectedElement.label,
+                        })
+                    : undefined
+                }
+                onRetrySave={() => void persistLatestHtml()}
+                onClose={() => setPropertiesOpen(false)}
+              />
+            ) : null}
+
+            {notesOpen && artifactDetail && currentProject ? (
+              <NotesDrawer
+                projectId={currentProject.id}
+                artifactId={artifactDetail.meta.id}
+                artifactTitle={artifactDetail.meta.title}
+                comments={artifactDetail.comments}
+                highlightedCommentId={highlightedCommentId}
+                onClose={() => setNotesOpen(false)}
+                onSelectComment={(comment) => {
+                  setHighlightedCommentId(comment.id);
+                  if (comment.anchor.frameId) {
+                    sendCanvasCommand({ cmd: 'focus-frame', frameId: comment.anchor.frameId });
+                  }
+                }}
+                onToggleCommentStatus={handleToggleCommentStatus}
+                onDeleteComment={handleDeleteComment}
+              />
+            ) : null}
+          </main>
+        </div>
         <ErrorDialog
           open={Boolean(dialogError)}
           error={dialogError}
@@ -1955,6 +3497,7 @@ export const App: React.FC = () => {
           onRetry={dialogError?.onRetry}
           onClose={() => setDialogError(null)}
         />
+        {changelogDialog}
       </div>
     </TooltipProvider>
   );

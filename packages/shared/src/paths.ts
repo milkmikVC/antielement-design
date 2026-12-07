@@ -36,6 +36,13 @@ export function getDaemonInfoPath(homeDir?: string): string {
 }
 
 /**
+ * Returns the path to global Studio settings (settings.json) under ~/.antielement-design.
+ */
+export function getStudioSettingsPath(homeDir?: string): string {
+  return path.join(getGlobalHomeDir(homeDir), 'settings.json');
+}
+
+/**
  * Returns the root directory where all design projects are stored.
  */
 export function getProjectsDir(homeDir?: string): string {
@@ -56,6 +63,10 @@ export function getProjectManifestPath(projectId: string, homeDir?: string): str
 
 export function getProjectDesignSystemPath(projectId: string, homeDir?: string): string {
   return path.join(getProjectDir(projectId, homeDir), 'DESIGN.md');
+}
+
+export function getProjectDesignSystemDir(projectId: string, homeDir?: string): string {
+  return path.join(getProjectDir(projectId, homeDir), 'design-system');
 }
 
 export function getProjectArtifactsDir(projectId: string, homeDir?: string): string {
@@ -85,6 +96,22 @@ export function getArtifactCommentsPath(
   homeDir?: string,
 ): string {
   return path.join(getArtifactDir(projectId, artifactId, homeDir), 'comments.json');
+}
+
+export function getArtifactLocksPath(
+  projectId: string,
+  artifactId: string,
+  homeDir?: string,
+): string {
+  return path.join(getArtifactDir(projectId, artifactId, homeDir), 'locks.json');
+}
+
+export function getArtifactDesignSystemDir(
+  projectId: string,
+  artifactId: string,
+  homeDir?: string,
+): string {
+  return path.join(getArtifactDir(projectId, artifactId, homeDir), 'design-system');
 }
 
 export function getProjectAssetsDir(projectId: string, homeDir?: string): string {

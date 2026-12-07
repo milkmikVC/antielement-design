@@ -1,3 +1,5 @@
+import type { SupportedLocale } from './i18n.js';
+
 export interface DaemonInfo {
   pid: number;
   port: number;
@@ -13,7 +15,9 @@ export interface ArtifactMeta {
   title: string;
   description?: string;
   kind?: ArtifactKind;
+  designSystemVersion?: 1 | 2;
   pinned?: boolean;
+  locked?: boolean;
   designSystemId?: string;
   createdAt: string;
   updatedAt: string;
@@ -23,9 +27,32 @@ export interface ProjectManifest {
   id: string;
   name: string;
   workspacePath?: string;
+  designSystemLocked?: boolean;
   createdAt: string;
   updatedAt: string;
   artifacts: ArtifactMeta[];
+}
+
+export interface LockedElementEntry {
+  frameId: string;
+  dcId?: string;
+  selector: string;
+  label?: string;
+  lockedAt: string;
+}
+
+export interface ArtifactLocks {
+  frames: string[];
+  elements: LockedElementEntry[];
+}
+
+export interface PatchArtifactFrameInput {
+  html: string;
+  title?: string;
+  note?: string;
+  width?: number;
+  height?: number;
+  createIfMissing?: boolean;
 }
 
 export interface CommentAnchor {
@@ -64,8 +91,62 @@ export interface AntigravityIntegrationStatus {
   pluginDisabled: boolean;
   pluginInstallPath: string;
   pluginSourcePath: string | null;
+  pluginInstalledVersion: string | null;
+  pluginBundledVersion: string | null;
+  pluginOutdated: boolean;
+  pluginIsSymlink: boolean;
+  pluginAutoSyncedVersion?: string | null;
   mcpConnected: boolean;
   mcpLastSeenAt: string | null;
+}
+
+export type AppUpdateStatusKind =
+  | 'idle'
+  | 'checking'
+  | 'up-to-date'
+  | 'available'
+  | 'downloading'
+  | 'verifying'
+  | 'ready-to-install'
+  | 'installing'
+  | 'error';
+
+export type AppUpdateInstallCapability = 'auto-replace' | 'manual-download' | 'unsupported';
+
+export interface AppUpdateReleaseInfo {
+  version: string;
+  tagName: string;
+  publishedAt: string | null;
+  releaseUrl: string;
+  notes: string;
+  zipUrl: string | null;
+  zipName: string | null;
+  zipSize: number | null;
+  zipSha256: string | null;
+  dmgUrl: string | null;
+  dmgName: string | null;
+}
+
+export interface AppUpdateState {
+  status: AppUpdateStatusKind;
+  currentVersion: string;
+  checkedAt: string | null;
+  capability: AppUpdateInstallCapability;
+  capabilityReason: string | null;
+  release: AppUpdateReleaseInfo | null;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  progressPercent: number | null;
+  downloadedFilePath: string | null;
+  error: string | null;
+  canRetry: boolean;
+}
+
+export interface AppUpdateActionResult {
+  ok: boolean;
+  state: AppUpdateState;
+  fallbackOpened?: boolean;
+  error?: string;
 }
 
 export interface PluginInstallResult {
@@ -83,6 +164,7 @@ export type DaemonWsEvent =
   | { type: 'artifact.updated'; projectId: string; artifactId: string; updatedAt: string }
   | { type: 'artifact.deleted'; projectId: string; artifactId: string }
   | { type: 'comments.updated'; projectId: string; artifactId: string; comments: CommentItem[] }
+  | { type: 'locks.updated'; projectId: string; artifactId: string; locks: ArtifactLocks }
   | { type: 'mcp.connected'; lastSeenAt: string }
   | {
       type: 'studio.openArtifact';
@@ -103,12 +185,14 @@ export interface CreateProjectInput {
 export interface UpdateProjectInput {
   name?: string;
   workspacePath?: string | null;
+  designSystemLocked?: boolean;
 }
 
 export interface UpsertArtifactInput {
   title?: string;
   description?: string;
   kind?: ArtifactKind;
+  designSystemVersion?: 1 | 2;
   pinned?: boolean;
   designSystemId?: string | null;
   html: string;
@@ -118,8 +202,222 @@ export interface UpdateArtifactMetaInput {
   title?: string;
   description?: string;
   kind?: ArtifactKind;
+  designSystemVersion?: 1 | 2;
   pinned?: boolean;
+  locked?: boolean;
   designSystemId?: string | null;
+}
+
+export interface DesignSystemColorToken {
+  name: string;
+  value: string;
+  usage?: string;
+  theme?: string;
+}
+
+export interface DesignSystemTypeFont {
+  family: string;
+  file?: string;
+  weight?: string;
+  style?: string;
+  unicodeRange?: string;
+}
+
+export interface DesignSystemFontInput {
+  family: string;
+  file?: string;
+  sourcePath?: string;
+  contentBase64?: string;
+  weight?: string;
+  style?: string;
+  unicodeRange?: string;
+}
+
+export interface DesignSystemTypeStyle {
+  name: string;
+  fontSize: string | number;
+  lineHeight?: string | number;
+  fontWeight?: number | string;
+  letterSpacing?: string | number;
+  sample?: string;
+  usage?: string;
+}
+
+export interface DesignSystemTypeGroup {
+  name: string;
+  family?: string;
+  note?: string;
+  styles: DesignSystemTypeStyle[];
+}
+
+export interface DesignSystemSimpleToken {
+  name: string;
+  value: string | number;
+  usage?: string;
+}
+
+export interface DesignSystemTokenCategory {
+  note?: string;
+  tokens: DesignSystemSimpleToken[];
+}
+
+export interface DesignSystemTokens {
+  name?: string;
+  version?: number;
+  meta?: Record<string, unknown>;
+  color?: {
+    themes?: Array<{ id: string; name: string }>;
+    tokens: DesignSystemColorToken[];
+  };
+  type?: {
+    fonts?: DesignSystemTypeFont[];
+    families?: Record<string, string>;
+    groups?: DesignSystemTypeGroup[];
+  };
+  spacing?: DesignSystemTokenCategory;
+  radius?: DesignSystemTokenCategory;
+  shadow?: DesignSystemTokenCategory;
+  squircle?: DesignSystemTokenCategory;
+  layout?: DesignSystemTokenCategory;
+  motion?: DesignSystemTokenCategory;
+}
+
+export interface DesignSystemDocEntry {
+  id: string;
+  title: string;
+  path: string;
+  category: 'overview' | 'component' | 'asset' | 'code';
+  format: 'markdown' | 'code' | 'html';
+  group?: string;
+  content: string;
+  frameId?: string;
+}
+
+export interface DesignSystemNavChild {
+  id: string;
+  label: string;
+  subtitle?: string;
+  frameId: string;
+  docId?: string;
+}
+
+export interface DesignSystemNavItem {
+  id: string;
+  label: string;
+  icon: string;
+  frameId: string;
+  badge?: string | number;
+  children?: DesignSystemNavChild[];
+}
+
+export interface DesignSystemFileEntry {
+  path: string;
+  size: number;
+  kind: 'markdown' | 'json' | 'css' | 'ts' | 'html' | 'svg' | 'font' | 'image' | 'other';
+}
+
+export interface DesignSystemPackage {
+  schemaVersion: 2;
+  source: 'claude-design' | 'antielement';
+  title: string;
+  namespace?: string;
+  tagline?: string;
+  syncedAt?: string;
+  lastChange?: {
+    by?: string;
+    at?: string;
+    via?: string;
+    note?: string;
+  };
+  tokens?: DesignSystemTokens;
+  nav: DesignSystemNavItem[];
+  docs: DesignSystemDocEntry[];
+  files: DesignSystemFileEntry[];
+  hasBundleCss?: boolean;
+  hasTypeDefs?: boolean;
+  componentCount?: number;
+  assetCount?: number;
+}
+
+export interface ArtifactDesignSystemResponse {
+  isLegacy: boolean;
+  locked: boolean;
+  package: DesignSystemPackage | null;
+  projectDesignMd: string;
+}
+
+export interface DesignSystemComponentPreviewInput {
+  name: string;
+  group?: string;
+  subtitle?: string;
+  height?: number;
+  html: string;
+  readme?: string;
+}
+
+export interface DesignSystemAssetGroupInput {
+  name: string;
+  tile?: 'xs' | 's' | 'm' | 'l';
+  readme?: string;
+  files: Array<{
+    name: string;
+    content: string;
+    encoding?: 'utf8' | 'base64';
+    mimeType?: string;
+  }>;
+}
+
+export interface UpsertDesignSystemPackageInput {
+  artifactId?: string;
+  title?: string;
+  namespace?: string;
+  tagline?: string;
+  source?: 'claude-design' | 'antielement';
+  tokens: DesignSystemTokens;
+  fonts?: DesignSystemFontInput[];
+  readme?: string;
+  bundleCss?: string;
+  typeDefs?: string;
+  componentPreviews?: DesignSystemComponentPreviewInput[];
+  assetGroups?: Record<string, DesignSystemAssetGroupInput>;
+  syncToProject?: boolean;
+  generateArtifact?: boolean;
+}
+
+export type DesignSystemTokenPatch =
+  | { kind: 'color'; name: string; value: string }
+  | {
+      kind: 'type';
+      groupName: string;
+      styleName: string;
+      family?: string;
+      fontSize?: string | number;
+      lineHeight?: string | number;
+      fontWeight?: string | number;
+      letterSpacing?: string | number;
+    }
+  | {
+      kind: 'simple';
+      category: 'spacing' | 'radius' | 'shadow' | 'squircle' | 'layout' | 'motion';
+      name: string;
+      value: string;
+    };
+
+export interface UpsertDesignSystemPackageResult {
+  package: DesignSystemPackage;
+  artifact?: {
+    meta: ArtifactMeta;
+    manifest: ProjectManifest;
+  };
+  syncedDesignMd: boolean;
+}
+
+export interface DesignSystemFilePayload {
+  path: string;
+  content: string;
+  encoding: 'utf8' | 'base64';
+  mimeType: string;
+  size: number;
 }
 
 export type ImportArtifactInput =
@@ -179,6 +477,7 @@ export interface ArtifactDetail {
   html: string;
   editModeDefaults: Record<string, unknown> | null;
   comments: CommentItem[];
+  locks: ArtifactLocks;
 }
 
 export interface DesktopStatusSnapshot {
@@ -191,11 +490,17 @@ export interface DesktopStatusSnapshot {
 
 export type StudioActiveView = 'home' | 'canvas' | 'full-window';
 
+export interface StudioSettings {
+  locale?: SupportedLocale;
+  updatedAt?: string;
+}
+
 export interface ActiveStudioContext {
   view: StudioActiveView;
   projectId: string | null;
   artifactId: string | null;
   frameId: string | null;
+  locale?: SupportedLocale;
   updatedAt: string;
 }
 
@@ -204,6 +509,7 @@ export interface SetStudioContextInput {
   projectId?: string | null;
   artifactId?: string | null;
   frameId?: string | null;
+  locale?: SupportedLocale;
 }
 
 export interface OpenArtifactRequest {
@@ -250,6 +556,7 @@ export interface ExportArtifactRequest {
   rawHtml: string;
   frames: ExportFrameEntry[];
   targetFrameId?: string | null;
+  locale?: SupportedLocale;
 }
 
 export interface ExportProgressEvent {
@@ -262,6 +569,22 @@ export interface ExportArtifactResult {
   ok: boolean;
   canceled?: boolean;
   filePath?: string;
+  error?: string;
+}
+
+export interface CopyPngToClipboardRequest {
+  frame: ExportFrameEntry;
+  scale?: 1 | 2;
+  clipRect?: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  };
+}
+
+export interface CopyPngToClipboardResult {
+  ok: boolean;
   error?: string;
 }
 

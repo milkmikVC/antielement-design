@@ -558,6 +558,28 @@ describe('local daemon server', () => {
       mcpLastSeenAt: string | null;
     };
     expect(typeof healthAfter.mcpLastSeenAt).toBe('string');
+
+    const localePut = await fetch(`${baseUrl}/api/studio/context`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        view: 'home',
+        projectId: null,
+        artifactId: null,
+        frameId: null,
+        locale: 'zh-CN',
+      }),
+    });
+    expect(localePut.status).toBe(200);
+    const localePutJson = (await localePut.json()) as { context: { locale?: string } };
+    expect(localePutJson.context.locale).toBe('zh-CN');
+
+    const afterLocaleGet = (await (await fetch(`${baseUrl}/api/studio/context`)).json()) as {
+      context: { locale?: string };
+      locale?: string;
+    };
+    expect(afterLocaleGet.locale).toBe('zh-CN');
+    expect(afterLocaleGet.context.locale).toBe('zh-CN');
   });
 
   it('opens an artifact via POST /api/studio/open and broadcasts studio.openArtifact', async () => {
@@ -636,5 +658,645 @@ describe('local daemon server', () => {
     } finally {
       ws.close();
     }
+  });
+
+  it('imports Claude Design v3 design system bundles, resolves /_blob/ & @dsCard, and supports v2 package APIs & legacy detection', async () => {
+    const { baseUrl } = await setupTestDaemon();
+
+    await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'ds-v3-proj', name: 'DS v3 Project' }),
+    });
+
+    // 1. Legacy v1 artifact should return isLegacy: true
+    await fetch(`${baseUrl}/api/projects/ds-v3-proj/artifacts/legacy-sys`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Legacy System',
+        kind: 'design-system',
+        html: '<!doctype html><html><body><section data-ae-frame="foundations" data-title="Foundations" data-width="1440">Old</section></body></html>',
+      }),
+    });
+
+    const legacyRes = await fetch(
+      `${baseUrl}/api/projects/ds-v3-proj/artifacts/legacy-sys/design-system`,
+    );
+    expect(legacyRes.status).toBe(200);
+    expect(await legacyRes.json()).toMatchObject({
+      isLegacy: true,
+      package: null,
+    });
+
+    // 2. Import Claude Design v3 bundle zip (even with a non-DS filename)
+    const iconSvg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 2v12M2 8h12"/></svg>';
+    const dsZip = zipSync({
+      'project/design-system.json': strToU8(
+        JSON.stringify({
+          v: 3,
+          layout: 'files',
+          title: 'Acme Soft UI',
+          namespace: 'AcmeSoftUI',
+          groups: ['Icons'],
+          assetGroups: {
+            Icons: {
+              name: 'Icons',
+              tile: 'xs',
+              order: ['plus.svg'],
+              files: {
+                'plus.svg': {
+                  name: 'plus.svg',
+                  blob: 'abc123blob',
+                  size: iconSvg.length,
+                  type: 'image/svg+xml',
+                },
+              },
+            },
+          },
+        }),
+      ),
+      'project/tokens.json': strToU8(
+        JSON.stringify({
+          name: 'Acme Soft UI',
+          color: {
+            tokens: [
+              { name: 'sg-color-bg-page', value: '#f9fafb', usage: 'Page ground' },
+              { name: 'sg-color-bg-surface', value: '#ffffff', usage: 'Card surface' },
+              { name: 'sg-color-text', value: '#1c2024', usage: 'Primary ink (16.4:1)' },
+              { name: 'sg-color-primary', value: '#339cff', usage: 'Brand blue ⚠ 2.9:1' },
+            ],
+          },
+          type: {
+            families: { sans: 'Inter, sans-serif', mono: 'JetBrains Mono, monospace' },
+            groups: [
+              {
+                name: 'Interface',
+                family: 'sans',
+                styles: [
+                  { name: 'sgTypeBody', fontSize: '14px', lineHeight: '20px', fontWeight: 500, sample: 'Body sample' },
+                  { name: 'text-display', fontSize: '36px', lineHeight: 1.1, fontWeight: 700, sample: 'Display heading' },
+                ],
+              },
+            ],
+          },
+          spacing: { tokens: [{ name: 'space-4', value: '16px', usage: 'Grid gap' }] },
+          radius: { tokens: [{ name: 'soft-radius-control', value: '16px', usage: 'Controls' }] },
+          shadow: { tokens: [{ name: 'sg-shadow-card', value: '0 2px 8px rgba(0,0,0,0.08)', usage: 'Card' }] },
+          layout: { tokens: [{ name: 'sg-layout-modal-width', value: '840px', usage: 'Modal' }] },
+        }),
+      ),
+      'project/README.md': strToU8('# Acme Soft UI\n\n## Content Rules\n\n- Use active verbs.\n'),
+      'project/assets/Icons/README.md': strToU8('# Icons\n\n16px solid icons.\n'),
+      'project/assets/Icons/plus.svg': strToU8(iconSvg),
+      'project/components/bundle.css': strToU8('.soft-btn { background: var(--sg-color-primary); color: #fff; }'),
+      'project/components/index.d.ts': strToU8('export declare function SoftBtn(): any;\n'),
+      'project/components/Cover/preview.html': strToU8(
+        '<!-- @dsCard height=240 -->\n<!doctype html><html><body><h1>Acme Cover</h1></body></html>',
+      ),
+      'project/components/SoftBtn/README.md': strToU8('# SoftBtn\n\nPrimary action button.\n'),
+      'project/components/SoftBtn/preview.html': strToU8(
+        '<!-- @dsCard group="Actions" height=180 subtitle="Primary CTA" -->\n<!doctype html><html><body><button class="soft-btn"><img src="/_blob/abc123blob" />Go</button></body></html>',
+      ),
+    });
+
+    const importRes = await fetch(`${baseUrl}/api/projects/ds-v3-proj/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        format: 'zip',
+        zipBase64: Buffer.from(dsZip).toString('base64'),
+        filename: 'random-archive-name.zip',
+        syncDesignSystem: true,
+      }),
+    });
+    expect(importRes.status).toBe(200);
+    const imported = (await importRes.json()) as {
+      meta: { id: string; kind: string; designSystemVersion: number; title: string };
+      syncedDesignMd: boolean;
+      frameCount: number;
+    };
+    expect(imported.meta).toMatchObject({
+      kind: 'design-system',
+      designSystemVersion: 2,
+      title: 'Acme Soft UI',
+    });
+    expect(imported.syncedDesignMd).toBe(true);
+    expect(imported.frameCount).toBeGreaterThanOrEqual(8);
+
+    const artRes = await fetch(
+      `${baseUrl}/api/projects/ds-v3-proj/artifacts/${encodeURIComponent(imported.meta.id)}`,
+    );
+    const artDetail = (await artRes.json()) as ArtifactDetail;
+    expect(artDetail.html).toContain('--sg-color-primary: #339cff;');
+    expect(artDetail.html).toContain('.soft-btn { background: var(--sg-color-primary);');
+    expect(artDetail.html).not.toContain('/_blob/abc123blob');
+    expect(artDetail.html).toContain('data-ae-frame="ds-components-actions"');
+    expect(artDetail.html).toContain('data-ae-frame="ds-assets"');
+
+    const dsPkgRes = await fetch(
+      `${baseUrl}/api/projects/ds-v3-proj/artifacts/${encodeURIComponent(imported.meta.id)}/design-system`,
+    );
+    expect(dsPkgRes.status).toBe(200);
+    const dsPkgPayload = (await dsPkgRes.json()) as {
+      isLegacy: boolean;
+      package: { title: string; componentCount: number; assetCount: number; docs: Array<{ path: string }>; files: Array<{ path: string }> };
+      projectDesignMd: string;
+    };
+    expect(dsPkgPayload.isLegacy).toBe(false);
+    expect(dsPkgPayload.package.title).toBe('Acme Soft UI');
+    expect(dsPkgPayload.package.componentCount).toBe(1);
+    expect(dsPkgPayload.package.assetCount).toBe(1);
+    expect(dsPkgPayload.package.docs.some((d) => d.path === 'README.md')).toBe(true);
+    expect(dsPkgPayload.package.docs.some((d) => d.path === 'components/SoftBtn/README.md')).toBe(true);
+    expect(dsPkgPayload.projectDesignMd).toContain('schemaVersion: 2');
+
+    // 3. File read + path traversal rejection
+    const fileRes = await fetch(
+      `${baseUrl}/api/projects/ds-v3-proj/design-system/file?path=${encodeURIComponent('components/index.d.ts')}&artifactId=${encodeURIComponent(imported.meta.id)}`,
+    );
+    expect(fileRes.status).toBe(200);
+    expect(await fileRes.json()).toMatchObject({
+      path: 'components/index.d.ts',
+      encoding: 'utf8',
+    });
+
+    const traversalRes = await fetch(
+      `${baseUrl}/api/projects/ds-v3-proj/design-system/file?path=${encodeURIComponent('../manifest.json')}`,
+    );
+    expect(traversalRes.status).toBe(400);
+
+    // 4. Upgrade legacy-sys in place via PUT /design-system/package
+    const upgradeRes = await fetch(`${baseUrl}/api/projects/ds-v3-proj/design-system/package`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        artifactId: 'legacy-sys',
+        title: 'Upgraded System',
+        tokens: {
+          color: { tokens: [{ name: 'ae-accent', value: '#c86446', usage: 'Accent' }] },
+        },
+        readme: '# Upgraded System\n\nNow v2.',
+      }),
+    });
+    expect(upgradeRes.status).toBe(200);
+    const upgradedDsRes = await fetch(
+      `${baseUrl}/api/projects/ds-v3-proj/artifacts/legacy-sys/design-system`,
+    );
+    expect(await upgradedDsRes.json()).toMatchObject({
+      isLegacy: false,
+      package: { schemaVersion: 2, title: 'Upgraded System' },
+    });
+  });
+
+  it('bundles binary fonts into design-system/fonts/ and patches color, type, and spacing tokens via PATCH', async () => {
+    const { baseUrl, homeDir } = await setupTestDaemon();
+
+    await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'font-ds-proj', name: 'Font DS Project' }),
+    });
+
+    const fontFixturePath = path.join(homeDir, 'custom-sans.woff2');
+    await fs.writeFile(fontFixturePath, Buffer.from('wOF2-mock-font-bytes'));
+
+    const putRes = await fetch(`${baseUrl}/api/projects/font-ds-proj/design-system/package`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        artifactId: 'font-ds',
+        title: 'Font DS',
+        tokens: {
+          color: { tokens: [{ name: 'ae-accent', value: '#c86446', usage: 'Accent' }] },
+          type: {
+            families: { sans: "'Custom Sans', sans-serif" },
+            groups: [
+              {
+                name: 'Interface',
+                family: 'sans',
+                styles: [
+                  { name: 'aeBody', fontSize: '14px', lineHeight: '20px', fontWeight: 500, letterSpacing: '0em', sample: 'Hello' },
+                ],
+              },
+            ],
+          },
+          spacing: { tokens: [{ name: 'space-4', value: '16px', usage: 'Grid gap' }] },
+        },
+        fonts: [
+          {
+            family: 'Custom Sans',
+            sourcePath: fontFixturePath,
+            weight: '400 700',
+            style: 'normal',
+            unicodeRange: 'U+0000-00FF',
+          },
+        ],
+        readme: '# Font DS\n',
+      }),
+    });
+    expect(putRes.status).toBe(200);
+    const putData = (await putRes.json()) as {
+      package: { files: Array<{ path: string; kind: string }> };
+    };
+    expect(putData.package.files.some((f) => f.path === 'fonts/custom-sans.woff2' && f.kind === 'font')).toBe(true);
+
+    const artRes = await fetch(`${baseUrl}/api/projects/font-ds-proj/artifacts/font-ds`);
+    const artDetail = (await artRes.json()) as ArtifactDetail;
+    expect(artDetail.html).toContain("font-family: \"Custom Sans\"");
+    expect(artDetail.html).toContain('data:font/woff2;base64,');
+    expect(artDetail.html).toContain('unicode-range: U+0000-00FF');
+    expect(artDetail.html).toContain('data-ds-token-edit="color"');
+    expect(artDetail.html).toContain('data-ds-token-edit="type"');
+    expect(artDetail.html).toContain('data-ds-token-edit="simple"');
+
+    // Patch color, typography, and spacing tokens
+    const patchColorRes = await fetch(
+      `${baseUrl}/api/projects/font-ds-proj/artifacts/font-ds/design-system/tokens`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind: 'color', name: 'ae-accent', value: '#1a73e8' }),
+      },
+    );
+    expect(patchColorRes.status).toBe(200);
+
+    const patchTypeRes = await fetch(
+      `${baseUrl}/api/projects/font-ds-proj/artifacts/font-ds/design-system/tokens`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'type',
+          groupName: 'Interface',
+          styleName: 'aeBody',
+          fontSize: '18px',
+          fontWeight: 600,
+          lineHeight: '26px',
+          letterSpacing: '-0.01em',
+        }),
+      },
+    );
+    expect(patchTypeRes.status).toBe(200);
+
+    const patchSpacingRes = await fetch(
+      `${baseUrl}/api/projects/font-ds-proj/artifacts/font-ds/design-system/tokens`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind: 'simple', category: 'spacing', name: 'space-4', value: '24px' }),
+      },
+    );
+    expect(patchSpacingRes.status).toBe(200);
+
+    const updatedArtRes = await fetch(`${baseUrl}/api/projects/font-ds-proj/artifacts/font-ds`);
+    const updatedArt = (await updatedArtRes.json()) as ArtifactDetail;
+    expect(updatedArt.html).toContain('--ae-accent: #1a73e8;');
+    expect(updatedArt.html).toContain('--space-4: 24px;');
+    expect(updatedArt.html).toContain('font-size:18px;');
+
+    const updatedTokensFile = await fetch(
+      `${baseUrl}/api/projects/font-ds-proj/design-system/file?path=tokens.json&artifactId=font-ds`,
+    );
+    const updatedTokensPayload = (await updatedTokensFile.json()) as { content: string };
+    expect(updatedTokensPayload.content).toContain('#1a73e8');
+    expect(updatedTokensPayload.content).toContain('"24px"');
+    expect(updatedTokensPayload.content).toContain('"18px"');
+  });
+
+  it('enforces 4-layer locks (Design System, Artifact, Frame, Element) and supports PATCH /frames/:frameId', async () => {
+    const { baseUrl } = await setupTestDaemon();
+
+    await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'lock-proj', name: 'Lock Project' }),
+    });
+
+    const twoFrameHtml = `<!doctype html>
+<html>
+  <body>
+    <section data-ae-frame="home" data-title="Home" data-width="1440">
+      <header data-dc-id="top-nav"><a href="/">Brand</a></header>
+      <main data-dc-id="hero"><h1>Hero Title</h1></main>
+    </section>
+    <section data-ae-frame="detail" data-title="Detail" data-width="1440">
+      <div data-dc-id="detail-card"><p>Initial detail</p></div>
+    </section>
+    <script>
+      const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{"accentColor":"#D97757"}/*EDITMODE-END*/;
+    </script>
+  </body>
+</html>`;
+
+    await fetch(`${baseUrl}/api/projects/lock-proj/artifacts/site-ui`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Site UI', html: twoFrameHtml }),
+    });
+
+    // 1. Artifact lock blocks PUT, PATCH editmode, PATCH frame, DELETE, POST comment, and metadata edits
+    const lockArtRes = await fetch(`${baseUrl}/api/projects/lock-proj/artifacts/site-ui`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ locked: true }),
+    });
+    expect(lockArtRes.status).toBe(200);
+    expect(await lockArtRes.json()).toMatchObject({ meta: { locked: true } });
+
+    expect(
+      (
+        await fetch(`${baseUrl}/api/projects/lock-proj/artifacts/site-ui`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ html: twoFrameHtml }),
+        })
+      ).status,
+    ).toBe(423);
+
+    expect(
+      (
+        await fetch(`${baseUrl}/api/projects/lock-proj/artifacts/site-ui/editmode`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ edits: { accentColor: '#000' } }),
+        })
+      ).status,
+    ).toBe(423);
+
+    expect(
+      (
+        await fetch(`${baseUrl}/api/projects/lock-proj/artifacts/site-ui/frames/detail`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ html: '<div>Blocked</div>' }),
+        })
+      ).status,
+    ).toBe(423);
+
+    expect(
+      (
+        await fetch(`${baseUrl}/api/projects/lock-proj/artifacts/site-ui`, {
+          method: 'DELETE',
+        })
+      ).status,
+    ).toBe(423);
+
+    expect(
+      (
+        await fetch(`${baseUrl}/api/projects/lock-proj/artifacts/site-ui/comments`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            anchor: { frameId: 'home', xRatio: 0.5, yRatio: 0.5 },
+            body: 'Blocked comment',
+          }),
+        })
+      ).status,
+    ).toBe(423);
+
+    expect(
+      (
+        await fetch(`${baseUrl}/api/projects/lock-proj/artifacts/site-ui`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title: 'Renamed While Locked' }),
+        })
+      ).status,
+    ).toBe(423);
+
+    // MCP client cannot mutate lock state
+    expect(
+      (
+        await fetch(`${baseUrl}/api/projects/lock-proj/artifacts/site-ui`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Antielement-Client': 'antigravity-mcp',
+          },
+          body: JSON.stringify({ locked: false }),
+        })
+      ).status,
+    ).toBe(403);
+
+    expect(
+      (
+        await fetch(`${baseUrl}/api/projects/lock-proj/artifacts/site-ui/locks`, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Antielement-Client': 'antigravity-mcp',
+          },
+          body: JSON.stringify({ frames: [], elements: [] }),
+        })
+      ).status,
+    ).toBe(403);
+
+    // Unlock artifact
+    const unlockArtRes = await fetch(`${baseUrl}/api/projects/lock-proj/artifacts/site-ui`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ locked: false }),
+    });
+    expect(unlockArtRes.status).toBe(200);
+
+    // 2. Frame lock & locks.updated WS + PATCH /frames/:frameId
+    const { ws, events } = await connectWs(baseUrl);
+    try {
+      const putLocksRes = await fetch(
+        `${baseUrl}/api/projects/lock-proj/artifacts/site-ui/locks`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            frames: ['home'],
+            elements: [
+              {
+                frameId: 'detail',
+                dcId: 'detail-card',
+                selector: '[data-dc-id="detail-card"]',
+                label: 'Detail Card',
+                lockedAt: '2026-12-07T00:00:00Z',
+              },
+            ],
+          }),
+        },
+      );
+      expect(putLocksRes.status).toBe(200);
+      const locksEv = await waitForEvent(
+        events,
+        (e) => e.type === 'locks.updated' && e.artifactId === 'site-ui',
+      );
+      expect(locksEv).toMatchObject({
+        type: 'locks.updated',
+        locks: { frames: ['home'] },
+      });
+    } finally {
+      ws.close();
+    }
+
+    // Modifying locked frame via PUT or PATCH /frames/home -> 423
+    expect(
+      (
+        await fetch(`${baseUrl}/api/projects/lock-proj/artifacts/site-ui`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ html: twoFrameHtml.replace('Hero Title', 'Hacked Hero') }),
+        })
+      ).status,
+    ).toBe(423);
+
+    expect(
+      (
+        await fetch(`${baseUrl}/api/projects/lock-proj/artifacts/site-ui/frames/home`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ html: '<main>New Home</main>' }),
+        })
+      ).status,
+    ).toBe(423);
+
+    // Commenting on locked frame or locked element -> 423
+    expect(
+      (
+        await fetch(`${baseUrl}/api/projects/lock-proj/artifacts/site-ui/comments`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            anchor: { frameId: 'home', xRatio: 0.2, yRatio: 0.2 },
+            body: 'Cannot comment on locked page',
+          }),
+        })
+      ).status,
+    ).toBe(423);
+
+    expect(
+      (
+        await fetch(`${baseUrl}/api/projects/lock-proj/artifacts/site-ui/comments`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            anchor: {
+              frameId: 'detail',
+              dcId: 'detail-card',
+              selector: '[data-dc-id="detail-card"]',
+              xRatio: 0.4,
+              yRatio: 0.4,
+            },
+            body: 'Cannot comment on locked element',
+          }),
+        })
+      ).status,
+    ).toBe(423);
+
+    // Modifying locked element inside unlocked frame "detail" -> 423
+    expect(
+      (
+        await fetch(`${baseUrl}/api/projects/lock-proj/artifacts/site-ui/frames/detail`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            html: '<div data-dc-id="detail-card"><p>Mutated locked card</p></div>',
+          }),
+        })
+      ).status,
+    ).toBe(423);
+
+    // Modifying sibling content inside unlocked frame "detail" while keeping locked element intact -> 200
+    const validDetailPatch = await fetch(
+      `${baseUrl}/api/projects/lock-proj/artifacts/site-ui/frames/detail`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          html: '<div data-dc-id="detail-card"><p>Initial detail</p></div><footer>Added footer</footer>',
+          title: 'Detail Updated',
+        }),
+      },
+    );
+    expect(validDetailPatch.status).toBe(200);
+
+    // Appending a new frame via PATCH /frames/pricing?createIfMissing=true preserves locked frame & EDITMODE
+    const appendFrameRes = await fetch(
+      `${baseUrl}/api/projects/lock-proj/artifacts/site-ui/frames/pricing`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          html: '<div data-dc-id="pricing-grid">Pricing Plans</div>',
+          title: 'Pricing',
+          width: 1440,
+          createIfMissing: true,
+        }),
+      },
+    );
+    expect(appendFrameRes.status).toBe(200);
+    expect(await appendFrameRes.json()).toMatchObject({
+      frameId: 'pricing',
+      created: true,
+      editModeDefaults: { accentColor: '#D97757' },
+    });
+
+    // 3. Design System artifact lock syncs manifest.designSystemLocked and blocks all DS writes
+    await fetch(`${baseUrl}/api/projects/lock-proj/design-system/package`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        artifactId: 'core-ds',
+        title: 'Lockable DS',
+        tokens: {
+          color: { tokens: [{ name: 'ae-accent', value: '#c86446', usage: 'Accent' }] },
+        },
+        readme: '# Lockable DS',
+      }),
+    });
+
+    const lockDsRes = await fetch(`${baseUrl}/api/projects/lock-proj/artifacts/core-ds`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ locked: true }),
+    });
+    expect(lockDsRes.status).toBe(200);
+
+    const dsMdRes = await fetch(`${baseUrl}/api/projects/lock-proj/design-system`);
+    expect(await dsMdRes.json()).toMatchObject({ locked: true });
+
+    const dsPkgStateRes = await fetch(
+      `${baseUrl}/api/projects/lock-proj/artifacts/core-ds/design-system`,
+    );
+    expect(await dsPkgStateRes.json()).toMatchObject({ locked: true });
+
+    expect(
+      (
+        await fetch(`${baseUrl}/api/projects/lock-proj/design-system`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ content: '# Overwrite attempt' }),
+        })
+      ).status,
+    ).toBe(423);
+
+    expect(
+      (
+        await fetch(`${baseUrl}/api/projects/lock-proj/design-system/package`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            artifactId: 'core-ds',
+            tokens: { color: { tokens: [{ name: 'ae-accent', value: '#000', usage: 'x' }] } },
+          }),
+        })
+      ).status,
+    ).toBe(423);
+
+    expect(
+      (
+        await fetch(`${baseUrl}/api/projects/lock-proj/artifacts/core-ds/design-system/tokens`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ kind: 'color', name: 'ae-accent', value: '#000' }),
+        })
+      ).status,
+    ).toBe(423);
   });
 });

@@ -1,4 +1,8 @@
 import type {
+  AppUpdateActionResult,
+  AppUpdateState,
+  CopyPngToClipboardRequest,
+  CopyPngToClipboardResult,
   DesktopStatusSnapshot,
   ExportArtifactRequest,
   ExportArtifactResult,
@@ -15,7 +19,18 @@ declare global {
       getStatus: () => Promise<DesktopStatusSnapshot>;
       ensureDaemon: () => Promise<DesktopStatusSnapshot>;
       installPlugin?: () => Promise<PluginInstallResult>;
+      getUpdateState?: () => Promise<AppUpdateState>;
+      checkForUpdates?: (opts?: { silent?: boolean }) => Promise<AppUpdateActionResult>;
+      downloadUpdate?: () => Promise<AppUpdateActionResult>;
+      cancelUpdateDownload?: () => Promise<AppUpdateActionResult>;
+      installUpdate?: () => Promise<AppUpdateActionResult>;
+      openReleasePage?: () => Promise<{ ok: boolean; error?: string }>;
+      onUpdateState?: (cb: (state: AppUpdateState) => void) => () => void;
+      onOpenUpdatesDialog?: (cb: () => void) => () => void;
       exportArtifact: (req: ExportArtifactRequest) => Promise<ExportArtifactResult>;
+      copyPngToClipboard?: (req: CopyPngToClipboardRequest) => Promise<CopyPngToClipboardResult>;
+      onHistoryAction?: (cb: (action: 'undo' | 'redo') => void) => () => void;
+      nativeEditAction?: (action: 'undo' | 'redo') => Promise<void>;
       onExportProgress: (cb: (ev: ExportProgressEvent) => void) => () => void;
       getCachedThumbnail?: (req: ThumbnailLookupRequest) => Promise<ThumbnailResult>;
       renderThumbnail?: (req: ThumbnailRenderRequest) => Promise<ThumbnailResult>;

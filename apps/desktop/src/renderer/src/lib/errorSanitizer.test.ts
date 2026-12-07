@@ -49,4 +49,25 @@ describe('sanitizeErrorForUser', () => {
     const permRes = sanitizeErrorForUser(new Error('EACCES: permission denied'), 'export');
     expect(permRes.message).toContain('restricted');
   });
+
+  it('supports Simplified Chinese copy without leaking sensitive details', () => {
+    for (const ctx of contexts) {
+      for (const input of sensitiveInputs) {
+        const result = sanitizeErrorForUser(input, ctx, 'zh-CN');
+        const combined = `${result.title} ${result.message} ${result.suggestion ?? ''}`;
+
+        expect(result.title.length).toBeGreaterThan(0);
+        expect(result.message.length).toBeGreaterThan(0);
+        expect(combined).not.toMatch(/\/Users\/|C:\\|127\.0\.0\.1|47821|\.antielement-design/i);
+        expect(combined).not.toMatch(/\b(ENOENT|EACCES|ECONNREFUSED|TypeError|exporter\.ts|captureScreenshot|bundleHydrate)\b/);
+      }
+    }
+
+    const timeoutZh = sanitizeErrorForUser(new Error('Request timed out'), 'export', 'zh-CN');
+    expect(timeoutZh.title).toBe('导出未能完成');
+    expect(timeoutZh.message).toContain('耗时超出预期');
+
+    const lockedZh = sanitizeErrorForUser(new Error('423 Locked'), 'save', 'zh-CN');
+    expect(lockedZh.message).toContain('已锁定');
+  });
 });
