@@ -14,6 +14,8 @@ import type {
   DesignSystemTokenPatch,
   ImportArtifactInput,
   ImportArtifactResult,
+  InjectFontsRequest,
+  InjectFontsResult,
   ProjectManifest,
   ProjectSnapshot,
   SetStudioContextInput,
@@ -21,7 +23,12 @@ import type {
   UpdateCommentInput,
   UpdateProjectInput,
   UpsertArtifactInput,
+  WorkspaceFontsResponse,
 } from '@antielement/shared';
+
+export interface MutationOptions {
+  mutationId?: string;
+}
 
 export interface DaemonClient {
   baseUrl: string;
@@ -47,12 +54,14 @@ export interface DaemonClient {
     projectId: string,
     artifactId: string,
     patch: DesignSystemTokenPatch,
+    options?: MutationOptions,
   ) => Promise<{ updatedAt: string; package: DesignSystemPackage; syncedDesignMd: boolean }>;
   getArtifact: (projectId: string, artifactId: string) => Promise<ArtifactDetail>;
   upsertArtifact: (
     projectId: string,
     artifactId: string,
     input: UpsertArtifactInput,
+    options?: MutationOptions,
   ) => Promise<{ meta: ArtifactMeta; editModeDefaults: Record<string, unknown> | null }>;
   updateArtifactMeta: (
     projectId: string,
@@ -60,6 +69,13 @@ export interface DaemonClient {
     input: UpdateArtifactMetaInput,
   ) => Promise<{ meta: ArtifactMeta }>;
   deleteArtifact: (projectId: string, artifactId: string) => Promise<void>;
+  listFonts: (projectId: string, artifactId?: string) => Promise<WorkspaceFontsResponse>;
+  injectFonts: (projectId: string, input: InjectFontsRequest) => Promise<InjectFontsResult>;
+  removeFont: (
+    projectId: string,
+    fontId: string,
+    opts?: { scope?: 'project' | 'artifact'; artifactId?: string },
+  ) => Promise<{ deleted: boolean; scope: 'project' | 'artifact'; artifactId?: string; updatedAt: string }>;
   importArtifact: (
     projectId: string,
     input: ImportArtifactInput,
@@ -68,6 +84,7 @@ export interface DaemonClient {
     projectId: string,
     artifactId: string,
     edits: Record<string, unknown>,
+    options?: MutationOptions,
   ) => Promise<{ merged: Record<string, unknown>; updatedAt: string }>;
   upsertArtifactLocks: (
     projectId: string,
@@ -173,7 +190,7 @@ export function createDaemonClient(daemonInfo: DaemonInfo): DaemonClient {
         `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/design-system/file?${params.toString()}`,
       );
     },
-    patchDesignSystemToken(projectId, artifactId, patch) {
+    patchDesignSystemToken(projectId, artifactId, patch, options) {
       return requestJson<{
         updatedAt: string;
         package: DesignSystemPackage;
@@ -182,6 +199,9 @@ export function createDaemonClient(daemonInfo: DaemonInfo): DaemonClient {
         `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/design-system/tokens`,
         {
           method: 'PATCH',
+          headers: options?.mutationId
+            ? { 'X-Antielement-Mutation-Id': options.mutationId }
+            : undefined,
           body: JSON.stringify(patch),
         },
       );
@@ -191,11 +211,14 @@ export function createDaemonClient(daemonInfo: DaemonInfo): DaemonClient {
         `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}`,
       );
     },
-    upsertArtifact(projectId, artifactId, input) {
+    upsertArtifact(projectId, artifactId, input, options) {
       return requestJson<{ meta: ArtifactMeta; editModeDefaults: Record<string, unknown> | null }>(
         `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}`,
         {
           method: 'PUT',
+          headers: options?.mutationId
+            ? { 'X-Antielement-Mutation-Id': options.mutationId }
+            : undefined,
           body: JSON.stringify(input),
         },
       );
@@ -215,6 +238,37 @@ export function createDaemonClient(daemonInfo: DaemonInfo): DaemonClient {
         { method: 'DELETE' },
       );
     },
+    listFonts(projectId, artifactId) {
+      const qs = artifactId ? `?artifactId=${encodeURIComponent(artifactId)}` : '';
+      return requestJson<WorkspaceFontsResponse>(
+        `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/fonts${qs}`,
+      );
+    },
+    injectFonts(projectId, input) {
+      return requestJson<InjectFontsResult>(
+        `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/fonts`,
+        {
+          method: 'POST',
+          body: JSON.stringify(input),
+        },
+      );
+    },
+    removeFont(projectId, fontId, opts) {
+      const params = new URLSearchParams();
+      if (opts?.scope) params.set('scope', opts.scope);
+      if (opts?.artifactId) params.set('artifactId', opts.artifactId);
+      const query = params.toString();
+      const suffix = query ? `?${query}` : '';
+      return requestJson<{
+        deleted: boolean;
+        scope: 'project' | 'artifact';
+        artifactId?: string;
+        updatedAt: string;
+      }>(
+        `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/fonts/${encodeURIComponent(fontId)}${suffix}`,
+        { method: 'DELETE' },
+      );
+    },
     importArtifact(projectId, input) {
       return requestJson<ImportArtifactResult>(
         `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/import`,
@@ -224,11 +278,14 @@ export function createDaemonClient(daemonInfo: DaemonInfo): DaemonClient {
         },
       );
     },
-    patchArtifactEditMode(projectId, artifactId, edits) {
+    patchArtifactEditMode(projectId, artifactId, edits, options) {
       return requestJson<{ merged: Record<string, unknown>; updatedAt: string }>(
         `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/editmode`,
         {
           method: 'PATCH',
+          headers: options?.mutationId
+            ? { 'X-Antielement-Mutation-Id': options.mutationId }
+            : undefined,
           body: JSON.stringify({ edits }),
         },
       );

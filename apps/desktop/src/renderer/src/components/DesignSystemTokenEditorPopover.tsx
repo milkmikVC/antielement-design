@@ -1,7 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '@iconify/react';
-import type { DesignSystemTokenPatch } from '@antielement/shared';
+import type { DesignSystemTokenPatch, WorkspaceFontEntry } from '@antielement/shared';
 import { useI18n } from '../i18n';
+import { extractPrimaryFontName, formatFontFamilyCss } from '../lib/workspaceFonts';
+import { FontPicker, type ExtraFontOption } from './FontPicker';
 import { FloatingDismissLayer } from './ui/floating-layer';
 
 export interface DsEditorColorState {
@@ -37,12 +39,18 @@ export interface DsTypeLiveView {
   lineHeight: string;
   fontWeight: string;
   letterSpacing: string;
+  preview?: boolean;
 }
 
 interface DesignSystemTokenEditorPopoverProps {
   editor: DsEditorState;
   stageWidth: number;
   stageHeight: number;
+  workspaceFonts?: WorkspaceFontEntry[];
+  pageFonts?: string[];
+  systemFonts?: string[];
+  fontsLoading?: boolean;
+  onRemoveWorkspaceFont?: (font: WorkspaceFontEntry) => Promise<void> | void;
   onLiveUpdate: (patch: DesignSystemTokenPatch, typeView?: DsTypeLiveView) => void;
   onCommit: (patch: DesignSystemTokenPatch) => void;
   onClose: () => void;
@@ -171,10 +179,21 @@ function splitNumUnit(raw: string, fallbackUnit: string): { num: string; unit: s
   return { num: raw.trim() || '14', unit: fallbackUnit };
 }
 
+function resolveInitialTypeFamilyCss(editor: DsEditorTypeState): string {
+  const fromMap = editor.families?.[editor.familyKey];
+  if (fromMap) return fromMap;
+  return formatFontFamilyCss(editor.familyLabel || editor.familyKey || 'sans-serif');
+}
+
 export const DesignSystemTokenEditorPopover: React.FC<DesignSystemTokenEditorPopoverProps> = ({
   editor,
   stageWidth,
   stageHeight,
+  workspaceFonts = [],
+  pageFonts = [],
+  systemFonts = [],
+  fontsLoading = false,
+  onRemoveWorkspaceFont,
   onLiveUpdate,
   onCommit,
   onClose,
@@ -202,6 +221,10 @@ export const DesignSystemTokenEditorPopover: React.FC<DesignSystemTokenEditorPop
   const [familyKey, setFamilyKey] = useState(
     editor.editorKind === 'type' ? editor.familyKey : 'sans',
   );
+  const [familyCss, setFamilyCss] = useState(() =>
+    editor.editorKind === 'type' ? resolveInitialTypeFamilyCss(editor) : 'sans-serif',
+  );
+  const [fontPickerOpen, setFontPickerOpen] = useState(false);
   const [fontWeight, setFontWeight] = useState(
     editor.editorKind === 'type' ? String(editor.fontWeight || '500') : '500',
   );
@@ -238,6 +261,8 @@ export const DesignSystemTokenEditorPopover: React.FC<DesignSystemTokenEditorPop
       latestColorRef.current = editor.value;
     } else {
       setFamilyKey(editor.familyKey || 'sans');
+      setFamilyCss(resolveInitialTypeFamilyCss(editor));
+      setFontPickerOpen(false);
       setFontWeight(String(editor.fontWeight || '500'));
       setFontSizeState(splitNumUnit(editor.fontSize, 'px'));
       setLineHeightState(
@@ -355,6 +380,7 @@ export const DesignSystemTokenEditorPopover: React.FC<DesignSystemTokenEditorPop
   const emitType = (
     nextVals: {
       familyKey?: string;
+      familyCss?: string;
       fontWeight?: string;
       fontSize?: { num: string; unit: string };
       lineHeight?: { num: string; unit: string };
@@ -369,8 +395,8 @@ export const DesignSystemTokenEditorPopover: React.FC<DesignSystemTokenEditorPop
     const lh = nextVals.lineHeight ?? lineHeightState;
     const ls = nextVals.letterSpacing ?? letterSpacingState;
 
-    const famCss = editor.families[fk] || `${fk}, system-ui, sans-serif`;
-    const famLabel = famCss.split(',')[0]!.replace(/['"]/g, '').trim() || fk;
+    const famCss = nextVals.familyCss ?? editor.families[fk] ?? familyCss;
+    const famLabel = extractPrimaryFontName(famCss) || fk;
 
     const fsVal = fs.num ? `${fs.num}${fs.unit || 'px'}` : editor.fontSize;
     const lhVal = lh.num ? `${lh.num}${lh.unit}` : editor.lineHeight;
@@ -579,10 +605,65 @@ export const DesignSystemTokenEditorPopover: React.FC<DesignSystemTokenEditorPop
   ];
 
   // --- Typography ("Text") Popover ---
-  const familyEntries = Object.entries(editor.families || {});
+  const extraDsFonts: ExtraFontOption[] = Object.entries(editor.families || {}).map(
+    ([key, cssVal]) => ({
+      key,
+      family: extractPrimaryFontName(cssVal) || key,
+      cssValue: cssVal,
+      badge: key,
+    }),
+  );
+
+  const previewTypeFont = (previewCss: string | null) => {
+    if (editor.editorKind !== 'type') return;
+    const nextCss = previewCss ?? familyCss;
+    const nextLabel = extractPrimaryFontName(nextCss) || familyKey;
+    const fsVal = fontSizeState.num ? `${fontSizeState.num}${fontSizeState.unit || 'px'}` : editor.fontSize;
+    const lhVal = lineHeightState.num ? `${lineHeightState.num}${lineHeightState.unit}` : editor.lineHeight;
+    const lsVal = letterSpacingState.num
+      ? `${letterSpacingState.num}${letterSpacingState.unit || 'em'}`
+      : editor.letterSpacing;
+    onLiveUpdate(
+      {
+        kind: 'type',
+        groupName: editor.groupName,
+        styleName: editor.styleName,
+        family: familyKey,
+      },
+      {
+        groupName: editor.groupName,
+        styleName: editor.styleName,
+        familyKey,
+        familyLabel: nextLabel,
+        familyCss: nextCss,
+        fontSize: fsVal,
+        lineHeight: lhVal,
+        fontWeight,
+        letterSpacing: lsVal,
+        preview: true,
+      },
+    );
+  };
+
+  const handleSelectTypeFont = (selectedCss: string) => {
+    if (editor.editorKind !== 'type') return;
+    const primary = extractPrimaryFontName(selectedCss);
+    const matched = Object.entries(editor.families || {}).find(
+      ([k, v]) =>
+        k === selectedCss ||
+        extractPrimaryFontName(v).toLowerCase() === primary.toLowerCase(),
+    );
+    const nextKey = matched ? matched[0] : selectedCss;
+    const nextCss = matched ? matched[1] : selectedCss;
+    setFamilyKey(nextKey);
+    setFamilyCss(nextCss);
+    emitType({ familyKey: nextKey, familyCss: nextCss }, true);
+  };
+
   return (
     <FloatingDismissLayer
       onDismiss={handleClose}
+      dismissDisabled={fontPickerOpen}
       className="ae-pop-in absolute w-[292px] rounded-[16px] border border-border-strong bg-surface p-3.5 shadow-[var(--ae-shadow-float)] select-none"
       style={{ left: `${left}px`, top: `${top}px` }}
     >
@@ -601,26 +682,22 @@ export const DesignSystemTokenEditorPopover: React.FC<DesignSystemTokenEditorPop
       </div>
 
       {/* Font Family */}
-      <div className="relative mb-2.5">
-        <select
-          value={familyKey}
-          onChange={(e) => {
-            const nextKey = e.target.value;
-            setFamilyKey(nextKey);
-            emitType({ familyKey: nextKey }, true);
-          }}
-          className="h-9 w-full cursor-pointer appearance-none rounded-[10px] bg-surface-elevated pr-8 pl-3 text-[12.5px] font-medium text-foreground focus:ring-1 focus:ring-[#1a73e8] focus:outline-none"
-          aria-label={t('dsTokenEditor.fontFamilyAria')}
-        >
-          {familyEntries.map(([key, cssVal]) => (
-            <option key={key} value={key}>
-              {cssVal.split(',')[0]?.replace(/['"]/g, '').trim() || key}
-            </option>
-          ))}
-        </select>
-        <Icon
-          icon="heroicons:chevron-down"
-          className="pointer-events-none absolute top-1/2 right-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
+      <div className="mb-2.5">
+        <FontPicker
+          value={familyCss}
+          extraFonts={extraDsFonts}
+          workspaceFonts={workspaceFonts}
+          pageFonts={pageFonts}
+          systemFonts={systemFonts}
+          loading={fontsLoading}
+          side="bottom"
+          align="start"
+          ariaLabel={t('dsTokenEditor.fontFamilyAria')}
+          triggerClassName="flex h-9 w-full cursor-pointer items-center justify-between gap-2 rounded-[10px] bg-surface-elevated px-3 text-left text-[12.5px] font-medium text-foreground outline-none transition-colors hover:bg-surface-hover focus:ring-1 focus:ring-[#1a73e8]"
+          onOpenChange={setFontPickerOpen}
+          onSelectFont={handleSelectTypeFont}
+          onPreviewFont={previewTypeFont}
+          onRemoveWorkspaceFont={onRemoveWorkspaceFont}
         />
       </div>
 

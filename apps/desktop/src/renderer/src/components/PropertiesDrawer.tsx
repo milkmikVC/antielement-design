@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { Icon } from '@iconify/react';
+import type { WorkspaceFontEntry } from '@antielement/shared';
 import { useI18n } from '../i18n';
 import type { SelectedElementInfo } from '../lib/styleOverrides';
+import { FontPicker } from './FontPicker';
 import { Button } from './ui/button';
 import { Slider } from './ui/slider';
 
@@ -12,22 +14,18 @@ interface PropertiesDrawerProps {
   artifactLocked?: boolean;
   saveState: SaveState;
   saveError: string | null;
+  workspaceFonts: WorkspaceFontEntry[];
+  pageFonts: string[];
+  systemFonts: string[];
+  fontsLoading?: boolean;
   onApplyStyle: (patch: Record<string, string | null>) => void;
+  onPreviewStyle?: (patch: Record<string, string> | null) => void;
+  onRemoveWorkspaceFont?: (font: WorkspaceFontEntry) => Promise<void> | void;
   onResetElement: () => void;
   onToggleLock?: () => void;
   onRetrySave: () => void;
   onClose: () => void;
 }
-
-const FONT_FAMILIES = [
-  'Google Sans',
-  'Noto Serif SC',
-  'PingFang SC',
-  'SF Pro Text',
-  'Inter',
-  'JetBrains Mono',
-  'system-ui',
-];
 
 const DraftInput: React.FC<{
   value: string;
@@ -73,7 +71,13 @@ export const PropertiesDrawer: React.FC<PropertiesDrawerProps> = ({
   artifactLocked = false,
   saveState,
   saveError,
+  workspaceFonts,
+  pageFonts,
+  systemFonts,
+  fontsLoading = false,
   onApplyStyle,
+  onPreviewStyle,
+  onRemoveWorkspaceFont,
   onResetElement,
   onToggleLock,
   onRetrySave,
@@ -122,10 +126,6 @@ export const PropertiesDrawer: React.FC<PropertiesDrawerProps> = ({
   const opacityPct = Math.round(Math.min(1, Math.max(0, Number(styles.opacity) || 1)) * 100);
   const radiusNum = Math.round(parseFloat(styles.borderRadius) || 0);
   const borderWidthNum = Math.round(parseFloat(styles.borderWidth) || 0);
-
-  const fontList = FONT_FAMILIES.includes(styles.fontFamily)
-    ? FONT_FAMILIES
-    : [styles.fontFamily, ...FONT_FAMILIES];
 
   const elementSubtitle =
     text && showTextFirst
@@ -226,17 +226,18 @@ export const PropertiesDrawer: React.FC<PropertiesDrawerProps> = ({
 
             <div className="grid grid-cols-[72px_1fr] items-center gap-2">
               <span className="text-[12px] text-muted-foreground">{t('properties.font')}</span>
-              <select
+              <FontPicker
                 value={styles.fontFamily}
-                onChange={(e) => onApplyStyle({ fontFamily: e.target.value })}
-                className="h-8 rounded-lg border border-border bg-surface px-2 text-[12px] text-foreground outline-none focus:border-accent"
-              >
-                {fontList.map((f) => (
-                  <option key={f} value={f}>
-                    {f}
-                  </option>
-                ))}
-              </select>
+                workspaceFonts={workspaceFonts}
+                pageFonts={pageFonts}
+                systemFonts={systemFonts}
+                loading={fontsLoading}
+                onSelectFont={(cssFontFamily) => onApplyStyle({ fontFamily: cssFontFamily })}
+                onPreviewFont={(cssFontFamily) =>
+                  onPreviewStyle?.(cssFontFamily ? { fontFamily: cssFontFamily } : null)
+                }
+                onRemoveWorkspaceFont={onRemoveWorkspaceFont}
+              />
             </div>
 
             <div className="grid grid-cols-[72px_1fr] items-center gap-2">

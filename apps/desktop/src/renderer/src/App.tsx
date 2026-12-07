@@ -20,6 +20,7 @@ import type {
   ExportProgressEvent,
   ImportArtifactInput,
   ProjectManifest,
+  WorkspaceFontEntry,
 } from '@antielement/shared';
 import { connectDaemonWs, createDaemonClient, type DaemonClient } from './api/daemonClient';
 import googleSansLatinExtUrl from './assets/fonts/google-sans-latin-ext.woff2?url';
@@ -93,6 +94,11 @@ import {
   type ComputedElementStyles,
   type SelectedElementInfo,
 } from './lib/styleOverrides';
+import {
+  buildEmbeddedWorkspaceFontAssets,
+  buildWorkspaceFontAssets,
+  syncDocumentWorkspaceFonts,
+} from './lib/workspaceFonts';
 
 type CopiedCanvasItem =
   | { kind: 'frame'; payload: CopiedFramePayload }
@@ -168,6 +174,11 @@ export const App: React.FC = () => {
   const [saveState, setSaveState] = useState<SaveState>('idle');
   const [saveError, setSaveError] = useState<string | null>(null);
   const [highlightedCommentId, setHighlightedCommentId] = useState<string | null>(null);
+
+  const [workspaceFonts, setWorkspaceFonts] = useState<WorkspaceFontEntry[]>([]);
+  const [systemFonts, setSystemFonts] = useState<string[]>([]);
+  const [pageFonts, setPageFonts] = useState<string[]>([]);
+  const [fontsLoading, setFontsLoading] = useState(false);
 
   const [dsSidebarOpen, setDsSidebarOpen] = useState(true);
   const [dsState, setDsState] = useState<ArtifactDesignSystemResponse | null>(null);
@@ -250,6 +261,19 @@ export const App: React.FC = () => {
     artifactId: string;
     updatedAt: string;
   } | null>(null);
+  const selfMutationIdsRef = useRef<Set<string>>(new Set());
+
+  const beginSelfMutation = useCallback((): string => {
+    const id =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `mut-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    selfMutationIdsRef.current.add(id);
+    window.setTimeout(() => {
+      selfMutationIdsRef.current.delete(id);
+    }, 30_000);
+    return id;
+  }, []);
 
   const client: DaemonClient | null = useMemo(
     () => (daemonInfo ? createDaemonClient(daemonInfo) : null),
@@ -546,6 +570,7 @@ export const App: React.FC = () => {
       setFocusedFrameId(null);
       setCanvasViewMode('overview');
       setPlayingFrameId(null);
+      setPageFonts([]);
       if (detail.meta.kind === 'design-system') {
         void loadArtifactDesignSystem(selectedProjectId, selectedArtifactId);
       } else {
@@ -565,6 +590,58 @@ export const App: React.FC = () => {
       setArtifactLoading(false);
     }
   }, [client, selectedProjectId, selectedArtifactId, loadArtifactDesignSystem]);
+
+  const loadWorkspaceFonts = useCallback(
+    async (projectId: string | null, artifactId: string | null) => {
+      if (!client || !projectId) {
+        setWorkspaceFonts([]);
+        return;
+      }
+      setFontsLoading(true);
+      try {
+        const res = await client.listFonts(projectId, artifactId ?? undefined);
+        if (selectedProjectIdRef.current === projectId) {
+          setWorkspaceFonts(Array.isArray(res.fonts) ? res.fonts : []);
+        }
+      } catch {
+        // Ignore transient font-listing failures during daemon reconnect.
+      } finally {
+        setFontsLoading(false);
+      }
+    },
+    [client],
+  );
+
+  useEffect(() => {
+    void loadWorkspaceFonts(selectedProjectId, selectedArtifactId);
+  }, [loadWorkspaceFonts, selectedProjectId, selectedArtifactId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!window.antielement?.listSystemFonts) {
+      return;
+    }
+    void window.antielement
+      .listSystemFonts()
+      .then((list) => {
+        if (!cancelled && Array.isArray(list)) {
+          setSystemFonts(list);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const workspaceFontAssets = useMemo(
+    () => buildWorkspaceFontAssets(workspaceFonts),
+    [workspaceFonts],
+  );
+
+  useEffect(() => {
+    syncDocumentWorkspaceFonts(document, workspaceFontAssets);
+  }, [workspaceFontAssets]);
 
   useEffect(() => {
     void loadArtifact();
@@ -642,11 +719,15 @@ export const App: React.FC = () => {
           event.artifactId === selectedArtifactId
         ) {
           const selfSaved = lastSelfSavedRef.current;
+          const isSelfMutation = Boolean(
+            event.mutationId && selfMutationIdsRef.current.has(event.mutationId),
+          );
           if (
-            selfSaved &&
-            selfSaved.projectId === event.projectId &&
-            selfSaved.artifactId === event.artifactId &&
-            selfSaved.updatedAt === event.updatedAt
+            isSelfMutation ||
+            (selfSaved &&
+              selfSaved.projectId === event.projectId &&
+              selfSaved.artifactId === event.artifactId &&
+              selfSaved.updatedAt === event.updatedAt)
           ) {
             setProjects((prev) =>
               prev.map((p) =>
@@ -665,11 +746,19 @@ export const App: React.FC = () => {
           }
           void loadArtifact();
         } else if (
+          event.type === 'fonts.updated' &&
+          event.projectId === selectedProjectId
+        ) {
+          void loadWorkspaceFonts(selectedProjectId, selectedArtifactId);
+        } else if (
           event.type === 'designSystem.updated' &&
           event.projectId === selectedProjectId &&
           selectedArtifactId &&
           artifactDetail?.meta.kind === 'design-system'
         ) {
+          if (event.mutationId && selfMutationIdsRef.current.has(event.mutationId)) {
+            return;
+          }
           void loadArtifactDesignSystem(selectedProjectId, selectedArtifactId);
         } else if (
           event.type === 'artifact.deleted' &&
@@ -742,6 +831,7 @@ export const App: React.FC = () => {
     selectedArtifactId,
     loadArtifact,
     loadArtifactDesignSystem,
+    loadWorkspaceFonts,
     artifactDetail?.meta.kind,
     refreshProjects,
     sendCanvasCommand,
@@ -1285,7 +1375,15 @@ export const App: React.FC = () => {
         throw err;
       }
     },
-    [client, selectedProjectId, selectedArtifactId, artifactDetail, showCanvasNotice],
+    [
+      client,
+      selectedProjectId,
+      selectedArtifactId,
+      artifactDetail,
+      showCanvasNotice,
+      beginSelfMutation,
+      loadWorkspaceFonts,
+    ],
   );
 
   const handleToggleCommentStatus = async (comment: CommentItem) => {
@@ -1365,9 +1463,15 @@ export const App: React.FC = () => {
     setSaveState('saving');
     setSaveError(null);
     try {
-      const saved = await client.upsertArtifact(snap.projectId, snap.artifactId, {
-        html: snap.html,
-      });
+      const mutationId = beginSelfMutation();
+      const saved = await client.upsertArtifact(
+        snap.projectId,
+        snap.artifactId,
+        {
+          html: snap.html,
+        },
+        { mutationId },
+      );
       lastSelfSavedRef.current = {
         projectId: snap.projectId,
         artifactId: snap.artifactId,
@@ -1379,7 +1483,7 @@ export const App: React.FC = () => {
       setSaveState('error');
       setSaveError(sanitizeErrorForUser(err, 'save', localeRef.current).message);
     }
-  }, [client, flushPendingStyleOpsToLatestHtml]);
+  }, [client, flushPendingStyleOpsToLatestHtml, beginSelfMutation]);
 
   const scheduleStyleSave = useCallback(() => {
     if (saveTimerRef.current !== null) {
@@ -1472,9 +1576,72 @@ export const App: React.FC = () => {
       ) {
         return;
       }
+      iframeRef.current?.contentWindow?.postMessage(
+        {
+          type: '__studio_preview_element_style',
+          frameId: selectedElement.frameId,
+          selector: selectedElement.selector,
+          patch: null,
+        },
+        '*',
+      );
       applyStylePatchToTarget(selectedElement.frameId, selectedElement.selector, patch);
     },
     [selectedElement, currentProject, artifactDetail, applyStylePatchToTarget],
+  );
+
+  const handlePreviewElementStyle = useCallback(
+    (patch: Record<string, string> | null) => {
+      if (
+        !selectedElement ||
+        !currentProject ||
+        !artifactDetail ||
+        artifactDetail.meta.locked ||
+        selectedElement.isLocked
+      ) {
+        return;
+      }
+      iframeRef.current?.contentWindow?.postMessage(
+        {
+          type: '__studio_preview_element_style',
+          frameId: selectedElement.frameId,
+          selector: selectedElement.selector,
+          patch,
+        },
+        '*',
+      );
+    },
+    [selectedElement, currentProject, artifactDetail],
+  );
+
+  useEffect(() => {
+    const win = iframeRef.current?.contentWindow;
+    if (!win || !selectedElement) return;
+    return () => {
+      win.postMessage(
+        {
+          type: '__studio_preview_element_style',
+          frameId: selectedElement.frameId,
+          selector: selectedElement.selector,
+          patch: null,
+        },
+        '*',
+      );
+    };
+  }, [selectedElement?.frameId, selectedElement?.selector, propertiesOpen]);
+
+  const handleRemoveWorkspaceFont = useCallback(
+    async (font: WorkspaceFontEntry) => {
+      if (!client || !currentProject || font.scope === 'design-system') {
+        return;
+      }
+      await client.removeFont(currentProject.id, font.id, {
+        scope: font.scope,
+        artifactId: font.artifactId,
+      });
+      await loadWorkspaceFonts(currentProject.id, selectedArtifactId);
+    },
+    [client, currentProject, selectedArtifactId, loadWorkspaceFonts],
   );
 
   const handleResetElementStyle = useCallback(() => {
@@ -1586,13 +1753,20 @@ export const App: React.FC = () => {
       ) {
         const target = baseFrames.find((f) => f.id === resolvedTargetId) ?? baseFrames[0];
         if (target) {
+          const wsAssets =
+            format === 'frame-html'
+              ? await buildEmbeddedWorkspaceFontAssets(workspaceFonts)
+              : workspaceFontAssets;
           exportFrames = [
             {
               id: target.id,
               title: target.title,
               width: target.width,
               height: target.height,
-              html: buildFullWindowHtml(rawHtml, target.id, exportFontCss),
+              html: buildFullWindowHtml(rawHtml, target.id, exportFontCss, {
+                workspaceFontCss: wsAssets.fontFaceCss,
+                stylesheetUrls: wsAssets.stylesheetUrls,
+              }),
             },
           ];
         }
@@ -1601,6 +1775,10 @@ export const App: React.FC = () => {
           rawHtml,
           baseFrames.map((f) => f.id),
           exportFontCss,
+          {
+            workspaceFontCss: workspaceFontAssets.fontFaceCss,
+            stylesheetUrls: workspaceFontAssets.stylesheetUrls,
+          },
         );
         exportFrames = baseFrames.map((f) => ({
           id: f.id,
@@ -1665,6 +1843,8 @@ export const App: React.FC = () => {
       persistLatestHtml,
       frames,
       exportFontCss,
+      workspaceFonts,
+      workspaceFontAssets,
       focusedFrameId,
     ],
   );
@@ -1824,9 +2004,15 @@ export const App: React.FC = () => {
       setSaveState('saving');
       setSaveError(null);
       try {
-        const saved = await client.upsertArtifact(currentProject.id, artifactDetail.meta.id, {
-          html: nextHtml,
-        });
+        const mutationId = beginSelfMutation();
+        const saved = await client.upsertArtifact(
+          currentProject.id,
+          artifactDetail.meta.id,
+          {
+            html: nextHtml,
+          },
+          { mutationId },
+        );
         if (
           opts?.recordHistory !== false &&
           typeof opts?.beforeHtml === 'string' &&
@@ -1871,7 +2057,7 @@ export const App: React.FC = () => {
         return false;
       }
     },
-    [client, currentProject, artifactDetail, showCanvasNotice],
+    [client, currentProject, artifactDetail, showCanvasNotice, beginSelfMutation],
   );
 
   const canPasteForTarget = useCallback(
@@ -1949,7 +2135,10 @@ export const App: React.FC = () => {
           width: 1440,
           height: 900,
         };
-        const fullHtml = buildFullWindowHtml(rawHtml, frameId, exportFontCss);
+        const fullHtml = buildFullWindowHtml(rawHtml, frameId, exportFontCss, {
+          workspaceFontCss: workspaceFontAssets.fontFaceCss,
+          stylesheetUrls: workspaceFontAssets.stylesheetUrls,
+        });
         copyingPngRef.current = true;
         setCopyingPng(true);
         try {
@@ -1990,7 +2179,11 @@ export const App: React.FC = () => {
           htmlText =
             extractElementOuterHtml(rawHtml, frameId, menu.selector) ?? menu.outerHtml ?? '';
         } else {
-          htmlText = buildFullWindowHtml(rawHtml, frameId, exportFontCss);
+          const wsAssets = await buildEmbeddedWorkspaceFontAssets(workspaceFonts);
+          htmlText = buildFullWindowHtml(rawHtml, frameId, exportFontCss, {
+            workspaceFontCss: wsAssets.fontFaceCss,
+            stylesheetUrls: wsAssets.stylesheetUrls,
+          });
         }
         if (!htmlText) {
           showCanvasNotice(t('contextMenu.dynamicElementUnavailable'));
@@ -2536,7 +2729,15 @@ export const App: React.FC = () => {
         });
       }
     },
-    [client, selectedProjectId, selectedArtifactId, artifactDetail, showCanvasNotice],
+    [
+      client,
+      selectedProjectId,
+      selectedArtifactId,
+      artifactDetail,
+      showCanvasNotice,
+      beginSelfMutation,
+      loadWorkspaceFonts,
+    ],
   );
 
   const handleSaveDesignMd = useCallback(
@@ -2563,7 +2764,13 @@ export const App: React.FC = () => {
         return;
       }
       try {
-        const res = await client.patchDesignSystemToken(selectedProjectId, selectedArtifactId, patch);
+        const mutationId = beginSelfMutation();
+        const res = await client.patchDesignSystemToken(
+          selectedProjectId,
+          selectedArtifactId,
+          patch,
+          { mutationId },
+        );
         lastSelfSavedRef.current = {
           projectId: selectedProjectId,
           artifactId: selectedArtifactId,
@@ -2572,13 +2779,24 @@ export const App: React.FC = () => {
         setDsState((prev) => (prev ? { ...prev, package: res.package } : prev));
         setSaveState('saved');
         setSaveError(null);
+        if (patch.kind === 'type' && patch.family) {
+          void loadWorkspaceFonts(selectedProjectId, selectedArtifactId);
+        }
       } catch (err) {
         console.error('Failed to persist design system token:', err);
         setSaveState('error');
         setSaveError(sanitizeErrorForUser(err, 'save', localeRef.current).message);
       }
     },
-    [client, selectedProjectId, selectedArtifactId, artifactDetail, showCanvasNotice],
+    [
+      client,
+      selectedProjectId,
+      selectedArtifactId,
+      artifactDetail,
+      showCanvasNotice,
+      beginSelfMutation,
+      loadWorkspaceFonts,
+    ],
   );
 
   const activeFrameLabel = useMemo(() => {
@@ -2631,6 +2849,8 @@ export const App: React.FC = () => {
           frameWidth={fullWindowFrame.width}
           frameHeight={fullWindowFrame.height}
           html={artifactDetail.html}
+          workspaceFontCss={workspaceFontAssets.fontFaceCss}
+          workspaceStylesheetUrls={workspaceFontAssets.stylesheetUrls}
           fitMode={fullWindowFit}
           onFitModeChange={setFullWindowFit}
           onExit={() => setViewMode('canvas')}
@@ -3341,7 +3561,9 @@ export const App: React.FC = () => {
             className={
               canvasViewMode === 'single'
                 ? 'relative min-h-0 flex-1 overflow-hidden border-t border-border bg-surface'
-                : 'ae-dot-stage relative mx-2.5 mb-2.5 min-h-0 flex-1 overflow-hidden rounded-[18px] border border-border bg-surface shadow-[0_1px_2px_rgba(17,19,24,0.03),0_18px_44px_rgba(17,19,24,0.055)]'
+                : isDesignSystemArtifact && dsSidebarOpen
+                  ? 'ae-dot-stage relative mr-2.5 mb-2.5 ml-1.5 min-h-0 flex-1 overflow-hidden rounded-[18px] border border-border bg-surface shadow-[0_1px_2px_rgba(17,19,24,0.03),0_18px_44px_rgba(17,19,24,0.055)]'
+                  : 'ae-dot-stage relative mx-2.5 mb-2.5 min-h-0 flex-1 overflow-hidden rounded-[18px] border border-border bg-surface shadow-[0_1px_2px_rgba(17,19,24,0.03),0_18px_44px_rgba(17,19,24,0.055)]'
             }
           >
             {exportNotice || canvasNotice ? (
@@ -3388,6 +3610,13 @@ export const App: React.FC = () => {
                 highlightedCommentId={highlightedCommentId}
                 selectedElement={selectedElement}
                 propertiesOpen={propertiesOpen}
+                workspaceFontCss={workspaceFontAssets.fontFaceCss}
+                workspaceStylesheetUrls={workspaceFontAssets.stylesheetUrls}
+                workspaceFonts={workspaceFonts}
+                pageFonts={pageFonts}
+                systemFonts={systemFonts}
+                fontsLoading={fontsLoading}
+                onRemoveWorkspaceFont={handleRemoveWorkspaceFont}
                 totalFrames={Math.max(1, frames.length)}
                 exporting={exporting}
                 exportProgress={exportProgress}
@@ -3415,6 +3644,7 @@ export const App: React.FC = () => {
                 onToggleElementLock={(entry) => void handleToggleElementLock(entry)}
                 onLockBlockedNotice={showCanvasNotice}
                 onEditModeAvailable={handleEditModeAvailable}
+                onPageFontsChange={setPageFonts}
                 onOpenFullWindow={handleOpenFullWindow}
                 onExportArtboard={handleExportArtboard}
                 onCreateComment={handleCreateComment}
@@ -3452,7 +3682,13 @@ export const App: React.FC = () => {
                 artifactLocked={isArtifactLocked}
                 saveState={saveState}
                 saveError={saveError}
+                workspaceFonts={workspaceFonts}
+                pageFonts={pageFonts}
+                systemFonts={systemFonts}
+                fontsLoading={fontsLoading}
                 onApplyStyle={handleApplyElementStyle}
+                onPreviewStyle={handlePreviewElementStyle}
+                onRemoveWorkspaceFont={handleRemoveWorkspaceFont}
                 onResetElement={handleResetElementStyle}
                 onToggleLock={
                   selectedElement

@@ -13,6 +13,8 @@ import {
   type DesignSystemFilePayload,
   type ImportArtifactInput,
   type ImportArtifactResult,
+  type InjectFontsRequest,
+  type InjectFontsResult,
   type OpenArtifactRequest,
   type OpenArtifactResult,
   type PatchArtifactFrameInput,
@@ -24,6 +26,7 @@ import {
   type UpsertArtifactInput,
   type UpsertDesignSystemPackageInput,
   type UpsertDesignSystemPackageResult,
+  type WorkspaceFontsResponse,
 } from '@antielement/shared';
 
 export class DaemonUnavailableError extends Error {
@@ -356,6 +359,48 @@ export function createDaemonProxy(homeDir?: string) {
         `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}`,
         { method: 'DELETE' },
       );
+    },
+
+    async listFonts(projectId: string, artifactId?: string): Promise<WorkspaceFontsResponse> {
+      const qs = artifactId ? `?artifactId=${encodeURIComponent(artifactId)}` : '';
+      const { data } = await requestJson<WorkspaceFontsResponse>(
+        `/api/projects/${encodeURIComponent(projectId)}/fonts${qs}`,
+      );
+      return data;
+    },
+
+    async injectFonts(projectId: string, input: InjectFontsRequest): Promise<InjectFontsResult> {
+      const { data } = await requestJson<InjectFontsResult>(
+        `/api/projects/${encodeURIComponent(projectId)}/fonts`,
+        {
+          method: 'POST',
+          body: JSON.stringify(input),
+        },
+        30000,
+      );
+      return data;
+    },
+
+    async removeFont(
+      projectId: string,
+      fontId: string,
+      opts?: { scope?: 'project' | 'artifact'; artifactId?: string },
+    ): Promise<{ deleted: boolean; scope: 'project' | 'artifact'; artifactId?: string; updatedAt: string }> {
+      const params = new URLSearchParams();
+      if (opts?.scope) params.set('scope', opts.scope);
+      if (opts?.artifactId) params.set('artifactId', opts.artifactId);
+      const query = params.toString();
+      const suffix = query ? `?${query}` : '';
+      const { data } = await requestJson<{
+        deleted: boolean;
+        scope: 'project' | 'artifact';
+        artifactId?: string;
+        updatedAt: string;
+      }>(
+        `/api/projects/${encodeURIComponent(projectId)}/fonts/${encodeURIComponent(fontId)}${suffix}`,
+        { method: 'DELETE' },
+      );
+      return data;
     },
 
     async openArtifact(input: OpenArtifactRequest): Promise<OpenArtifactResult> {

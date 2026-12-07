@@ -15,6 +15,8 @@ interface FullWindowViewProps {
   frameWidth: number;
   frameHeight: number;
   html: string;
+  workspaceFontCss?: string;
+  workspaceStylesheetUrls?: string[];
   fitMode: FullWindowFitMode;
   onFitModeChange: (mode: FullWindowFitMode) => void;
   onExit: () => void;
@@ -28,6 +30,8 @@ export const FullWindowView: React.FC<FullWindowViewProps> = ({
   frameWidth,
   frameHeight,
   html,
+  workspaceFontCss = '',
+  workspaceStylesheetUrls = [],
   fitMode,
   onFitModeChange,
   onExit,
@@ -67,8 +71,12 @@ export const FullWindowView: React.FC<FullWindowViewProps> = ({
   }, []);
 
   const wrappedHtml = useMemo(
-    () => buildFullWindowHtml(html, frameId, fontFaceCss),
-    [artifactId, frameId, html, fontFaceCss],
+    () =>
+      buildFullWindowHtml(html, frameId, fontFaceCss, {
+        workspaceFontCss,
+        stylesheetUrls: workspaceStylesheetUrls,
+      }),
+    [artifactId, frameId, html, fontFaceCss, workspaceFontCss, workspaceStylesheetUrls],
   );
 
   const safeW = Math.max(320, frameWidth || 1440);
