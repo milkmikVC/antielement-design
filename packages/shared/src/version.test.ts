@@ -9,8 +9,8 @@ import {
 import { APP_VERSION, CHANGELOG_ENTRIES } from './version.js';
 
 describe('version and changelog SSOT', () => {
-  it('pins APP_VERSION to 0.1.1 and includes a valid current changelog entry', () => {
-    expect(APP_VERSION).toBe('0.1.1');
+  it('pins APP_VERSION to 0.1.2 and includes a valid current changelog entry', () => {
+    expect(APP_VERSION).toBe('0.1.2');
     expect(CHANGELOG_ENTRIES.length).toBeGreaterThan(0);
 
     const currentEntry = CHANGELOG_ENTRIES.find((entry) => entry.version === APP_VERSION);
@@ -101,7 +101,7 @@ describe('version and changelog SSOT', () => {
     const result = checkVersions(DEFAULT_ROOT_DIR);
     expect(result).toEqual({
       ok: true,
-      version: '0.1.1',
+      version: '0.1.2',
       mismatches: [],
     });
   });

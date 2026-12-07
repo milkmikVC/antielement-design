@@ -1,6 +1,6 @@
 {
   "name": "antielement-design",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "license": "GPL-3.0-only",
   "private": true,
   "packageManager": "pnpm@11.0.8",
