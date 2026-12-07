@@ -23,22 +23,25 @@ Use this workflow whenever the user invokes `/design-comments` or asks to inspec
 2. **Handle empty / nothing-to-do state**
    - If `source === "none"` or `openComments.length === 0`, tell the user clearly which Artifact was inspected (or that no open comments exist across projects) and stop without modifying files.
 
-3. **Read latest Artifact source on disk**
+3. **Read latest Artifact source & locks on disk**
    - Call `get_artifact` with `{ projectId, artifactId }`.
+   - Check `meta.locked`, `locks.frames`, and `locks.elements`. If the Artifact is locked, or if an open comment targets a locked frame or locked element, do not attempt to modify that locked target (the Daemon blocks locked writes)—report clearly to the user which locked Artifact/page/element needs to be unlocked in **Antielement Design** and leave its comment open.
    - Respect any user-tuned `/*EDITMODE-BEGIN*/{...}/*EDITMODE-END*/` values already saved in `html`; never reset them unless a comment explicitly requests changing a tweak value.
-   - Optionally call `get_design_system` (`{ projectId }`) if style changes should stay aligned with `DESIGN.md`.
+   - Call `get_design_system` (`{ projectId }`) if style changes should stay aligned with `DESIGN.md` (and note whether the Design System is `locked`).
 
 4. **Apply surgical edits per open comment**
    - Use each comment's `anchor.frameId`, `anchor.dcId`, `anchor.selector`, `anchor.xRatio`/`anchor.yRatio`, and `body` to locate the exact section/element.
-   - Update only what the comments ask for, keeping layout responsive (`100%` fluid containers) and all `data-ae-frame` / `data-dc-id` / `EDITMODE` markers intact.
-   - **Imported multi-artboard bundles** (`<script type="application/json" class="ae-iframe-frame">`): keep `<script id="ae-bundle-assets">` and untouched frames verbatim; parse only the targeted frame script's JSON `{ "html": "..." }`, modify that HTML, and serialize it back safely (escaping `<` as `\u003c`).
+   - Update only what the comments ask for inside unlocked targets, keeping layout responsive (`100%` fluid containers) and all `data-ae-frame` / `data-dc-id` / `EDITMODE` markers intact.
+   - **Single-frame changes or Artifacts with locked sibling frames**: prefer `patch_artifact_frame` (`{ projectId, artifactId, frameId, html }`) so untouched/locked frames and `/*EDITMODE-BEGIN*/` defaults stay byte-for-byte intact.
+   - **Imported multi-artboard bundles** (`<script type="application/json" class="ae-iframe-frame">`): `patch_artifact_frame` automatically updates only the target frame JSON and escapes `<` as `\u003c`; if using `upsert_artifact`, keep `<script id="ae-bundle-assets">` and untouched frames verbatim.
 
 5. **Persist, hot-reload, open canvas, and mark resolved**
-   - Call `upsert_artifact` with `{ projectId, artifactId, html }` so the Daemon writes atomically and hot-reloads the open Electron canvas at once.
-   - Call `resolve_comment` with `{ projectId, artifactId, commentId, status: "resolved" }` for every comment that was addressed (do not mark a comment resolved if a blocker prevented applying it).
+   - Call `patch_artifact_frame` (for single-frame edits) or `upsert_artifact` with `{ projectId, artifactId, html }` so the Daemon writes atomically and hot-reloads the open Electron canvas at once.
+   - Call `resolve_comment` with `{ projectId, artifactId, commentId, status: "resolved" }` for every comment that was addressed (do not mark a comment resolved if a lock or blocker prevented applying it).
    - Call `open_artifact` with `{ projectId, artifactId }` (plus `frameId` if a single frame was targeted) so the Electron desktop app navigates directly to the updated Artifact if the user isn't currently viewing it.
 
 6. **Report concisely in user-friendly language**
    - Reply in the user's language, summarizing each addressed piece of feedback by its human-readable page/area name and the concrete visual adjustments made.
-   - **Avoid internal implementation details**: never mention internal comment IDs (e.g., `cmt_...`), internal element anchors/slugs (`data-dc-id`, `opt-a-topbar`), MCP tool names (`upsert_artifact`, `resolve_comment`), `EDITMODE`, or technical phrasing like "热重载桌面端" / "hot-reloaded Electron".
+   - **Avoid internal implementation details**: never mention internal comment IDs (e.g., `cmt_...`), internal element anchors/slugs (`data-dc-id`, `opt-a-topbar`), MCP tool names (`upsert_artifact`, `patch_artifact_frame`, `resolve_comment`), `EDITMODE`, or technical phrasing like "热重载桌面端" / "hot-reloaded Electron".
+   - If the project Design System is unlocked (`locked: false`) and the changes introduced meaningful new visual tokens or reusable patterns, briefly ask if the user would like to sync those into the Design System as well.
    - End by telling the user they can view the updated result directly in the canvas (e.g. in Chinese: `你现在可以在 Antielement Design 画布中查看更新后的效果。`).

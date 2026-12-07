@@ -176,6 +176,8 @@ const CONTEXT_COPY_BY_LOCALE: Record<SupportedLocale, Record<ErrorContext, UserF
 interface LocalizedPatternCopy {
   timeoutMessage: string;
   defaultRetrySuggestion: string;
+  lockedMessage: string;
+  lockedSuggestion: string;
   permissionMessage: string;
   permissionSuggestion: string;
   diskFullMessage: string;
@@ -191,6 +193,8 @@ const PATTERN_COPY_BY_LOCALE: Record<SupportedLocale, LocalizedPatternCopy> = {
   en: {
     timeoutMessage: 'The operation took longer than expected and was stopped.',
     defaultRetrySuggestion: 'Please try again.',
+    lockedMessage: 'This item is locked. Unlock it first to make changes.',
+    lockedSuggestion: 'Use the lock toggle on the canvas or home card to unlock it.',
     permissionMessage: 'Access to the requested location is restricted.',
     permissionSuggestion: 'Choose a writable folder such as Downloads or Desktop and try again.',
     diskFullMessage: 'There is not enough free storage space to complete this action.',
@@ -204,6 +208,8 @@ const PATTERN_COPY_BY_LOCALE: Record<SupportedLocale, LocalizedPatternCopy> = {
   'zh-CN': {
     timeoutMessage: '操作耗时超出预期，已自动中止。',
     defaultRetrySuggestion: '请重试。',
+    lockedMessage: '当前内容已锁定，请先解锁后再进行修改。',
+    lockedSuggestion: '请在画布右上角或首页卡片菜单中点击解锁图标后再试。',
     permissionMessage: '没有权限访问目标位置。',
     permissionSuggestion: '请选择“下载”或“桌面”等可写文件夹后重试。',
     diskFullMessage: '可用磁盘空间不足，无法完成此操作。',
@@ -249,6 +255,14 @@ export function sanitizeErrorForUser(
       title: base.title,
       message: patternCopy.timeoutMessage,
       suggestion: base.suggestion ?? patternCopy.defaultRetrySuggestion,
+    };
+  }
+
+  if (/\b(423|locked)\b/.test(raw)) {
+    return {
+      title: base.title,
+      message: patternCopy.lockedMessage,
+      suggestion: patternCopy.lockedSuggestion,
     };
   }
 

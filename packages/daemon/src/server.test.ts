@@ -963,4 +963,340 @@ describe('local daemon server', () => {
     expect(updatedTokensPayload.content).toContain('"24px"');
     expect(updatedTokensPayload.content).toContain('"18px"');
   });
+
+  it('enforces 4-layer locks (Design System, Artifact, Frame, Element) and supports PATCH /frames/:frameId', async () => {
+    const { baseUrl } = await setupTestDaemon();
+
+    await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'lock-proj', name: 'Lock Project' }),
+    });
+
+    const twoFrameHtml = `<!doctype html>
+<html>
+  <body>
+    <section data-ae-frame="home" data-title="Home" data-width="1440">
+      <header data-dc-id="top-nav"><a href="/">Brand</a></header>
+      <main data-dc-id="hero"><h1>Hero Title</h1></main>
+    </section>
+    <section data-ae-frame="detail" data-title="Detail" data-width="1440">
+      <div data-dc-id="detail-card"><p>Initial detail</p></div>
+    </section>
+    <script>
+      const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{"accentColor":"#D97757"}/*EDITMODE-END*/;
+    </script>
+  </body>
+</html>`;
+
+    await fetch(`${baseUrl}/api/projects/lock-proj/artifacts/site-ui`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Site UI', html: twoFrameHtml }),
+    });
+
+    // 1. Artifact lock blocks PUT, PATCH editmode, PATCH frame, DELETE, POST comment, and metadata edits
+    const lockArtRes = await fetch(`${baseUrl}/api/projects/lock-proj/artifacts/site-ui`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ locked: true }),
+    });
+    expect(lockArtRes.status).toBe(200);
+    expect(await lockArtRes.json()).toMatchObject({ meta: { locked: true } });
+
+    expect(
+      (
+        await fetch(`${baseUrl}/api/projects/lock-proj/artifacts/site-ui`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ html: twoFrameHtml }),
+        })
+      ).status,
+    ).toBe(423);
+
+    expect(
+      (
+        await fetch(`${baseUrl}/api/projects/lock-proj/artifacts/site-ui/editmode`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ edits: { accentColor: '#000' } }),
+        })
+      ).status,
+    ).toBe(423);
+
+    expect(
+      (
+        await fetch(`${baseUrl}/api/projects/lock-proj/artifacts/site-ui/frames/detail`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ html: '<div>Blocked</div>' }),
+        })
+      ).status,
+    ).toBe(423);
+
+    expect(
+      (
+        await fetch(`${baseUrl}/api/projects/lock-proj/artifacts/site-ui`, {
+          method: 'DELETE',
+        })
+      ).status,
+    ).toBe(423);
+
+    expect(
+      (
+        await fetch(`${baseUrl}/api/projects/lock-proj/artifacts/site-ui/comments`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            anchor: { frameId: 'home', xRatio: 0.5, yRatio: 0.5 },
+            body: 'Blocked comment',
+          }),
+        })
+      ).status,
+    ).toBe(423);
+
+    expect(
+      (
+        await fetch(`${baseUrl}/api/projects/lock-proj/artifacts/site-ui`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title: 'Renamed While Locked' }),
+        })
+      ).status,
+    ).toBe(423);
+
+    // MCP client cannot mutate lock state
+    expect(
+      (
+        await fetch(`${baseUrl}/api/projects/lock-proj/artifacts/site-ui`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Antielement-Client': 'antigravity-mcp',
+          },
+          body: JSON.stringify({ locked: false }),
+        })
+      ).status,
+    ).toBe(403);
+
+    expect(
+      (
+        await fetch(`${baseUrl}/api/projects/lock-proj/artifacts/site-ui/locks`, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Antielement-Client': 'antigravity-mcp',
+          },
+          body: JSON.stringify({ frames: [], elements: [] }),
+        })
+      ).status,
+    ).toBe(403);
+
+    // Unlock artifact
+    const unlockArtRes = await fetch(`${baseUrl}/api/projects/lock-proj/artifacts/site-ui`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ locked: false }),
+    });
+    expect(unlockArtRes.status).toBe(200);
+
+    // 2. Frame lock & locks.updated WS + PATCH /frames/:frameId
+    const { ws, events } = await connectWs(baseUrl);
+    try {
+      const putLocksRes = await fetch(
+        `${baseUrl}/api/projects/lock-proj/artifacts/site-ui/locks`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            frames: ['home'],
+            elements: [
+              {
+                frameId: 'detail',
+                dcId: 'detail-card',
+                selector: '[data-dc-id="detail-card"]',
+                label: 'Detail Card',
+                lockedAt: '2026-12-07T00:00:00Z',
+              },
+            ],
+          }),
+        },
+      );
+      expect(putLocksRes.status).toBe(200);
+      const locksEv = await waitForEvent(
+        events,
+        (e) => e.type === 'locks.updated' && e.artifactId === 'site-ui',
+      );
+      expect(locksEv).toMatchObject({
+        type: 'locks.updated',
+        locks: { frames: ['home'] },
+      });
+    } finally {
+      ws.close();
+    }
+
+    // Modifying locked frame via PUT or PATCH /frames/home -> 423
+    expect(
+      (
+        await fetch(`${baseUrl}/api/projects/lock-proj/artifacts/site-ui`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ html: twoFrameHtml.replace('Hero Title', 'Hacked Hero') }),
+        })
+      ).status,
+    ).toBe(423);
+
+    expect(
+      (
+        await fetch(`${baseUrl}/api/projects/lock-proj/artifacts/site-ui/frames/home`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ html: '<main>New Home</main>' }),
+        })
+      ).status,
+    ).toBe(423);
+
+    // Commenting on locked frame or locked element -> 423
+    expect(
+      (
+        await fetch(`${baseUrl}/api/projects/lock-proj/artifacts/site-ui/comments`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            anchor: { frameId: 'home', xRatio: 0.2, yRatio: 0.2 },
+            body: 'Cannot comment on locked page',
+          }),
+        })
+      ).status,
+    ).toBe(423);
+
+    expect(
+      (
+        await fetch(`${baseUrl}/api/projects/lock-proj/artifacts/site-ui/comments`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            anchor: {
+              frameId: 'detail',
+              dcId: 'detail-card',
+              selector: '[data-dc-id="detail-card"]',
+              xRatio: 0.4,
+              yRatio: 0.4,
+            },
+            body: 'Cannot comment on locked element',
+          }),
+        })
+      ).status,
+    ).toBe(423);
+
+    // Modifying locked element inside unlocked frame "detail" -> 423
+    expect(
+      (
+        await fetch(`${baseUrl}/api/projects/lock-proj/artifacts/site-ui/frames/detail`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            html: '<div data-dc-id="detail-card"><p>Mutated locked card</p></div>',
+          }),
+        })
+      ).status,
+    ).toBe(423);
+
+    // Modifying sibling content inside unlocked frame "detail" while keeping locked element intact -> 200
+    const validDetailPatch = await fetch(
+      `${baseUrl}/api/projects/lock-proj/artifacts/site-ui/frames/detail`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          html: '<div data-dc-id="detail-card"><p>Initial detail</p></div><footer>Added footer</footer>',
+          title: 'Detail Updated',
+        }),
+      },
+    );
+    expect(validDetailPatch.status).toBe(200);
+
+    // Appending a new frame via PATCH /frames/pricing?createIfMissing=true preserves locked frame & EDITMODE
+    const appendFrameRes = await fetch(
+      `${baseUrl}/api/projects/lock-proj/artifacts/site-ui/frames/pricing`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          html: '<div data-dc-id="pricing-grid">Pricing Plans</div>',
+          title: 'Pricing',
+          width: 1440,
+          createIfMissing: true,
+        }),
+      },
+    );
+    expect(appendFrameRes.status).toBe(200);
+    expect(await appendFrameRes.json()).toMatchObject({
+      frameId: 'pricing',
+      created: true,
+      editModeDefaults: { accentColor: '#D97757' },
+    });
+
+    // 3. Design System artifact lock syncs manifest.designSystemLocked and blocks all DS writes
+    await fetch(`${baseUrl}/api/projects/lock-proj/design-system/package`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        artifactId: 'core-ds',
+        title: 'Lockable DS',
+        tokens: {
+          color: { tokens: [{ name: 'ae-accent', value: '#c86446', usage: 'Accent' }] },
+        },
+        readme: '# Lockable DS',
+      }),
+    });
+
+    const lockDsRes = await fetch(`${baseUrl}/api/projects/lock-proj/artifacts/core-ds`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ locked: true }),
+    });
+    expect(lockDsRes.status).toBe(200);
+
+    const dsMdRes = await fetch(`${baseUrl}/api/projects/lock-proj/design-system`);
+    expect(await dsMdRes.json()).toMatchObject({ locked: true });
+
+    const dsPkgStateRes = await fetch(
+      `${baseUrl}/api/projects/lock-proj/artifacts/core-ds/design-system`,
+    );
+    expect(await dsPkgStateRes.json()).toMatchObject({ locked: true });
+
+    expect(
+      (
+        await fetch(`${baseUrl}/api/projects/lock-proj/design-system`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ content: '# Overwrite attempt' }),
+        })
+      ).status,
+    ).toBe(423);
+
+    expect(
+      (
+        await fetch(`${baseUrl}/api/projects/lock-proj/design-system/package`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            artifactId: 'core-ds',
+            tokens: { color: { tokens: [{ name: 'ae-accent', value: '#000', usage: 'x' }] } },
+          }),
+        })
+      ).status,
+    ).toBe(423);
+
+    expect(
+      (
+        await fetch(`${baseUrl}/api/projects/lock-proj/artifacts/core-ds/design-system/tokens`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ kind: 'color', name: 'ae-accent', value: '#000' }),
+        })
+      ).status,
+    ).toBe(423);
+  });
 });

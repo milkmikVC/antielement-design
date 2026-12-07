@@ -98,6 +98,14 @@ export function getArtifactCommentsPath(
   return path.join(getArtifactDir(projectId, artifactId, homeDir), 'comments.json');
 }
 
+export function getArtifactLocksPath(
+  projectId: string,
+  artifactId: string,
+  homeDir?: string,
+): string {
+  return path.join(getArtifactDir(projectId, artifactId, homeDir), 'locks.json');
+}
+
 export function getArtifactDesignSystemDir(
   projectId: string,
   artifactId: string,

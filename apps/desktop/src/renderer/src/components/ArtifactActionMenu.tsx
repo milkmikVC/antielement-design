@@ -19,6 +19,7 @@ interface ArtifactActionMenuProps {
   busy?: boolean;
   variant?: 'card' | 'row';
   onTogglePin: () => Promise<void> | void;
+  onToggleLock: () => Promise<void> | void;
   onOpenRename: () => void;
   onDuplicate: () => Promise<void> | void;
   onCopyId: () => Promise<void> | void;
@@ -33,6 +34,7 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
   busy = false,
   variant = 'card',
   onTogglePin,
+  onToggleLock,
   onOpenRename,
   onDuplicate,
   onCopyId,
@@ -68,7 +70,11 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
         e.preventDefault();
         setOpen(false);
         void onTogglePin();
-      } else if (key === 'r') {
+      } else if (key === 'l') {
+        e.preventDefault();
+        setOpen(false);
+        void onToggleLock();
+      } else if (key === 'r' && !artifact.locked) {
         e.preventDefault();
         setOpen(false);
         onOpenRename();
@@ -80,7 +86,7 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, menuView, onTogglePin, onOpenRename, onCopyId]);
+  }, [open, menuView, artifact.locked, onTogglePin, onToggleLock, onOpenRename, onCopyId]);
 
   const itemClass =
     'flex w-full cursor-pointer items-center justify-between rounded-[10px] px-2.5 py-2 text-[13.5px] font-normal text-foreground transition-colors hover:bg-black/[0.055] disabled:pointer-events-none disabled:opacity-45';
@@ -145,6 +151,27 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
                 disabled={busy}
                 onClick={() => {
                   handleOpenChange(false);
+                  void onToggleLock();
+                }}
+                className={itemClass}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Icon
+                    icon={artifact.locked ? 'lucide:lock-open' : 'lucide:lock'}
+                    className={`h-4 w-4 shrink-0 ${artifact.locked ? 'text-amber-600' : 'text-foreground'}`}
+                  />
+                  <span>{artifact.locked ? t('common.unlock') : t('common.lock')}</span>
+                </span>
+                <span className="text-[12px] font-medium text-subtle-foreground">L</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                disabled={busy || Boolean(artifact.locked)}
+                title={artifact.locked ? t('actionMenu.unlockFirst') : undefined}
+                onClick={() => {
+                  handleOpenChange(false);
                   onOpenRename();
                 }}
                 className={itemClass}
@@ -207,7 +234,8 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
               <button
                 type="button"
                 role="menuitem"
-                disabled={busy}
+                disabled={busy || Boolean(artifact.locked)}
+                title={artifact.locked ? t('actionMenu.unlockFirst') : undefined}
                 onClick={() => {
                   handleOpenChange(false);
                   onOpenDelete();

@@ -13,6 +13,7 @@ interface ElementSelectionToolbarProps {
   onApplyStyle: (patch: Record<string, string | null>) => void;
   onComment: () => void;
   onToggleProperties: () => void;
+  onToggleLock: () => void;
 }
 
 const FONT_SIZE_PRESETS = [11, 12, 13, 14, 15, 16, 18, 19, 20, 24, 28, 32, 40];
@@ -142,9 +143,11 @@ export const ElementSelectionToolbar: React.FC<ElementSelectionToolbarProps> = (
   onApplyStyle,
   onComment,
   onToggleProperties,
+  onToggleLock,
 }) => {
   const { t } = useI18n();
   const { elementKind, styles, rect } = selection;
+  const isLocked = Boolean(selection.isLocked);
   const showText = elementKind === 'text' || elementKind === 'text-box';
   const showBox = elementKind === 'box' || elementKind === 'text-box';
 
@@ -161,12 +164,41 @@ export const ElementSelectionToolbar: React.FC<ElementSelectionToolbarProps> = (
   }, [fontSizeNum]);
 
   // Estimate toolbar width to clamp cleanly within viewport bounds.
-  const estWidth = elementKind === 'text-box' ? 370 : elementKind === 'text' ? 330 : 250;
+  const estWidth = isLocked
+    ? 176
+    : elementKind === 'text-box'
+      ? 400
+      : elementKind === 'text'
+        ? 360
+        : 280;
   const centerX = rect.left + rect.width / 2;
   const left = Math.max(12, Math.min(Math.max(12, stageWidth - estWidth - 12), centerX - estWidth / 2));
   const aboveTop = rect.top - 48;
   const belowTop = Math.min(Math.max(12, stageHeight - 50), rect.top + rect.height + 12);
   const top = aboveTop >= 12 ? aboveTop : belowTop;
+
+  if (isLocked) {
+    return (
+      <div
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
+        style={{ left: `${left}px`, top: `${top}px` }}
+        className="ae-glass ae-pop-in ae-toolbar-shadow absolute z-30 flex h-[38px] items-center gap-1.5 rounded-full border border-amber-500/35 bg-surface/95 px-2.5 text-foreground shadow-[0_8px_28px_rgba(17,19,24,0.13)] backdrop-blur-md"
+      >
+        <Icon icon="lucide:lock" className="h-3.5 w-3.5 text-amber-600" />
+        <span className="text-[12px] font-medium text-foreground">{t('common.locked')}</span>
+        <div className="mx-0.5 h-3.5 w-px bg-border" />
+        <button
+          type="button"
+          onClick={onToggleLock}
+          className="inline-flex h-6.5 cursor-pointer items-center gap-1 rounded-full bg-amber-500/12 px-2.5 text-[11.5px] font-semibold text-amber-700 transition-colors hover:bg-amber-500/20"
+        >
+          <Icon icon="lucide:lock-open" className="h-3 w-3" />
+          <span>{t('common.unlock')}</span>
+        </button>
+      </div>
+    );
+  }
 
   const alignIcon =
     styles.textAlign === 'center'
@@ -472,6 +504,16 @@ export const ElementSelectionToolbar: React.FC<ElementSelectionToolbarProps> = (
         aria-label={t('selection.addCommentAria')}
       >
         <Icon icon="lucide:message-circle" className="h-3.5 w-3.5" />
+      </button>
+
+      <button
+        type="button"
+        title={t('selection.lockElementTitle')}
+        onClick={onToggleLock}
+        className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[7px] text-foreground hover:bg-surface-hover"
+        aria-label={t('selection.lockElementAria')}
+      >
+        <Icon icon="lucide:lock-open" className="h-3.5 w-3.5" />
       </button>
 
       <button

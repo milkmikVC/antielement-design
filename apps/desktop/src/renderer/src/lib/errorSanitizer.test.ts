@@ -66,5 +66,8 @@ describe('sanitizeErrorForUser', () => {
     const timeoutZh = sanitizeErrorForUser(new Error('Request timed out'), 'export', 'zh-CN');
     expect(timeoutZh.title).toBe('导出未能完成');
     expect(timeoutZh.message).toContain('耗时超出预期');
+
+    const lockedZh = sanitizeErrorForUser(new Error('423 Locked'), 'save', 'zh-CN');
+    expect(lockedZh.message).toContain('已锁定');
   });
 });
