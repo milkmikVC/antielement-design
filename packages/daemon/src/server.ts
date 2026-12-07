@@ -11,6 +11,7 @@ import {
   type DaemonInfo,
   type DaemonWsEvent,
   type DesignSystemTokenPatch,
+  type InjectFontsRequest,
   type ImportArtifactInput,
   type OpenArtifactResult,
   type PatchArtifactFrameInput,
@@ -21,6 +22,7 @@ import {
   type UpdateProjectInput,
   type UpsertArtifactInput,
   type UpsertDesignSystemPackageInput,
+  type WorkspaceFontEntry,
 } from '@antielement/shared';
 import { importClaudeArtifact } from './importer.js';
 import {
@@ -38,15 +40,19 @@ import {
   getProjectDesignSystemPackage,
   getProjectManifest,
   getProjectSnapshot,
+  injectWorkspaceFonts,
   isProjectDesignSystemLocked,
   listComments,
   listProjects,
+  listWorkspaceFonts,
   patchArtifactEditMode,
   patchArtifactFrame,
   patchDesignSystemToken,
   readDesignSystemFile,
   readStudioSettings,
+  readWorkspaceFontBinary,
   removeDaemonInfo,
+  removeWorkspaceFont,
   updateArtifactMeta,
   updateComment,
   updateProject,
@@ -89,7 +95,60 @@ class HttpRequestError extends Error {
 function setCorsHeaders(res: http.ServerResponse): void {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader(
+    'Access-Control-Allow-Headers',
+    'Content-Type, X-Antielement-Mutation-Id, X-Antielement-Client',
+  );
+}
+
+function sendBinary(
+  res: http.ServerResponse,
+  statusCode: number,
+  buf: Buffer,
+  mimeType: string,
+): void {
+  setCorsHeaders(res);
+  res.writeHead(statusCode, {
+    'Content-Type': mimeType,
+    'Content-Length': buf.byteLength,
+    'Cache-Control': 'public, max-age=31536000, immutable',
+    'X-Content-Type-Options': 'nosniff',
+  });
+  res.end(buf);
+}
+
+function attachFontFileUrls(
+  fonts: WorkspaceFontEntry[],
+  baseUrl: string,
+  projectId: string,
+  artifactId?: string,
+): WorkspaceFontEntry[] {
+  const encProj = encodeURIComponent(projectId);
+  return fonts.map((font) => {
+    if (font.kind !== 'file' || !font.file) {
+      return font;
+    }
+    const encFile = encodeURIComponent(font.file);
+    if (font.scope === 'artifact') {
+      const targetArt = font.artifactId ?? artifactId;
+      if (!targetArt) return font;
+      return {
+        ...font,
+        fileUrl: `${baseUrl}/api/projects/${encProj}/artifacts/${encodeURIComponent(targetArt)}/fonts/files/${encFile}`,
+      };
+    }
+    if (font.scope === 'design-system') {
+      const qs = artifactId ? `?artifactId=${encodeURIComponent(artifactId)}` : '';
+      return {
+        ...font,
+        fileUrl: `${baseUrl}/api/projects/${encProj}/design-system/fonts/files/${encFile}${qs}`,
+      };
+    }
+    return {
+      ...font,
+      fileUrl: `${baseUrl}/api/projects/${encProj}/fonts/files/${encFile}`,
+    };
+  });
 }
 
 function sendJson(res: http.ServerResponse, statusCode: number, body: unknown): void {
@@ -203,6 +262,10 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
 
     const url = new URL(req.url ?? '/', `http://${host}`);
     const pathname = url.pathname;
+    const rawMutationId = req.headers['x-antielement-mutation-id'];
+    const mutationId =
+      typeof rawMutationId === 'string' && rawMutationId.trim() ? rawMutationId.trim() : undefined;
+    const baseUrl = `http://${info?.host ?? host}:${info?.port ?? requestedPort}`;
 
     if (req.headers['x-antielement-client'] === 'antigravity-mcp') {
       const nowMs = Date.now();
@@ -404,6 +467,106 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
       }
     }
 
+    // /api/projects/:projectId/fonts
+    if (parts.length === 4 && parts[3] === 'fonts') {
+      if (method === 'GET') {
+        const artifactIdParam = url.searchParams.get('artifactId') ?? undefined;
+        const result = await listWorkspaceFonts(projectId, artifactIdParam, homeDir);
+        sendJson(res, 200, {
+          ...result,
+          fonts: attachFontFileUrls(result.fonts, baseUrl, projectId, artifactIdParam),
+        });
+        return;
+      }
+      if (method === 'POST') {
+        const body = await readJsonBody(req, 32 * 1024 * 1024);
+        const result = await injectWorkspaceFonts(
+          projectId,
+          body as unknown as InjectFontsRequest,
+          homeDir,
+        );
+        broadcast({
+          type: 'fonts.updated',
+          projectId,
+          ...(result.artifactId ? { artifactId: result.artifactId } : {}),
+          scope: result.scope,
+          updatedAt: result.updatedAt,
+        });
+        sendJson(res, 200, {
+          ...result,
+          injected: attachFontFileUrls(result.injected, baseUrl, projectId, result.artifactId),
+          fonts: attachFontFileUrls(result.fonts, baseUrl, projectId, result.artifactId),
+        });
+        return;
+      }
+    }
+
+    // /api/projects/:projectId/fonts/files/:fileName
+    if (
+      parts.length === 6 &&
+      parts[3] === 'fonts' &&
+      parts[4] === 'files' &&
+      parts[5] &&
+      method === 'GET'
+    ) {
+      const fileName = decodeSegment(parts[5]);
+      const { buffer, mimeType } = await readWorkspaceFontBinary(
+        projectId,
+        'project',
+        fileName,
+        undefined,
+        homeDir,
+      );
+      sendBinary(res, 200, buffer, mimeType);
+      return;
+    }
+
+    // /api/projects/:projectId/fonts/:fontId
+    if (parts.length === 5 && parts[3] === 'fonts' && parts[4] && method === 'DELETE') {
+      const fontId = decodeSegment(parts[4]);
+      const scopeParam = url.searchParams.get('scope');
+      const scope =
+        scopeParam === 'project' || scopeParam === 'artifact' ? scopeParam : undefined;
+      const artifactIdParam = url.searchParams.get('artifactId') ?? undefined;
+      const result = await removeWorkspaceFont(
+        projectId,
+        fontId,
+        { scope, artifactId: artifactIdParam },
+        homeDir,
+      );
+      broadcast({
+        type: 'fonts.updated',
+        projectId,
+        ...(result.artifactId ? { artifactId: result.artifactId } : {}),
+        scope: result.scope,
+        updatedAt: result.updatedAt,
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+
+    // /api/projects/:projectId/design-system/fonts/files/:fileName
+    if (
+      parts.length === 7 &&
+      parts[3] === 'design-system' &&
+      parts[4] === 'fonts' &&
+      parts[5] === 'files' &&
+      parts[6] &&
+      method === 'GET'
+    ) {
+      const fileName = decodeSegment(parts[6]);
+      const artifactIdParam = url.searchParams.get('artifactId') ?? undefined;
+      const { buffer, mimeType } = await readWorkspaceFontBinary(
+        projectId,
+        'design-system',
+        fileName,
+        artifactIdParam,
+        homeDir,
+      );
+      sendBinary(res, 200, buffer, mimeType);
+      return;
+    }
+
     // /api/projects/:projectId/design-system
     if (parts.length === 4 && parts[3] === 'design-system') {
       if (method === 'GET') {
@@ -520,6 +683,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
             projectId,
             artifactId,
             updatedAt: result.manifest.updatedAt,
+            ...(mutationId ? { mutationId } : {}),
           });
           broadcast({ type: 'project.updated', projectId, manifest: result.manifest });
           sendJson(res, 200, {
@@ -599,6 +763,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
           projectId,
           artifactId,
           updatedAt: result.manifest.updatedAt,
+          ...(mutationId ? { mutationId } : {}),
         });
         broadcast({ type: 'project.updated', projectId, manifest: result.manifest });
         sendJson(res, 200, {
@@ -634,12 +799,14 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
           projectId,
           artifactId,
           updatedAt: result.updatedAt,
+          ...(mutationId ? { mutationId } : {}),
         });
         if (result.syncedDesignMd) {
           broadcast({
             type: 'designSystem.updated',
             projectId,
             updatedAt: result.updatedAt,
+            ...(mutationId ? { mutationId } : {}),
           });
         }
         sendJson(res, 200, result);
@@ -664,8 +831,29 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
           projectId,
           artifactId,
           updatedAt: result.updatedAt,
+          ...(mutationId ? { mutationId } : {}),
         });
         sendJson(res, 200, result);
+        return;
+      }
+
+      // /api/projects/:projectId/artifacts/:artifactId/fonts/files/:fileName
+      if (
+        parts.length === 8 &&
+        parts[5] === 'fonts' &&
+        parts[6] === 'files' &&
+        parts[7] &&
+        method === 'GET'
+      ) {
+        const fileName = decodeSegment(parts[7]);
+        const { buffer, mimeType } = await readWorkspaceFontBinary(
+          projectId,
+          'artifact',
+          fileName,
+          artifactId,
+          homeDir,
+        );
+        sendBinary(res, 200, buffer, mimeType);
         return;
       }
 

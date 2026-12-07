@@ -17,12 +17,14 @@
 ~/.antielement-design/projects/<project-id>/
 ├── DESIGN.md                    # 项目设计系统（YAML tokens + Markdown 审美规范与禁忌）
 ├── design-system/               # 可选：项目级结构化 Design System v2 包（ae-ds-package.json、tokens.json、tokens.css、README.md、components/、assets/、fonts/）
+├── fonts/                       # 可选：项目级工作区候选字体（fonts.json 清单 + .woff2/.woff/.ttf/.otf 二进制字体）
 ├── manifest.json                # 项目元数据与 artifacts[] 列表（含可选 workspacePath）
 ├── artifacts/
 │   └── <artifact-id>/
 │       ├── index.html           # 自包含可运行单层画布源码（含 [data-ae-frame]、EDITMODE 与 data-dc-id）
 │       ├── comments.json        # 当前 Artifact 的打点内联批注集合
 │       ├── locks.json           # 当前 Artifact 的页面（frames[]）与元素（elements[]）锁定集合
+│       ├── fonts/               # 可选：单画稿级工作区候选字体（fonts.json + 字体文件）
 │       └── design-system/       # 可选：当前 Design System Artifact 的结构化 v2 包（支持同项目多套 DS 并存）
 ├── versions/                    # 轻量快照目录（Phase 2 深化可视化 Diff）
 └── assets/                      # 本地图片、图标等静态资源
@@ -99,9 +101,10 @@
 ### 4.2 Phase 1 MCP 资源与工具组（已实现并验证）
 
 - **UI 资源**：`ui://antielement/studio-pane.html`（MIME `text/html;profile=mcp-app`，由 `esbuild` 打包为单文件 HTML `dist/studio-pane.html`）
-- **模型可见工具（20 个）**：
+- **模型可见工具（23 个）**：
   - 健康与项目：`get_daemon_status`、`list_projects`、`create_project`、`get_project_state`、`get_active_artifact`
   - 设计系统：`get_design_system`、`upsert_design_system`、`get_design_system_package`、`get_design_system_file`、`upsert_design_system_package`
+  - 工作区字体：`list_fonts`、`inject_fonts`（支持 `project` / `artifact` 作用域注入本地字体路径 `sourcePath`、Base64、`https://` `fontUrl`、`googleFont` 或 `cssUrl`，实时推送至桌面端选字器与画布）、`remove_font`
   - Artifact 管理：`get_artifact`、`upsert_artifact`、`patch_artifact_frame`（局部替换或追加单个 `[data-ae-frame]` 画板，保留未改动画板、`EDITMODE` 与锁定区域）、`patch_artifact_editmode`、`delete_artifact`、`open_artifact`（驱动 Electron 桌面端跳转打开目标 Artifact 与可选 `[data-ae-frame]`）
   - 导入与批注联动：`import_claude_bundle`、`list_comments`、`resolve_comment`
   - 侧边栏入口：`open_studio_pane`（声明 `aux_pane` 与 `global` entrypoints，关联 `ui://antielement/studio-pane.html`）
@@ -111,9 +114,14 @@
 
 ## 5. Local Daemon HTTP + WebSocket API（已实现并验证）
 
-Daemon 默认绑定 `127.0.0.1` 并在 `~/.antielement-design/daemon.json` 暴露端口与 PID；`/ws` 端点广播 `projects.updated`、`project.updated`、`designSystem.updated`、`artifact.updated`、`artifact.deleted`、`comments.updated`、`locks.updated` 与 `studio.openArtifact` 事件。
+Daemon 默认绑定 `127.0.0.1` 并在 `~/.antielement-design/daemon.json` 暴露端口与 PID；`/ws` 端点广播 `projects.updated`、`project.updated`、`designSystem.updated`、`artifact.updated`、`artifact.deleted`、`comments.updated`、`locks.updated`、`fonts.updated` 与 `studio.openArtifact` 事件。其中写请求可携带 `X-Antielement-Mutation-Id` 请求头，Daemon 在 `artifact.updated` 与 `designSystem.updated` 事件中原样透传 `mutationId`，供桌面端准确忽略自身发起的保存回响（避免刷新画布与丢失当前选中状态）。
 
 - **健康与实时上下文**：`GET /healthz`、`GET|PUT /api/studio/context`、`POST /api/studio/open`、`GET|POST /api/projects`、`GET|PATCH|DELETE /api/projects/:projectId`
+- **工作区字体与二进制字体服务**：
+  - `GET /api/projects/:projectId/fonts`（可选 `?artifactId=...`，聚合项目级、画稿级与 Design System 字体并附带 `fileUrl`）
+  - `POST /api/projects/:projectId/fonts`（支持 `sourcePath`、`contentBase64`、`fontUrl`、`cssUrl`、`googleFont`，落盘后广播 `fonts.updated`）
+  - `DELETE /api/projects/:projectId/fonts/:fontId`（可选 `?scope=&artifactId=`，删除条目与无引用字体文件并广播 `fonts.updated`）
+  - `GET /api/projects/:projectId/fonts/files/:fileName`、`GET /api/projects/:projectId/artifacts/:artifactId/fonts/files/:fileName`、`GET /api/projects/:projectId/design-system/fonts/files/:fileName`（返回字体二进制并附带 `Access-Control-Allow-Origin: *` 与长缓存头）
 - **设计系统**：`GET|PUT /api/projects/:projectId/design-system`、`GET|PUT /api/projects/:projectId/design-system/package`、`GET /api/projects/:projectId/design-system/file`、`GET /api/projects/:projectId/artifacts/:artifactId/design-system`、`PATCH /api/projects/:projectId/artifacts/:artifactId/design-system/tokens`
 - **Artifact 与 EDITMODE / Frame 局部回写**：
   - `GET|PUT|PATCH|DELETE /api/projects/:projectId/artifacts/:artifactId`
