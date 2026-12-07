@@ -49,6 +49,9 @@ Instead of trapping UI concepts inside chat code blocks or building a second AI 
 2. Launch **Antielement Design**.
 3. Click **Start from Antigravity** in the top bar and choose **Install Plugin** to install the bundled zero-dependency plugin into `~/.gemini/config/plugins/antielement-design`.
 
+> [!NOTE]
+> The macOS `.dmg` is locally ad-hoc signed (not notarized with a paid Apple Developer ID), so on first launch macOS may block it as from an unidentified developer. Open **System Settings → Privacy & Security** and click **Open Anyway**, or run `xattr -dr com.apple.quarantine "/Applications/Antielement Design.app"`.
+
 > [!IMPORTANT]
 > **Restart Antigravity** (or open a new window) after installing or updating the plugin so Antigravity loads the `studio` MCP tools and design skills.
 

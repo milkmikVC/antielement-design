@@ -25,6 +25,10 @@ afterPack: scripts/after-pack.mjs
 mac:
   icon: build/icon.icns
   category: public.app-category.developer-tools
+  identity: "-"
+  hardenedRuntime: false
+  timestamp: none
+  notarize: false
   electronLanguages:
     - en
     - zh_CN
