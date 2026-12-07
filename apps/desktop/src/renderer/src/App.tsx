@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Icon } from '@iconify/react';
 import type {
   AntigravityIntegrationStatus,
+  AppUpdateState,
   ArtifactDesignSystemResponse,
   ArtifactDetail,
   ArtifactKind,
@@ -133,6 +134,7 @@ export const App: React.FC = () => {
   );
   const [setupOpen, setSetupOpen] = useState(false);
   const [changelogOpen, setChangelogOpen] = useState(false);
+  const [updateState, setUpdateState] = useState<AppUpdateState | null>(null);
   const [setupChecking, setSetupChecking] = useState(false);
   const [setupCheckError, setSetupCheckError] = useState<string | null>(null);
   const [installingPlugin, setInstallingPlugin] = useState(false);
@@ -327,6 +329,90 @@ export const App: React.FC = () => {
   useEffect(() => {
     void bootstrapConnection();
   }, [bootstrapConnection]);
+
+  useEffect(() => {
+    const api = window.antielement;
+    if (!api) {
+      return;
+    }
+
+    let mounted = true;
+    void api.getUpdateState?.().then((initial) => {
+      if (mounted && initial) {
+        setUpdateState(initial);
+      }
+    });
+
+    const unsubState = api.onUpdateState?.((next) => {
+      if (mounted) {
+        setUpdateState(next);
+      }
+    });
+
+    const unsubOpen = api.onOpenUpdatesDialog?.(() => {
+      if (!mounted) {
+        return;
+      }
+      setChangelogOpen(true);
+      setUpdateState((current) => {
+        if (!current || current.status === 'idle' || current.status === 'up-to-date' || current.status === 'error') {
+          void api.checkForUpdates?.({ silent: false }).then((res) => {
+            if (mounted && res?.state) {
+              setUpdateState(res.state);
+            }
+          });
+        }
+        return current;
+      });
+    });
+
+    const timer = window.setTimeout(() => {
+      void api.checkForUpdates?.({ silent: true }).then((res) => {
+        if (mounted && res?.state) {
+          setUpdateState(res.state);
+        }
+      });
+    }, 4000);
+
+    return () => {
+      mounted = false;
+      window.clearTimeout(timer);
+      unsubState?.();
+      unsubOpen?.();
+    };
+  }, []);
+
+  const handleCheckUpdates = useCallback(async () => {
+    const res = await window.antielement?.checkForUpdates?.({ silent: false });
+    if (res?.state) {
+      setUpdateState(res.state);
+    }
+  }, []);
+
+  const handleDownloadUpdate = useCallback(async () => {
+    const res = await window.antielement?.downloadUpdate?.();
+    if (res?.state) {
+      setUpdateState(res.state);
+    }
+  }, []);
+
+  const handleCancelUpdateDownload = useCallback(async () => {
+    const res = await window.antielement?.cancelUpdateDownload?.();
+    if (res?.state) {
+      setUpdateState(res.state);
+    }
+  }, []);
+
+  const handleInstallUpdate = useCallback(async () => {
+    const res = await window.antielement?.installUpdate?.();
+    if (res?.state) {
+      setUpdateState(res.state);
+    }
+  }, []);
+
+  const handleOpenReleasePage = useCallback(async () => {
+    await window.antielement?.openReleasePage?.();
+  }, []);
 
   const currentProject = useMemo(
     () => projects.find((p) => p.id === selectedProjectId) ?? null,
@@ -1657,6 +1743,19 @@ export const App: React.FC = () => {
     return frames.find((f) => f.id === focusedFrameId)?.title ?? focusedFrameId;
   }, [frames, focusedFrameId]);
 
+  const changelogDialog = (
+    <ChangelogDialog
+      open={changelogOpen}
+      onClose={() => setChangelogOpen(false)}
+      updateState={updateState}
+      onCheckUpdates={handleCheckUpdates}
+      onDownloadUpdate={handleDownloadUpdate}
+      onCancelDownload={handleCancelUpdateDownload}
+      onInstallUpdate={handleInstallUpdate}
+      onOpenReleasePage={handleOpenReleasePage}
+    />
+  );
+
   if (statusLoading) {
     return <HomeSkeleton />;
   }
@@ -1701,6 +1800,7 @@ export const App: React.FC = () => {
           onRetry={dialogError?.onRetry}
           onClose={() => setDialogError(null)}
         />
+        {changelogDialog}
       </>
     );
   }
@@ -1714,6 +1814,7 @@ export const App: React.FC = () => {
           daemonPort={daemonInfo?.port}
           daemonBaseUrl={client?.baseUrl}
           antigravityStatus={antigravityStatus}
+          updateState={updateState}
           busyAction={busyAction}
           onOpenArtifact={handleOpenArtifactFromHome}
           onTogglePin={handleTogglePin}
@@ -1749,8 +1850,6 @@ export const App: React.FC = () => {
         <AntigravitySetupDialog
           open={setupOpen}
           status={antigravityStatus}
-          daemonPort={daemonInfo?.port}
-          wsConnected={wsConnected}
           checking={setupChecking}
           installing={installingPlugin}
           checkError={setupCheckError}
@@ -1759,7 +1858,7 @@ export const App: React.FC = () => {
           onInstallPlugin={handleInstallPlugin}
           onClose={() => setSetupOpen(false)}
         />
-        <ChangelogDialog open={changelogOpen} onClose={() => setChangelogOpen(false)} />
+        {changelogDialog}
         <ErrorDialog
           open={Boolean(dialogError)}
           error={dialogError}
@@ -2482,6 +2581,7 @@ export const App: React.FC = () => {
           onRetry={dialogError?.onRetry}
           onClose={() => setDialogError(null)}
         />
+        {changelogDialog}
       </div>
     </TooltipProvider>
   );

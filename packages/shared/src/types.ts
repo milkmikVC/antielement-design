@@ -89,8 +89,62 @@ export interface AntigravityIntegrationStatus {
   pluginDisabled: boolean;
   pluginInstallPath: string;
   pluginSourcePath: string | null;
+  pluginInstalledVersion: string | null;
+  pluginBundledVersion: string | null;
+  pluginOutdated: boolean;
+  pluginIsSymlink: boolean;
+  pluginAutoSyncedVersion?: string | null;
   mcpConnected: boolean;
   mcpLastSeenAt: string | null;
+}
+
+export type AppUpdateStatusKind =
+  | 'idle'
+  | 'checking'
+  | 'up-to-date'
+  | 'available'
+  | 'downloading'
+  | 'verifying'
+  | 'ready-to-install'
+  | 'installing'
+  | 'error';
+
+export type AppUpdateInstallCapability = 'auto-replace' | 'manual-download' | 'unsupported';
+
+export interface AppUpdateReleaseInfo {
+  version: string;
+  tagName: string;
+  publishedAt: string | null;
+  releaseUrl: string;
+  notes: string;
+  zipUrl: string | null;
+  zipName: string | null;
+  zipSize: number | null;
+  zipSha256: string | null;
+  dmgUrl: string | null;
+  dmgName: string | null;
+}
+
+export interface AppUpdateState {
+  status: AppUpdateStatusKind;
+  currentVersion: string;
+  checkedAt: string | null;
+  capability: AppUpdateInstallCapability;
+  capabilityReason: string | null;
+  release: AppUpdateReleaseInfo | null;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  progressPercent: number | null;
+  downloadedFilePath: string | null;
+  error: string | null;
+  canRetry: boolean;
+}
+
+export interface AppUpdateActionResult {
+  ok: boolean;
+  state: AppUpdateState;
+  fallbackOpened?: boolean;
+  error?: string;
 }
 
 export interface PluginInstallResult {
