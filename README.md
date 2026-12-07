@@ -109,7 +109,7 @@ pnpm dev:desktop
 | `pnpm dev:desktop` | Launch the Electron desktop studio in development mode |
 | `pnpm dev:daemon` | Run the local daemon standalone with `tsx` |
 | `pnpm version:check` | Verify zero version/changelog drift across packages and plugin manifests |
-| `pnpm dist:mac` | Verify version sync, build all packages, and package the macOS `arm64` `.dmg` |
+| `pnpm dist:mac` | Verify version sync, build all packages, and package macOS `arm64` `.dmg`, `.zip`, and `checksums.sha256` |
 
 See [docs/architecture/overview.md](docs/architecture/overview.md) and [docs/README.md](docs/README.md) for architecture boundaries, protocol contracts, and ADRs.
 

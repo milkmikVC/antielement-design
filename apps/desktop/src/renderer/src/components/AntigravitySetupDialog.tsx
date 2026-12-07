@@ -1,15 +1,12 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Icon } from '@iconify/react';
 import type { AntigravityIntegrationStatus } from '@antielement/shared';
 import { useI18n } from '../i18n';
 import { Button } from './ui/button';
-import { Textarea } from './ui/textarea';
 
 interface AntigravitySetupDialogProps {
   open: boolean;
   status: AntigravityIntegrationStatus | null;
-  daemonPort?: number;
-  wsConnected: boolean;
   checking: boolean;
   installing: boolean;
   checkError: string | null;
@@ -19,20 +16,16 @@ interface AntigravitySetupDialogProps {
   onClose: () => void;
 }
 
-type PromptTab = 'setup' | 'starter';
-
-interface StarterPromptPreset {
+interface QuickPromptRow {
   id: string;
-  label: string;
-  description: string;
+  title: string;
+  preview: string;
   prompt: string;
 }
 
 export const AntigravitySetupDialog: React.FC<AntigravitySetupDialogProps> = ({
   open,
   status,
-  daemonPort,
-  wsConnected,
   checking,
   installing,
   checkError,
@@ -43,81 +36,80 @@ export const AntigravitySetupDialog: React.FC<AntigravitySetupDialogProps> = ({
 }) => {
   const { t } = useI18n();
   const state = status?.state ?? 'not-installed';
-  const starterPresets = useMemo<StarterPromptPreset[]>(
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const quickPrompts = useMemo<QuickPromptRow[]>(
     () => [
       {
-        id: 'explore',
-        label: t('setup.presetExploreLabel'),
-        description: t('setup.presetExploreDesc'),
+        id: 'layout',
+        title: t('setup.presetExploreTitle'),
+        preview: t('setup.presetExplorePreview'),
         prompt: t('setup.presetExplorePrompt'),
       },
       {
         id: 'design-system',
-        label: t('setup.presetDsLabel'),
-        description: t('setup.presetDsDesc'),
+        title: t('setup.presetDsTitle'),
+        preview: t('setup.presetDsPreview'),
         prompt: t('setup.presetDsPrompt'),
       },
       {
         id: 'comments',
-        label: t('setup.presetCommentsLabel'),
-        description: t('setup.presetCommentsDesc'),
+        title: t('setup.presetCommentsTitle'),
+        preview: t('setup.presetCommentsPreview'),
         prompt: t('setup.presetCommentsPrompt'),
       },
     ],
     [t],
   );
-  const [tab, setTab] = useState<PromptTab>(
-    state === 'not-installed' || state === 'disabled' ? 'setup' : 'starter',
-  );
-  const [selectedStarterId, setSelectedStarterId] = useState<string>('explore');
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     if (!open) {
       return;
     }
-    setTab(state === 'not-installed' || state === 'disabled' ? 'setup' : 'starter');
     setCopiedKey(null);
-  }, [open, state]);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
 
-  const setupPrompt = useMemo(() => {
+  const manualPrompt = useMemo(() => {
     const pluginDir = '~/.gemini/config/plugins/antielement-design';
-    return status?.state === 'disabled'
+    return state === 'disabled'
       ? t('setup.disabledPrompt', { pluginDir })
       : t('setup.installPrompt', { pluginDir });
-  }, [status?.state, t]);
-  const activeStarter =
-    starterPresets.find((item) => item.id === selectedStarterId) ?? starterPresets[0]!;
-  const displayedPrompt = tab === 'setup' ? setupPrompt : activeStarter.prompt;
+  }, [state, t]);
 
   if (!open) {
     return null;
   }
 
-  const handleCopyPrompt = async () => {
-    const key = tab === 'setup' ? 'setup' : activeStarter.id;
+  const copyText = async (key: string, text: string) => {
     try {
       if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(displayedPrompt);
-      } else if (textareaRef.current) {
-        textareaRef.current.focus();
-        textareaRef.current.select();
+        await navigator.clipboard.writeText(text);
+      } else {
+        const el = document.createElement('textarea');
+        el.value = text;
+        el.style.position = 'fixed';
+        el.style.opacity = '0';
+        document.body.appendChild(el);
+        el.select();
         document.execCommand('copy');
+        document.body.removeChild(el);
       }
       setCopiedKey(key);
       window.setTimeout(() => {
         setCopiedKey((prev) => (prev === key ? null : prev));
       }, 2000);
     } catch {
-      if (textareaRef.current) {
-        textareaRef.current.focus();
-        textareaRef.current.select();
-      }
+      // Clipboard blocked or unavailable.
     }
   };
-
-  const isCopied = copiedKey === (tab === 'setup' ? 'setup' : activeStarter.id);
 
   const badgeMeta =
     state === 'connected'
@@ -134,8 +126,8 @@ export const AntigravitySetupDialog: React.FC<AntigravitySetupDialogProps> = ({
           }
         : state === 'disabled'
           ? {
-              dot: 'bg-accent',
-              pill: 'border-accent/25 bg-accent/10 text-accent',
+              dot: 'bg-amber-500',
+              pill: 'border-amber-500/25 bg-amber-500/10 text-amber-700',
               label: t('setup.badgeDisabled'),
             }
           : {
@@ -145,252 +137,376 @@ export const AntigravitySetupDialog: React.FC<AntigravitySetupDialogProps> = ({
             };
 
   return (
-    <div className="ae-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-xs">
-      <div className="ae-dialog-in w-full max-w-[560px] rounded-2xl border border-border-strong bg-surface p-5 shadow-[0_24px_64px_rgba(17,19,24,0.18)]">
-        <div className="mb-4 flex items-start justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-[15.5px] font-semibold tracking-[-0.02em] text-foreground">
-                {t('setup.title')}
-              </h2>
-              <span
-                className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium ${badgeMeta.pill}`}
-              >
-                <span className={`h-1.5 w-1.5 rounded-full ${badgeMeta.dot}`} />
-                {badgeMeta.label}
-              </span>
-            </div>
-            <p className="mt-1 text-[12.5px] leading-relaxed text-muted-foreground">
-              {t('setup.subtitle')}
-            </p>
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="ae-agy-dialog-title"
+      onClick={onClose}
+      className="ae-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-xs"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="ae-dialog-in w-full max-w-[440px] rounded-2xl border border-border-strong bg-surface p-5 text-foreground shadow-[0_24px_64px_rgba(17,19,24,0.18)]"
+      >
+        {/* Header */}
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <h2
+              id="ae-agy-dialog-title"
+              className="text-[15.5px] font-semibold tracking-[-0.02em] text-foreground"
+            >
+              {state === 'connected' ? t('setup.titleConnected') : t('setup.titleConnect')}
+            </h2>
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium ${badgeMeta.pill}`}
+            >
+              <span className={`h-1.5 w-1.5 rounded-full ${badgeMeta.dot}`} />
+              {badgeMeta.label}
+            </span>
           </div>
-          <Button variant="ghost" size="icon" onClick={onClose} aria-label={t('setup.closeAria')}>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-7 w-7 shrink-0 rounded-lg text-muted-foreground"
+            onClick={onClose}
+            aria-label={t('setup.closeAria')}
+          >
             <Icon icon="heroicons:x-mark" className="h-4 w-4" />
           </Button>
         </div>
 
-        {/* 3-Step Readiness Strip */}
-        <div className="mb-4 grid grid-cols-3 gap-2">
-          <div className="rounded-xl border border-border bg-surface-elevated px-3 py-2">
-            <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-              <span
-                className={`h-2 w-2 rounded-full ${wsConnected ? 'bg-success' : 'bg-accent'}`}
-              />
-              <span>{t('setup.step1Title')}</span>
-            </div>
-            <div className="mt-1 truncate text-[12.5px] font-semibold text-foreground">
-              {daemonPort
-                ? t('setup.step1Running', { port: daemonPort })
-                : t('setup.step1Starting')}
-            </div>
-          </div>
+        {/* Body by state */}
+        <div className="mt-3.5">
+          {state === 'not-installed' ? (
+            <div className="space-y-3">
+              <p className="text-[12.5px] leading-relaxed text-muted-foreground">
+                {t('setup.notInstalledSubtitle')}
+              </p>
 
-          <div className="rounded-xl border border-border bg-surface-elevated px-3 py-2">
-            <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-              <span
-                className={`h-2 w-2 rounded-full ${
-                  status?.pluginInstalled && !status?.pluginDisabled ? 'bg-success' : 'bg-accent'
-                }`}
-              />
-              <span>{t('setup.step2Title')}</span>
-            </div>
-            <div className="mt-1 truncate text-[12.5px] font-semibold text-foreground">
-              {!status?.pluginInstalled
-                ? t('setup.step2NotInstalled')
-                : status.pluginDisabled
-                  ? t('setup.step2Disabled')
-                  : t('setup.step2Installed')}
-            </div>
-          </div>
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-border-strong bg-surface-elevated px-3.5 py-3">
+                  <div className="min-w-0">
+                    <div className="text-[13px] font-semibold text-foreground">
+                      {t('setup.installStep1Title')}
+                    </div>
+                    <div className="mt-0.5 text-[11.5px] text-muted-foreground">
+                      {t('setup.installStep1Desc')}
+                    </div>
+                  </div>
+                  {status?.pluginSourcePath ? (
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      disabled={installing || checking}
+                      className="h-8 shrink-0 rounded-[9px] bg-[#14161b] px-3 text-[12px] text-white hover:bg-[#232730]"
+                      onClick={() => void onInstallPlugin()}
+                    >
+                      <Icon
+                        icon={installing ? 'heroicons:arrow-path' : 'heroicons:arrow-down-tray'}
+                        className={`h-3.5 w-3.5 ${installing ? 'animate-spin' : ''}`}
+                      />
+                      <span>{installing ? t('setup.installing') : t('setup.installPlugin')}</span>
+                    </Button>
+                  ) : null}
+                </div>
 
-          <div className="rounded-xl border border-border bg-surface-elevated px-3 py-2">
-            <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-              <span
-                className={`h-2 w-2 rounded-full ${
-                  status?.mcpConnected
-                    ? 'bg-success'
-                    : status?.pluginInstalled
-                      ? 'bg-amber-500'
-                      : 'bg-subtle-foreground/40'
-                }`}
-              />
-              <span>{t('setup.step3Title')}</span>
-            </div>
-            <div className="mt-1 truncate text-[12.5px] font-semibold text-foreground">
-              {status?.mcpConnected
-                ? t('setup.step3Connected')
-                : status?.pluginInstalled
-                  ? t('setup.step3RestartOrHi')
-                  : t('setup.step3Waiting')}
-            </div>
-          </div>
-        </div>
+                <div className="rounded-xl border border-border bg-background/50 px-3.5 py-2.5">
+                  <div className="text-[12.5px] font-medium text-foreground/80">
+                    {t('setup.installStep2Title')}
+                  </div>
+                  <div className="mt-0.5 text-[11.5px] text-muted-foreground">
+                    {t('setup.installStep2Desc')}
+                  </div>
+                </div>
+              </div>
 
-        {/* Restart / Connection Hint */}
-        {state !== 'connected' ? (
-          <div className="mb-3.5 flex items-start gap-2.5 rounded-xl border border-border-strong bg-surface-elevated px-3.5 py-2.5 text-[12px] leading-relaxed text-foreground">
-            <Icon
-              icon={
-                state === 'needs-restart'
-                  ? 'heroicons:arrow-path'
-                  : 'heroicons:information-circle'
-              }
-              className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground"
-            />
-            <div>
-              {state === 'needs-restart' ? (
-                <span>
-                  {t('setup.hintNeedsRestartBefore')}
-                  <strong className="font-semibold">{t('setup.hintNeedsRestartBold')}</strong>
-                  {t('setup.hintNeedsRestartAfter')}
-                </span>
-              ) : (
-                <span>
-                  {t('setup.hintInstall1')}
-                  <strong className="font-semibold">{t('setup.hintInstallBtn')}</strong>
-                  {t('setup.hintInstall2')}
-                  <strong className="font-semibold">{t('setup.hintInstallRestart')}</strong>
-                  {t('setup.hintInstall3')}
-                  <strong className="font-semibold">{t('setup.hintInstallRecheck')}</strong>
-                  {t('setup.hintInstall4')}
-                </span>
-              )}
-            </div>
-          </div>
-        ) : null}
-
-        {/* Mode Switcher Tabs */}
-        <div className="mb-3 flex items-center justify-between gap-2">
-          <div className="inline-flex items-center gap-1 rounded-[10px] border border-border bg-black/[0.04] p-0.5">
-            <button
-              type="button"
-              onClick={() => setTab('setup')}
-              className={`cursor-pointer rounded-[8px] px-3 py-1 text-[12px] font-medium transition-colors ${
-                tab === 'setup'
-                  ? 'bg-surface text-foreground shadow-xs'
-                  : 'text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              {t('setup.tabSetup')}
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('starter')}
-              className={`cursor-pointer rounded-[8px] px-3 py-1 text-[12px] font-medium transition-colors ${
-                tab === 'starter'
-                  ? 'bg-surface text-foreground shadow-xs'
-                  : 'text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              {t('setup.tabStarter')}
-            </button>
-          </div>
-
-          <Button
-            type="button"
-            variant="primary"
-            size="sm"
-            className="h-8 rounded-[9px] bg-[#14161b] px-3 text-[12px] text-white hover:bg-[#232730]"
-            onClick={() => void handleCopyPrompt()}
-          >
-            <Icon
-              icon={isCopied ? 'heroicons:check' : 'heroicons:clipboard-document'}
-              className="h-3.5 w-3.5"
-            />
-            <span>{isCopied ? t('common.copied') : t('setup.copyPrompt')}</span>
-          </Button>
-        </div>
-
-        {/* Starter Preset Chips */}
-        {tab === 'starter' ? (
-          <div className="mb-2.5 grid grid-cols-3 gap-1.5">
-            {starterPresets.map((preset) => {
-              const active = preset.id === activeStarter.id;
-              return (
+              <div className="pt-0.5">
                 <button
-                  key={preset.id}
                   type="button"
-                  onClick={() => setSelectedStarterId(preset.id)}
-                  className={`cursor-pointer rounded-xl border px-2.5 py-2 text-left transition-colors ${
-                    active
-                      ? 'border-foreground/30 bg-surface-elevated shadow-2xs'
-                      : 'border-border bg-surface hover:border-border-strong'
-                  }`}
+                  onClick={() => void copyText('manual-setup', manualPrompt)}
+                  className="inline-flex cursor-pointer items-center gap-1.5 text-[11.5px] font-medium text-muted-foreground transition-colors hover:text-foreground"
                 >
-                  <div className="truncate text-[12px] font-semibold text-foreground">
-                    {preset.label}
-                  </div>
-                  <div className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-muted-foreground">
-                    {preset.description}
-                  </div>
+                  <Icon
+                    icon={
+                      copiedKey === 'manual-setup'
+                        ? 'heroicons:check'
+                        : 'heroicons:clipboard-document'
+                    }
+                    className={`h-3.5 w-3.5 ${copiedKey === 'manual-setup' ? 'text-success' : ''}`}
+                  />
+                  <span>
+                    {copiedKey === 'manual-setup'
+                      ? t('setup.manualSetupCopied')
+                      : t('setup.manualSetupLink')}
+                  </span>
                 </button>
-              );
-            })}
-          </div>
-        ) : null}
+              </div>
+            </div>
+          ) : null}
 
-        {/* Copyable Prompt Preview */}
-        <Textarea
-          ref={textareaRef}
-          readOnly
-          rows={tab === 'setup' ? 7 : 4}
-          value={displayedPrompt}
-          onFocus={(e) => e.currentTarget.select()}
-          className="font-mono text-[11.5px] leading-relaxed text-foreground selection:bg-black/10"
-        />
+          {state === 'disabled' ? (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-border-strong bg-surface-elevated px-3.5 py-3">
+                <div className="min-w-0">
+                  <div className="text-[13px] font-semibold text-foreground">
+                    {t('setup.disabledStep1Title')}
+                  </div>
+                  <div className="mt-0.5 text-[11.5px] text-muted-foreground">
+                    {t('setup.disabledStep1Desc')}
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  variant="default"
+                  size="sm"
+                  className="h-8 shrink-0"
+                  onClick={() => void copyText('disabled-help', manualPrompt)}
+                >
+                  <Icon
+                    icon={
+                      copiedKey === 'disabled-help'
+                        ? 'heroicons:check'
+                        : 'heroicons:clipboard-document'
+                    }
+                    className={`h-3.5 w-3.5 ${copiedKey === 'disabled-help' ? 'text-success' : ''}`}
+                  />
+                  <span>
+                    {copiedKey === 'disabled-help' ? t('common.copied') : t('setup.copyHelpPrompt')}
+                  </span>
+                </Button>
+              </div>
 
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-background/50 px-3.5 py-3">
+                <div className="min-w-0">
+                  <div className="text-[13px] font-semibold text-foreground">
+                    {t('setup.disabledStep2Title')}
+                  </div>
+                  <div className="mt-0.5 text-[11.5px] text-muted-foreground">
+                    {t('setup.disabledStep2Desc')}
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  disabled={checking || installing}
+                  className="h-8 shrink-0 rounded-[9px] bg-[#14161b] px-3 text-[12px] text-white hover:bg-[#232730]"
+                  onClick={() => void onRecheck()}
+                >
+                  <Icon
+                    icon="heroicons:arrow-path"
+                    className={`h-3.5 w-3.5 ${checking ? 'animate-spin' : ''}`}
+                  />
+                  <span>{checking ? t('setup.checking') : t('setup.recheck')}</span>
+                </Button>
+              </div>
+            </div>
+          ) : null}
+
+          {state === 'needs-restart' ? (
+            <div className="space-y-3">
+              <div className="space-y-2">
+                <div className="flex items-center gap-2.5 rounded-xl border border-border bg-background/50 px-3.5 py-2.5 text-[12.5px] text-muted-foreground">
+                  <Icon icon="heroicons:check-circle" className="h-4 w-4 shrink-0 text-success" />
+                  <span>
+                    {t('setup.pluginInstalledLabel')}
+                    {status?.pluginInstalledVersion ? ` (v${status.pluginInstalledVersion})` : ''}
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-border-strong bg-surface-elevated px-3.5 py-3">
+                  <div className="min-w-0">
+                    <div className="text-[13px] font-semibold text-foreground">
+                      {t('setup.restartStep2Title')}
+                    </div>
+                    <div className="mt-0.5 text-[11.5px] text-muted-foreground">
+                      {t('setup.restartStep2Desc')}
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    disabled={checking || installing}
+                    className="h-8 shrink-0 rounded-[9px] bg-[#14161b] px-3 text-[12px] text-white hover:bg-[#232730]"
+                    onClick={() => void onRecheck()}
+                  >
+                    <Icon
+                      icon="heroicons:arrow-path"
+                      className={`h-3.5 w-3.5 ${checking ? 'animate-spin' : ''}`}
+                    />
+                    <span>{checking ? t('setup.checking') : t('setup.recheck')}</span>
+                  </Button>
+                </div>
+              </div>
+
+              <div className="border-t border-border pt-3">
+                <button
+                  type="button"
+                  onClick={() => void copyText('test-prompt', quickPrompts[0]!.prompt)}
+                  className="group flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl border border-border bg-background/60 px-3.5 py-2.5 text-left transition-colors hover:border-border-strong hover:bg-surface-elevated"
+                >
+                  <div className="min-w-0">
+                    <div className="text-[12.5px] font-semibold text-foreground">
+                      {t('setup.sendTestPrompt')}
+                    </div>
+                    <div className="mt-0.5 truncate text-[11.5px] text-muted-foreground">
+                      {quickPrompts[0]!.preview}
+                    </div>
+                  </div>
+                  <span
+                    className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                      copiedKey === 'test-prompt'
+                        ? 'border-success/30 bg-success/10 text-success'
+                        : 'border-border bg-surface text-muted-foreground group-hover:text-foreground'
+                    }`}
+                  >
+                    <Icon
+                      icon={
+                        copiedKey === 'test-prompt'
+                          ? 'heroicons:check'
+                          : 'heroicons:clipboard-document'
+                      }
+                      className="h-3 w-3"
+                    />
+                    <span>{copiedKey === 'test-prompt' ? t('common.copied') : t('common.copy')}</span>
+                  </span>
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          {state === 'connected' ? (
+            <div className="space-y-3">
+              {status?.pluginOutdated && status.pluginSourcePath ? (
+                <div className="flex items-center justify-between gap-2.5 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-[12px] text-amber-800">
+                  <span className="truncate">
+                    {t('setup.outdatedNotice', {
+                      installed: status.pluginInstalledVersion ?? '',
+                      bundled: status.pluginBundledVersion ?? '',
+                    })}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="default"
+                    size="sm"
+                    disabled={installing || checking}
+                    className="h-7 shrink-0 px-2.5 text-[11.5px]"
+                    onClick={() => void onInstallPlugin()}
+                  >
+                    {installing ? t('setup.updating') : t('setup.updateShort')}
+                  </Button>
+                </div>
+              ) : status?.pluginAutoSyncedVersion ? (
+                <div className="flex items-center gap-2 rounded-xl border border-border bg-background/60 px-3 py-2 text-[11.5px] text-muted-foreground">
+                  <Icon
+                    icon="heroicons:information-circle"
+                    className="h-4 w-4 shrink-0 text-foreground/70"
+                  />
+                  <span>
+                    {t('setup.autoSyncedNotice', { version: status.pluginAutoSyncedVersion })}
+                  </span>
+                </div>
+              ) : null}
+
+              <p className="text-[12.5px] text-muted-foreground">
+                {t('setup.quickPromptsHint')}
+              </p>
+
+              <div className="space-y-2">
+                {quickPrompts.map((item) => {
+                  const isCopied = copiedKey === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => void copyText(item.id, item.prompt)}
+                      className="group flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl border border-border bg-background/60 px-3.5 py-2.5 text-left transition-colors hover:border-border-strong hover:bg-surface-elevated"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[13px] font-semibold text-foreground">
+                          {item.title}
+                        </div>
+                        <div className="mt-0.5 truncate text-[11.5px] text-muted-foreground">
+                          {item.preview}
+                        </div>
+                      </div>
+                      <span
+                        className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                          isCopied
+                            ? 'border-success/30 bg-success/10 text-success'
+                            : 'border-border bg-surface text-muted-foreground group-hover:text-foreground'
+                        }`}
+                      >
+                        <Icon
+                          icon={isCopied ? 'heroicons:check' : 'heroicons:clipboard-document'}
+                          className="h-3 w-3"
+                        />
+                        <span>{isCopied ? t('common.copied') : t('common.copy')}</span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+        </div>
+
+        {/* Notices / Errors */}
         {installNotice ? (
-          <div className="mt-2.5 flex items-center gap-2 rounded-lg border border-success/30 bg-success-soft px-3 py-2 text-[12px] text-success">
+          <div className="mt-3 flex items-center gap-2 rounded-lg border border-success/30 bg-success-soft px-3 py-2 text-[12px] text-success">
             <Icon icon="heroicons:check-circle" className="h-4 w-4 shrink-0" />
             <span>{installNotice}</span>
           </div>
         ) : null}
 
         {checkError ? (
-          <div className="mt-2.5 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-[12px] text-danger">
+          <div className="mt-3 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-[12px] text-danger">
             {checkError}
           </div>
         ) : null}
 
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            {status?.pluginSourcePath ? (
+        {/* Minimal Footer */}
+        <div className="mt-4 flex items-center justify-between gap-2 border-t border-border pt-3.5">
+          <div className="flex items-center gap-1.5">
+            {state !== 'not-installed' && status?.pluginSourcePath ? (
               <Button
                 type="button"
-                variant={state === 'not-installed' ? 'primary' : 'default'}
+                variant="ghost"
+                size="sm"
                 disabled={installing || checking}
+                className="h-7 px-2 text-[11.5px] text-muted-foreground"
                 onClick={() => void onInstallPlugin()}
               >
-                <Icon
-                  icon={installing ? 'heroicons:arrow-path' : 'heroicons:arrow-down-tray'}
-                  className={`h-3.5 w-3.5 ${installing ? 'animate-spin' : ''}`}
-                />
-                <span>
-                  {installing
-                    ? t('setup.installing')
-                    : state === 'not-installed'
-                      ? t('setup.installPlugin')
-                      : t('setup.updatePlugin')}
-                </span>
+                {installing
+                  ? t('setup.updating')
+                  : status.pluginOutdated
+                    ? t('setup.updatePlugin')
+                    : t('setup.reinstallPlugin')}
               </Button>
             ) : null}
 
-            <Button
-              type="button"
-              variant="default"
-              disabled={checking || installing}
-              onClick={() => void onRecheck()}
-            >
-              <Icon
-                icon="heroicons:arrow-path"
-                className={`h-3.5 w-3.5 ${checking ? 'animate-spin' : ''}`}
-              />
-              <span>{checking ? t('setup.checking') : t('setup.recheckStatus')}</span>
-            </Button>
+            {state === 'connected' || state === 'not-installed' ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={checking || installing}
+                className="h-7 px-2 text-[11.5px] text-muted-foreground"
+                onClick={() => void onRecheck()}
+              >
+                <Icon
+                  icon="heroicons:arrow-path"
+                  className={`h-3.5 w-3.5 ${checking ? 'animate-spin' : ''}`}
+                />
+                <span>{checking ? t('setup.checking') : t('setup.recheck')}</span>
+              </Button>
+            ) : null}
           </div>
 
-          <Button type="button" variant="ghost" onClick={onClose}>
-            {t('common.close')}
+          <Button type="button" variant="default" size="sm" onClick={onClose}>
+            {state === 'connected' ? t('setup.done') : t('common.close')}
           </Button>
         </div>
       </div>

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '@iconify/react';
 import type {
   AntigravityIntegrationStatus,
+  AppUpdateState,
   ArtifactDetail,
   ArtifactKind,
   ArtifactMeta,
@@ -40,6 +41,7 @@ interface HomeViewProps {
   daemonPort?: number;
   daemonBaseUrl?: string;
   antigravityStatus: AntigravityIntegrationStatus | null;
+  updateState?: AppUpdateState | null;
   busyAction: boolean;
   onOpenArtifact: (projectId: string, artifactId: string) => void;
   onTogglePin: (projectId: string, artifact: ArtifactMeta) => Promise<void>;
@@ -512,6 +514,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   daemonPort,
   daemonBaseUrl,
   antigravityStatus,
+  updateState,
   busyAction,
   onOpenArtifact,
   onTogglePin,
@@ -667,20 +670,28 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const agyConnected = agyState === 'connected';
   const agyDotClass =
     agyState === 'connected'
-      ? 'bg-success'
+      ? antigravityStatus?.pluginOutdated
+        ? 'bg-amber-500'
+        : 'bg-success'
       : agyState === 'needs-restart'
         ? 'bg-amber-500'
         : 'bg-accent';
   const agyTitle =
     agyState === 'connected'
-      ? t('home.agyConnectedTooltip', {
-          port: daemonPort ?? t('home.agyConnectedPortLive'),
-        })
+      ? antigravityStatus?.pluginOutdated
+        ? t('home.agyConnectedOutdatedTooltip', {
+            version: antigravityStatus.pluginBundledVersion ?? '',
+          })
+        : t('home.agyConnectedTooltip', {
+            port: daemonPort ?? t('home.agyConnectedPortLive'),
+          })
       : agyState === 'needs-restart'
         ? t('home.agyNeedsRestartTooltip')
         : agyState === 'disabled'
           ? t('home.agyDisabledTooltip')
           : t('home.agyNotInstalledTooltip');
+  const hasUpdateBadge =
+    updateState?.status === 'available' || updateState?.status === 'ready-to-install';
 
   return (
     <div
@@ -708,11 +719,29 @@ export const HomeView: React.FC<HomeViewProps> = ({
             <button
               type="button"
               onClick={onOpenChangelog}
-              title={t('home.releaseNotesTooltip')}
+              title={
+                hasUpdateBadge && updateState?.release
+                  ? t('home.updateAvailableTooltip', { version: updateState.release.version })
+                  : t('home.releaseNotesTooltip')
+              }
               aria-label={t('home.releaseNotesAria')}
-              className="cursor-pointer rounded-full border border-border bg-surface px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground transition-colors hover:border-border-strong hover:text-foreground"
+              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium tabular-nums transition-colors ${
+                hasUpdateBadge
+                  ? 'border-accent/35 bg-accent/10 text-accent hover:border-accent/55'
+                  : 'border-border bg-surface text-muted-foreground hover:border-border-strong hover:text-foreground'
+              }`}
             >
-              v{APP_VERSION}
+              <span>v{APP_VERSION}</span>
+              {hasUpdateBadge ? (
+                <>
+                  <span className="h-1.5 w-1.5 rounded-full bg-accent" />
+                  <span>
+                    {updateState?.status === 'ready-to-install'
+                      ? t('home.updateBadgeRestart')
+                      : t('home.updateBadgeUpdate')}
+                  </span>
+                </>
+              ) : null}
             </button>
           </div>
           <div className="h-4 w-px shrink-0 bg-border" />
