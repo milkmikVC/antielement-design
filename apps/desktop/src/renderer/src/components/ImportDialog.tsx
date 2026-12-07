@@ -77,6 +77,20 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
     }
   }, [open, initialFile, defaultProjectId, projects]);
 
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submitting) {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, submitting, onClose]);
+
   if (!open) {
     return null;
   }
@@ -159,8 +173,20 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
   };
 
   return (
-    <div className="ae-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-xs">
-      <div className="ae-dialog-in w-full max-w-[440px] rounded-2xl border border-border-strong bg-surface p-5 shadow-[0_24px_64px_rgba(17,19,24,0.18)]">
+    <div
+      role="dialog"
+      aria-modal="true"
+      onClick={() => {
+        if (!submitting) {
+          onClose();
+        }
+      }}
+      className="ae-fade-in ae-no-drag fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-xs"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="ae-dialog-in w-full max-w-[440px] rounded-2xl border border-border-strong bg-surface p-5 shadow-[0_24px_64px_rgba(17,19,24,0.18)]"
+      >
         <div className="mb-4 flex items-start justify-between gap-2">
           <div>
             <h2 className="text-[15px] font-semibold tracking-[-0.02em] text-foreground">

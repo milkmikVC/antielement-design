@@ -18,6 +18,11 @@ export const PopoverContent = React.forwardRef<
         aria-hidden="true"
         onMouseDown={(e) => e.preventDefault()}
         onClick={(e) => e.stopPropagation()}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          e.currentTarget.click();
+        }}
         className="ae-no-drag fixed inset-0 z-40 m-0 cursor-default appearance-none border-0 bg-transparent p-0 outline-none"
       />
     </PopoverPrimitive.Portal>
