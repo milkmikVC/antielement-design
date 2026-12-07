@@ -18,7 +18,9 @@ import {
   getProjectManifestPath,
   getProjectVersionsDir,
   getProjectsDir,
+  getStudioSettingsPath,
   patchEditModeDefaults,
+  SUPPORTED_LOCALES,
   type ArtifactDesignSystemResponse,
   type ArtifactDetail,
   type ArtifactMeta,
@@ -34,6 +36,8 @@ import {
   type DesignSystemTypeFont,
   type ProjectManifest,
   type ProjectSnapshot,
+  type StudioSettings,
+  type SupportedLocale,
   type UpdateArtifactMetaInput,
   type UpdateCommentInput,
   type UpdateProjectInput,
@@ -1314,4 +1318,43 @@ export async function removeDaemonInfo(pid: number, homeDir?: string): Promise<v
       throw error;
     }
   }
+}
+
+export async function readStudioSettings(homeDir?: string): Promise<StudioSettings | null> {
+  const targetPath = getStudioSettingsPath(homeDir);
+  try {
+    const raw = await fs.readFile(targetPath, 'utf8');
+    const parsed = JSON.parse(raw) as StudioSettings;
+    if (!parsed || typeof parsed !== 'object') {
+      return null;
+    }
+    const out: StudioSettings = {};
+    if (
+      typeof parsed.locale === 'string' &&
+      (SUPPORTED_LOCALES as readonly string[]).includes(parsed.locale)
+    ) {
+      out.locale = parsed.locale;
+    }
+    if (typeof parsed.updatedAt === 'string') {
+      out.updatedAt = parsed.updatedAt;
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+export async function writeStudioSettings(
+  patch: { locale?: SupportedLocale },
+  homeDir?: string,
+): Promise<StudioSettings> {
+  await ensureGlobalDirs(homeDir);
+  const existing = (await readStudioSettings(homeDir)) ?? {};
+  const next: StudioSettings = {
+    ...existing,
+    ...(patch.locale !== undefined ? { locale: patch.locale } : {}),
+    updatedAt: new Date().toISOString(),
+  };
+  await writeFileAtomic(getStudioSettingsPath(homeDir), JSON.stringify(next, null, 2) + '\n');
+  return next;
 }

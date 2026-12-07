@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Icon } from '@iconify/react';
+import { useI18n } from '../i18n';
 import { renderMarkdownToSafeHtml } from '../lib/markdownRenderer';
 import { Button } from './ui/button';
 
@@ -32,6 +33,7 @@ export const DesignSystemDocViewer: React.FC<DesignSystemDocViewerProps> = ({
   onSaveDesignMd,
   onRetryLoad,
 }) => {
+  const { t } = useI18n();
   const [editMode, setEditMode] = useState(false);
   const [draft, setDraft] = useState(doc.content);
   const [saving, setSaving] = useState(false);
@@ -86,7 +88,7 @@ export const DesignSystemDocViewer: React.FC<DesignSystemDocViewerProps> = ({
       setEditMode(false);
       window.setTimeout(() => setSaveSuccess(false), 2000);
     } catch (err) {
-      setSaveError(err instanceof Error ? err.message : 'Failed to save DESIGN.md');
+      setSaveError(err instanceof Error ? err.message : t('dsViewer.failedSaveDesignMd'));
     } finally {
       setSaving(false);
     }
@@ -105,7 +107,7 @@ export const DesignSystemDocViewer: React.FC<DesignSystemDocViewerProps> = ({
             className="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-surface-elevated px-2.5 text-[12px] font-medium text-foreground transition-colors hover:bg-surface-hover"
           >
             <Icon icon="heroicons:arrow-left" className="h-3.5 w-3.5" />
-            <span>Canvas</span>
+            <span>{t('dsViewer.canvas')}</span>
           </button>
           <span className="text-subtle-foreground">/</span>
           <span className="truncate text-[13px] font-semibold text-foreground">{doc.title}</span>
@@ -123,7 +125,7 @@ export const DesignSystemDocViewer: React.FC<DesignSystemDocViewerProps> = ({
               onClick={() => onJumpToFrame(doc.frameId!)}
             >
               <Icon icon="heroicons:squares-2x2" className="h-3.5 w-3.5" />
-              <span>View on Canvas</span>
+              <span>{t('dsViewer.viewOnCanvas')}</span>
             </Button>
           ) : null}
 
@@ -135,7 +137,7 @@ export const DesignSystemDocViewer: React.FC<DesignSystemDocViewerProps> = ({
               onClick={() => setSvgSourceMode((v) => !v)}
             >
               <Icon icon="lucide:code-2" className="h-3.5 w-3.5" />
-              <span>{svgSourceMode ? 'Preview SVG' : 'View Source'}</span>
+              <span>{svgSourceMode ? t('dsViewer.previewSvg') : t('dsViewer.viewSource')}</span>
             </Button>
           ) : null}
 
@@ -149,7 +151,7 @@ export const DesignSystemDocViewer: React.FC<DesignSystemDocViewerProps> = ({
                     !editMode ? 'bg-surface text-foreground shadow-xs' : 'text-muted-foreground'
                   }`}
                 >
-                  Preview
+                  {t('dsViewer.preview')}
                 </button>
                 <button
                   type="button"
@@ -158,7 +160,7 @@ export const DesignSystemDocViewer: React.FC<DesignSystemDocViewerProps> = ({
                     editMode ? 'bg-surface text-foreground shadow-xs' : 'text-muted-foreground'
                   }`}
                 >
-                  Edit
+                  {t('dsViewer.edit')}
                 </button>
               </div>
               {editMode ? (
@@ -169,7 +171,7 @@ export const DesignSystemDocViewer: React.FC<DesignSystemDocViewerProps> = ({
                   onClick={() => void handleSave()}
                   className="h-7.5 rounded-lg bg-[#14161b] px-3 text-[12px] text-white hover:bg-[#232730]"
                 >
-                  {saving ? 'Saving…' : 'Save DESIGN.md'}
+                  {saving ? t('dsViewer.saving') : t('dsViewer.saveDesignMd')}
                 </Button>
               ) : null}
             </>
@@ -183,7 +185,7 @@ export const DesignSystemDocViewer: React.FC<DesignSystemDocViewerProps> = ({
               onClick={() => void handleCopy()}
             >
               <Icon icon={copied ? 'heroicons:check' : 'heroicons:clipboard'} className="h-3.5 w-3.5" />
-              <span>{copied ? 'Copied' : 'Copy'}</span>
+              <span>{copied ? t('common.copied') : t('common.copy')}</span>
             </Button>
           ) : null}
         </div>
@@ -197,7 +199,7 @@ export const DesignSystemDocViewer: React.FC<DesignSystemDocViewerProps> = ({
             onClick={() => void handleSave()}
             className="cursor-pointer font-semibold underline"
           >
-            Retry
+            {t('common.retry')}
           </button>
         </div>
       ) : null}
@@ -205,7 +207,7 @@ export const DesignSystemDocViewer: React.FC<DesignSystemDocViewerProps> = ({
       {saveSuccess ? (
         <div className="flex items-center gap-2 border-b border-border bg-success-soft px-5 py-2 text-[12px] font-medium text-success">
           <Icon icon="heroicons:check-circle" className="h-4 w-4" />
-          <span>Saved DESIGN.md</span>
+          <span>{t('dsViewer.savedDesignMd')}</span>
         </div>
       ) : null}
 
@@ -213,15 +215,17 @@ export const DesignSystemDocViewer: React.FC<DesignSystemDocViewerProps> = ({
       <div className="min-h-0 flex-1 overflow-y-auto">
         {doc.loading ? (
           <div className="flex h-full items-center justify-center p-10 text-[13px] text-muted-foreground">
-            Loading document…
+            {t('dsViewer.loadingDoc')}
           </div>
         ) : doc.error ? (
           <div className="mx-auto my-12 max-w-[460px] rounded-2xl border border-danger/30 bg-danger-soft p-5 text-center">
-            <div className="text-[13.5px] font-semibold text-danger">Failed to load file</div>
+            <div className="text-[13.5px] font-semibold text-danger">
+              {t('dsViewer.failedLoadFile')}
+            </div>
             <p className="mt-1 text-[12px] text-muted-foreground">{doc.error}</p>
             {onRetryLoad ? (
               <Button variant="default" size="sm" className="mt-3" onClick={onRetryLoad}>
-                Retry
+                {t('common.retry')}
               </Button>
             ) : null}
           </div>
@@ -238,7 +242,7 @@ export const DesignSystemDocViewer: React.FC<DesignSystemDocViewerProps> = ({
           <div className="mx-auto max-w-[780px] px-8 py-8">
             {!doc.content.trim() ? (
               <div className="rounded-xl border border-dashed border-border-strong bg-surface-elevated p-6 text-center text-[13px] text-muted-foreground">
-                This document is empty.
+                {t('dsViewer.emptyDoc')}
               </div>
             ) : (
               <>
@@ -251,7 +255,7 @@ export const DesignSystemDocViewer: React.FC<DesignSystemDocViewerProps> = ({
                     >
                       <span className="inline-flex items-center gap-2">
                         <Icon icon="lucide:braces" className="h-3.5 w-3.5" />
-                        <span>YAML Front-Matter Tokens</span>
+                        <span>{t('dsViewer.frontMatterTitle')}</span>
                       </span>
                       <Icon
                         icon={frontMatterOpen ? 'heroicons:chevron-up' : 'heroicons:chevron-down'}
@@ -298,7 +302,9 @@ export const DesignSystemDocViewer: React.FC<DesignSystemDocViewerProps> = ({
                 <Icon icon="heroicons:document-text" className="mx-auto h-8 w-8 text-muted-foreground" />
                 <div className="mt-2 text-[13.5px] font-semibold text-foreground">{doc.title}</div>
                 <div className="mt-1 font-mono text-[12px] text-muted-foreground">
-                  Binary file ({doc.mimeType ?? 'application/octet-stream'})
+                  {t('dsViewer.binaryFile', {
+                    mimeType: doc.mimeType ?? 'application/octet-stream',
+                  })}
                 </div>
               </div>
             )}

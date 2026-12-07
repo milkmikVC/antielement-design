@@ -36,6 +36,13 @@ export function getDaemonInfoPath(homeDir?: string): string {
 }
 
 /**
+ * Returns the path to global Studio settings (settings.json) under ~/.antielement-design.
+ */
+export function getStudioSettingsPath(homeDir?: string): string {
+  return path.join(getGlobalHomeDir(homeDir), 'settings.json');
+}
+
+/**
  * Returns the root directory where all design projects are stored.
  */
 export function getProjectsDir(homeDir?: string): string {

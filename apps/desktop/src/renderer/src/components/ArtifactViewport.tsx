@@ -7,7 +7,11 @@ import type {
   ExportFormat,
   ExportProgressEvent,
 } from '@antielement/shared';
-import { injectSingleCanvasRuntime } from '../lib/singleCanvasRuntime';
+import { useI18n } from '../i18n';
+import {
+  injectSingleCanvasRuntime,
+  type CanvasRuntimeI18nStrings,
+} from '../lib/singleCanvasRuntime';
 import type {
   ComputedElementStyles,
   SelectedElementInfo,
@@ -108,6 +112,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
   onExportArtboard,
   onCreateComment,
 }) => {
+  const { t } = useI18n();
   const stageRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [draft, setDraft] = useState<PendingCommentDraft | null>(null);
@@ -151,11 +156,29 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
     ].join('\n');
   }, []);
 
+  const runtimeI18n = useMemo<CanvasRuntimeI18nStrings>(
+    () => ({
+      play: t('runtime.play'),
+      exitPlay: t('runtime.exitPlay'),
+      openFullWindow: t('runtime.openFullWindow'),
+      exportArtboard: t('runtime.exportArtboard'),
+      backToOverview: t('runtime.backToOverview'),
+      exitPlayAndOverview: t('runtime.exitPlayAndOverview'),
+    }),
+    [t],
+  );
+  const runtimeI18nRef = useRef(runtimeI18n);
+  runtimeI18nRef.current = runtimeI18n;
+
   const injectedHtml = useMemo(() => {
     if (!html) {
       return '';
     }
-    return injectSingleCanvasRuntime(html, { fontFaceCss, isDesignSystem });
+    return injectSingleCanvasRuntime(html, {
+      fontFaceCss,
+      isDesignSystem,
+      i18n: runtimeI18nRef.current,
+    });
   }, [html, fontFaceCss, isDesignSystem]);
 
   const syncIframeState = () => {
@@ -165,6 +188,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
     }
     win.postMessage({ type: '__studio_set_mode', mode: toolMode }, '*');
     win.postMessage({ type: '__studio_set_theme', theme: studioTheme }, '*');
+    win.postMessage({ type: '__studio_set_i18n', strings: runtimeI18n }, '*');
     win.postMessage(
       {
         type: '__studio_sync_comments',
@@ -177,7 +201,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
 
   useEffect(() => {
     syncIframeState();
-  }, [toolMode, studioTheme, comments, highlightedCommentId]);
+  }, [toolMode, studioTheme, comments, highlightedCommentId, runtimeI18n]);
 
   useEffect(() => {
     setDraft(null);
@@ -449,7 +473,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
               size="icon"
               className="h-6 w-6 text-muted-foreground"
               onClick={() => setDraft(null)}
-              aria-label="Cancel comment"
+              aria-label={t('viewport.cancelCommentAria')}
             >
               <Icon icon="heroicons:x-mark" className="h-3.5 w-3.5" />
             </Button>
@@ -459,7 +483,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
               autoFocus
               rows={3}
               className="min-h-[76px] resize-y"
-              placeholder="Write comment for Antigravity..."
+              placeholder={t('viewport.commentPlaceholder')}
               value={commentText}
               onChange={(e) => setCommentText(e.target.value)}
               onKeyDown={(e) => {
@@ -471,10 +495,10 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
               }}
             />
             <div className="mt-2 flex items-center justify-between gap-2">
-              <span className="text-[11px] text-subtle-foreground">Cmd+Enter to pin</span>
+              <span className="text-[11px] text-subtle-foreground">{t('viewport.pinHint')}</span>
               <div className="flex items-center gap-1.5">
                 <Button variant="ghost" size="xs" onClick={() => setDraft(null)}>
-                  Cancel
+                  {t('common.cancel')}
                 </Button>
                 <Button
                   type="submit"
@@ -482,7 +506,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
                   size="xs"
                   disabled={submitting || !commentText.trim()}
                 >
-                  {submitting ? 'Pinning...' : 'Add Comment'}
+                  {submitting ? t('viewport.pinning') : t('viewport.addComment')}
                 </Button>
               </div>
             </div>

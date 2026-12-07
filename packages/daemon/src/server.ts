@@ -3,6 +3,7 @@ import type { AddressInfo } from 'node:net';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
   APP_VERSION,
+  SUPPORTED_LOCALES,
   type ActiveStudioContext,
   type CreateCommentInput,
   type CreateProjectInput,
@@ -12,6 +13,7 @@ import {
   type ImportArtifactInput,
   type OpenArtifactResult,
   type StudioActiveView,
+  type SupportedLocale,
   type UpdateArtifactMetaInput,
   type UpdateCommentInput,
   type UpdateProjectInput,
@@ -38,6 +40,7 @@ import {
   patchArtifactEditMode,
   patchDesignSystemToken,
   readDesignSystemFile,
+  readStudioSettings,
   removeDaemonInfo,
   updateArtifactMeta,
   updateComment,
@@ -46,6 +49,7 @@ import {
   upsertDesignSystem,
   upsertDesignSystemPackage,
   writeDaemonInfo,
+  writeStudioSettings,
 } from './store.js';
 
 export const DAEMON_VERSION = APP_VERSION;
@@ -163,6 +167,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
   let info: DaemonInfo | null = null;
   let wss!: WebSocketServer;
   let activeContext: ActiveStudioContext | null = null;
+  let persistedLocale: SupportedLocale | undefined = (await readStudioSettings(homeDir))?.locale;
   let lastMcpSeenAt: string | null = null;
   let lastMcpBroadcastMs = 0;
 
@@ -217,7 +222,10 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
 
     if (pathname === '/api/studio/context') {
       if (method === 'GET') {
-        sendJson(res, 200, { context: activeContext });
+        sendJson(res, 200, {
+          context: activeContext,
+          ...(persistedLocale ? { locale: persistedLocale } : {}),
+        });
         return;
       }
       if (method === 'PUT') {
@@ -235,11 +243,22 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
         } else if (rawView !== undefined) {
           throw new HttpRequestError(400, 'Invalid "view" in studio context.');
         }
+        if (body.locale !== undefined) {
+          if (
+            typeof body.locale !== 'string' ||
+            !(SUPPORTED_LOCALES as readonly string[]).includes(body.locale)
+          ) {
+            throw new HttpRequestError(400, 'Invalid "locale" in studio context.');
+          }
+          persistedLocale = body.locale as SupportedLocale;
+          await writeStudioSettings({ locale: persistedLocale }, homeDir);
+        }
         activeContext = {
           view: nextView,
           projectId: nextProjectId,
           artifactId: nextArtifactId,
           frameId: nextFrameId,
+          ...(persistedLocale ? { locale: persistedLocale } : {}),
           updatedAt: new Date().toISOString(),
         };
         sendJson(res, 200, { context: activeContext });
@@ -299,6 +318,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
           projectId,
           artifactId,
           frameId: frameId ?? null,
+          ...(persistedLocale ? { locale: persistedLocale } : {}),
           updatedAt: new Date().toISOString(),
         };
       }
@@ -607,6 +627,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
               projectId,
               artifactId,
               frameId: result.comment.anchor.frameId ?? activeContext?.frameId ?? null,
+              ...(persistedLocale ? { locale: persistedLocale } : {}),
               updatedAt: result.comment.updatedAt,
             };
             broadcast({

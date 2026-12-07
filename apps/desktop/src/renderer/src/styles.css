@@ -90,7 +90,7 @@
   --color-success-soft: var(--ae-success-soft);
   --color-danger: var(--ae-danger);
   --color-danger-soft: var(--ae-danger-soft);
-  --font-sans: "Google Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-sans: "Google Sans", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
   --font-mono: "SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace;
 }
 

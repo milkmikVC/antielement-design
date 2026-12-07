@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Icon } from '@iconify/react';
 import type { ArtifactMeta, ProjectManifest } from '@antielement/shared';
+import { useI18n } from '../i18n';
 import { sanitizeErrorForUser } from '../lib/errorSanitizer';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
@@ -38,6 +39,7 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
   onMoveToProject,
   onOpenDelete,
 }) => {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [menuView, setMenuView] = useState<'main' | 'move'>('main');
 
@@ -88,8 +90,8 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
       <PopoverTrigger asChild>
         <button
           type="button"
-          aria-label="Artifact actions"
-          title="More actions"
+          aria-label={t('actionMenu.actionsAria')}
+          title={t('actionMenu.moreTitle')}
           onClick={(e) => e.stopPropagation()}
           className={
             variant === 'card'
@@ -116,7 +118,7 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
         className="w-[224px] rounded-[16px] border-border-strong bg-surface/98 p-1.5 shadow-[var(--ae-shadow-pop)]"
       >
           {menuView === 'main' ? (
-            <div role="menu" aria-label="Artifact options" className="space-y-0.5">
+            <div role="menu" aria-label={t('actionMenu.optionsAria')} className="space-y-0.5">
               <button
                 type="button"
                 role="menuitem"
@@ -132,7 +134,7 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
                     icon={artifact.pinned ? 'lucide:pin-off' : 'lucide:pin'}
                     className="h-4 w-4 shrink-0 text-foreground"
                   />
-                  <span>{artifact.pinned ? 'Unpin' : 'Pin'}</span>
+                  <span>{artifact.pinned ? t('actionMenu.unpin') : t('actionMenu.pin')}</span>
                 </span>
                 <span className="text-[12px] font-medium text-subtle-foreground">P</span>
               </button>
@@ -149,7 +151,7 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
               >
                 <span className="flex items-center gap-2.5">
                   <Icon icon="lucide:pencil" className="h-4 w-4 shrink-0 text-foreground" />
-                  <span>Rename</span>
+                  <span>{t('actionMenu.rename')}</span>
                 </span>
                 <span className="text-[12px] font-medium text-subtle-foreground">R</span>
               </button>
@@ -166,7 +168,7 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
               >
                 <span className="flex items-center gap-2.5">
                   <Icon icon="lucide:copy" className="h-4 w-4 shrink-0 text-foreground" />
-                  <span>Duplicate</span>
+                  <span>{t('actionMenu.duplicate')}</span>
                 </span>
               </button>
 
@@ -181,7 +183,7 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
               >
                 <span className="flex items-center gap-2.5">
                   <Icon icon="lucide:link-2" className="h-4 w-4 shrink-0 text-foreground" />
-                  <span>Copy ID</span>
+                  <span>{t('actionMenu.copyId')}</span>
                 </span>
                 <span className="text-[12px] font-medium text-subtle-foreground">C</span>
               </button>
@@ -195,7 +197,7 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
               >
                 <span className="flex items-center gap-2.5">
                   <Icon icon="lucide:forward" className="h-4 w-4 shrink-0 text-foreground" />
-                  <span>Move to</span>
+                  <span>{t('actionMenu.moveTo')}</span>
                 </span>
                 <Icon icon="heroicons:chevron-right" className="h-3.5 w-3.5 text-subtle-foreground" />
               </button>
@@ -213,7 +215,7 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
                 className="flex w-full cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-[13.5px] font-normal text-danger transition-colors hover:bg-danger-soft disabled:pointer-events-none disabled:opacity-45"
               >
                 <Icon icon="lucide:trash-2" className="h-4 w-4 shrink-0" />
-                <span>Delete</span>
+                <span>{t('common.delete')}</span>
               </button>
             </div>
           ) : (
@@ -224,7 +226,7 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
                 className="flex w-full cursor-pointer items-center gap-1.5 rounded-[10px] border-b border-border/80 px-2 py-1.5 text-[12.5px] font-medium text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground"
               >
                 <Icon icon="heroicons:chevron-left" className="h-3.5 w-3.5" />
-                <span>Move to project</span>
+                <span>{t('actionMenu.moveToProject')}</span>
               </button>
 
               <div className="max-h-56 space-y-0.5 overflow-y-auto pt-0.5">
@@ -245,7 +247,7 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
                       {isCurrent ? (
                         <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-muted-foreground">
                           <Icon icon="heroicons:check" className="h-3.5 w-3.5" />
-                          Current
+                          {t('actionMenu.current')}
                         </span>
                       ) : null}
                     </button>
@@ -255,7 +257,7 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
 
               {projects.length <= 1 ? (
                 <div className="px-2.5 py-1.5 text-[11.5px] text-muted-foreground">
-                  Create another project to move this artifact.
+                  {t('actionMenu.createAnotherProject')}
                 </div>
               ) : null}
             </div>
@@ -276,6 +278,7 @@ export const RenameArtifactDialog: React.FC<RenameArtifactDialogProps> = ({
   onClose,
   onRename,
 }) => {
+  const { locale, t } = useI18n();
   const [title, setTitle] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -328,7 +331,7 @@ export const RenameArtifactDialog: React.FC<RenameArtifactDialogProps> = ({
       onClose();
     } catch (err) {
       console.error('Failed to rename artifact:', err);
-      setError(sanitizeErrorForUser(err, 'rename-artifact').message);
+      setError(sanitizeErrorForUser(err, 'rename-artifact', locale).message);
     } finally {
       setSubmitting(false);
     }
@@ -355,7 +358,7 @@ export const RenameArtifactDialog: React.FC<RenameArtifactDialogProps> = ({
             id="ae-rename-artifact-title"
             className="text-[15px] font-semibold tracking-[-0.02em] text-foreground"
           >
-            Rename Artifact
+            {t('actionMenu.renameTitle')}
           </h2>
           <Button
             variant="ghost"
@@ -363,7 +366,7 @@ export const RenameArtifactDialog: React.FC<RenameArtifactDialogProps> = ({
             className="h-7 w-7 rounded-lg text-muted-foreground"
             disabled={submitting}
             onClick={onClose}
-            aria-label="Close rename dialog"
+            aria-label={t('actionMenu.closeRenameAria')}
           >
             <Icon icon="heroicons:x-mark" className="h-4 w-4" />
           </Button>
@@ -372,14 +375,14 @@ export const RenameArtifactDialog: React.FC<RenameArtifactDialogProps> = ({
         <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3">
           <div>
             <label className="mb-1.5 block text-[12px] font-medium text-muted-foreground">
-              Title in {entry.project.name}
+              {t('actionMenu.titleInProject', { project: entry.project.name })}
             </label>
             <Input
               ref={inputRef}
               value={title}
               disabled={submitting}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="Artifact title..."
+              placeholder={t('actionMenu.titlePlaceholder')}
             />
           </div>
 
@@ -391,7 +394,7 @@ export const RenameArtifactDialog: React.FC<RenameArtifactDialogProps> = ({
 
           <div className="flex items-center justify-end gap-2 pt-1">
             <Button variant="ghost" disabled={submitting} onClick={onClose}>
-              Cancel
+              {t('common.cancel')}
             </Button>
             <Button
               type="submit"
@@ -399,7 +402,7 @@ export const RenameArtifactDialog: React.FC<RenameArtifactDialogProps> = ({
               disabled={submitting || !trimmed || unchanged}
               className="bg-[#14161b] text-white hover:bg-[#232730]"
             >
-              {submitting ? 'Saving...' : 'Save'}
+              {submitting ? t('common.saving') : t('common.save')}
             </Button>
           </div>
         </form>
@@ -419,6 +422,7 @@ export const DeleteArtifactDialog: React.FC<DeleteArtifactDialogProps> = ({
   onClose,
   onDelete,
 }) => {
+  const { locale, t } = useI18n();
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -459,7 +463,7 @@ export const DeleteArtifactDialog: React.FC<DeleteArtifactDialogProps> = ({
       onClose();
     } catch (err) {
       console.error('Failed to delete artifact:', err);
-      setError(sanitizeErrorForUser(err, 'delete-artifact').message);
+      setError(sanitizeErrorForUser(err, 'delete-artifact', locale).message);
     } finally {
       setSubmitting(false);
     }
@@ -491,14 +495,15 @@ export const DeleteArtifactDialog: React.FC<DeleteArtifactDialogProps> = ({
               id="ae-delete-artifact-title"
               className="text-[15px] font-semibold tracking-[-0.02em] text-foreground"
             >
-              Delete "{entry.artifact.title}"?
+              {t('actionMenu.deleteTitle', { title: entry.artifact.title })}
             </h2>
             <p
               id="ae-delete-artifact-desc"
               className="mt-1 text-[13px] leading-relaxed text-muted-foreground"
             >
-              This permanently removes the artifact HTML and its canvas comments from{' '}
-              <span className="font-medium text-foreground">{entry.project.name}</span>. This action cannot be undone.
+              {t('actionMenu.deleteDescBefore')}
+              <span className="font-medium text-foreground">{entry.project.name}</span>
+              {t('actionMenu.deleteDescAfter')}
             </p>
           </div>
           <Button
@@ -507,7 +512,7 @@ export const DeleteArtifactDialog: React.FC<DeleteArtifactDialogProps> = ({
             className="h-7 w-7 shrink-0 rounded-lg text-muted-foreground"
             disabled={submitting}
             onClick={onClose}
-            aria-label="Close delete dialog"
+            aria-label={t('actionMenu.closeDeleteAria')}
           >
             <Icon icon="heroicons:x-mark" className="h-4 w-4" />
           </Button>
@@ -521,10 +526,10 @@ export const DeleteArtifactDialog: React.FC<DeleteArtifactDialogProps> = ({
 
         <div className="mt-5 flex items-center justify-end gap-2">
           <Button variant="ghost" disabled={submitting} onClick={onClose}>
-            Cancel
+            {t('common.cancel')}
           </Button>
           <Button variant="danger" disabled={submitting} onClick={() => void handleConfirm()}>
-            {submitting ? 'Deleting...' : 'Delete'}
+            {submitting ? t('common.deleting') : t('common.delete')}
           </Button>
         </div>
       </div>

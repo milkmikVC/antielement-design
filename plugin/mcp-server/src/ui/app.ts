@@ -4,11 +4,17 @@ import {
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
 import type { CommentItem, ProjectManifest, ProjectSnapshot } from '@antielement/shared';
+import {
+  resolveLocale,
+  type SupportedLocale,
+} from '@antielement/shared/i18n';
 import { APP_VERSION } from '@antielement/shared/version';
+import { createPaneTranslator, type PaneMessageKey } from './i18n';
 
 interface StudioStatePayload {
   daemonOnline: boolean;
   daemonInfo?: { pid: number; port: number; host: string };
+  appLocale?: SupportedLocale;
   projects: ProjectManifest[];
   activeProjectId?: string;
   activeArtifactId?: string;
@@ -17,10 +23,12 @@ interface StudioStatePayload {
   error?: string;
 }
 
-interface ArtifactPreviewPayload {
-  meta: { id: string; title: string };
-  html: string;
-}
+type StatusFeedback =
+  | { key: PaneMessageKey; params?: Record<string, string | number> }
+  | { raw: string }
+  | null;
+
+type QuickDeliveryMode = 'send' | 'attach';
 
 const app = new App({ name: 'Antielement Studio', version: APP_VERSION }, {});
 
@@ -28,12 +36,33 @@ let state: StudioStatePayload | null = null;
 let selectedProjectId: string | undefined;
 let selectedArtifactId: string | undefined;
 let commentFilter: 'open' | 'all' = 'open';
-let previewExpanded = false;
-let previewCache: Record<string, ArtifactPreviewPayload> = {};
 let isLoading = true;
 let isSending = false;
 let isRefreshing = false;
-let statusMessage = '';
+let statusFeedback: StatusFeedback = null;
+let quickDeliveryMode: QuickDeliveryMode = 'send';
+let quickFeedback: StatusFeedback = null;
+let activeQuickCmdId: string | null = null;
+let hostLocale: string | undefined;
+
+function getActiveLocale(): SupportedLocale {
+  if (state?.appLocale) {
+    return state.appLocale;
+  }
+  const candidates: string[] = [];
+  if (hostLocale) {
+    candidates.push(hostLocale);
+  }
+  if (typeof navigator !== 'undefined') {
+    if (Array.isArray(navigator.languages)) {
+      candidates.push(...navigator.languages);
+    }
+    if (navigator.language) {
+      candidates.push(navigator.language);
+    }
+  }
+  return resolveLocale('system', candidates);
+}
 
 const mainEl = document.getElementById('pane-main') as HTMLElement;
 const badgeEl = document.getElementById('daemon-badge') as HTMLElement;
@@ -52,6 +81,7 @@ function buildCommentsPrompt(
   project: ProjectManifest,
   artifactId: string,
   comments: CommentItem[],
+  t: ReturnType<typeof createPaneTranslator>,
 ): string {
   const open = comments.filter((c) => c.status === 'open');
   const lines = open.map(
@@ -59,40 +89,307 @@ function buildCommentsPrompt(
       `${idx + 1}. [project="${project.id}" artifact="${artifactId}" ${formatCommentAnchor(c)} commentId="${c.id}"]: ${c.body}`,
   );
   return (
-    `Apply the following pinned canvas comments for "${project.name}" (${project.id}) / artifact "${artifactId}", ` +
-    `preserving any existing /*EDITMODE-BEGIN*/ user tweaks, update the artifact via upsert_artifact, ` +
-    `and mark each applied comment resolved via resolve_comment:\n\n${lines.join('\n')}`
+    t('pane.promptHeader', {
+      projectName: project.name,
+      projectId: project.id,
+      artifactId,
+    }) + `\n\n${lines.join('\n')}`
   );
 }
 
+async function copyTextFallback(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall back to execCommand below.
+  }
+  try {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.focus();
+    area.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(area);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+interface QuickCommandSpec {
+  id: string;
+  tag: string;
+  labelKey: PaneMessageKey;
+  hintKey: PaneMessageKey;
+  badgeCount?: number;
+  buildPrompt: (t: ReturnType<typeof createPaneTranslator>) => string;
+}
+
+function renderQuickCommandsCard(
+  t: ReturnType<typeof createPaneTranslator>,
+  project: ProjectManifest | undefined,
+  artifactId: string | undefined,
+  openCommentsCount: number,
+  canSendMessage: boolean,
+  canUpdateContext: boolean,
+): HTMLElement {
+  const card = document.createElement('section');
+  card.className = 'card';
+
+  const top = document.createElement('div');
+  top.className = 'row';
+  top.style.marginBottom = '8px';
+
+  const label = document.createElement('p');
+  label.className = 'section-label';
+  label.style.margin = '0';
+  label.textContent = t('pane.quickCommandsHeading');
+  top.appendChild(label);
+
+  if (canSendMessage && canUpdateContext) {
+    const modeSwitch = document.createElement('div');
+    modeSwitch.className = 'mode-switch';
+
+    const sendPill = document.createElement('button');
+    sendPill.type = 'button';
+    sendPill.className = `mode-pill${quickDeliveryMode === 'send' ? ' active' : ''}`;
+    sendPill.textContent = t('pane.modeSend');
+    sendPill.addEventListener('click', () => {
+      quickDeliveryMode = 'send';
+      clearAndRender();
+    });
+
+    const attachPill = document.createElement('button');
+    attachPill.type = 'button';
+    attachPill.className = `mode-pill${quickDeliveryMode === 'attach' ? ' active' : ''}`;
+    attachPill.textContent = t('pane.modeAttach');
+    attachPill.addEventListener('click', () => {
+      quickDeliveryMode = 'attach';
+      clearAndRender();
+    });
+
+    modeSwitch.append(sendPill, attachPill);
+    top.appendChild(modeSwitch);
+  }
+
+  card.appendChild(top);
+
+  const activeArtifactTitle =
+    project && artifactId
+      ? project.artifacts.find((a) => a.id === artifactId)?.title ?? artifactId
+      : undefined;
+
+  const commands: QuickCommandSpec[] = [
+    {
+      id: 'comments',
+      tag: '/design-comments',
+      labelKey: 'pane.cmdCommentsLabel',
+      hintKey: 'pane.cmdCommentsHint',
+      badgeCount: openCommentsCount > 0 ? openCommentsCount : undefined,
+      buildPrompt: (curT) =>
+        project && artifactId
+          ? curT('pane.cmdCommentsPromptTargeted', {
+              projectId: project.id,
+              artifactId,
+              artifactTitle: activeArtifactTitle ?? artifactId,
+            })
+          : curT('pane.cmdCommentsPromptGeneric'),
+    },
+    {
+      id: 'options',
+      tag: 'design-options',
+      labelKey: 'pane.cmdOptionsLabel',
+      hintKey: 'pane.cmdOptionsHint',
+      buildPrompt: (curT) =>
+        project
+          ? curT('pane.cmdOptionsPromptProject', {
+              projectId: project.id,
+              projectName: project.name,
+            })
+          : curT('pane.cmdOptionsPromptGeneric'),
+    },
+    {
+      id: 'extract',
+      tag: 'design-system-extract',
+      labelKey: 'pane.cmdExtractLabel',
+      hintKey: 'pane.cmdExtractHint',
+      buildPrompt: (curT) =>
+        project
+          ? curT('pane.cmdExtractPromptProject', {
+              projectId: project.id,
+              projectName: project.name,
+            })
+          : curT('pane.cmdExtractPromptGeneric'),
+    },
+    {
+      id: 'prototype',
+      tag: 'frontend-prototype',
+      labelKey: 'pane.cmdPrototypeLabel',
+      hintKey: 'pane.cmdPrototypeHint',
+      buildPrompt: (curT) =>
+        project
+          ? curT('pane.cmdPrototypePromptProject', {
+              projectId: project.id,
+              projectName: project.name,
+            })
+          : curT('pane.cmdPrototypePromptGeneric'),
+    },
+  ];
+
+  const grid = document.createElement('div');
+  grid.className = 'cmd-grid';
+
+  for (const cmd of commands) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'cmd-btn';
+    btn.disabled = activeQuickCmdId !== null;
+
+    const head = document.createElement('div');
+    head.className = 'cmd-btn-head';
+
+    const title = document.createElement('span');
+    title.className = 'cmd-title';
+    title.textContent = t(cmd.labelKey);
+    head.appendChild(title);
+
+    if (cmd.badgeCount !== undefined) {
+      const pill = document.createElement('span');
+      pill.className = 'cmd-count-pill';
+      pill.textContent = String(cmd.badgeCount);
+      head.appendChild(pill);
+    }
+
+    const tag = document.createElement('span');
+    tag.className = 'cmd-tag';
+    tag.textContent = cmd.tag;
+
+    const hint = document.createElement('span');
+    hint.className = 'cmd-hint';
+    hint.textContent = t(cmd.hintKey);
+
+    btn.append(head, tag, hint);
+
+    btn.addEventListener('click', () => {
+      if (activeQuickCmdId !== null) return;
+      const currentT = createPaneTranslator(getActiveLocale());
+      const cmdLabel = currentT(cmd.labelKey);
+      const prompt = cmd.buildPrompt(currentT);
+      const effectiveMode: QuickDeliveryMode | 'copy' =
+        quickDeliveryMode === 'send' && canSendMessage
+          ? 'send'
+          : canUpdateContext
+            ? 'attach'
+            : canSendMessage
+              ? 'send'
+              : 'copy';
+
+      activeQuickCmdId = cmd.id;
+      quickFeedback = null;
+      clearAndRender();
+
+      if (effectiveMode === 'send') {
+        void app
+          .sendMessage({
+            role: 'user',
+            content: [{ type: 'text', text: prompt }],
+          })
+          .then((res) => {
+            quickFeedback = res.isError
+              ? { key: 'pane.hostRejectedMessage' }
+              : { key: 'pane.quickSentSuccess', params: { label: cmdLabel } };
+          })
+          .catch((err) => {
+            quickFeedback =
+              err instanceof Error ? { raw: err.message } : { key: 'pane.sendFailed' };
+          })
+          .finally(() => {
+            activeQuickCmdId = null;
+            clearAndRender();
+          });
+      } else if (effectiveMode === 'attach') {
+        void app
+          .updateModelContext({
+            content: [{ type: 'text', text: prompt }],
+          })
+          .then(() => {
+            quickFeedback = { key: 'pane.quickAttachedSuccess', params: { label: cmdLabel } };
+          })
+          .catch((err) => {
+            quickFeedback =
+              err instanceof Error ? { raw: err.message } : { key: 'pane.updateContextFailed' };
+          })
+          .finally(() => {
+            activeQuickCmdId = null;
+            clearAndRender();
+          });
+      } else {
+        void copyTextFallback(prompt)
+          .then((copied) => {
+            quickFeedback = copied
+              ? { key: 'pane.quickCopiedSuccess', params: { label: cmdLabel } }
+              : { key: 'pane.quickCopyFailed' };
+          })
+          .finally(() => {
+            activeQuickCmdId = null;
+            clearAndRender();
+          });
+      }
+    });
+
+    grid.appendChild(btn);
+  }
+
+  card.appendChild(grid);
+
+  if (quickFeedback) {
+    const msg = document.createElement('p');
+    msg.className = 'feedback-line';
+    msg.textContent =
+      'key' in quickFeedback ? t(quickFeedback.key, quickFeedback.params) : quickFeedback.raw;
+    card.appendChild(msg);
+  }
+
+  return card;
+}
+
 function clearAndRender(): void {
+  const locale = getActiveLocale();
+  const t = createPaneTranslator(locale);
+
+  document.documentElement.lang = locale;
   refreshBtn.disabled = isRefreshing;
+  refreshBtn.textContent = t('pane.refresh');
 
   if (isLoading && !state) {
-    badgeEl.textContent = 'Connecting...';
+    badgeEl.textContent = t('pane.connectingBadge');
     badgeEl.className = 'badge';
     mainEl.replaceChildren();
     const box = document.createElement('div');
     box.className = 'state-box';
-    box.textContent = 'Loading Antielement Studio state...';
+    box.textContent = t('pane.connectingBody');
     mainEl.appendChild(box);
     return;
   }
 
   if (!state || !state.daemonOnline) {
-    badgeEl.textContent = 'Offline';
+    badgeEl.textContent = t('pane.offlineBadge');
     badgeEl.className = 'badge badge-warn';
     mainEl.replaceChildren();
     const box = document.createElement('div');
     box.className = 'state-box';
     const title = document.createElement('p');
     title.className = 'state-title';
-    title.textContent = 'Local Daemon Not Running';
+    title.textContent = t('pane.offlineTitle');
     const desc = document.createElement('p');
     desc.className = 'muted';
-    desc.textContent =
-      state?.error ??
-      'Open the Antielement Design Electron app or run "pnpm dev:daemon", then click Refresh.';
+    desc.textContent = state?.error ?? t('pane.offlineDesc');
     box.append(title, desc);
     mainEl.appendChild(box);
     return;
@@ -102,46 +399,61 @@ function clearAndRender(): void {
   badgeEl.className = 'badge badge-ok';
   mainEl.replaceChildren();
 
+  const caps = app.getHostCapabilities();
+  const canSendMessage = Boolean(caps?.message);
+  const canUpdateContext = Boolean(caps?.updateModelContext);
+  const snapshot = state.snapshot;
+  const activeArtifactId = state.activeArtifactId;
+  const comments = state.comments ?? [];
+  const openComments = comments.filter((c) => c.status === 'open');
+
+  mainEl.appendChild(
+    renderQuickCommandsCard(
+      t,
+      snapshot?.project,
+      activeArtifactId,
+      openComments.length,
+      canSendMessage,
+      canUpdateContext,
+    ),
+  );
+
   if (state.projects.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'state-box';
     const title = document.createElement('p');
     title.className = 'state-title';
-    title.textContent = 'No Design Projects Yet';
+    title.textContent = t('pane.emptyProjectsTitle');
     const desc = document.createElement('p');
     desc.className = 'muted';
-    desc.textContent =
-      'Ask Antigravity to explore design options or create a starter project in the Electron studio.';
+    desc.textContent = t('pane.emptyProjectsDesc');
     empty.append(title, desc);
     mainEl.appendChild(empty);
     return;
   }
-
-  const snapshot = state.snapshot;
-  const activeArtifactId = state.activeArtifactId;
-  const comments = state.comments ?? [];
 
   // Project & Artifact selector card
   const projCard = document.createElement('section');
   projCard.className = 'card';
   const projLabel = document.createElement('p');
   projLabel.className = 'section-label';
-  projLabel.textContent = 'Project & Artifact';
+  projLabel.textContent = t('pane.projectAndArtifact');
 
   const projSelect = document.createElement('select');
   projSelect.className = 'select';
   for (const proj of state.projects) {
     const opt = document.createElement('option');
     opt.value = proj.id;
-    opt.textContent = `${proj.name} (${proj.artifacts.length} artifacts)`;
+    opt.textContent = t('pane.projectOption', {
+      name: proj.name,
+      count: proj.artifacts.length,
+    });
     opt.selected = proj.id === state.activeProjectId;
     projSelect.appendChild(opt);
   }
   projSelect.addEventListener('change', () => {
     selectedProjectId = projSelect.value;
     selectedArtifactId = undefined;
-    previewExpanded = false;
-    previewCache = {};
     void refreshState();
   });
 
@@ -160,7 +472,6 @@ function clearAndRender(): void {
     }
     artSelect.addEventListener('change', () => {
       selectedArtifactId = artSelect.value;
-      previewExpanded = false;
       void refreshState();
     });
     projCard.appendChild(artSelect);
@@ -171,16 +482,11 @@ function clearAndRender(): void {
   if (!snapshot || !activeArtifactId) {
     const emptyArt = document.createElement('div');
     emptyArt.className = 'state-box';
-    emptyArt.textContent = 'No artifacts in this project yet.';
+    emptyArt.textContent = t('pane.noArtifactsInProject');
     mainEl.appendChild(emptyArt);
     return;
   }
 
-  const caps = app.getHostCapabilities();
-  const canSendMessage = Boolean(caps?.message);
-  const canUpdateContext = Boolean(caps?.updateModelContext);
-
-  const openComments = comments.filter((c) => c.status === 'open');
   const visibleComments = commentFilter === 'open' ? openComments : comments;
 
   // Comments queue card
@@ -192,12 +498,12 @@ function clearAndRender(): void {
   const cmtLabel = document.createElement('p');
   cmtLabel.className = 'section-label';
   cmtLabel.style.margin = '0';
-  cmtLabel.textContent = `Canvas Comments (${openComments.length} open)`;
+  cmtLabel.textContent = t('pane.commentsHeading', { count: openComments.length });
 
   const filterBtn = document.createElement('button');
   filterBtn.type = 'button';
   filterBtn.className = 'btn btn-sm';
-  filterBtn.textContent = commentFilter === 'open' ? 'Show All' : 'Open Only';
+  filterBtn.textContent = commentFilter === 'open' ? t('pane.showAll') : t('pane.openOnly');
   filterBtn.addEventListener('click', () => {
     commentFilter = commentFilter === 'open' ? 'all' : 'open';
     clearAndRender();
@@ -216,26 +522,33 @@ function clearAndRender(): void {
       sendBtn.className = 'btn btn-primary btn-sm';
       sendBtn.disabled = isSending || openComments.length === 0;
       sendBtn.textContent = isSending
-        ? 'Sending...'
-        : `Send Open Comments to Chat (${openComments.length})`;
+        ? t('pane.sending')
+        : t('pane.sendOpenComments', { count: openComments.length });
       sendBtn.addEventListener('click', () => {
         if (isSending || openComments.length === 0) return;
         isSending = true;
-        statusMessage = '';
+        statusFeedback = null;
         clearAndRender();
-        const prompt = buildCommentsPrompt(snapshot.project, activeArtifactId, comments);
+        const currentT = createPaneTranslator(getActiveLocale());
+        const prompt = buildCommentsPrompt(
+          snapshot.project,
+          activeArtifactId,
+          comments,
+          currentT,
+        );
         void app
           .sendMessage({
             role: 'user',
             content: [{ type: 'text', text: prompt }],
           })
           .then((res) => {
-            statusMessage = res.isError
-              ? 'Host rejected sending message.'
-              : 'Sent open comments to the active conversation.';
+            statusFeedback = res.isError
+              ? { key: 'pane.hostRejectedMessage' }
+              : { key: 'pane.sentCommentsSuccess' };
           })
           .catch((err) => {
-            statusMessage = err instanceof Error ? err.message : 'Failed to send message.';
+            statusFeedback =
+              err instanceof Error ? { raw: err.message } : { key: 'pane.sendFailed' };
           })
           .finally(() => {
             isSending = false;
@@ -250,20 +563,27 @@ function clearAndRender(): void {
       attachBtn.type = 'button';
       attachBtn.className = 'btn btn-sm';
       attachBtn.disabled = openComments.length === 0;
-      attachBtn.textContent = 'Attach to Next Message';
+      attachBtn.textContent = t('pane.attachToNextMessage');
       attachBtn.addEventListener('click', () => {
         if (openComments.length === 0) return;
-        const prompt = buildCommentsPrompt(snapshot.project, activeArtifactId, comments);
+        const currentT = createPaneTranslator(getActiveLocale());
+        const prompt = buildCommentsPrompt(
+          snapshot.project,
+          activeArtifactId,
+          comments,
+          currentT,
+        );
         void app
           .updateModelContext({
             content: [{ type: 'text', text: prompt }],
           })
           .then(() => {
-            statusMessage = 'Attached pending comments to your next message.';
+            statusFeedback = { key: 'pane.attachedSuccess' };
             clearAndRender();
           })
           .catch((err) => {
-            statusMessage = err instanceof Error ? err.message : 'Failed to update context.';
+            statusFeedback =
+              err instanceof Error ? { raw: err.message } : { key: 'pane.updateContextFailed' };
             clearAndRender();
           });
       });
@@ -273,10 +593,10 @@ function clearAndRender(): void {
     cmtCard.appendChild(ctaRow);
   }
 
-  if (statusMessage) {
+  if (statusFeedback) {
     const msg = document.createElement('p');
     msg.className = 'feedback-line';
-    msg.textContent = statusMessage;
+    msg.textContent = 'key' in statusFeedback ? t(statusFeedback.key) : statusFeedback.raw;
     cmtCard.appendChild(msg);
   }
 
@@ -288,7 +608,7 @@ function clearAndRender(): void {
     const none = document.createElement('p');
     none.className = 'muted';
     none.textContent =
-      commentFilter === 'open' ? 'No open comments on this artifact.' : 'No comments yet.';
+      commentFilter === 'open' ? t('pane.noOpenComments') : t('pane.noCommentsYet');
     cmtList.appendChild(none);
   } else {
     for (const c of visibleComments) {
@@ -302,7 +622,8 @@ function clearAndRender(): void {
       anchorEl.textContent = formatCommentAnchor(c);
       const statusBadge = document.createElement('span');
       statusBadge.className = 'badge';
-      statusBadge.textContent = c.status;
+      statusBadge.textContent =
+        c.status === 'resolved' ? t('pane.statusResolved') : t('pane.statusOpen');
       head.append(anchorEl, statusBadge);
 
       const body = document.createElement('p');
@@ -312,7 +633,7 @@ function clearAndRender(): void {
       const toggleBtn = document.createElement('button');
       toggleBtn.type = 'button';
       toggleBtn.className = 'btn btn-sm';
-      toggleBtn.textContent = c.status === 'open' ? 'Mark Resolved' : 'Reopen';
+      toggleBtn.textContent = c.status === 'open' ? t('pane.markResolved') : t('pane.reopen');
       toggleBtn.addEventListener('click', () => {
         toggleBtn.disabled = true;
         const nextStatus = c.status === 'open' ? 'resolved' : 'open';
@@ -335,64 +656,6 @@ function clearAndRender(): void {
   }
   cmtCard.appendChild(cmtList);
   mainEl.appendChild(cmtCard);
-
-  // Active Artifact mini-preview card
-  const previewCard = document.createElement('section');
-  previewCard.className = 'card';
-  const prevRow = document.createElement('div');
-  prevRow.className = 'row';
-  const prevLabel = document.createElement('p');
-  prevLabel.className = 'section-label';
-  prevLabel.style.margin = '0';
-  prevLabel.textContent = 'Artifact Preview';
-
-  const prevBtn = document.createElement('button');
-  prevBtn.type = 'button';
-  prevBtn.className = 'btn btn-sm';
-  prevBtn.textContent = previewExpanded ? 'Hide' : 'Load Preview';
-  prevBtn.addEventListener('click', () => {
-    previewExpanded = !previewExpanded;
-    clearAndRender();
-    if (previewExpanded && !previewCache[activeArtifactId]) {
-      void app
-        .callServerTool({
-          name: 'app_get_artifact_preview',
-          arguments: { projectId: snapshot.project.id, artifactId: activeArtifactId },
-        })
-        .then((res) => {
-          const detail = res.structuredContent as ArtifactPreviewPayload | undefined;
-          if (detail?.html) {
-            previewCache[activeArtifactId] = detail;
-            clearAndRender();
-          }
-        });
-    }
-  });
-  prevRow.append(prevLabel, prevBtn);
-  previewCard.appendChild(prevRow);
-
-  if (previewExpanded) {
-    const cached = previewCache[activeArtifactId];
-    if (!cached) {
-      const loading = document.createElement('p');
-      loading.className = 'muted';
-      loading.style.marginTop = '8px';
-      loading.textContent = 'Loading artifact preview...';
-      previewCard.appendChild(loading);
-    } else {
-      const wrap = document.createElement('div');
-      wrap.className = 'preview-frame-wrap';
-      const iframe = document.createElement('iframe');
-      iframe.className = 'preview-iframe';
-      iframe.title = cached.meta.title;
-      iframe.setAttribute('sandbox', 'allow-scripts');
-      iframe.srcdoc = cached.html;
-      wrap.appendChild(iframe);
-      previewCard.appendChild(wrap);
-    }
-  }
-
-  mainEl.appendChild(previewCard);
 }
 
 async function refreshState(): Promise<void> {
@@ -413,10 +676,12 @@ async function refreshState(): Promise<void> {
       if (state.activeArtifactId) selectedArtifactId = state.activeArtifactId;
     }
   } catch (error) {
+    const t = createPaneTranslator(getActiveLocale());
     state = {
       daemonOnline: false,
+      ...(state?.appLocale ? { appLocale: state.appLocale } : {}),
       projects: [],
-      error: error instanceof Error ? error.message : 'Failed to refresh studio state.',
+      error: error instanceof Error ? error.message : t('pane.refreshError'),
     };
   } finally {
     isLoading = false;
@@ -450,6 +715,10 @@ app.ontoolresult = (result) => {
 app.onhostcontextchanged = (ctx) => {
   if (ctx.theme) applyDocumentTheme(ctx.theme);
   if (ctx.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+  if (ctx.locale) {
+    hostLocale = ctx.locale;
+    clearAndRender();
+  }
 };
 
 async function init(): Promise<void> {
@@ -458,6 +727,7 @@ async function init(): Promise<void> {
   const ctx = app.getHostContext();
   if (ctx?.theme) applyDocumentTheme(ctx.theme);
   if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+  if (ctx?.locale) hostLocale = ctx.locale;
   if (!state) {
     await refreshState();
   } else {

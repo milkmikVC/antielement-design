@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Icon } from '@iconify/react';
 import type { CommentItem } from '@antielement/shared';
+import { useI18n } from '../i18n';
 import { Button } from './ui/button';
 
 interface NotesDrawerProps {
@@ -26,6 +27,7 @@ export const NotesDrawer: React.FC<NotesDrawerProps> = ({
   onToggleCommentStatus,
   onDeleteComment,
 }) => {
+  const { t } = useI18n();
   const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [busyCommentId, setBusyCommentId] = useState<string | null>(null);
 
@@ -45,11 +47,11 @@ export const NotesDrawer: React.FC<NotesDrawerProps> = ({
       return `${idx + 1}. [${frame} · ${target}] ${c.body}`;
     });
     const promptText = [
-      `Please review and apply my Antielement Design comments for project "${projectId}", artifact "${artifactId}":`,
+      t('notes.copyPromptHeader', { projectId, artifactId }),
       '',
       ...lines,
       '',
-      'Read the latest comments from Antielement Daemon if needed, revise the design/code, and mark addressed comments as resolved.',
+      t('notes.copyPromptFooter'),
     ].join('\n');
 
     try {
@@ -63,21 +65,21 @@ export const NotesDrawer: React.FC<NotesDrawerProps> = ({
 
   return (
     <aside
-      aria-label="Artifact Comments"
+      aria-label={t('notes.asideAria')}
       className="ae-glass ae-drawer-in absolute top-3.5 right-3.5 bottom-3.5 z-25 flex w-[368px] max-w-[calc(100vw-28px)] flex-col overflow-hidden rounded-[16px] border border-border-strong shadow-[var(--ae-shadow-float)]"
     >
       <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3.5">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <span className="text-[14.5px] font-semibold tracking-[-0.015em] text-foreground">
-              Comments
+              {t('notes.title')}
             </span>
             <span className="rounded-md bg-surface-elevated px-2 py-0.5 text-[11.5px] font-medium tabular-nums text-muted-foreground">
-              {openCount} open
+              {t('notes.openCount', { count: openCount })}
             </span>
           </div>
           <div className="mt-0.5 truncate text-[12px] text-muted-foreground">
-            {artifactTitle || 'Canvas Comments'}
+            {artifactTitle || t('notes.fallbackSubtitle')}
           </div>
         </div>
         <Button
@@ -85,7 +87,7 @@ export const NotesDrawer: React.FC<NotesDrawerProps> = ({
           size="icon"
           className="h-8 w-8 rounded-lg"
           onClick={onClose}
-          aria-label="Close comments"
+          aria-label={t('notes.closeAria')}
         >
           <Icon icon="heroicons:x-mark" className="h-4.5 w-4.5" />
         </Button>
@@ -95,7 +97,13 @@ export const NotesDrawer: React.FC<NotesDrawerProps> = ({
         {comments.length > 0 ? (
           <div className="mb-3 flex items-center justify-between gap-2 rounded-xl border border-border bg-surface p-3">
             <span className="text-[12.5px] text-muted-foreground">
-              {comments.length} {comments.length === 1 ? 'comment' : 'comments'} · synced
+              {t('notes.syncedSummary', {
+                count: comments.length,
+                unit:
+                  comments.length === 1
+                    ? t('notes.commentSingular')
+                    : t('notes.commentPlural'),
+              })}
             </span>
             <Button
               variant="primary"
@@ -106,12 +114,12 @@ export const NotesDrawer: React.FC<NotesDrawerProps> = ({
               {copiedPrompt ? (
                 <>
                   <Icon icon="heroicons:check" className="h-3.5 w-3.5" />
-                  Copied
+                  {t('common.copied')}
                 </>
               ) : (
                 <>
                   <Icon icon="heroicons:paper-airplane" className="h-3.5 w-3.5" />
-                  Copy for Antigravity
+                  {t('notes.copyForAgy')}
                 </>
               )}
             </Button>
@@ -123,10 +131,11 @@ export const NotesDrawer: React.FC<NotesDrawerProps> = ({
             <div className="mx-auto mb-2.5 inline-flex h-9 w-9 items-center justify-center rounded-xl border border-border bg-surface text-muted-foreground">
               <Icon icon="lucide:message-circle" className="h-4.5 w-4.5" />
             </div>
-            <p className="text-[13.5px] font-medium text-foreground">No comments yet</p>
+            <p className="text-[13.5px] font-medium text-foreground">{t('notes.emptyTitle')}</p>
             <p className="mt-1.5 text-[12.5px] leading-relaxed text-muted-foreground">
-              Select the <span className="font-medium text-foreground">Comment (C)</span> tool in the
-              top bar and click any element on the canvas to add a comment.
+              {t('notes.emptyDescBefore')}
+              <span className="font-medium text-foreground">{t('notes.emptyDescTool')}</span>
+              {t('notes.emptyDescAfter')}
             </p>
           </div>
         ) : (
@@ -164,7 +173,7 @@ export const NotesDrawer: React.FC<NotesDrawerProps> = ({
                           : 'bg-accent-soft text-accent'
                       }`}
                     >
-                      {comment.status}
+                      {isResolved ? t('notes.statusResolved') : t('notes.statusOpen')}
                     </span>
                   </div>
 
@@ -192,12 +201,12 @@ export const NotesDrawer: React.FC<NotesDrawerProps> = ({
                       {isResolved ? (
                         <>
                           <Icon icon="heroicons:arrow-uturn-left" className="h-3.5 w-3.5" />
-                          Reopen
+                          {t('notes.reopen')}
                         </>
                       ) : (
                         <>
                           <Icon icon="heroicons:check-circle" className="h-3.5 w-3.5" />
-                          Resolve
+                          {t('notes.resolve')}
                         </>
                       )}
                     </Button>
@@ -214,7 +223,7 @@ export const NotesDrawer: React.FC<NotesDrawerProps> = ({
                           setBusyCommentId(null);
                         }
                       }}
-                      aria-label="Delete comment"
+                      aria-label={t('notes.deleteCommentAria')}
                     >
                       <Icon icon="heroicons:trash" className="h-3.5 w-3.5" />
                     </Button>

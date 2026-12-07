@@ -1,3 +1,5 @@
+import type { SupportedLocale } from './i18n.js';
+
 export interface DaemonInfo {
   pid: number;
   port: number;
@@ -405,11 +407,17 @@ export interface DesktopStatusSnapshot {
 
 export type StudioActiveView = 'home' | 'canvas' | 'full-window';
 
+export interface StudioSettings {
+  locale?: SupportedLocale;
+  updatedAt?: string;
+}
+
 export interface ActiveStudioContext {
   view: StudioActiveView;
   projectId: string | null;
   artifactId: string | null;
   frameId: string | null;
+  locale?: SupportedLocale;
   updatedAt: string;
 }
 
@@ -418,6 +426,7 @@ export interface SetStudioContextInput {
   projectId?: string | null;
   artifactId?: string | null;
   frameId?: string | null;
+  locale?: SupportedLocale;
 }
 
 export interface OpenArtifactRequest {
@@ -464,6 +473,7 @@ export interface ExportArtifactRequest {
   rawHtml: string;
   frames: ExportFrameEntry[];
   targetFrameId?: string | null;
+  locale?: SupportedLocale;
 }
 
 export interface ExportProgressEvent {

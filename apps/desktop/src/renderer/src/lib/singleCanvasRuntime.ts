@@ -1,5 +1,23 @@
 import type { CommentAnchor } from '@antielement/shared';
 
+export interface CanvasRuntimeI18nStrings {
+  play: string;
+  exitPlay: string;
+  openFullWindow: string;
+  exportArtboard: string;
+  backToOverview: string;
+  exitPlayAndOverview: string;
+}
+
+export const DEFAULT_CANVAS_RUNTIME_I18N: CanvasRuntimeI18nStrings = {
+  play: 'Play',
+  exitPlay: 'Exit Play',
+  openFullWindow: 'Open full window',
+  exportArtboard: 'Export artboard',
+  backToOverview: '← Back to Canvas Overview',
+  exitPlayAndOverview: '■ Exit Play & Overview (Esc)',
+};
+
 export interface StudioCommentPickMessage {
   type: '__studio_comment_pick';
   anchor: CommentAnchor;
@@ -1452,6 +1470,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
   var childIframes = [];
   var bundleAssetsMap = null;
   var cachedFramesSummary = null;
+  var i18nStrings = Object.assign(${JSON.stringify(DEFAULT_CANVAS_RUNTIME_I18N)}, window.__AE_I18N__ || {});
   var transformRafId = 0;
   var stateReportTimer = 0;
   var lastStateReportAt = 0;
@@ -1777,7 +1796,9 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
       playBtn.type = 'button';
       playBtn.className = 'ae-play-btn';
       playBtn.setAttribute('data-play-btn', frameId);
-      playBtn.innerHTML = ICON_PLAY + '<span>Play</span>';
+      playBtn.innerHTML = ICON_PLAY + '<span></span>';
+      var playBtnSpan = playBtn.querySelector('span');
+      if (playBtnSpan) playBtnSpan.textContent = i18nStrings.play;
       playBtn.addEventListener('click', function (ev) {
         ev.stopPropagation();
         setPlayingFrame(playingFrameId === frameId ? null : frameId);
@@ -1786,8 +1807,9 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
       var fullBtn = document.createElement('button');
       fullBtn.type = 'button';
       fullBtn.className = 'ae-icon-btn';
-      fullBtn.title = 'Open full window';
-      fullBtn.setAttribute('aria-label', 'Open full window');
+      fullBtn.setAttribute('data-ae-full-btn', '1');
+      fullBtn.title = i18nStrings.openFullWindow;
+      fullBtn.setAttribute('aria-label', i18nStrings.openFullWindow);
       fullBtn.innerHTML = ICON_FULLSCREEN;
       fullBtn.addEventListener('click', function (ev) {
         ev.stopPropagation();
@@ -1803,8 +1825,9 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
       var dlBtn = document.createElement('button');
       dlBtn.type = 'button';
       dlBtn.className = 'ae-icon-btn';
-      dlBtn.title = 'Export artboard';
-      dlBtn.setAttribute('aria-label', 'Export artboard');
+      dlBtn.setAttribute('data-ae-dl-btn', '1');
+      dlBtn.title = i18nStrings.exportArtboard;
+      dlBtn.setAttribute('aria-label', i18nStrings.exportArtboard);
       dlBtn.innerHTML = ICON_DOWNLOAD;
       dlBtn.addEventListener('click', function (ev) {
         ev.stopPropagation();
@@ -2000,7 +2023,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     var backBtn = document.createElement('button');
     backBtn.id = 'ae-back-overview-btn';
     backBtn.type = 'button';
-    backBtn.textContent = '← Back to Canvas Overview';
+    backBtn.textContent = i18nStrings.backToOverview;
     backBtn.addEventListener('click', function () {
       fitAll();
     });
@@ -2099,15 +2122,31 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
       var fid = btn.getAttribute('data-play-btn');
       var active = Boolean(playingFrameId && fid === playingFrameId);
       btn.setAttribute('data-playing', active ? '1' : '0');
-      btn.innerHTML = active ? (ICON_STOP + '<span>Exit Play</span>') : (ICON_PLAY + '<span>Play</span>');
+      btn.innerHTML = (active ? ICON_STOP : ICON_PLAY) + '<span></span>';
+      var labelEl = btn.querySelector('span');
+      if (labelEl) {
+        labelEl.textContent = active ? i18nStrings.exitPlay : i18nStrings.play;
+      }
     });
     if (backBtnEl) {
       backBtnEl.textContent = playingFrameId
-        ? '■ Exit Play & Overview (Esc)'
-        : '← Back to Canvas Overview';
+        ? i18nStrings.exitPlayAndOverview
+        : i18nStrings.backToOverview;
       backBtnEl.setAttribute('data-visible', (canvasViewMode !== 'single' && (focusedFrameId || playingFrameId)) ? '1' : '0');
     }
     syncChildModes();
+  }
+
+  function applyI18nStrings() {
+    Array.prototype.slice.call(document.querySelectorAll('[data-ae-full-btn="1"]')).forEach(function (btn) {
+      btn.title = i18nStrings.openFullWindow;
+      btn.setAttribute('aria-label', i18nStrings.openFullWindow);
+    });
+    Array.prototype.slice.call(document.querySelectorAll('[data-ae-dl-btn="1"]')).forEach(function (btn) {
+      btn.title = i18nStrings.exportArtboard;
+      btn.setAttribute('aria-label', i18nStrings.exportArtboard);
+    });
+    syncPlayState();
   }
 
   function setPlayingFrame(frameId) {
@@ -3669,6 +3708,9 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
       }
     } else if (data.type === '__studio_set_theme') {
       stageEl.setAttribute('data-ae-theme', data.theme === 'light' ? 'light' : 'dark');
+    } else if (data.type === '__studio_set_i18n' && data.strings && typeof data.strings === 'object') {
+      i18nStrings = Object.assign({}, i18nStrings, data.strings);
+      applyI18nStrings();
     } else if (data.type === '__studio_clear_selection') {
       clearSelection(true);
     } else if (data.type === '__studio_apply_element_style' || data.type === '__studio_reset_element_style') {
@@ -3785,7 +3827,11 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
  */
 export function injectSingleCanvasRuntime(
   html: string,
-  options?: { fontFaceCss?: string; isDesignSystem?: boolean },
+  options?: {
+    fontFaceCss?: string;
+    isDesignSystem?: boolean;
+    i18n?: Partial<CanvasRuntimeI18nStrings>;
+  },
 ): string {
   if (html.includes('data-ae-runtime="1"')) {
     return html;
@@ -3796,7 +3842,13 @@ export function injectSingleCanvasRuntime(
   const dsFlagBlock = options?.isDesignSystem
     ? `<script data-ae-ds-flag="1">window.__AE_IS_DESIGN_SYSTEM__=true;</script>\n`
     : '';
-  const payload = fontBlock + dsFlagBlock + RUNTIME_SCRIPT;
+  const i18nBlock = options?.i18n
+    ? `<script data-ae-i18n="1">window.__AE_I18N__=${JSON.stringify({
+        ...DEFAULT_CANVAS_RUNTIME_I18N,
+        ...options.i18n,
+      })};</script>\n`
+    : '';
+  const payload = fontBlock + dsFlagBlock + i18nBlock + RUNTIME_SCRIPT;
   const closeBodyIndex = html.lastIndexOf('</body>');
   if (closeBodyIndex !== -1) {
     return html.slice(0, closeBodyIndex) + payload + '\n' + html.slice(closeBodyIndex);

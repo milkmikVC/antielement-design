@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { Icon } from '@iconify/react';
 import type { ExportFormat, ExportProgressEvent } from '@antielement/shared';
+import { useI18n } from '../i18n';
 
 export interface ArtboardExportTarget {
   frameId: string;
@@ -32,6 +33,7 @@ export const ArtboardExportMenu: React.FC<ArtboardExportMenuProps> = ({
   onSelectFormat,
   onClose,
 }) => {
+  const { t } = useI18n();
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -97,7 +99,7 @@ export const ArtboardExportMenu: React.FC<ArtboardExportMenuProps> = ({
             <span>
               {progress && progress.total > 1
                 ? `${progress.current}/${progress.total}`
-                : 'Exporting...'}
+                : t('export.exporting')}
             </span>
           </span>
         ) : null}
@@ -111,7 +113,7 @@ export const ArtboardExportMenu: React.FC<ArtboardExportMenuProps> = ({
       >
         <span className="text-[13.5px] font-medium text-foreground">PNG 1×</span>
         <span className="text-[12px] text-muted-foreground">
-          {width} px wide, full length
+          {t('export.artboardPng1xDesc', { width })}
         </span>
       </button>
 
@@ -123,7 +125,7 @@ export const ArtboardExportMenu: React.FC<ArtboardExportMenuProps> = ({
       >
         <span className="text-[13.5px] font-medium text-foreground">PNG 2×</span>
         <span className="text-[12px] text-muted-foreground">
-          {width * 2} px wide, full length
+          {t('export.artboardPng2xDesc', { width: width * 2 })}
         </span>
       </button>
 
@@ -135,7 +137,7 @@ export const ArtboardExportMenu: React.FC<ArtboardExportMenuProps> = ({
       >
         <span className="text-[13.5px] font-medium text-foreground">PDF</span>
         <span className="text-[12px] text-muted-foreground">
-          One page, full artboard (.pdf)
+          {t('export.artboardPdfDesc')}
         </span>
       </button>
 
@@ -147,7 +149,7 @@ export const ArtboardExportMenu: React.FC<ArtboardExportMenuProps> = ({
       >
         <span className="text-[13.5px] font-medium text-foreground">HTML</span>
         <span className="text-[12px] text-muted-foreground">
-          Standalone web page (.html)
+          {t('export.artboardHtmlDesc')}
         </span>
       </button>
 
@@ -160,9 +162,11 @@ export const ArtboardExportMenu: React.FC<ArtboardExportMenuProps> = ({
             onClick={() => onSelectFormat('all-pdf', target.frameId)}
             className={itemClass}
           >
-            <span className="text-[13.5px] font-medium text-foreground">All artboards</span>
+            <span className="text-[13.5px] font-medium text-foreground">
+              {t('export.allArtboardsTitle')}
+            </span>
             <span className="text-[12px] text-muted-foreground">
-              All {totalFrames} artboards in order (.pdf)
+              {t('export.pdfAllDesc', { count: totalFrames })}
             </span>
           </button>
           <button
@@ -171,9 +175,11 @@ export const ArtboardExportMenu: React.FC<ArtboardExportMenuProps> = ({
             onClick={() => onSelectFormat('all-png-zip-2x', target.frameId)}
             className={itemClass}
           >
-            <span className="text-[13.5px] font-medium text-foreground">All artboards</span>
+            <span className="text-[13.5px] font-medium text-foreground">
+              {t('export.allArtboardsTitle')}
+            </span>
             <span className="text-[12px] text-muted-foreground">
-              All {totalFrames} artboards on this page (.png in a .zip)
+              {t('export.artboardAllPngZipDesc', { count: totalFrames })}
             </span>
           </button>
         </>
@@ -187,9 +193,11 @@ export const ArtboardExportMenu: React.FC<ArtboardExportMenuProps> = ({
         onClick={() => onSelectFormat('artifact-zip', target.frameId)}
         className={itemClass}
       >
-        <span className="text-[13.5px] font-medium text-foreground">Entire artifact</span>
+        <span className="text-[13.5px] font-medium text-foreground">
+          {t('export.entireArtifactTitle')}
+        </span>
         <span className="text-[12px] text-muted-foreground">
-          Source HTML, artboards & DESIGN.md (.zip)
+          {t('export.entireArtifactDesc')}
         </span>
       </button>
       </div>

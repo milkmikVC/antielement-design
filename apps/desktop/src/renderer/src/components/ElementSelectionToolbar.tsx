@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Icon } from '@iconify/react';
+import { useI18n } from '../i18n';
 import type { SelectedElementInfo } from '../lib/styleOverrides';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import { Slider } from './ui/slider';
@@ -40,9 +41,10 @@ function parsePxNumber(val: string, fallback = 0): number {
 const SwatchButton: React.FC<{
   color: string;
   title: string;
+  clearLabel: string;
   allowTransparent?: boolean;
   onChange: (nextColor: string) => void;
-}> = ({ color, title, allowTransparent = false, onChange }) => {
+}> = ({ color, title, clearLabel, allowTransparent = false, onChange }) => {
   const normalized = color && color !== 'transparent' ? color : '#ffffff';
   const [hexDraft, setHexDraft] = useState(color || 'transparent');
 
@@ -85,7 +87,7 @@ const SwatchButton: React.FC<{
               onClick={() => onChange('transparent')}
               className="cursor-pointer rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-surface-hover hover:text-foreground"
             >
-              Clear
+              {clearLabel}
             </button>
           ) : null}
         </div>
@@ -141,6 +143,7 @@ export const ElementSelectionToolbar: React.FC<ElementSelectionToolbarProps> = (
   onComment,
   onToggleProperties,
 }) => {
+  const { t } = useI18n();
   const { elementKind, styles, rect } = selection;
   const showText = elementKind === 'text' || elementKind === 'text-box';
   const showBox = elementKind === 'box' || elementKind === 'text-box';
@@ -188,7 +191,7 @@ export const ElementSelectionToolbar: React.FC<ElementSelectionToolbarProps> = (
             <PopoverTrigger asChild>
               <button
                 type="button"
-                title="Font size"
+                title={t('selection.fontSizeTitle')}
                 className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-border bg-surface-elevated px-2.5 text-[12px] font-medium tabular-nums text-foreground hover:bg-surface-hover"
               >
                 <span className="text-[11px] text-muted-foreground">TT</span>
@@ -238,7 +241,8 @@ export const ElementSelectionToolbar: React.FC<ElementSelectionToolbarProps> = (
           <div className="ml-0.5">
             <SwatchButton
               color={styles.color}
-              title="Text color"
+              title={t('selection.textColorTitle')}
+              clearLabel={t('common.clear')}
               onChange={(nextColor) => onApplyStyle({ color: nextColor })}
             />
           </div>
@@ -250,7 +254,7 @@ export const ElementSelectionToolbar: React.FC<ElementSelectionToolbarProps> = (
           <div className="mx-1 h-4 w-px bg-border" />
           <button
             type="button"
-            title="Bold"
+            title={t('selection.boldTitle')}
             onClick={() => onApplyStyle({ fontWeight: isBold ? '400' : '700' })}
             className={`inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[7px] text-[13px] font-bold transition-colors ${
               isBold
@@ -262,7 +266,7 @@ export const ElementSelectionToolbar: React.FC<ElementSelectionToolbarProps> = (
           </button>
           <button
             type="button"
-            title="Italic"
+            title={t('selection.italicTitle')}
             onClick={() => onApplyStyle({ fontStyle: isItalic ? 'normal' : 'italic' })}
             className={`inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[7px] font-serif text-[13px] italic transition-colors ${
               isItalic
@@ -274,7 +278,7 @@ export const ElementSelectionToolbar: React.FC<ElementSelectionToolbarProps> = (
           </button>
           <button
             type="button"
-            title="Underline"
+            title={t('selection.underlineTitle')}
             onClick={() =>
               onApplyStyle({ textDecoration: isUnderline ? 'none' : 'underline' })
             }
@@ -291,7 +295,7 @@ export const ElementSelectionToolbar: React.FC<ElementSelectionToolbarProps> = (
             <PopoverTrigger asChild>
               <button
                 type="button"
-                title="Text align"
+                title={t('selection.textAlignTitle')}
                 className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[7px] text-foreground hover:bg-surface-hover"
               >
                 <Icon icon={alignIcon} className="h-3.5 w-3.5" />
@@ -308,7 +312,7 @@ export const ElementSelectionToolbar: React.FC<ElementSelectionToolbarProps> = (
                       ? 'bg-[#e8f0fe] text-[#1a73e8]'
                       : 'text-foreground hover:bg-surface-hover'
                   }`}
-                  aria-label={`Align ${al}`}
+                  aria-label={t('selection.alignAria', { align: t(`align.${al}`) })}
                 >
                   <Icon icon={`lucide:align-${al}`} className="h-3.5 w-3.5" />
                 </button>
@@ -323,7 +327,8 @@ export const ElementSelectionToolbar: React.FC<ElementSelectionToolbarProps> = (
           {showText ? <div className="mx-1 h-4 w-px bg-border" /> : null}
           <SwatchButton
             color={styles.backgroundColor}
-            title="Fill color"
+            title={t('selection.fillColorTitle')}
+            clearLabel={t('common.clear')}
             allowTransparent
             onChange={(nextBg) => onApplyStyle({ backgroundColor: nextBg })}
           />
@@ -333,7 +338,7 @@ export const ElementSelectionToolbar: React.FC<ElementSelectionToolbarProps> = (
             <PopoverTrigger asChild>
               <button
                 type="button"
-                title="Border"
+                title={t('selection.borderTitle')}
                 className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[7px] text-foreground hover:bg-surface-hover"
               >
                 <Icon icon="lucide:square" className="h-3.5 w-3.5" />
@@ -341,7 +346,7 @@ export const ElementSelectionToolbar: React.FC<ElementSelectionToolbarProps> = (
             </PopoverTrigger>
             <PopoverContent align="center" className="w-[210px] rounded-xl p-3">
               <div className="mb-2 flex items-center justify-between text-[11.5px] font-medium text-muted-foreground">
-                <span>Border Width</span>
+                <span>{t('selection.borderWidth')}</span>
                 <span className="tabular-nums text-foreground">{borderWidthNum}px</span>
               </div>
               <Slider
@@ -362,10 +367,11 @@ export const ElementSelectionToolbar: React.FC<ElementSelectionToolbarProps> = (
                 }}
               />
               <div className="mt-2.5 flex items-center justify-between">
-                <span className="text-[11.5px] text-muted-foreground">Border Color</span>
+                <span className="text-[11.5px] text-muted-foreground">{t('selection.borderColor')}</span>
                 <SwatchButton
                   color={styles.borderColor}
-                  title="Border color"
+                  title={t('selection.borderColorTitle')}
+                  clearLabel={t('common.clear')}
                   allowTransparent
                   onChange={(nextBc) =>
                     onApplyStyle({
@@ -383,7 +389,7 @@ export const ElementSelectionToolbar: React.FC<ElementSelectionToolbarProps> = (
             <PopoverTrigger asChild>
               <button
                 type="button"
-                title={`Corner radius (${radiusNum}px)`}
+                title={t('selection.cornerRadiusTitle', { radius: radiusNum })}
                 className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[7px] text-foreground hover:bg-surface-hover"
               >
                 <Icon icon="lucide:square-round-corner" className="h-3.5 w-3.5" />
@@ -391,7 +397,7 @@ export const ElementSelectionToolbar: React.FC<ElementSelectionToolbarProps> = (
             </PopoverTrigger>
             <PopoverContent align="center" className="w-[208px] rounded-xl p-3">
               <div className="mb-2 flex items-center justify-between text-[11.5px] font-medium text-muted-foreground">
-                <span>Corner Radius</span>
+                <span>{t('selection.cornerRadius')}</span>
                 <span className="tabular-nums text-foreground">{radiusNum}px</span>
               </div>
               <Slider
@@ -413,7 +419,7 @@ export const ElementSelectionToolbar: React.FC<ElementSelectionToolbarProps> = (
                         : 'border-border bg-surface hover:bg-surface-hover'
                     }`}
                   >
-                    {rad === 999 ? 'Full' : rad}
+                    {rad === 999 ? t('selection.radiusFull') : rad}
                   </button>
                 ))}
               </div>
@@ -425,14 +431,16 @@ export const ElementSelectionToolbar: React.FC<ElementSelectionToolbarProps> = (
             <PopoverTrigger asChild>
               <button
                 type="button"
-                title={`Padding (${styles.padding})`}
+                title={t('selection.paddingTitle', { padding: styles.padding })}
                 className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[7px] text-foreground hover:bg-surface-hover"
               >
                 <Icon icon="lucide:scan" className="h-3.5 w-3.5" />
               </button>
             </PopoverTrigger>
             <PopoverContent align="center" className="w-[196px] rounded-xl p-3">
-              <div className="mb-2 text-[11.5px] font-medium text-muted-foreground">Padding</div>
+              <div className="mb-2 text-[11.5px] font-medium text-muted-foreground">
+                {t('selection.padding')}
+              </div>
               <div className="flex flex-wrap gap-1">
                 {PADDING_PRESETS.map((pad) => (
                   <button
@@ -458,24 +466,24 @@ export const ElementSelectionToolbar: React.FC<ElementSelectionToolbarProps> = (
 
       <button
         type="button"
-        title="Add Comment on Element"
+        title={t('selection.addCommentTitle')}
         onClick={onComment}
         className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[7px] text-foreground hover:bg-surface-hover"
-        aria-label="Comment on selected element"
+        aria-label={t('selection.addCommentAria')}
       >
         <Icon icon="lucide:message-circle" className="h-3.5 w-3.5" />
       </button>
 
       <button
         type="button"
-        title="Properties"
+        title={t('selection.propertiesTitle')}
         onClick={onToggleProperties}
         className={`inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[7px] transition-colors ${
           propertiesOpen
             ? 'bg-[#e8f0fe] text-[#1a73e8]'
             : 'text-foreground hover:bg-surface-hover'
         }`}
-        aria-label="Open Properties panel"
+        aria-label={t('selection.propertiesAria')}
       >
         <Icon icon="lucide:ellipsis" className="h-4 w-4" />
       </button>

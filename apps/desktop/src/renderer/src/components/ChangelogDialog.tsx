@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { Icon } from '@iconify/react';
 import { APP_VERSION, CHANGELOG_ENTRIES, type ChangelogEntry } from '@antielement/shared/version';
+import { useI18n } from '../i18n';
 import { Button } from './ui/button';
 
 interface ChangelogDialogProps {
@@ -23,7 +24,16 @@ function getCategoryBadgeClass(category: string): string {
 }
 
 const ReleaseEntryBlock: React.FC<{ entry: ChangelogEntry }> = ({ entry }) => {
+  const { t } = useI18n();
   const isCurrent = entry.version === APP_VERSION;
+
+  const translateCategory = (category: string): string => {
+    const normalized = category.trim().toLowerCase();
+    if (normalized === 'added') return t('changelog.catAdded');
+    if (normalized === 'changed') return t('changelog.catChanged');
+    if (normalized === 'fixed') return t('changelog.catFixed');
+    return category;
+  };
 
   return (
     <section className="rounded-xl border border-border bg-background/60 p-4">
@@ -34,7 +44,7 @@ const ReleaseEntryBlock: React.FC<{ entry: ChangelogEntry }> = ({ entry }) => {
           </h3>
           {isCurrent ? (
             <span className="inline-flex items-center rounded-full border border-accent/25 bg-accent/10 px-2 py-0.5 text-[10.5px] font-semibold text-accent">
-              Current
+              {t('changelog.currentBadge')}
             </span>
           ) : null}
         </div>
@@ -58,7 +68,7 @@ const ReleaseEntryBlock: React.FC<{ entry: ChangelogEntry }> = ({ entry }) => {
                   section.category,
                 )}`}
               >
-                {section.category}
+                {translateCategory(section.category)}
               </span>
               <ul className="mt-1.5 space-y-1.5 pl-4 text-[12.5px] leading-relaxed text-foreground/90">
                 {section.items.map((item, idx) => (
@@ -77,6 +87,8 @@ const ReleaseEntryBlock: React.FC<{ entry: ChangelogEntry }> = ({ entry }) => {
 
 /** Modal displaying versioned release notes parsed from root CHANGELOG.md. */
 export const ChangelogDialog: React.FC<ChangelogDialogProps> = ({ open, onClose }) => {
+  const { t } = useI18n();
+
   useEffect(() => {
     if (!open) {
       return;
@@ -118,14 +130,14 @@ export const ChangelogDialog: React.FC<ChangelogDialogProps> = ({ open, onClose 
                   id="ae-changelog-title"
                   className="text-[15px] font-semibold tracking-[-0.02em] text-foreground"
                 >
-                  What&apos;s New
+                  {t('changelog.title')}
                 </h2>
                 <span className="inline-flex items-center rounded-full border border-border bg-background px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
                   v{APP_VERSION}
                 </span>
               </div>
               <p className="mt-0.5 text-[12.5px] text-muted-foreground">
-                Release notes for Antielement Design
+                {t('changelog.subtitle')}
               </p>
             </div>
           </div>
@@ -135,7 +147,7 @@ export const ChangelogDialog: React.FC<ChangelogDialogProps> = ({ open, onClose 
             size="icon"
             className="h-7 w-7 shrink-0 rounded-lg text-muted-foreground"
             onClick={onClose}
-            aria-label="Close release notes"
+            aria-label={t('changelog.closeAria')}
           >
             <Icon icon="heroicons:x-mark" className="h-4 w-4" />
           </Button>
@@ -146,10 +158,10 @@ export const ChangelogDialog: React.FC<ChangelogDialogProps> = ({ open, onClose 
             <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border bg-background/40 px-6 py-10 text-center">
               <Icon icon="heroicons:document-text" className="h-7 w-7 text-subtle-foreground" />
               <p className="mt-2.5 text-[13px] font-medium text-foreground">
-                No release notes available yet
+                {t('changelog.emptyTitle')}
               </p>
               <p className="mt-1 text-[12px] text-muted-foreground">
-                Changelog entries will appear here once published.
+                {t('changelog.emptyDesc')}
               </p>
             </div>
           ) : (
@@ -163,10 +175,10 @@ export const ChangelogDialog: React.FC<ChangelogDialogProps> = ({ open, onClose 
 
         <div className="flex items-center justify-between border-t border-border px-5 py-3.5">
           <span className="text-[12px] font-medium tabular-nums text-muted-foreground">
-            Antielement Design v{APP_VERSION}
+            {t('changelog.footerBrand', { version: APP_VERSION })}
           </span>
           <Button variant="primary" onClick={onClose}>
-            Close
+            {t('common.close')}
           </Button>
         </div>
       </div>

@@ -5,6 +5,7 @@ import type {
   DesignSystemDocEntry,
   DesignSystemFileEntry,
 } from '@antielement/shared';
+import { useI18n } from '../i18n';
 import type { CanvasFrameInfo } from './ArtifactViewport';
 
 interface DesignSystemSidebarProps {
@@ -56,6 +57,7 @@ export const DesignSystemSidebar: React.FC<DesignSystemSidebarProps> = ({
   onOpenProjectDesignMd,
   onOpenFile,
 }) => {
+  const { t } = useI18n();
   const [search, setSearch] = useState('');
   const [componentsOpen, setComponentsOpen] = useState(true);
   const [specsComponentsOpen, setSpecsComponentsOpen] = useState(false);
@@ -112,10 +114,11 @@ export const DesignSystemSidebar: React.FC<DesignSystemSidebarProps> = ({
   }, [pkg, query]);
 
   const handleCopyUpgradePrompt = async () => {
-    const promptText = [
-      `Please upgrade the legacy v1 Design System artifact "${projectId}/${artifactId}" ("${artifactTitle}") to the structured Design System v2 format using design-system-extract.`,
-      `Scan the project codebase (if linked via workspacePath) and existing DESIGN.md, extract structured tokens (color with usage/contrast, grouped typography scale, spacing, radius, shadow, layout, motion), root README.md guidelines, component previews, and SVG assets, then persist via upsert_design_system_package (with artifactId="${artifactId}").`,
-    ].join('\n');
+    const promptText = t('dsSidebar.upgradePrompt', {
+      projectId,
+      artifactId,
+      artifactTitle,
+    });
     try {
       await navigator.clipboard.writeText(promptText);
       setCopiedUpgrade(true);
@@ -138,14 +141,14 @@ export const DesignSystemSidebar: React.FC<DesignSystemSidebarProps> = ({
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search tokens, specs, files"
+            placeholder={t('dsSidebar.searchPlaceholder')}
             className="h-8 w-full rounded-[9px] border border-border bg-surface-elevated pr-7 pl-8 text-[12px] text-foreground placeholder:text-subtle-foreground focus:border-accent focus:outline-none"
           />
           {search ? (
             <button
               type="button"
               onClick={() => setSearch('')}
-              aria-label="Clear search"
+              aria-label={t('dsSidebar.clearSearchAria')}
               className="absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer text-subtle-foreground hover:text-foreground"
             >
               <Icon icon="heroicons:x-mark" className="h-3.5 w-3.5" />
@@ -157,17 +160,19 @@ export const DesignSystemSidebar: React.FC<DesignSystemSidebarProps> = ({
       {/* Scrollable Nav */}
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-2.5 pb-4">
         {loading ? (
-          <div className="px-2 py-3 text-[12px] text-muted-foreground">Loading index…</div>
+          <div className="px-2 py-3 text-[12px] text-muted-foreground">
+            {t('dsSidebar.loadingIndex')}
+          </div>
         ) : null}
 
         {isLegacy ? (
           <div className="rounded-xl border border-amber-500/30 bg-amber-500/[0.07] p-2.5 text-[11.5px] leading-relaxed">
             <div className="flex items-center gap-1.5 font-semibold text-foreground">
               <Icon icon="lucide:sparkles" className="h-3.5 w-3.5 text-amber-600" />
-              <span>Legacy Design System (v1)</span>
+              <span>{t('dsSidebar.legacyTitle')}</span>
             </div>
             <p className="mt-1 text-[11px] text-muted-foreground">
-              Ask Antigravity to upgrade this artifact to v2 for structured tokens, component cards, and separated specs.
+              {t('dsSidebar.legacyDesc')}
             </p>
             <button
               type="button"
@@ -178,7 +183,9 @@ export const DesignSystemSidebar: React.FC<DesignSystemSidebarProps> = ({
                 icon={copiedUpgrade ? 'heroicons:check' : 'heroicons:clipboard'}
                 className="h-3.5 w-3.5"
               />
-              <span>{copiedUpgrade ? 'Prompt Copied' : 'Copy Upgrade Prompt'}</span>
+              <span>
+                {copiedUpgrade ? t('dsSidebar.promptCopied') : t('dsSidebar.copyUpgradePrompt')}
+              </span>
             </button>
           </div>
         ) : null}
@@ -187,14 +194,14 @@ export const DesignSystemSidebar: React.FC<DesignSystemSidebarProps> = ({
         <div>
           <div className="mb-1 flex items-center justify-between px-2">
             <span className="text-[10.5px] font-semibold uppercase tracking-wider text-subtle-foreground">
-              Canvas
+              {t('dsSidebar.canvasHeading')}
             </span>
             <button
               type="button"
               onClick={onOpenOverview}
               className="cursor-pointer text-[10.5px] font-medium text-muted-foreground hover:text-foreground"
             >
-              Fit All
+              {t('dsSidebar.fitAll')}
             </button>
           </div>
 
@@ -232,7 +239,7 @@ export const DesignSystemSidebar: React.FC<DesignSystemSidebarProps> = ({
                         <button
                           type="button"
                           onClick={() => setComponentsOpen((v) => !v)}
-                          aria-label="Toggle component groups"
+                          aria-label={t('dsSidebar.toggleGroupsAria')}
                           className="ml-0.5 inline-grid h-6 w-6 shrink-0 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-surface-hover hover:text-foreground"
                         >
                           <Icon
@@ -303,7 +310,7 @@ export const DesignSystemSidebar: React.FC<DesignSystemSidebarProps> = ({
         {/* Engineering Specs & Docs (opens separate reader, not on canvas) */}
         <div className="border-t border-border pt-3">
           <div className="mb-1 px-2 text-[10.5px] font-semibold uppercase tracking-wider text-subtle-foreground">
-            Specs &amp; Guidelines
+            {t('dsSidebar.specsHeading')}
           </div>
 
           <div className="space-y-0.5">
@@ -337,7 +344,7 @@ export const DesignSystemSidebar: React.FC<DesignSystemSidebarProps> = ({
                 <span className="truncate">DESIGN.md</span>
               </span>
               <span className="rounded bg-black/[0.05] px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                Edit
+                {t('dsSidebar.editTag')}
               </span>
             </button>
 
@@ -357,7 +364,7 @@ export const DesignSystemSidebar: React.FC<DesignSystemSidebarProps> = ({
                       }
                       className="h-3.5 w-3.5"
                     />
-                    <span>Component Specs</span>
+                    <span>{t('dsSidebar.componentSpecs')}</span>
                   </span>
                   <span className="font-mono text-[10.5px] tabular-nums">{componentDocs.length}</span>
                 </button>
@@ -398,7 +405,7 @@ export const DesignSystemSidebar: React.FC<DesignSystemSidebarProps> = ({
                       }
                       className="h-3.5 w-3.5"
                     />
-                    <span>Asset Guides</span>
+                    <span>{t('dsSidebar.assetGuides')}</span>
                   </span>
                   <span className="font-mono text-[10.5px] tabular-nums">{assetDocs.length}</span>
                 </button>
@@ -451,7 +458,7 @@ export const DesignSystemSidebar: React.FC<DesignSystemSidebarProps> = ({
             >
               <span className="flex items-center gap-2">
                 <Icon icon="heroicons:folder" className="h-3.5 w-3.5" />
-                <span>Files</span>
+                <span>{t('dsSidebar.files')}</span>
               </span>
               <span className="font-mono text-[10.5px] tabular-nums">{filteredFiles.length}</span>
             </button>

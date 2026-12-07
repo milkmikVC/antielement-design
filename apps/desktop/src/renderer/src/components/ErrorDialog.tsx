@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react';
 import { Icon } from '@iconify/react';
+import { createDesktopTranslator, getCurrentDesktopLocale, useI18n } from '../i18n';
 import { sanitizeErrorForUser, type UserFacingError } from '../lib/errorSanitizer';
 import { Button } from './ui/button';
 
@@ -19,10 +20,12 @@ export const ErrorDialog: React.FC<ErrorDialogProps> = ({
   error,
   dismissible = true,
   retrying = false,
-  retryLabel = 'Retry',
+  retryLabel,
   onRetry,
   onClose,
 }) => {
+  const { t } = useI18n();
+  const resolvedRetryLabel = retryLabel ?? t('common.retry');
   useEffect(() => {
     if (!open || !dismissible || !onClose) {
       return;
@@ -87,7 +90,7 @@ export const ErrorDialog: React.FC<ErrorDialogProps> = ({
               size="icon"
               className="h-7 w-7 shrink-0 rounded-lg text-muted-foreground"
               onClick={onClose}
-              aria-label="Close error dialog"
+              aria-label={t('error.closeAria')}
             >
               <Icon icon="heroicons:x-mark" className="h-4 w-4" />
             </Button>
@@ -97,7 +100,7 @@ export const ErrorDialog: React.FC<ErrorDialogProps> = ({
         <div className="mt-5 flex items-center justify-end gap-2">
           {dismissible && onClose ? (
             <Button variant={onRetry ? 'ghost' : 'primary'} onClick={onClose}>
-              {onRetry ? 'Close' : 'OK'}
+              {onRetry ? t('common.close') : t('common.ok')}
             </Button>
           ) : null}
           {onRetry ? (
@@ -106,7 +109,7 @@ export const ErrorDialog: React.FC<ErrorDialogProps> = ({
                 icon="heroicons:arrow-path"
                 className={`h-3.5 w-3.5 ${retrying ? 'animate-spin' : ''}`}
               />
-              {retrying ? 'Retrying...' : retryLabel}
+              {retrying ? t('common.retrying') : resolvedRetryLabel}
             </Button>
           ) : null}
         </div>
@@ -143,14 +146,16 @@ export class AppErrorBoundary extends React.Component<
       return this.props.children;
     }
 
-    const safeError = sanitizeErrorForUser(null, 'general');
+    const currentLocale = getCurrentDesktopLocale();
+    const safeError = sanitizeErrorForUser(null, 'general', currentLocale);
+    const t = createDesktopTranslator(currentLocale);
     return (
       <div className="ae-dot-stage flex h-screen w-screen items-center justify-center">
         <ErrorDialog
           open
           error={safeError}
           dismissible={false}
-          retryLabel="Reload Studio"
+          retryLabel={t('error.reloadStudio')}
           onRetry={() => window.location.reload()}
         />
       </div>
