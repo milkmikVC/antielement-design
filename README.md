@@ -5,7 +5,7 @@
     <strong>Claude Design for Antigravity</strong> — a minimalist, local-first visual design studio.
   </p>
   <p>
-    <img src="https://img.shields.io/badge/version-0.1.0-111318?style=flat-square" alt="Version 0.1.0" />
+    <img src="https://img.shields.io/badge/version-0.1.1-111318?style=flat-square" alt="Version 0.1.1" />
     <img src="https://img.shields.io/badge/platform-macOS%20arm64-374151?style=flat-square" alt="Platform macOS arm64" />
     <img src="https://img.shields.io/badge/license-GPL--3.0-c86446?style=flat-square" alt="License GPL-3.0" />
   </p>
@@ -41,7 +41,7 @@ Instead of trapping UI concepts inside chat code blocks or building a second AI 
 ## Quick Start (macOS)
 
 > [!NOTE]
-> Release `0.1.0` targets **macOS (Apple Silicon / `arm64`)**. Cross-platform builds are planned for future releases.
+> Release `0.1.1` targets **macOS (Apple Silicon / `arm64`)**. Cross-platform builds are planned for future releases.
 
 ### Desktop App (`.dmg`)
 

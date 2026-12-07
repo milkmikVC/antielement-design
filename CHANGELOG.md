@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-07
+
+Patch release enabling macOS ad-hoc code signing so downloaded `.dmg` builds can be approved in macOS Privacy & Security, plus refreshed product documentation.
+
+### Fixed
+- Enabled explicit macOS ad-hoc code signing (`identity: "-"`, `hardenedRuntime: false`, `timestamp: none`) in `electron-builder` so downloaded `.dmg` bundles pass strict `codesign` verification and can be opened via **System Settings → Privacy & Security → Open Anyway** instead of reporting the app as damaged.
+
+### Changed
+- Refreshed `README.md` with product screenshots and first-launch macOS Gatekeeper approval guidance.
+
 ## [0.1.0] - 2026-12-07
 
 Initial macOS release pairing the Antielement Design desktop studio with the bundled Antigravity plugin.
