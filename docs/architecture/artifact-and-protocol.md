@@ -105,7 +105,7 @@
   - Artifact 管理：`get_artifact`、`upsert_artifact`、`patch_artifact_frame`（局部替换或追加单个 `[data-ae-frame]` 画板，保留未改动画板、`EDITMODE` 与锁定区域）、`patch_artifact_editmode`、`delete_artifact`、`open_artifact`（驱动 Electron 桌面端跳转打开目标 Artifact 与可选 `[data-ae-frame]`）
   - 导入与批注联动：`import_claude_bundle`、`list_comments`、`resolve_comment`
   - 侧边栏入口：`open_studio_pane`（声明 `aux_pane` 与 `global` entrypoints，关联 `ui://antielement/studio-pane.html`）
-- **App 专用工具（3 个，`_meta.ui.visibility: ["app"]`）**：`app_get_studio_state`、`app_get_artifact_preview`、`app_update_comment_status`
+- **App 专用工具（2 个，`_meta.ui.visibility: ["app"]`）**：`app_get_studio_state`、`app_update_comment_status`
 
 ---
 

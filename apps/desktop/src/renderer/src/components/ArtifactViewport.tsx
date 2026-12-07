@@ -8,7 +8,11 @@ import type {
   ExportFormat,
   ExportProgressEvent,
 } from '@antielement/shared';
-import { injectSingleCanvasRuntime } from '../lib/singleCanvasRuntime';
+import { useI18n } from '../i18n';
+import {
+  injectSingleCanvasRuntime,
+  type CanvasRuntimeI18nStrings,
+} from '../lib/singleCanvasRuntime';
 import type {
   ComputedElementStyles,
   SelectedElementInfo,
@@ -142,6 +146,9 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
   onExportArtboard,
   onCreateComment,
 }) => {
+  const { t } = useI18n();
+  const tRef = useRef(t);
+  tRef.current = t;
   const stageRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [draft, setDraft] = useState<PendingCommentDraft | null>(null);
@@ -196,11 +203,33 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
     ].join('\n');
   }, []);
 
+  const runtimeI18n = useMemo<CanvasRuntimeI18nStrings>(
+    () => ({
+      play: t('runtime.play'),
+      exitPlay: t('runtime.exitPlay'),
+      openFullWindow: t('runtime.openFullWindow'),
+      exportArtboard: t('runtime.exportArtboard'),
+      backToOverview: t('runtime.backToOverview'),
+      exitPlayAndOverview: t('runtime.exitPlayAndOverview'),
+      lockPage: t('runtime.lockPage'),
+      unlockPage: t('runtime.unlockPage'),
+      artifactLocked: t('runtime.artifactLocked'),
+      lockedSuffix: t('runtime.lockedSuffix'),
+    }),
+    [t],
+  );
+  const runtimeI18nRef = useRef(runtimeI18n);
+  runtimeI18nRef.current = runtimeI18n;
+
   const injectedHtml = useMemo(() => {
     if (!html) {
       return '';
     }
-    return injectSingleCanvasRuntime(html, { fontFaceCss, isDesignSystem });
+    return injectSingleCanvasRuntime(html, {
+      fontFaceCss,
+      isDesignSystem,
+      i18n: runtimeI18nRef.current,
+    });
   }, [html, fontFaceCss, isDesignSystem]);
 
   const syncIframeState = () => {
@@ -210,6 +239,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
     }
     win.postMessage({ type: '__studio_set_mode', mode: toolMode }, '*');
     win.postMessage({ type: '__studio_set_theme', theme: studioTheme }, '*');
+    win.postMessage({ type: '__studio_set_i18n', strings: runtimeI18n }, '*');
     win.postMessage(
       {
         type: '__studio_sync_comments',
@@ -230,7 +260,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
 
   useEffect(() => {
     syncIframeState();
-  }, [toolMode, studioTheme, comments, highlightedCommentId, artifactLocked, locks]);
+  }, [toolMode, studioTheme, comments, highlightedCommentId, runtimeI18n, artifactLocked, locks]);
 
   useEffect(() => {
     if (artifactLocked) {
@@ -349,10 +379,13 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
       } else if (data.type === '__studio_toggle_frame_lock' && typeof data.frameId === 'string') {
         cbs.onToggleFrameLock(data.frameId);
       } else if (data.type === '__studio_lock_blocked') {
-        const scope = data.scope === 'artifact' ? 'artifact' : data.scope === 'frame' ? 'page' : 'element';
-        cbs.onLockBlockedNotice(
-          `This ${scope} is locked. Unlock it first to add comments.`,
-        );
+        const noticeKey =
+          data.scope === 'artifact'
+            ? 'canvas.noticeCommentArtifactLocked'
+            : data.scope === 'frame'
+              ? 'canvas.noticeCommentPageGenericLocked'
+              : 'canvas.noticeCommentElementLocked';
+        cbs.onLockBlockedNotice(tRef.current(noticeKey));
       } else if (data.type === '__studio_context_menu') {
         const cx = typeof data.clientX === 'number' ? data.clientX : 200;
         const cy = typeof data.clientY === 'number' ? data.clientY : 160;
@@ -402,7 +435,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
         setCommentText('');
       } else if (data.type === '__studio_ds_open_editor' && data.rect) {
         if (artifactLockedRef.current) {
-          cbs.onLockBlockedNotice('Design System is locked. Unlock it to edit tokens.');
+          cbs.onLockBlockedNotice(tRef.current('canvas.noticeDsLockedEditTokens'));
           return;
         }
         const rect = data.rect as DsEditorState['rect'];
@@ -437,7 +470,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
         }
       } else if (data.type === '__studio_ds_token_commit' && data.patch) {
         if (artifactLockedRef.current) {
-          cbs.onLockBlockedNotice('Design System is locked. Unlock it to edit tokens.');
+          cbs.onLockBlockedNotice(tRef.current('canvas.noticeDsLockedEditTokens'));
           return;
         }
         void cbs.onDsTokenCommit?.(data.patch as DesignSystemTokenPatch);
@@ -542,7 +575,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
               className="flex w-full cursor-pointer items-center gap-2 rounded-[9px] px-2.5 py-2 text-left text-[13px] text-foreground transition-colors hover:bg-black/[0.055]"
             >
               <Icon icon="lucide:lock-open" className="h-3.5 w-3.5 text-amber-600" />
-              <span>Unlock Artifact</span>
+              <span>{t('viewport.unlockArtifact')}</span>
             </button>
           ) : (
             <>
@@ -566,7 +599,9 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
                     icon={contextMenu.isLocked ? 'lucide:lock-open' : 'lucide:lock'}
                     className={`h-3.5 w-3.5 ${contextMenu.isLocked ? 'text-amber-600' : 'text-foreground'}`}
                   />
-                  <span>{contextMenu.isLocked ? 'Unlock Element' : 'Lock Element'}</span>
+                  <span>
+                    {contextMenu.isLocked ? t('viewport.unlockElement') : t('viewport.lockElement')}
+                  </span>
                 </button>
               ) : null}
 
@@ -598,8 +633,8 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
                   <span>
                     {contextMenu.frameLocked ||
                     (contextMenu.targetKind === 'frame' && contextMenu.isLocked)
-                      ? 'Unlock Page'
-                      : 'Lock Page'}
+                      ? t('viewport.unlockPage')
+                      : t('viewport.lockPage')}
                   </span>
                 </button>
               ) : null}
@@ -615,7 +650,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
                   className="flex w-full cursor-pointer items-center gap-2 rounded-[9px] px-2.5 py-2 text-left text-[13px] text-foreground transition-colors hover:bg-black/[0.055]"
                 >
                   <Icon icon="lucide:lock" className="h-3.5 w-3.5 text-foreground" />
-                  <span>Lock Design System</span>
+                  <span>{t('viewport.lockDesignSystem')}</span>
                 </button>
               ) : null}
             </>
@@ -684,7 +719,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
               size="icon"
               className="h-6 w-6 text-muted-foreground"
               onClick={() => setDraft(null)}
-              aria-label="Cancel comment"
+              aria-label={t('viewport.cancelCommentAria')}
             >
               <Icon icon="heroicons:x-mark" className="h-3.5 w-3.5" />
             </Button>
@@ -694,7 +729,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
               autoFocus
               rows={3}
               className="min-h-[76px] resize-y"
-              placeholder="Write comment for Antigravity..."
+              placeholder={t('viewport.commentPlaceholder')}
               value={commentText}
               onChange={(e) => setCommentText(e.target.value)}
               onKeyDown={(e) => {
@@ -706,10 +741,10 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
               }}
             />
             <div className="mt-2 flex items-center justify-between gap-2">
-              <span className="text-[11px] text-subtle-foreground">Cmd+Enter to pin</span>
+              <span className="text-[11px] text-subtle-foreground">{t('viewport.pinHint')}</span>
               <div className="flex items-center gap-1.5">
                 <Button variant="ghost" size="xs" onClick={() => setDraft(null)}>
-                  Cancel
+                  {t('common.cancel')}
                 </Button>
                 <Button
                   type="submit"
@@ -717,7 +752,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
                   size="xs"
                   disabled={submitting || !commentText.trim()}
                 >
-                  {submitting ? 'Pinning...' : 'Add Comment'}
+                  {submitting ? t('viewport.pinning') : t('viewport.addComment')}
                 </Button>
               </div>
             </div>

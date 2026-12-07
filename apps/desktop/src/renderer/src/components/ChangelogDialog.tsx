@@ -2,6 +2,7 @@ import React, { useEffect } from 'react';
 import { Icon } from '@iconify/react';
 import type { AppUpdateState } from '@antielement/shared';
 import { APP_VERSION, CHANGELOG_ENTRIES, type ChangelogEntry } from '@antielement/shared/version';
+import { useI18n } from '../i18n';
 import { Button } from './ui/button';
 
 interface ChangelogDialogProps {
@@ -51,7 +52,16 @@ function getCategoryBadgeClass(category: string): string {
 }
 
 const ReleaseEntryBlock: React.FC<{ entry: ChangelogEntry }> = ({ entry }) => {
+  const { t } = useI18n();
   const isCurrent = entry.version === APP_VERSION;
+
+  const translateCategory = (category: string): string => {
+    const normalized = category.trim().toLowerCase();
+    if (normalized === 'added') return t('changelog.catAdded');
+    if (normalized === 'changed') return t('changelog.catChanged');
+    if (normalized === 'fixed') return t('changelog.catFixed');
+    return category;
+  };
 
   return (
     <section className="rounded-xl border border-border bg-background/60 p-4">
@@ -62,7 +72,7 @@ const ReleaseEntryBlock: React.FC<{ entry: ChangelogEntry }> = ({ entry }) => {
           </h3>
           {isCurrent ? (
             <span className="inline-flex items-center rounded-full border border-accent/25 bg-accent/10 px-2 py-0.5 text-[10.5px] font-semibold text-accent">
-              Current
+              {t('changelog.currentBadge')}
             </span>
           ) : null}
         </div>
@@ -86,7 +96,7 @@ const ReleaseEntryBlock: React.FC<{ entry: ChangelogEntry }> = ({ entry }) => {
                   section.category,
                 )}`}
               >
-                {section.category}
+                {translateCategory(section.category)}
               </span>
               <ul className="mt-1.5 space-y-1.5 pl-4 text-[12.5px] leading-relaxed text-foreground/90">
                 {section.items.map((item, idx) => (
@@ -120,6 +130,7 @@ const UpdateStatusBanner: React.FC<UpdateStatusBannerProps> = ({
   onInstallUpdate,
   onOpenReleasePage,
 }) => {
+  const { t } = useI18n();
   const { status, release, capability, capabilityReason, downloadedBytes, totalBytes, progressPercent } =
     updateState;
 
@@ -128,10 +139,10 @@ const UpdateStatusBanner: React.FC<UpdateStatusBannerProps> = ({
       <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-background/60 px-3.5 py-2.5">
         <div className="flex items-center gap-2 text-[12.5px] text-muted-foreground">
           <Icon icon="heroicons:arrow-path" className="h-4 w-4 animate-spin text-foreground/70" />
-          <span>Checking for updates...</span>
+          <span>{t('changelog.checkingUpdates')}</span>
         </div>
         <Button variant="default" size="sm" disabled className="h-7 px-2.5 text-[11.5px]">
-          Checking...
+          {t('changelog.checkingShort')}
         </Button>
       </div>
     );
@@ -145,7 +156,7 @@ const UpdateStatusBanner: React.FC<UpdateStatusBannerProps> = ({
           <div className="flex items-center gap-2">
             <span className="h-2 w-2 rounded-full bg-accent" />
             <span className="text-[13px] font-semibold text-foreground tabular-nums">
-              v{release.version} available
+              {t('changelog.versionAvailable', { version: release.version })}
             </span>
             {release.zipSize ? (
               <span className="text-[11px] text-muted-foreground tabular-nums">
@@ -159,7 +170,7 @@ const UpdateStatusBanner: React.FC<UpdateStatusBannerProps> = ({
               onClick={() => void onOpenReleasePage()}
               className="cursor-pointer text-[11.5px] font-medium text-muted-foreground transition-colors hover:text-foreground"
             >
-              View on GitHub
+              {t('changelog.viewOnGithub')}
             </button>
           ) : null}
         </div>
@@ -183,7 +194,7 @@ const UpdateStatusBanner: React.FC<UpdateStatusBannerProps> = ({
               onClick={() => void onDownloadUpdate()}
             >
               <Icon icon="heroicons:arrow-down-tray" className="h-3.5 w-3.5" />
-              <span>Download Update</span>
+              <span>{t('changelog.downloadUpdate')}</span>
             </Button>
           ) : onOpenReleasePage ? (
             <Button
@@ -193,7 +204,7 @@ const UpdateStatusBanner: React.FC<UpdateStatusBannerProps> = ({
               onClick={() => void onOpenReleasePage()}
             >
               <Icon icon="heroicons:arrow-down-tray" className="h-3.5 w-3.5" />
-              <span>Download on GitHub</span>
+              <span>{t('changelog.downloadOnGithub')}</span>
             </Button>
           ) : null}
         </div>
@@ -214,8 +225,8 @@ const UpdateStatusBanner: React.FC<UpdateStatusBannerProps> = ({
             />
             <span>
               {isVerifying
-                ? `Verifying v${release?.version ?? ''}...`
-                : `Downloading v${release?.version ?? ''}...`}
+                ? t('changelog.verifyingVersion', { version: release?.version ?? '' })
+                : t('changelog.downloadingVersion', { version: release?.version ?? '' })}
             </span>
           </div>
           <span className="text-[11.5px] font-medium text-muted-foreground tabular-nums">
@@ -244,7 +255,7 @@ const UpdateStatusBanner: React.FC<UpdateStatusBannerProps> = ({
             className="h-7 px-2.5 text-[11.5px]"
             onClick={() => void onCancelDownload?.()}
           >
-            Cancel
+            {t('common.cancel')}
           </Button>
         </div>
       </div>
@@ -257,10 +268,10 @@ const UpdateStatusBanner: React.FC<UpdateStatusBannerProps> = ({
         <div className="min-w-0">
           <div className="flex items-center gap-1.5 text-[13px] font-semibold text-foreground">
             <Icon icon="heroicons:check-circle" className="h-4 w-4 shrink-0 text-success" />
-            <span>v{release.version} is ready to install</span>
+            <span>{t('changelog.readyToInstall', { version: release.version })}</span>
           </div>
           <p className="mt-0.5 text-[11.5px] text-muted-foreground">
-            Verified with SHA-256. Restart to finish updating.
+            {t('changelog.readyToInstallDesc')}
           </p>
         </div>
         {onInstallUpdate ? (
@@ -270,7 +281,7 @@ const UpdateStatusBanner: React.FC<UpdateStatusBannerProps> = ({
             className="h-8 shrink-0 rounded-[9px] bg-[#14161b] px-3 text-[12px] text-white hover:bg-[#232730]"
             onClick={() => void onInstallUpdate()}
           >
-            Restart &amp; Update
+            {t('changelog.restartAndUpdate')}
           </Button>
         ) : null}
       </div>
@@ -281,7 +292,7 @@ const UpdateStatusBanner: React.FC<UpdateStatusBannerProps> = ({
     return (
       <div className="flex items-center gap-2.5 rounded-xl border border-border-strong bg-surface-elevated px-3.5 py-3 text-[12.5px] font-medium text-foreground">
         <Icon icon="heroicons:arrow-path" className="h-4 w-4 animate-spin" />
-        <span>Installing update and restarting...</span>
+        <span>{t('changelog.installingUpdate')}</span>
       </div>
     );
   }
@@ -303,12 +314,12 @@ const UpdateStatusBanner: React.FC<UpdateStatusBannerProps> = ({
       <div className="rounded-xl border border-danger/25 bg-danger/10 p-3.5">
         <div className="flex items-start gap-2 text-[12px] text-danger">
           <Icon icon="heroicons:exclamation-triangle" className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>{updateState.error ?? 'Unable to complete update.'}</span>
+          <span>{updateState.error ?? t('changelog.updateErrorFallback')}</span>
         </div>
         <div className="mt-2.5 flex flex-wrap items-center gap-2">
           {updateState.canRetry ? (
             <Button variant="default" size="sm" className="h-7 px-2.5 text-[11.5px]" onClick={handleRetry}>
-              Retry
+              {t('common.retry')}
             </Button>
           ) : null}
           {onOpenReleasePage ? (
@@ -318,7 +329,7 @@ const UpdateStatusBanner: React.FC<UpdateStatusBannerProps> = ({
               className="h-7 px-2.5 text-[11.5px] text-foreground"
               onClick={() => void onOpenReleasePage()}
             >
-              Open GitHub Releases
+              {t('changelog.openGithubReleases')}
             </Button>
           ) : null}
         </div>
@@ -332,11 +343,11 @@ const UpdateStatusBanner: React.FC<UpdateStatusBannerProps> = ({
         {status === 'up-to-date' ? (
           <>
             <Icon icon="heroicons:check-circle" className="h-4 w-4 text-success" />
-            <span className="text-foreground font-medium">You&apos;re up to date</span>
-            <span className="tabular-nums text-[11.5px]">(v{APP_VERSION})</span>
+            <span className="font-medium text-foreground">{t('changelog.upToDate')}</span>
+            <span className="text-[11.5px] tabular-nums">(v{APP_VERSION})</span>
           </>
         ) : (
-          <span>Version v{APP_VERSION}</span>
+          <span>{t('changelog.currentVersionLabel', { version: APP_VERSION })}</span>
         )}
       </div>
       {onCheckUpdates ? (
@@ -347,7 +358,7 @@ const UpdateStatusBanner: React.FC<UpdateStatusBannerProps> = ({
           onClick={() => void onCheckUpdates()}
         >
           <Icon icon="heroicons:arrow-path" className="h-3.5 w-3.5" />
-          <span>Check for Updates</span>
+          <span>{t('changelog.checkForUpdates')}</span>
         </Button>
       ) : null}
     </div>
@@ -365,6 +376,7 @@ export const ChangelogDialog: React.FC<ChangelogDialogProps> = ({
   onInstallUpdate,
   onOpenReleasePage,
 }) => {
+  const { t } = useI18n();
   const isInstalling = updateState?.status === 'installing';
 
   useEffect(() => {
@@ -412,14 +424,14 @@ export const ChangelogDialog: React.FC<ChangelogDialogProps> = ({
                   id="ae-changelog-title"
                   className="text-[15px] font-semibold tracking-[-0.02em] text-foreground"
                 >
-                  What&apos;s New &amp; Updates
+                  {t('changelog.title')}
                 </h2>
                 <span className="inline-flex items-center rounded-full border border-border bg-background px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
                   v{APP_VERSION}
                 </span>
               </div>
               <p className="mt-0.5 text-[12.5px] text-muted-foreground">
-                Release notes and application updates for Antielement Design
+                {t('changelog.subtitle')}
               </p>
             </div>
           </div>
@@ -430,7 +442,7 @@ export const ChangelogDialog: React.FC<ChangelogDialogProps> = ({
             disabled={isInstalling}
             className="h-7 w-7 shrink-0 rounded-lg text-muted-foreground"
             onClick={onClose}
-            aria-label="Close release notes"
+            aria-label={t('changelog.closeAria')}
           >
             <Icon icon="heroicons:x-mark" className="h-4 w-4" />
           </Button>
@@ -454,10 +466,10 @@ export const ChangelogDialog: React.FC<ChangelogDialogProps> = ({
             <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border bg-background/40 px-6 py-10 text-center">
               <Icon icon="heroicons:document-text" className="h-7 w-7 text-subtle-foreground" />
               <p className="mt-2.5 text-[13px] font-medium text-foreground">
-                No release notes available yet
+                {t('changelog.emptyTitle')}
               </p>
               <p className="mt-1 text-[12px] text-muted-foreground">
-                Changelog entries will appear here once published.
+                {t('changelog.emptyDesc')}
               </p>
             </div>
           ) : (
@@ -471,10 +483,10 @@ export const ChangelogDialog: React.FC<ChangelogDialogProps> = ({
 
         <div className="flex items-center justify-between border-t border-border px-5 py-3.5">
           <span className="text-[12px] font-medium tabular-nums text-muted-foreground">
-            Antielement Design v{APP_VERSION}
+            {t('changelog.footerBrand', { version: APP_VERSION })}
           </span>
           <Button variant="primary" disabled={isInstalling} onClick={onClose}>
-            Close
+            {t('common.close')}
           </Button>
         </div>
       </div>

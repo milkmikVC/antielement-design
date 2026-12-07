@@ -1,17 +1,19 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { BrowserWindow, dialog, screen } from 'electron';
+import { BrowserWindow, app, dialog, screen } from 'electron';
 import { strToU8, zip, type AsyncZipOptions } from 'fflate';
 import { PDFDocument } from 'pdf-lib';
 import {
   getArtifactCommentsPath,
   getProjectDesignSystemPath,
+  normalizeLocale,
   type ExportArtifactRequest,
   type ExportArtifactResult,
   type ExportFormat,
   type ExportFrameEntry,
   type ExportProgressEvent,
+  type SupportedLocale,
 } from '@antielement/shared';
 
 function slugifyFilename(input: string): string {
@@ -25,10 +27,40 @@ function slugifyFilename(input: string): string {
   );
 }
 
-function getSaveDialogOptions(request: ExportArtifactRequest): {
+const EXPORTER_LABELS: Record<
+  SupportedLocale,
+  {
+    dialogTitle: string;
+    pngFilter: string;
+    pdfFilter: string;
+    htmlFilter: string;
+    zipFilter: string;
+  }
+> = {
+  en: {
+    dialogTitle: 'Export Artifact',
+    pngFilter: 'PNG Image',
+    pdfFilter: 'PDF Document',
+    htmlFilter: 'HTML Web Page',
+    zipFilter: 'ZIP Archive',
+  },
+  'zh-CN': {
+    dialogTitle: '导出设计稿',
+    pngFilter: 'PNG 图片',
+    pdfFilter: 'PDF 文档',
+    htmlFilter: 'HTML 网页',
+    zipFilter: 'ZIP 压缩包',
+  },
+};
+
+function getSaveDialogOptions(
+  request: ExportArtifactRequest,
+  locale: SupportedLocale,
+): {
   defaultFilename: string;
   filters: Array<{ name: string; extensions: string[] }>;
 } {
+  const labels = EXPORTER_LABELS[locale] ?? EXPORTER_LABELS.en;
   const artifactSlug = slugifyFilename(request.artifactTitle || request.artifactId || 'artifact');
   const targetFrame =
     request.frames.find((f) => f.id === request.targetFrameId) ?? request.frames[0];
@@ -38,43 +70,43 @@ function getSaveDialogOptions(request: ExportArtifactRequest): {
     case 'frame-png-1x':
       return {
         defaultFilename: `${frameSlug}.png`,
-        filters: [{ name: 'PNG Image', extensions: ['png'] }],
+        filters: [{ name: labels.pngFilter, extensions: ['png'] }],
       };
     case 'frame-png-2x':
       return {
         defaultFilename: `${frameSlug}@2x.png`,
-        filters: [{ name: 'PNG Image', extensions: ['png'] }],
+        filters: [{ name: labels.pngFilter, extensions: ['png'] }],
       };
     case 'frame-pdf':
       return {
         defaultFilename: `${frameSlug}.pdf`,
-        filters: [{ name: 'PDF Document', extensions: ['pdf'] }],
+        filters: [{ name: labels.pdfFilter, extensions: ['pdf'] }],
       };
     case 'frame-html':
       return {
         defaultFilename: `${frameSlug}.html`,
-        filters: [{ name: 'HTML Web Page', extensions: ['html'] }],
+        filters: [{ name: labels.htmlFilter, extensions: ['html'] }],
       };
     case 'all-pdf':
       return {
         defaultFilename: `${artifactSlug}-artboards.pdf`,
-        filters: [{ name: 'PDF Document', extensions: ['pdf'] }],
+        filters: [{ name: labels.pdfFilter, extensions: ['pdf'] }],
       };
     case 'all-png-zip-1x':
     case 'all-png-zip-2x':
       return {
         defaultFilename: `${artifactSlug}-artboards-png.zip`,
-        filters: [{ name: 'ZIP Archive', extensions: ['zip'] }],
+        filters: [{ name: labels.zipFilter, extensions: ['zip'] }],
       };
     case 'artifact-html':
       return {
         defaultFilename: `${artifactSlug}.html`,
-        filters: [{ name: 'HTML Web Page', extensions: ['html'] }],
+        filters: [{ name: labels.htmlFilter, extensions: ['html'] }],
       };
     case 'artifact-zip':
       return {
         defaultFilename: `${artifactSlug}-project.zip`,
-        filters: [{ name: 'ZIP Archive', extensions: ['zip'] }],
+        filters: [{ name: labels.zipFilter, extensions: ['zip'] }],
       };
   }
 }
@@ -408,11 +440,12 @@ export async function exportArtifactNative(
   onProgress?: (ev: ExportProgressEvent) => void,
 ): Promise<ExportArtifactResult> {
   try {
-    const { defaultFilename, filters } = getSaveDialogOptions(request);
+    const locale = normalizeLocale(request.locale ?? app.getLocale());
+    const { defaultFilename, filters } = getSaveDialogOptions(request, locale);
     const defaultPath = path.join(os.homedir(), 'Downloads', defaultFilename);
 
     const dialogOpts: Electron.SaveDialogOptions = {
-      title: 'Export Artifact',
+      title: EXPORTER_LABELS[locale].dialogTitle,
       defaultPath,
       filters,
       showsTagField: false,

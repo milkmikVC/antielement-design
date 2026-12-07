@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Icon } from '@iconify/react';
 import type { AntigravityIntegrationStatus } from '@antielement/shared';
+import { useI18n } from '../i18n';
 import { Button } from './ui/button';
 
 interface AntigravitySetupDialogProps {
@@ -22,50 +23,6 @@ interface QuickPromptRow {
   prompt: string;
 }
 
-const QUICK_PROMPTS: QuickPromptRow[] = [
-  {
-    id: 'layout',
-    title: 'Create a layout',
-    preview: 'Explore 2 contrasting 1440px layout directions in Antielement Design.',
-    prompt:
-      'Call get_daemon_status and list_projects from the Antielement Design studio MCP first to verify the desktop app is connected. Match or create a design project, then use design-options to generate 2 contrasting 1440px layout directions inside one canvas artifact.',
-  },
-  {
-    id: 'design-system',
-    title: 'Extract design system',
-    preview: 'Extract a DESIGN.md design system from this codebase and save it to Antielement Design.',
-    prompt:
-      'Call get_daemon_status to verify Antielement Design is connected, then scan the current codebase styling tokens and components to extract and save a dual-layer DESIGN.md contract via upsert_design_system.',
-  },
-  {
-    id: 'comments',
-    title: 'Resolve comments',
-    preview: '/design-comments Inspect and resolve all open comments on the active Artifact.',
-    prompt: '/design-comments Inspect and resolve all open comments on the currently active Artifact.',
-  },
-];
-
-function buildManualSetupPrompt(state: 'not-installed' | 'disabled'): string {
-  const pluginDir = '~/.gemini/config/plugins/antielement-design';
-
-  if (state === 'disabled') {
-    return [
-      'Help me inspect and re-enable the Antielement Design plugin in Antigravity:',
-      `1. Verify that ${pluginDir}/plugin.json and ${pluginDir}/mcp-server/dist/index.mjs exist.`,
-      '2. Give me the clickable management link [Antielement Design](customization://antielement-design) so I can enable it from Customizations (do not edit ~/.gemini/config/config.json directly).',
-      '3. Once enabled, instruct me to restart Antigravity (or start a new conversation) so the studio MCP server loads, then run get_daemon_status to confirm the desktop connection.',
-    ].join('\n');
-  }
-
-  return [
-    'Help me verify and connect the Antielement Design plugin for Antigravity (macOS):',
-    `1. Check if ${pluginDir} is installed (containing plugin.json, mcp_config.json, bin/start-mcp.sh, and mcp-server/dist/index.mjs). If missing, copy the bundled plugin directory from "/Applications/Antielement Design.app/Contents/Resources/plugin" to "${pluginDir}" (or "~/Applications/Antielement Design.app/Contents/Resources/plugin"). Never hand-edit ~/.gemini/config/config.json.`,
-    `2. Verify "bash ${pluginDir}/bin/start-mcp.sh" can start cleanly via stdio.`,
-    '3. Once installed, clearly instruct me to restart Antigravity so the new plugin and studio MCP tools load.',
-    '4. After restarting, call get_daemon_status to confirm the desktop app is connected.',
-  ].join('\n');
-}
-
 export const AntigravitySetupDialog: React.FC<AntigravitySetupDialogProps> = ({
   open,
   status,
@@ -77,8 +34,33 @@ export const AntigravitySetupDialog: React.FC<AntigravitySetupDialogProps> = ({
   onInstallPlugin,
   onClose,
 }) => {
+  const { t } = useI18n();
   const state = status?.state ?? 'not-installed';
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const quickPrompts = useMemo<QuickPromptRow[]>(
+    () => [
+      {
+        id: 'layout',
+        title: t('setup.presetExploreTitle'),
+        preview: t('setup.presetExplorePreview'),
+        prompt: t('setup.presetExplorePrompt'),
+      },
+      {
+        id: 'design-system',
+        title: t('setup.presetDsTitle'),
+        preview: t('setup.presetDsPreview'),
+        prompt: t('setup.presetDsPrompt'),
+      },
+      {
+        id: 'comments',
+        title: t('setup.presetCommentsTitle'),
+        preview: t('setup.presetCommentsPreview'),
+        prompt: t('setup.presetCommentsPrompt'),
+      },
+    ],
+    [t],
+  );
 
   useEffect(() => {
     if (!open) {
@@ -95,10 +77,12 @@ export const AntigravitySetupDialog: React.FC<AntigravitySetupDialogProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, onClose]);
 
-  const manualPrompt = useMemo(
-    () => buildManualSetupPrompt(state === 'disabled' ? 'disabled' : 'not-installed'),
-    [state],
-  );
+  const manualPrompt = useMemo(() => {
+    const pluginDir = '~/.gemini/config/plugins/antielement-design';
+    return state === 'disabled'
+      ? t('setup.disabledPrompt', { pluginDir })
+      : t('setup.installPrompt', { pluginDir });
+  }, [state, t]);
 
   if (!open) {
     return null;
@@ -132,24 +116,24 @@ export const AntigravitySetupDialog: React.FC<AntigravitySetupDialogProps> = ({
       ? {
           dot: 'bg-success',
           pill: 'border-success/25 bg-success/10 text-success',
-          label: 'Connected',
+          label: t('setup.badgeConnected'),
         }
       : state === 'needs-restart'
         ? {
             dot: 'bg-amber-500',
             pill: 'border-amber-500/25 bg-amber-500/10 text-amber-700',
-            label: 'Restart needed',
+            label: t('setup.badgeNeedsRestart'),
           }
         : state === 'disabled'
           ? {
               dot: 'bg-amber-500',
               pill: 'border-amber-500/25 bg-amber-500/10 text-amber-700',
-              label: 'Disabled',
+              label: t('setup.badgeDisabled'),
             }
           : {
               dot: 'bg-accent',
               pill: 'border-accent/25 bg-accent/10 text-accent',
-              label: 'Not installed',
+              label: t('setup.badgeNotInstalled'),
             };
 
   return (
@@ -171,7 +155,7 @@ export const AntigravitySetupDialog: React.FC<AntigravitySetupDialogProps> = ({
               id="ae-agy-dialog-title"
               className="text-[15.5px] font-semibold tracking-[-0.02em] text-foreground"
             >
-              {state === 'connected' ? 'Antigravity' : 'Connect Antigravity'}
+              {state === 'connected' ? t('setup.titleConnected') : t('setup.titleConnect')}
             </h2>
             <span
               className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium ${badgeMeta.pill}`}
@@ -185,7 +169,7 @@ export const AntigravitySetupDialog: React.FC<AntigravitySetupDialogProps> = ({
             size="icon"
             className="h-7 w-7 shrink-0 rounded-lg text-muted-foreground"
             onClick={onClose}
-            aria-label="Close Antigravity dialog"
+            aria-label={t('setup.closeAria')}
           >
             <Icon icon="heroicons:x-mark" className="h-4 w-4" />
           </Button>
@@ -196,17 +180,17 @@ export const AntigravitySetupDialog: React.FC<AntigravitySetupDialogProps> = ({
           {state === 'not-installed' ? (
             <div className="space-y-3">
               <p className="text-[12.5px] leading-relaxed text-muted-foreground">
-                Connect Antielement Design to Antigravity in 2 quick steps.
+                {t('setup.notInstalledSubtitle')}
               </p>
 
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-3 rounded-xl border border-border-strong bg-surface-elevated px-3.5 py-3">
                   <div className="min-w-0">
                     <div className="text-[13px] font-semibold text-foreground">
-                      1. Install the Antigravity plugin
+                      {t('setup.installStep1Title')}
                     </div>
                     <div className="mt-0.5 text-[11.5px] text-muted-foreground">
-                      Adds the studio MCP server and design skills.
+                      {t('setup.installStep1Desc')}
                     </div>
                   </div>
                   {status?.pluginSourcePath ? (
@@ -222,17 +206,17 @@ export const AntigravitySetupDialog: React.FC<AntigravitySetupDialogProps> = ({
                         icon={installing ? 'heroicons:arrow-path' : 'heroicons:arrow-down-tray'}
                         className={`h-3.5 w-3.5 ${installing ? 'animate-spin' : ''}`}
                       />
-                      <span>{installing ? 'Installing...' : 'Install Plugin'}</span>
+                      <span>{installing ? t('setup.installing') : t('setup.installPlugin')}</span>
                     </Button>
                   ) : null}
                 </div>
 
                 <div className="rounded-xl border border-border bg-background/50 px-3.5 py-2.5">
                   <div className="text-[12.5px] font-medium text-foreground/80">
-                    2. Restart Antigravity
+                    {t('setup.installStep2Title')}
                   </div>
                   <div className="mt-0.5 text-[11.5px] text-muted-foreground">
-                    Restart Antigravity so it loads the studio tools.
+                    {t('setup.installStep2Desc')}
                   </div>
                 </div>
               </div>
@@ -253,8 +237,8 @@ export const AntigravitySetupDialog: React.FC<AntigravitySetupDialogProps> = ({
                   />
                   <span>
                     {copiedKey === 'manual-setup'
-                      ? 'Copied setup prompt — paste it into Antigravity'
-                      : 'Need manual setup? Copy agent prompt'}
+                      ? t('setup.manualSetupCopied')
+                      : t('setup.manualSetupLink')}
                   </span>
                 </button>
               </div>
@@ -266,10 +250,10 @@ export const AntigravitySetupDialog: React.FC<AntigravitySetupDialogProps> = ({
               <div className="flex items-center justify-between gap-3 rounded-xl border border-border-strong bg-surface-elevated px-3.5 py-3">
                 <div className="min-w-0">
                   <div className="text-[13px] font-semibold text-foreground">
-                    1. Turn on Antielement Design
+                    {t('setup.disabledStep1Title')}
                   </div>
                   <div className="mt-0.5 text-[11.5px] text-muted-foreground">
-                    Enable it in Antigravity → Plugins Manager.
+                    {t('setup.disabledStep1Desc')}
                   </div>
                 </div>
                 <Button
@@ -287,17 +271,19 @@ export const AntigravitySetupDialog: React.FC<AntigravitySetupDialogProps> = ({
                     }
                     className={`h-3.5 w-3.5 ${copiedKey === 'disabled-help' ? 'text-success' : ''}`}
                   />
-                  <span>{copiedKey === 'disabled-help' ? 'Copied' : 'Copy help prompt'}</span>
+                  <span>
+                    {copiedKey === 'disabled-help' ? t('common.copied') : t('setup.copyHelpPrompt')}
+                  </span>
                 </Button>
               </div>
 
               <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-background/50 px-3.5 py-3">
                 <div className="min-w-0">
                   <div className="text-[13px] font-semibold text-foreground">
-                    2. Restart Antigravity, then check again
+                    {t('setup.disabledStep2Title')}
                   </div>
                   <div className="mt-0.5 text-[11.5px] text-muted-foreground">
-                    Reload Antigravity so the studio MCP bridge activates.
+                    {t('setup.disabledStep2Desc')}
                   </div>
                 </div>
                 <Button
@@ -312,7 +298,7 @@ export const AntigravitySetupDialog: React.FC<AntigravitySetupDialogProps> = ({
                     icon="heroicons:arrow-path"
                     className={`h-3.5 w-3.5 ${checking ? 'animate-spin' : ''}`}
                   />
-                  <span>{checking ? 'Checking...' : 'Re-check'}</span>
+                  <span>{checking ? t('setup.checking') : t('setup.recheck')}</span>
                 </Button>
               </div>
             </div>
@@ -324,7 +310,7 @@ export const AntigravitySetupDialog: React.FC<AntigravitySetupDialogProps> = ({
                 <div className="flex items-center gap-2.5 rounded-xl border border-border bg-background/50 px-3.5 py-2.5 text-[12.5px] text-muted-foreground">
                   <Icon icon="heroicons:check-circle" className="h-4 w-4 shrink-0 text-success" />
                   <span>
-                    Plugin installed
+                    {t('setup.pluginInstalledLabel')}
                     {status?.pluginInstalledVersion ? ` (v${status.pluginInstalledVersion})` : ''}
                   </span>
                 </div>
@@ -332,10 +318,10 @@ export const AntigravitySetupDialog: React.FC<AntigravitySetupDialogProps> = ({
                 <div className="flex items-center justify-between gap-3 rounded-xl border border-border-strong bg-surface-elevated px-3.5 py-3">
                   <div className="min-w-0">
                     <div className="text-[13px] font-semibold text-foreground">
-                      2. Restart Antigravity
+                      {t('setup.restartStep2Title')}
                     </div>
                     <div className="mt-0.5 text-[11.5px] text-muted-foreground">
-                      Restart Antigravity (or open a new chat) to connect.
+                      {t('setup.restartStep2Desc')}
                     </div>
                   </div>
                   <Button
@@ -350,7 +336,7 @@ export const AntigravitySetupDialog: React.FC<AntigravitySetupDialogProps> = ({
                       icon="heroicons:arrow-path"
                       className={`h-3.5 w-3.5 ${checking ? 'animate-spin' : ''}`}
                     />
-                    <span>{checking ? 'Checking...' : 'Re-check'}</span>
+                    <span>{checking ? t('setup.checking') : t('setup.recheck')}</span>
                   </Button>
                 </div>
               </div>
@@ -358,15 +344,15 @@ export const AntigravitySetupDialog: React.FC<AntigravitySetupDialogProps> = ({
               <div className="border-t border-border pt-3">
                 <button
                   type="button"
-                  onClick={() => void copyText('test-prompt', QUICK_PROMPTS[0]!.prompt)}
+                  onClick={() => void copyText('test-prompt', quickPrompts[0]!.prompt)}
                   className="group flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl border border-border bg-background/60 px-3.5 py-2.5 text-left transition-colors hover:border-border-strong hover:bg-surface-elevated"
                 >
                   <div className="min-w-0">
                     <div className="text-[12.5px] font-semibold text-foreground">
-                      Send a test prompt
+                      {t('setup.sendTestPrompt')}
                     </div>
                     <div className="mt-0.5 truncate text-[11.5px] text-muted-foreground">
-                      {QUICK_PROMPTS[0]!.preview}
+                      {quickPrompts[0]!.preview}
                     </div>
                   </div>
                   <span
@@ -384,7 +370,7 @@ export const AntigravitySetupDialog: React.FC<AntigravitySetupDialogProps> = ({
                       }
                       className="h-3 w-3"
                     />
-                    <span>{copiedKey === 'test-prompt' ? 'Copied' : 'Copy'}</span>
+                    <span>{copiedKey === 'test-prompt' ? t('common.copied') : t('common.copy')}</span>
                   </span>
                 </button>
               </div>
@@ -396,7 +382,10 @@ export const AntigravitySetupDialog: React.FC<AntigravitySetupDialogProps> = ({
               {status?.pluginOutdated && status.pluginSourcePath ? (
                 <div className="flex items-center justify-between gap-2.5 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-[12px] text-amber-800">
                   <span className="truncate">
-                    Plugin v{status.pluginInstalledVersion} → v{status.pluginBundledVersion} available
+                    {t('setup.outdatedNotice', {
+                      installed: status.pluginInstalledVersion ?? '',
+                      bundled: status.pluginBundledVersion ?? '',
+                    })}
                   </span>
                   <Button
                     type="button"
@@ -406,24 +395,27 @@ export const AntigravitySetupDialog: React.FC<AntigravitySetupDialogProps> = ({
                     className="h-7 shrink-0 px-2.5 text-[11.5px]"
                     onClick={() => void onInstallPlugin()}
                   >
-                    {installing ? 'Updating...' : 'Update'}
+                    {installing ? t('setup.updating') : t('setup.updateShort')}
                   </Button>
                 </div>
               ) : status?.pluginAutoSyncedVersion ? (
                 <div className="flex items-center gap-2 rounded-xl border border-border bg-background/60 px-3 py-2 text-[11.5px] text-muted-foreground">
-                  <Icon icon="heroicons:information-circle" className="h-4 w-4 shrink-0 text-foreground/70" />
+                  <Icon
+                    icon="heroicons:information-circle"
+                    className="h-4 w-4 shrink-0 text-foreground/70"
+                  />
                   <span>
-                    Plugin updated to v{status.pluginAutoSyncedVersion}. Restart Antigravity if tools seem outdated.
+                    {t('setup.autoSyncedNotice', { version: status.pluginAutoSyncedVersion })}
                   </span>
                 </div>
               ) : null}
 
               <p className="text-[12.5px] text-muted-foreground">
-                Click any prompt to copy, then paste it into Antigravity:
+                {t('setup.quickPromptsHint')}
               </p>
 
               <div className="space-y-2">
-                {QUICK_PROMPTS.map((item) => {
+                {quickPrompts.map((item) => {
                   const isCopied = copiedKey === item.id;
                   return (
                     <button
@@ -451,7 +443,7 @@ export const AntigravitySetupDialog: React.FC<AntigravitySetupDialogProps> = ({
                           icon={isCopied ? 'heroicons:check' : 'heroicons:clipboard-document'}
                           className="h-3 w-3"
                         />
-                        <span>{isCopied ? 'Copied' : 'Copy'}</span>
+                        <span>{isCopied ? t('common.copied') : t('common.copy')}</span>
                       </span>
                     </button>
                   );
@@ -488,14 +480,14 @@ export const AntigravitySetupDialog: React.FC<AntigravitySetupDialogProps> = ({
                 onClick={() => void onInstallPlugin()}
               >
                 {installing
-                  ? 'Updating...'
+                  ? t('setup.updating')
                   : status.pluginOutdated
-                    ? 'Update plugin'
-                    : 'Reinstall plugin'}
+                    ? t('setup.updatePlugin')
+                    : t('setup.reinstallPlugin')}
               </Button>
             ) : null}
 
-            {(state === 'connected' || state === 'not-installed') ? (
+            {state === 'connected' || state === 'not-installed' ? (
               <Button
                 type="button"
                 variant="ghost"
@@ -508,13 +500,13 @@ export const AntigravitySetupDialog: React.FC<AntigravitySetupDialogProps> = ({
                   icon="heroicons:arrow-path"
                   className={`h-3.5 w-3.5 ${checking ? 'animate-spin' : ''}`}
                 />
-                <span>{checking ? 'Checking...' : 'Re-check'}</span>
+                <span>{checking ? t('setup.checking') : t('setup.recheck')}</span>
               </Button>
             ) : null}
           </div>
 
           <Button type="button" variant="default" size="sm" onClick={onClose}>
-            {state === 'connected' ? 'Done' : 'Close'}
+            {state === 'connected' ? t('setup.done') : t('common.close')}
           </Button>
         </div>
       </div>

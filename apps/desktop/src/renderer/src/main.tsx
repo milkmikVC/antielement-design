@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import './lib/icons';
 import App from './App';
 import { AppErrorBoundary } from './components/ErrorDialog';
+import { I18nProvider } from './i18n';
 import './styles.css';
 
 const rootEl = document.getElementById('root');
@@ -12,8 +13,10 @@ if (!rootEl) {
 
 createRoot(rootEl).render(
   <StrictMode>
-    <AppErrorBoundary>
-      <App />
-    </AppErrorBoundary>
+    <I18nProvider>
+      <AppErrorBoundary>
+        <App />
+      </AppErrorBoundary>
+    </I18nProvider>
   </StrictMode>,
 );

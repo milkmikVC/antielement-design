@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Icon } from '@iconify/react';
 import type { DesignSystemTokenPatch } from '@antielement/shared';
+import { useI18n } from '../i18n';
 
 export interface DsEditorColorState {
   editorKind: 'color';
@@ -169,15 +170,6 @@ function splitNumUnit(raw: string, fallbackUnit: string): { num: string; unit: s
   return { num: raw.trim() || '14', unit: fallbackUnit };
 }
 
-const WEIGHT_OPTIONS = [
-  { value: '300', label: 'Light' },
-  { value: '400', label: 'Regular' },
-  { value: '500', label: 'Medium' },
-  { value: '600', label: 'Semibold' },
-  { value: '700', label: 'Bold' },
-  { value: '800', label: 'Extrabold' },
-];
-
 export const DesignSystemTokenEditorPopover: React.FC<DesignSystemTokenEditorPopoverProps> = ({
   editor,
   stageWidth,
@@ -186,6 +178,7 @@ export const DesignSystemTokenEditorPopover: React.FC<DesignSystemTokenEditorPop
   onCommit,
   onClose,
 }) => {
+  const { t } = useI18n();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const svRef = useRef<HTMLDivElement | null>(null);
   const hueRef = useRef<HTMLDivElement | null>(null);
@@ -495,7 +488,11 @@ export const DesignSystemTokenEditorPopover: React.FC<DesignSystemTokenEditorPop
             type="button"
             disabled={!hasEyeDropper}
             onClick={() => void handleEyeDropper()}
-            title={hasEyeDropper ? 'Pick color from screen' : 'Eyedropper unavailable'}
+            title={
+              hasEyeDropper
+                ? t('dsTokenEditor.pickColor')
+                : t('dsTokenEditor.eyedropperUnavailable')
+            }
             className="inline-grid h-8 w-8 shrink-0 cursor-pointer place-items-center rounded-[9px] text-muted-foreground hover:bg-surface-hover hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
           >
             <Icon icon="lucide:pipette" className="h-4 w-4" />
@@ -531,7 +528,7 @@ export const DesignSystemTokenEditorPopover: React.FC<DesignSystemTokenEditorPop
                 }
               }}
               className="min-w-0 flex-1 bg-transparent font-mono text-[12px] font-medium text-foreground focus:outline-none"
-              aria-label="Hex color"
+              aria-label={t('dsTokenEditor.hexColorAria')}
             />
             <div className="mx-2 h-4 w-px bg-border" />
             <input
@@ -547,7 +544,7 @@ export const DesignSystemTokenEditorPopover: React.FC<DesignSystemTokenEditorPop
               }}
               onBlur={() => emitColor(hsva, true)}
               className="w-8 bg-transparent text-right font-mono text-[12px] font-medium text-foreground focus:outline-none"
-              aria-label="Alpha percentage"
+              aria-label={t('dsTokenEditor.alphaPctAria')}
             />
             <span className="ml-0.5 text-[11px] text-subtle-foreground">%</span>
           </div>
@@ -555,6 +552,15 @@ export const DesignSystemTokenEditorPopover: React.FC<DesignSystemTokenEditorPop
       </div>
     );
   }
+
+  const weightOptions = [
+    { value: '300', label: t('dsTokenEditor.weightLight') },
+    { value: '400', label: t('dsTokenEditor.weightRegular') },
+    { value: '500', label: t('dsTokenEditor.weightMedium') },
+    { value: '600', label: t('dsTokenEditor.weightSemibold') },
+    { value: '700', label: t('dsTokenEditor.weightBold') },
+    { value: '800', label: t('dsTokenEditor.weightExtraBold') },
+  ];
 
   // --- Typography ("Text") Popover ---
   const familyEntries = Object.entries(editor.families || {});
@@ -565,11 +571,13 @@ export const DesignSystemTokenEditorPopover: React.FC<DesignSystemTokenEditorPop
       style={{ left: `${left}px`, top: `${top}px` }}
     >
       <div className="mb-3 flex items-center justify-between">
-        <span className="text-[13.5px] font-semibold text-foreground">Text</span>
+        <span className="text-[13.5px] font-semibold text-foreground">
+          {t('dsTokenEditor.textHeading')}
+        </span>
         <button
           type="button"
           onClick={onClose}
-          aria-label="Close typography editor"
+          aria-label={t('dsTokenEditor.closeTypeAria')}
           className="inline-grid h-6 w-6 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-surface-hover hover:text-foreground"
         >
           <Icon icon="heroicons:x-mark" className="h-4 w-4" />
@@ -586,7 +594,7 @@ export const DesignSystemTokenEditorPopover: React.FC<DesignSystemTokenEditorPop
             emitType({ familyKey: nextKey }, true);
           }}
           className="h-9 w-full cursor-pointer appearance-none rounded-[10px] bg-surface-elevated pr-8 pl-3 text-[12.5px] font-medium text-foreground focus:ring-1 focus:ring-[#1a73e8] focus:outline-none"
-          aria-label="Font family"
+          aria-label={t('dsTokenEditor.fontFamilyAria')}
         >
           {familyEntries.map(([key, cssVal]) => (
             <option key={key} value={key}>
@@ -611,9 +619,9 @@ export const DesignSystemTokenEditorPopover: React.FC<DesignSystemTokenEditorPop
               emitType({ fontWeight: w }, true);
             }}
             className="h-9 w-full cursor-pointer appearance-none rounded-[10px] bg-surface-elevated pr-7 pl-3 text-[12.5px] font-medium text-foreground focus:ring-1 focus:ring-[#1a73e8] focus:outline-none"
-            aria-label="Font weight"
+            aria-label={t('dsTokenEditor.fontWeightAria')}
           >
-            {WEIGHT_OPTIONS.map((w) => (
+            {weightOptions.map((w) => (
               <option key={w.value} value={w.value}>
                 {w.label}
               </option>
@@ -639,7 +647,7 @@ export const DesignSystemTokenEditorPopover: React.FC<DesignSystemTokenEditorPop
             }}
             onBlur={() => emitType({ fontSize: fontSizeState }, true)}
             className="min-w-0 flex-1 bg-transparent font-mono text-[12.5px] font-medium text-foreground focus:outline-none"
-            aria-label="Font size"
+            aria-label={t('dsTokenEditor.fontSizeAria')}
           />
           <span className="ml-1 text-[11.5px] text-subtle-foreground">{fontSizeState.unit || 'px'}</span>
         </label>
@@ -662,7 +670,7 @@ export const DesignSystemTokenEditorPopover: React.FC<DesignSystemTokenEditorPop
             }}
             onBlur={() => emitType({ lineHeight: lineHeightState }, true)}
             className="min-w-0 flex-1 bg-transparent font-mono text-[12.5px] font-medium text-foreground focus:outline-none"
-            aria-label="Line height"
+            aria-label={t('dsTokenEditor.lineHeightAria')}
           />
           {lineHeightState.unit ? (
             <span className="text-[11.5px] text-subtle-foreground">{lineHeightState.unit}</span>
@@ -684,7 +692,7 @@ export const DesignSystemTokenEditorPopover: React.FC<DesignSystemTokenEditorPop
             }}
             onBlur={() => emitType({ letterSpacing: letterSpacingState }, true)}
             className="min-w-0 flex-1 bg-transparent font-mono text-[12.5px] font-medium text-foreground focus:outline-none"
-            aria-label="Letter spacing"
+            aria-label={t('dsTokenEditor.letterSpacingAria')}
           />
           <span className="text-[11.5px] text-subtle-foreground">
             {letterSpacingState.unit || 'em'}

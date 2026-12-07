@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Icon } from '@iconify/react';
 import type { ExportFormat, ExportProgressEvent } from '@antielement/shared';
+import { useI18n } from '../i18n';
 import { Button } from './ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 
@@ -19,6 +20,7 @@ export const ArtifactExportPopover: React.FC<ArtifactExportPopoverProps> = ({
   progress,
   onExport,
 }) => {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [showMore, setShowMore] = useState(false);
 
@@ -45,9 +47,9 @@ export const ArtifactExportPopover: React.FC<ArtifactExportPopoverProps> = ({
         <Button
           variant="ghost"
           size="icon"
-          title="Export"
+          title={t('export.triggerTitle')}
           className="h-8.5 w-8.5 rounded-[10px]"
-          aria-label="Export artifact"
+          aria-label={t('export.triggerAria')}
         >
           <Icon icon="heroicons:arrow-down-tray" className="h-[18px] w-[18px]" />
         </Button>
@@ -59,7 +61,7 @@ export const ArtifactExportPopover: React.FC<ArtifactExportPopoverProps> = ({
               {artifactTitle}
             </h3>
             <p className="mt-0.5 text-[12.5px] text-muted-foreground">
-              Export a local copy in HTML, PDF, PNG, or ZIP.
+              {t('export.subtitle')}
             </p>
           </div>
           <Button
@@ -67,7 +69,7 @@ export const ArtifactExportPopover: React.FC<ArtifactExportPopoverProps> = ({
             size="icon"
             className="h-7 w-7 shrink-0 rounded-lg"
             onClick={() => handleOpenChange(false)}
-            aria-label="Close export menu"
+            aria-label={t('export.closeAria')}
           >
             <Icon icon="heroicons:x-mark" className="h-4 w-4" />
           </Button>
@@ -78,8 +80,12 @@ export const ArtifactExportPopover: React.FC<ArtifactExportPopoverProps> = ({
             <Icon icon="heroicons:arrow-path" className="h-4 w-4 animate-spin text-accent" />
             <span className="truncate">
               {progress && progress.total > 1
-                ? `Exporting ${progress.current}/${progress.total}: ${progress.label}`
-                : 'Rendering export...'}
+                ? t('export.progressItem', {
+                    current: progress.current,
+                    total: progress.total,
+                    label: progress.label,
+                  })
+                : t('export.rendering')}
             </span>
           </div>
         ) : null}
@@ -99,7 +105,7 @@ export const ArtifactExportPopover: React.FC<ArtifactExportPopoverProps> = ({
                 <div className="min-w-0">
                   <div className="text-[13.5px] font-semibold text-foreground">HTML</div>
                   <div className="truncate text-[12px] text-muted-foreground">
-                    Standalone web page
+                    {t('export.htmlDesc')}
                   </div>
                 </div>
               </div>
@@ -123,8 +129,8 @@ export const ArtifactExportPopover: React.FC<ArtifactExportPopoverProps> = ({
                   <div className="text-[13.5px] font-semibold text-foreground">PDF</div>
                   <div className="truncate text-[12px] text-muted-foreground">
                     {isMulti
-                      ? `All ${totalFrames} artboards in order (.pdf)`
-                      : 'Document for printing and sharing'}
+                      ? t('export.pdfAllDesc', { count: totalFrames })
+                      : t('export.pdfSingleDesc')}
                   </div>
                 </div>
               </div>
@@ -148,8 +154,8 @@ export const ArtifactExportPopover: React.FC<ArtifactExportPopoverProps> = ({
                   <div className="text-[13.5px] font-semibold text-foreground">PNG</div>
                   <div className="truncate text-[12px] text-muted-foreground">
                     {isMulti
-                      ? `All ${totalFrames} artboards at 2× (.png in .zip)`
-                      : 'High-resolution 2× image'}
+                      ? t('export.pngAllDesc', { count: totalFrames })
+                      : t('export.pngSingleDesc')}
                   </div>
                 </div>
               </div>
@@ -170,10 +176,10 @@ export const ArtifactExportPopover: React.FC<ArtifactExportPopoverProps> = ({
                 </div>
                 <div className="min-w-0">
                   <div className="text-[13.5px] font-semibold text-foreground">
-                    More formats and archive
+                    {t('export.moreTitle')}
                   </div>
                   <div className="truncate text-[12px] text-muted-foreground">
-                    PNG 1×, PNG 2× & project source (.zip)
+                    {t('export.moreDesc')}
                   </div>
                 </div>
               </div>
@@ -191,7 +197,7 @@ export const ArtifactExportPopover: React.FC<ArtifactExportPopoverProps> = ({
               className="mb-1 inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[12px] font-medium text-muted-foreground hover:bg-surface-hover hover:text-foreground"
             >
               <Icon icon="heroicons:chevron-left" className="h-3.5 w-3.5" />
-              <span>Back</span>
+              <span>{t('common.back')}</span>
             </button>
 
             <button
@@ -202,10 +208,12 @@ export const ArtifactExportPopover: React.FC<ArtifactExportPopoverProps> = ({
             >
               <div>
                 <div className="text-[13px] font-semibold text-foreground">
-                  {isMulti ? 'All artboards · PNG 1× (.zip)' : 'PNG 1×'}
+                  {isMulti ? t('export.allPng1xTitle') : t('export.png1xTitle')}
                 </div>
                 <div className="text-[11.5px] text-muted-foreground">
-                  {isMulti ? `${totalFrames} PNG files at 1× scale` : 'Standard 1× resolution PNG'}
+                  {isMulti
+                    ? t('export.allPng1xDesc', { count: totalFrames })
+                    : t('export.png1xDesc')}
                 </div>
               </div>
               <Icon icon="heroicons:arrow-down-tray" className="h-4 w-4 text-muted-foreground" />
@@ -219,10 +227,12 @@ export const ArtifactExportPopover: React.FC<ArtifactExportPopoverProps> = ({
             >
               <div>
                 <div className="text-[13px] font-semibold text-foreground">
-                  {isMulti ? 'All artboards · PNG 2× (.zip)' : 'PNG 2×'}
+                  {isMulti ? t('export.allPng2xTitle') : t('export.png2xTitle')}
                 </div>
                 <div className="text-[11.5px] text-muted-foreground">
-                  {isMulti ? `${totalFrames} crisp @2x PNG files` : 'Retina 2× resolution PNG'}
+                  {isMulti
+                    ? t('export.allPng2xDesc', { count: totalFrames })
+                    : t('export.png2xDesc')}
                 </div>
               </div>
               <Icon icon="heroicons:arrow-down-tray" className="h-4 w-4 text-muted-foreground" />
@@ -236,10 +246,10 @@ export const ArtifactExportPopover: React.FC<ArtifactExportPopoverProps> = ({
             >
               <div>
                 <div className="text-[13px] font-semibold text-foreground">
-                  Entire project archive (.zip)
+                  {t('export.archiveTitle')}
                 </div>
                 <div className="text-[11.5px] text-muted-foreground">
-                  Source HTML, artboards, DESIGN.md & comments.json
+                  {t('export.archiveDesc')}
                 </div>
               </div>
               <Icon icon="heroicons:arrow-down-tray" className="h-4 w-4 text-muted-foreground" />

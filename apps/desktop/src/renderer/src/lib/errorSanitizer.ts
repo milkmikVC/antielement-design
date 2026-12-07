@@ -1,3 +1,5 @@
+import type { SupportedLocale } from '@antielement/shared/i18n';
+
 export type ErrorContext =
   | 'startup'
   | 'load-artifact'
@@ -20,7 +22,7 @@ export interface UserFacingError {
   suggestion?: string;
 }
 
-const CONTEXT_COPY: Record<ErrorContext, UserFacingError> = {
+const CONTEXT_COPY_EN: Record<ErrorContext, UserFacingError> = {
   startup: {
     title: 'Unable to start studio workspace',
     message: 'The local studio workspace service is temporarily unavailable.',
@@ -93,6 +95,133 @@ const CONTEXT_COPY: Record<ErrorContext, UserFacingError> = {
   },
 };
 
+const CONTEXT_COPY_ZH_CN: Record<ErrorContext, UserFacingError> = {
+  startup: {
+    title: '无法启动工作室环境',
+    message: '本地工作室后台服务暂时不可用。',
+    suggestion: '请尝试重启后台服务或重新打开应用。',
+  },
+  'load-artifact': {
+    title: '无法打开设计稿',
+    message: '暂时无法加载该设计稿。',
+    suggestion: '请返回首页后再次尝试打开。',
+  },
+  'create-project': {
+    title: '无法创建项目',
+    message: '暂时无法创建新项目。',
+    suggestion: '请检查项目名称是否有效后重试。',
+  },
+  'create-artifact': {
+    title: '无法创建设计稿',
+    message: '无法初始化新设计稿。',
+    suggestion: '请稍后重试。',
+  },
+  'rename-artifact': {
+    title: '无法重命名设计稿',
+    message: '暂时无法更新设计稿标题。',
+    suggestion: '请确保标题不为空后重试。',
+  },
+  'duplicate-artifact': {
+    title: '无法创建副本',
+    message: '暂时无法复制该设计稿。',
+    suggestion: '请稍后重试。',
+  },
+  'move-artifact': {
+    title: '无法移动设计稿',
+    message: '无法将该设计稿移动到所选项目。',
+    suggestion: '请确认目标项目可用后重试。',
+  },
+  'delete-artifact': {
+    title: '无法删除设计稿',
+    message: '暂时无法删除该设计稿。',
+    suggestion: '请刷新列表后重试。',
+  },
+  import: {
+    title: '无法导入文件',
+    message: '所选文件无法导入到此项目中。',
+    suggestion: '请确认文件为有效的独立 HTML 页面或 ZIP 压缩包。',
+  },
+  export: {
+    title: '导出未能完成',
+    message: '暂时无法导出所选文件。',
+    suggestion: '请检查目标文件夹是否可写后重试。',
+  },
+  save: {
+    title: '无法保存更改',
+    message: '最新编辑尚未能写入磁盘。',
+    suggestion: '你的更改仍保留在画布中，请重试保存。',
+  },
+  comment: {
+    title: '批注操作失败',
+    message: '暂时无法保存该批注更新。',
+    suggestion: '请重新执行该操作。',
+  },
+  setup: {
+    title: '状态检查中断',
+    message: '暂时无法验证 Antigravity 连接状态。',
+    suggestion: '请确认 Antigravity 正在运行后重新检查。',
+  },
+  general: {
+    title: '出现了一些问题',
+    message: '发生意外错误，当前视图被中断。',
+    suggestion: '请尝试重新加载工作室以继续。',
+  },
+};
+
+const CONTEXT_COPY_BY_LOCALE: Record<SupportedLocale, Record<ErrorContext, UserFacingError>> = {
+  en: CONTEXT_COPY_EN,
+  'zh-CN': CONTEXT_COPY_ZH_CN,
+};
+
+interface LocalizedPatternCopy {
+  timeoutMessage: string;
+  defaultRetrySuggestion: string;
+  lockedMessage: string;
+  lockedSuggestion: string;
+  permissionMessage: string;
+  permissionSuggestion: string;
+  diskFullMessage: string;
+  diskFullSuggestion: string;
+  notFoundMessage: string;
+  notFoundSuggestion: string;
+  networkSuggestion: string;
+  importInvalidMessage: string;
+  importInvalidSuggestion: string;
+}
+
+const PATTERN_COPY_BY_LOCALE: Record<SupportedLocale, LocalizedPatternCopy> = {
+  en: {
+    timeoutMessage: 'The operation took longer than expected and was stopped.',
+    defaultRetrySuggestion: 'Please try again.',
+    lockedMessage: 'This item is locked. Unlock it first to make changes.',
+    lockedSuggestion: 'Use the lock toggle on the canvas or home card to unlock it.',
+    permissionMessage: 'Access to the requested location is restricted.',
+    permissionSuggestion: 'Choose a writable folder such as Downloads or Desktop and try again.',
+    diskFullMessage: 'There is not enough free storage space to complete this action.',
+    diskFullSuggestion: 'Free up some disk space and try again.',
+    notFoundMessage: 'The requested item is no longer available.',
+    notFoundSuggestion: 'Refresh your library and try again.',
+    networkSuggestion: 'Try reconnecting or reloading the studio window.',
+    importInvalidMessage: 'This file format is not supported or the archive could not be read.',
+    importInvalidSuggestion: 'Export a standard .html or .zip bundle and try importing again.',
+  },
+  'zh-CN': {
+    timeoutMessage: '操作耗时超出预期，已自动中止。',
+    defaultRetrySuggestion: '请重试。',
+    lockedMessage: '当前内容已锁定，请先解锁后再进行修改。',
+    lockedSuggestion: '请在画布右上角或首页卡片菜单中点击解锁图标后再试。',
+    permissionMessage: '没有权限访问目标位置。',
+    permissionSuggestion: '请选择“下载”或“桌面”等可写文件夹后重试。',
+    diskFullMessage: '可用磁盘空间不足，无法完成此操作。',
+    diskFullSuggestion: '请清理部分磁盘空间后重试。',
+    notFoundMessage: '请求的项目或文件已不可用。',
+    notFoundSuggestion: '请刷新列表后重试。',
+    networkSuggestion: '请尝试重新连接或重新加载工作室窗口。',
+    importInvalidMessage: '不支持此文件格式，或无法读取该压缩包。',
+    importInvalidSuggestion: '请导出标准的 .html 或 .zip 文件后重新导入。',
+  },
+};
+
 function extractLowerMessage(err: unknown): string {
   if (err instanceof Error && typeof err.message === 'string') {
     return err.message.toLowerCase();
@@ -110,8 +239,11 @@ function extractLowerMessage(err: unknown): string {
 export function sanitizeErrorForUser(
   err: unknown,
   context: ErrorContext = 'general',
+  locale: SupportedLocale = 'en',
 ): UserFacingError {
-  const base = CONTEXT_COPY[context] ?? CONTEXT_COPY.general;
+  const dict = CONTEXT_COPY_BY_LOCALE[locale] ?? CONTEXT_COPY_EN;
+  const patternCopy = PATTERN_COPY_BY_LOCALE[locale] ?? PATTERN_COPY_BY_LOCALE.en;
+  const base = dict[context] ?? dict.general;
   const raw = extractLowerMessage(err);
 
   if (!raw) {
@@ -121,40 +253,40 @@ export function sanitizeErrorForUser(
   if (/\b(timed?\s*out|timeout)\b/.test(raw)) {
     return {
       title: base.title,
-      message: 'The operation took longer than expected and was stopped.',
-      suggestion: base.suggestion ?? 'Please try again.',
+      message: patternCopy.timeoutMessage,
+      suggestion: base.suggestion ?? patternCopy.defaultRetrySuggestion,
     };
   }
 
   if (/\b(423|locked)\b/.test(raw)) {
     return {
       title: base.title,
-      message: 'This item is locked. Unlock it first to make changes.',
-      suggestion: 'Use the lock toggle on the canvas or home card to unlock it.',
+      message: patternCopy.lockedMessage,
+      suggestion: patternCopy.lockedSuggestion,
     };
   }
 
   if (/\b(eacces|eperm|permission denied|read-only)\b/.test(raw)) {
     return {
       title: base.title,
-      message: 'Access to the requested location is restricted.',
-      suggestion: 'Choose a writable folder such as Downloads or Desktop and try again.',
+      message: patternCopy.permissionMessage,
+      suggestion: patternCopy.permissionSuggestion,
     };
   }
 
   if (/\b(enospc|no space|disk full)\b/.test(raw)) {
     return {
       title: base.title,
-      message: 'There is not enough free storage space to complete this action.',
-      suggestion: 'Free up some disk space and try again.',
+      message: patternCopy.diskFullMessage,
+      suggestion: patternCopy.diskFullSuggestion,
     };
   }
 
   if (/\b(enoent|not found)\b/.test(raw) && (context === 'load-artifact' || context === 'import')) {
     return {
       title: base.title,
-      message: 'The requested item is no longer available.',
-      suggestion: 'Refresh your library and try again.',
+      message: patternCopy.notFoundMessage,
+      suggestion: patternCopy.notFoundSuggestion,
     };
   }
 
@@ -162,15 +294,15 @@ export function sanitizeErrorForUser(
     return {
       title: base.title,
       message: base.message,
-      suggestion: 'Try reconnecting or reloading the studio window.',
+      suggestion: patternCopy.networkSuggestion,
     };
   }
 
   if (context === 'import' && /\b(unsupported|invalid|zip|html|archive|corrupt)\b/.test(raw)) {
     return {
       title: base.title,
-      message: 'This file format is not supported or the archive could not be read.',
-      suggestion: 'Export a standard .html or .zip bundle and try importing again.',
+      message: patternCopy.importInvalidMessage,
+      suggestion: patternCopy.importInvalidSuggestion,
     };
   }
 

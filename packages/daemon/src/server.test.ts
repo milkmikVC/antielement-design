@@ -558,6 +558,28 @@ describe('local daemon server', () => {
       mcpLastSeenAt: string | null;
     };
     expect(typeof healthAfter.mcpLastSeenAt).toBe('string');
+
+    const localePut = await fetch(`${baseUrl}/api/studio/context`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        view: 'home',
+        projectId: null,
+        artifactId: null,
+        frameId: null,
+        locale: 'zh-CN',
+      }),
+    });
+    expect(localePut.status).toBe(200);
+    const localePutJson = (await localePut.json()) as { context: { locale?: string } };
+    expect(localePutJson.context.locale).toBe('zh-CN');
+
+    const afterLocaleGet = (await (await fetch(`${baseUrl}/api/studio/context`)).json()) as {
+      context: { locale?: string };
+      locale?: string;
+    };
+    expect(afterLocaleGet.locale).toBe('zh-CN');
+    expect(afterLocaleGet.context.locale).toBe('zh-CN');
   });
 
   it('opens an artifact via POST /api/studio/open and broadcasts studio.openArtifact', async () => {

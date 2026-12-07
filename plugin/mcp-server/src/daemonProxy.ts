@@ -1,6 +1,8 @@
 import fs from 'node:fs/promises';
 import {
   getDaemonInfoPath,
+  getStudioSettingsPath,
+  SUPPORTED_LOCALES,
   type ActiveStudioContext,
   type ArtifactDesignSystemResponse,
   type ArtifactDetail,
@@ -16,6 +18,8 @@ import {
   type PatchArtifactFrameInput,
   type ProjectManifest,
   type ProjectSnapshot,
+  type StudioSettings,
+  type SupportedLocale,
   type UpdateArtifactMetaInput,
   type UpsertArtifactInput,
   type UpsertDesignSystemPackageInput,
@@ -53,12 +57,30 @@ export interface DaemonHealth {
 export interface StudioStatePayload {
   daemonOnline: boolean;
   daemonInfo?: DaemonInfo;
+  appLocale?: SupportedLocale;
   projects: ProjectManifest[];
   activeProjectId?: string;
   activeArtifactId?: string;
   snapshot?: ProjectSnapshot;
   comments?: CommentItem[];
   error?: string;
+}
+
+async function readPersistedLocale(homeDir?: string): Promise<SupportedLocale | undefined> {
+  try {
+    const raw = await fs.readFile(getStudioSettingsPath(homeDir), 'utf8');
+    const parsed = JSON.parse(raw) as StudioSettings;
+    if (
+      parsed &&
+      typeof parsed.locale === 'string' &&
+      (SUPPORTED_LOCALES as readonly string[]).includes(parsed.locale)
+    ) {
+      return parsed.locale;
+    }
+  } catch {
+    // Missing or unreadable settings.json — fall back to host/browser locale.
+  }
+  return undefined;
 }
 
 export interface ActiveArtifactResolution {
@@ -471,12 +493,14 @@ export function createDaemonProxy(homeDir?: string) {
       preferredProjectId?: string,
       preferredArtifactId?: string,
     ): Promise<StudioStatePayload> {
+      const persistedLocale = await readPersistedLocale(homeDir);
       try {
         const [{ info }, activeContext, projects] = await Promise.all([
           this.getHealth(),
           this.getStudioContext(),
           this.listProjects(),
         ]);
+        const appLocale = activeContext?.locale ?? persistedLocale;
         const targetProjectId = preferredProjectId ?? activeContext?.projectId ?? undefined;
         const activeProjectId =
           targetProjectId && projects.some((p) => p.id === targetProjectId)
@@ -487,6 +511,7 @@ export function createDaemonProxy(homeDir?: string) {
           return {
             daemonOnline: true,
             daemonInfo: info,
+            ...(appLocale ? { appLocale } : {}),
             projects,
           };
         }
@@ -509,6 +534,7 @@ export function createDaemonProxy(homeDir?: string) {
         return {
           daemonOnline: true,
           daemonInfo: info,
+          ...(appLocale ? { appLocale } : {}),
           projects,
           activeProjectId,
           activeArtifactId,
@@ -519,6 +545,7 @@ export function createDaemonProxy(homeDir?: string) {
         return {
           daemonOnline: false,
           daemonInfo: error instanceof DaemonUnavailableError ? error.daemonInfo : undefined,
+          ...(persistedLocale ? { appLocale: persistedLocale } : {}),
           projects: [],
           error: error instanceof Error ? error.message : String(error),
         };

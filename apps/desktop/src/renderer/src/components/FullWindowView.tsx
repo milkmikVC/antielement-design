@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '@iconify/react';
+import { useI18n } from '../i18n';
 import { buildFullWindowHtml } from '../lib/singleCanvasRuntime';
 import { Button } from './ui/button';
 import googleSansLatinExtUrl from '../assets/fonts/google-sans-latin-ext.woff2?url';
@@ -32,6 +33,7 @@ export const FullWindowView: React.FC<FullWindowViewProps> = ({
   onExit,
   onDownload,
 }) => {
+  const { t } = useI18n();
   const stageRef = useRef<HTMLElement | null>(null);
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>({
     width: typeof window !== 'undefined' ? window.innerWidth : 1440,
@@ -99,7 +101,7 @@ export const FullWindowView: React.FC<FullWindowViewProps> = ({
             <span className="max-w-[300px] truncate font-medium">{frameTitle}</span>
           </Button>
           <span className="rounded-md border border-border bg-black/[0.045] px-2.5 py-0.5 text-[12px] font-medium text-muted-foreground">
-            Playing
+            {t('fullWindow.playing')}
           </span>
         </div>
 
@@ -109,8 +111,8 @@ export const FullWindowView: React.FC<FullWindowViewProps> = ({
             size="icon"
             className="h-9 w-9 rounded-[9px]"
             onClick={onDownload}
-            aria-label="Download HTML"
-            title="Download HTML"
+            aria-label={t('fullWindow.downloadHtml')}
+            title={t('fullWindow.downloadHtml')}
           >
             <Icon icon="heroicons:arrow-down-tray" className="h-4 w-4" />
           </Button>
@@ -125,7 +127,7 @@ export const FullWindowView: React.FC<FullWindowViewProps> = ({
                   : 'text-muted-foreground hover:text-foreground'
               }`}
             >
-              Fill
+              {t('canvas.fill')}
             </button>
             <button
               type="button"
@@ -136,7 +138,7 @@ export const FullWindowView: React.FC<FullWindowViewProps> = ({
                   : 'text-muted-foreground hover:text-foreground'
               }`}
             >
-              Fit
+              {t('canvas.fit')}
             </button>
           </div>
         </div>

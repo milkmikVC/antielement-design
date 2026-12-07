@@ -721,28 +721,6 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
   );
 
   server.registerTool(
-    'app_get_artifact_preview',
-    {
-      title: 'App: Get Artifact Preview HTML',
-      description: 'Internal app-only tool to load full artifact HTML on demand for mini-preview.',
-      inputSchema: {
-        projectId: z.string().min(1),
-        artifactId: z.string().min(1),
-      },
-      _meta: {
-        ui: {
-          visibility: ['app'],
-        },
-      },
-    },
-    ({ projectId, artifactId }) =>
-      runTool(async () => {
-        const detail = await proxy.getArtifact(projectId, artifactId);
-        return toolSuccess(`Loaded "${artifactId}".`, { ...detail });
-      }),
-  );
-
-  server.registerTool(
     'app_update_comment_status',
     {
       title: 'App: Update Comment Status',

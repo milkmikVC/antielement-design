@@ -44,6 +44,7 @@ import { ErrorDialog } from './components/ErrorDialog';
 import { FullWindowView, type FullWindowFitMode } from './components/FullWindowView';
 import { HomeView } from './components/HomeView';
 import { ImportDialog } from './components/ImportDialog';
+import { LanguageSwitcher } from './components/LanguageSwitcher';
 import { NotesDrawer } from './components/NotesDrawer';
 import { PropertiesDrawer, type SaveState } from './components/PropertiesDrawer';
 import { Button } from './components/ui/button';
@@ -51,6 +52,7 @@ import { Input } from './components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from './components/ui/popover';
 import { HomeSkeleton } from './components/ui/skeleton';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './components/ui/tooltip';
+import { useI18n } from './i18n';
 import { sanitizeErrorForUser, type UserFacingError } from './lib/errorSanitizer';
 import { buildFullWindowHtml, buildFullWindowHtmlBatch } from './lib/singleCanvasRuntime';
 import {
@@ -81,6 +83,9 @@ function slugifyId(input: string): string {
 
 export const App: React.FC = () => {
   const studioTheme: StudioTheme = 'light';
+  const { locale, t } = useI18n();
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
 
   const [viewMode, setViewMode] = useState<StudioViewMode>('home');
   const [statusLoading, setStatusLoading] = useState(true);
@@ -123,7 +128,7 @@ export const App: React.FC = () => {
     title: string;
     width: number;
     height: number;
-  }>({ frameId: null, title: 'Preview', width: 1440, height: 900 });
+  }>({ frameId: null, title: '', width: 1440, height: 900 });
   const [fullWindowFit, setFullWindowFit] = useState<FullWindowFitMode>('fit');
 
   const [importOpen, setImportOpen] = useState(false);
@@ -264,7 +269,7 @@ export const App: React.FC = () => {
     } catch (err) {
       console.error('Studio startup connection error:', err);
       setDaemonInfo(null);
-      setStatusError(sanitizeErrorForUser(err, 'startup'));
+      setStatusError(sanitizeErrorForUser(err, 'startup', localeRef.current));
     } finally {
       setStatusLoading(false);
     }
@@ -286,11 +291,11 @@ export const App: React.FC = () => {
       }
       if (snap.error && snap.state !== 'connected') {
         console.error('Antigravity status check error:', snap.error);
-        setSetupCheckError(sanitizeErrorForUser(snap.error, 'setup').message);
+        setSetupCheckError(sanitizeErrorForUser(snap.error, 'setup', localeRef.current).message);
       }
     } catch (err) {
       console.error('Antigravity status inspect error:', err);
-      setSetupCheckError(sanitizeErrorForUser(err, 'setup').message);
+      setSetupCheckError(sanitizeErrorForUser(err, 'setup', localeRef.current).message);
     } finally {
       setSetupChecking(false);
     }
@@ -310,21 +315,23 @@ export const App: React.FC = () => {
       }
       if (!res.ok) {
         console.error('Plugin install error:', res.error);
-        setSetupCheckError(sanitizeErrorForUser(res.error ?? 'Install failed', 'setup').message);
+        setSetupCheckError(
+          sanitizeErrorForUser(res.error ?? 'Install failed', 'setup', localeRef.current).message,
+        );
         return;
       }
       setInstallNotice(
         res.mode === 'symlink-preserved'
-          ? 'Local plugin verified. Restart Antigravity to reload MCP tools.'
-          : 'Plugin installed to ~/.gemini/config/plugins/antielement-design. Restart Antigravity to activate.',
+          ? t('canvas.installNoticeSymlink')
+          : t('canvas.installNoticeCopied'),
       );
     } catch (err) {
       console.error('Plugin install exception:', err);
-      setSetupCheckError(sanitizeErrorForUser(err, 'setup').message);
+      setSetupCheckError(sanitizeErrorForUser(err, 'setup', localeRef.current).message);
     } finally {
       setInstallingPlugin(false);
     }
-  }, [installingPlugin]);
+  }, [installingPlugin, t]);
 
   useEffect(() => {
     void bootstrapConnection();
@@ -487,7 +494,7 @@ export const App: React.FC = () => {
     } catch (err) {
       console.error('Failed to load artifact:', err);
       setDialogError({
-        ...sanitizeErrorForUser(err, 'load-artifact'),
+        ...sanitizeErrorForUser(err, 'load-artifact', localeRef.current),
         onRetry: () => {
           void loadArtifact();
         },
@@ -519,11 +526,20 @@ export const App: React.FC = () => {
         projectId: viewMode !== 'home' ? selectedProjectId : null,
         artifactId: viewMode !== 'home' ? selectedArtifactId : null,
         frameId: activeFrame,
+        locale,
       })
       .catch(() => {
         // Ignore transient context sync errors while daemon reconnects.
       });
-  }, [client, viewMode, selectedProjectId, selectedArtifactId, focusedFrameId, fullWindowFrame.frameId]);
+  }, [
+    client,
+    viewMode,
+    selectedProjectId,
+    selectedArtifactId,
+    focusedFrameId,
+    fullWindowFrame.frameId,
+    locale,
+  ]);
 
   useEffect(() => {
     if (!daemonInfo || !client) {
@@ -721,7 +737,7 @@ export const App: React.FC = () => {
     setBusyAction(true);
     setDialogError(null);
     try {
-      const cleanName = targetName.trim() || 'Atelier Starter';
+      const cleanName = targetName.trim() || t('home.starterProjectName');
       const existingIds = new Set(projects.map((p) => p.id));
       let projectId = slugifyId(cleanName);
       let suffix = 2;
@@ -735,7 +751,7 @@ export const App: React.FC = () => {
         designSystem: STARTER_DESIGN_MD,
       });
       await client.upsertArtifact(projectId, 'starter-directions', {
-        title: 'Starter Directions',
+        title: t('home.starterArtifactTitle'),
         description: 'Responsive landing & workbench directions',
         kind: 'design',
         html: STARTER_ARTIFACT_HTML,
@@ -747,7 +763,7 @@ export const App: React.FC = () => {
       setSwitcherOpen(false);
     } catch (err) {
       console.error('Failed to create project:', err);
-      setDialogError(sanitizeErrorForUser(err, 'create-project'));
+      setDialogError(sanitizeErrorForUser(err, 'create-project', locale));
     } finally {
       setBusyAction(false);
     }
@@ -765,7 +781,8 @@ export const App: React.FC = () => {
     setDialogError(null);
     try {
       const cleanTitle =
-        title?.trim() || (kind === 'design-system' ? 'Core Design System' : 'Untitled Screen');
+        title?.trim() ||
+        (kind === 'design-system' ? t('home.defaultDsTitle') : t('home.defaultArtifactTitle'));
       const targetProj = projects.find((p) => p.id === projectId);
       const existingIds = new Set((targetProj?.artifacts ?? []).map((a) => a.id));
       let artId = slugifyId(cleanTitle);
@@ -785,7 +802,7 @@ export const App: React.FC = () => {
       setViewMode('canvas');
     } catch (err) {
       console.error('Failed to create artifact:', err);
-      setDialogError(sanitizeErrorForUser(err, 'create-artifact'));
+      setDialogError(sanitizeErrorForUser(err, 'create-artifact', locale));
     } finally {
       setBusyAction(false);
     }
@@ -802,7 +819,7 @@ export const App: React.FC = () => {
       await refreshProjects(client);
     } catch (err) {
       console.error('Failed to update pin status:', err);
-      setDialogError(sanitizeErrorForUser(err, 'save'));
+      setDialogError(sanitizeErrorForUser(err, 'save', locale));
     }
   };
 
@@ -844,16 +861,24 @@ export const App: React.FC = () => {
           }
           showCanvasNotice(
             nextLocked
-              ? `${artifact.kind === 'design-system' ? 'Design System' : 'Artifact'} locked`
-              : `${artifact.kind === 'design-system' ? 'Design System' : 'Artifact'} unlocked`,
+              ? t(
+                  artifact.kind === 'design-system'
+                    ? 'canvas.noticeDsLocked'
+                    : 'canvas.noticeArtifactLocked',
+                )
+              : t(
+                  artifact.kind === 'design-system'
+                    ? 'canvas.noticeDsUnlocked'
+                    : 'canvas.noticeArtifactUnlocked',
+                ),
           );
         }
       } catch (err) {
         console.error('Failed to update lock status:', err);
-        setDialogError(sanitizeErrorForUser(err, 'save'));
+        setDialogError(sanitizeErrorForUser(err, 'save', localeRef.current));
       }
     },
-    [client, selectedProjectId, selectedArtifactId, showCanvasNotice],
+    [client, selectedProjectId, selectedArtifactId, showCanvasNotice, t],
   );
 
   const handleToggleFrameLock = useCallback(
@@ -862,7 +887,7 @@ export const App: React.FC = () => {
         return;
       }
       if (artifactDetail.meta.locked) {
-        showCanvasNotice('Artifact is locked. Unlock the artifact first.');
+        showCanvasNotice(t('canvas.noticeArtifactLockedUnlockFirst'));
         return;
       }
       const currentLocks: ArtifactLocks = artifactDetail.locks ?? { frames: [], elements: [] };
@@ -883,13 +908,17 @@ export const App: React.FC = () => {
         if (!isLocked && selectedElement?.frameId === frameId) {
           setSelectedElement(null);
         }
-        showCanvasNotice(isLocked ? `Page "${frameId}" unlocked` : `Page "${frameId}" locked`);
+        showCanvasNotice(
+          isLocked
+            ? t('canvas.noticePageUnlocked', { frameId })
+            : t('canvas.noticePageLocked', { frameId }),
+        );
       } catch (err) {
         console.error('Failed to update frame lock:', err);
-        setDialogError(sanitizeErrorForUser(err, 'save'));
+        setDialogError(sanitizeErrorForUser(err, 'save', localeRef.current));
       }
     },
-    [client, selectedProjectId, selectedArtifactId, artifactDetail, selectedElement, showCanvasNotice],
+    [client, selectedProjectId, selectedArtifactId, artifactDetail, selectedElement, showCanvasNotice, t],
   );
 
   const handleToggleElementLock = useCallback(
@@ -898,7 +927,7 @@ export const App: React.FC = () => {
         return;
       }
       if (artifactDetail.meta.locked) {
-        showCanvasNotice('Artifact is locked. Unlock the artifact first.');
+        showCanvasNotice(t('canvas.noticeArtifactLockedUnlockFirst'));
         return;
       }
       const currentLocks: ArtifactLocks = artifactDetail.locks ?? { frames: [], elements: [] };
@@ -938,13 +967,15 @@ export const App: React.FC = () => {
             ? { ...prev, isLocked: !alreadyLocked }
             : prev,
         );
-        showCanvasNotice(alreadyLocked ? 'Element unlocked' : 'Element locked');
+        showCanvasNotice(
+          alreadyLocked ? t('canvas.noticeElementUnlocked') : t('canvas.noticeElementLocked'),
+        );
       } catch (err) {
         console.error('Failed to update element lock:', err);
-        setDialogError(sanitizeErrorForUser(err, 'save'));
+        setDialogError(sanitizeErrorForUser(err, 'save', localeRef.current));
       }
     },
-    [client, selectedProjectId, selectedArtifactId, artifactDetail, showCanvasNotice],
+    [client, selectedProjectId, selectedArtifactId, artifactDetail, showCanvasNotice, t],
   );
 
   const handleRenameArtifact = async (
@@ -992,7 +1023,7 @@ export const App: React.FC = () => {
       await refreshProjects(client);
     } catch (err) {
       console.error('Failed to duplicate artifact:', err);
-      setDialogError(sanitizeErrorForUser(err, 'duplicate-artifact'));
+      setDialogError(sanitizeErrorForUser(err, 'duplicate-artifact', locale));
       throw err;
     } finally {
       setBusyAction(false);
@@ -1049,7 +1080,7 @@ export const App: React.FC = () => {
       }
     } catch (err) {
       console.error('Failed to move artifact:', err);
-      setDialogError(sanitizeErrorForUser(err, 'move-artifact'));
+      setDialogError(sanitizeErrorForUser(err, 'move-artifact', locale));
       throw err;
     } finally {
       setBusyAction(false);
@@ -1094,12 +1125,12 @@ export const App: React.FC = () => {
         return;
       }
       if (artifactDetail?.meta.locked) {
-        showCanvasNotice('This artifact is locked. Unlock it first to add comments.');
+        showCanvasNotice(t('canvas.noticeCommentArtifactLocked'));
         return;
       }
       const frameId = anchor.frameId?.trim();
       if (frameId && artifactDetail?.locks?.frames.includes(frameId)) {
-        showCanvasNotice(`Page "${frameId}" is locked. Unlock it first to add comments.`);
+        showCanvasNotice(t('canvas.noticeCommentPageLocked', { frameId }));
         return;
       }
       if (
@@ -1111,7 +1142,7 @@ export const App: React.FC = () => {
               (le.selector && anchor.selector && le.selector === anchor.selector)),
         )
       ) {
-        showCanvasNotice('This element is locked. Unlock it first to add comments.');
+        showCanvasNotice(t('canvas.noticeCommentElementLocked'));
         return;
       }
       try {
@@ -1132,7 +1163,7 @@ export const App: React.FC = () => {
         setNotesOpen(true);
       } catch (err) {
         console.error('Failed to create comment:', err);
-        setDialogError(sanitizeErrorForUser(err, 'comment'));
+        setDialogError(sanitizeErrorForUser(err, 'comment', localeRef.current));
         throw err;
       }
     },
@@ -1158,7 +1189,7 @@ export const App: React.FC = () => {
       );
     } catch (err) {
       console.error('Failed to update comment status:', err);
-      setDialogError(sanitizeErrorForUser(err, 'comment'));
+      setDialogError(sanitizeErrorForUser(err, 'comment', locale));
     }
   };
 
@@ -1219,7 +1250,7 @@ export const App: React.FC = () => {
     } catch (err) {
       console.error('Failed to persist artifact edits:', err);
       setSaveState('error');
-      setSaveError(sanitizeErrorForUser(err, 'save').message);
+      setSaveError(sanitizeErrorForUser(err, 'save', localeRef.current).message);
     }
   }, [client, flushPendingStyleOpsToLatestHtml]);
 
@@ -1358,7 +1389,9 @@ export const App: React.FC = () => {
         return;
       }
       if (!window.antielement?.exportArtifact) {
-        setDialogError(sanitizeErrorForUser(new Error('Native export bridge unavailable'), 'export'));
+        setDialogError(
+          sanitizeErrorForUser(new Error('Native export bridge unavailable'), 'export', localeRef.current),
+        );
         return;
       }
       if (saveTimerRef.current !== null || pendingStyleOpsRef.current.size > 0) {
@@ -1426,12 +1459,13 @@ export const App: React.FC = () => {
           rawHtml,
           frames: exportFrames,
           targetFrameId: resolvedTargetId,
+          locale: localeRef.current,
         });
         if (!res.ok) {
           if (!res.canceled && res.error) {
             console.error('Artifact export error:', res.error);
             setDialogError({
-              ...sanitizeErrorForUser(res.error, 'export'),
+              ...sanitizeErrorForUser(res.error, 'export', localeRef.current),
               onRetry: () => {
                 void handleExportArtifact(format, targetFrameId);
               },
@@ -1441,15 +1475,16 @@ export const App: React.FC = () => {
         }
         if (res.filePath) {
           const filename = res.filePath.split(/[\\/]/).pop() ?? res.filePath;
-          setExportNotice(`Exported ${filename}`);
+          const noticeText = t('canvas.exportedNotice', { filename });
+          setExportNotice(noticeText);
           window.setTimeout(() => {
-            setExportNotice((prev) => (prev === `Exported ${filename}` ? null : prev));
+            setExportNotice((prev) => (prev === noticeText ? null : prev));
           }, 3000);
         }
       } catch (err) {
         console.error('Artifact export exception:', err);
         setDialogError({
-          ...sanitizeErrorForUser(err, 'export'),
+          ...sanitizeErrorForUser(err, 'export', localeRef.current),
           onRetry: () => {
             void handleExportArtifact(format, targetFrameId);
           },
@@ -1585,7 +1620,7 @@ export const App: React.FC = () => {
       );
     } catch (err) {
       console.error('Failed to delete comment:', err);
-      setDialogError(sanitizeErrorForUser(err, 'comment'));
+      setDialogError(sanitizeErrorForUser(err, 'comment', locale));
     }
   };
 
@@ -1698,7 +1733,7 @@ export const App: React.FC = () => {
     async (nextContent: string) => {
       if (!client || !selectedProjectId) return;
       if (isDesignSystemLocked) {
-        showCanvasNotice('Design System is locked. Unlock it to edit DESIGN.md.');
+        showCanvasNotice(t('canvas.noticeDsLockedEditMd'));
         throw new Error('Design System is locked.');
       }
       await client.upsertDesignSystem(selectedProjectId, nextContent);
@@ -1707,14 +1742,14 @@ export const App: React.FC = () => {
         prev?.isProjectDesignMd ? { ...prev, content: nextContent } : prev,
       );
     },
-    [client, selectedProjectId, isDesignSystemLocked, showCanvasNotice],
+    [client, selectedProjectId, isDesignSystemLocked, showCanvasNotice, t],
   );
 
   const handleCommitDsToken = useCallback(
     async (patch: DesignSystemTokenPatch) => {
       if (!client || !selectedProjectId || !selectedArtifactId) return;
       if (isDesignSystemLocked) {
-        showCanvasNotice('Design System is locked. Unlock it to edit tokens.');
+        showCanvasNotice(t('canvas.noticeDsLockedEditTokens'));
         return;
       }
       try {
@@ -1730,7 +1765,7 @@ export const App: React.FC = () => {
       } catch (err) {
         console.error('Failed to persist design system token:', err);
         setSaveState('error');
-        setSaveError(err instanceof Error ? err.message : 'Failed to save token');
+        setSaveError(sanitizeErrorForUser(err, 'save', localeRef.current).message);
       }
     },
     [client, selectedProjectId, selectedArtifactId, artifactDetail, showCanvasNotice],
@@ -1738,10 +1773,10 @@ export const App: React.FC = () => {
 
   const activeFrameLabel = useMemo(() => {
     if (!focusedFrameId) {
-      return frames[0]?.title ?? 'Overview';
+      return frames[0]?.title ?? t('canvas.overviewFallback');
     }
     return frames.find((f) => f.id === focusedFrameId)?.title ?? focusedFrameId;
-  }, [frames, focusedFrameId]);
+  }, [frames, focusedFrameId, t]);
 
   const changelogDialog = (
     <ChangelogDialog
@@ -1769,7 +1804,7 @@ export const App: React.FC = () => {
           error={statusError}
           dismissible={false}
           retrying={statusLoading}
-          retryLabel="Start Service & Retry"
+          retryLabel={t('canvas.startServiceAndRetry')}
           onRetry={() => void bootstrapConnection()}
         />
       </>
@@ -1881,7 +1916,7 @@ export const App: React.FC = () => {
               type="button"
               onClick={handleReturnHome}
               className="flex shrink-0 cursor-pointer items-baseline gap-1.5 select-none p-0 text-[16px] leading-none transition-opacity hover:opacity-75"
-              title="Back to Home"
+              title={t('canvas.backToHome')}
             >
               <span className="font-semibold tracking-[-0.025em] text-foreground">Antielement</span>
               <span className="font-normal tracking-[-0.015em] text-muted-foreground">Design</span>
@@ -1896,10 +1931,10 @@ export const App: React.FC = () => {
                   onClick={handleReturnHome}
                 >
                   <Icon icon="heroicons:chevron-left" className="h-4 w-4" />
-                  <span>Artifacts</span>
+                  <span>{t('home.artifacts')}</span>
                 </Button>
               </TooltipTrigger>
-              <TooltipContent>Back to Home (⌘⇧H)</TooltipContent>
+              <TooltipContent>{t('canvas.backToHomeShortcut')}</TooltipContent>
             </Tooltip>
 
             {isDesignSystemArtifact ? (
@@ -1910,13 +1945,13 @@ export const App: React.FC = () => {
                     size="icon"
                     className="h-8.5 w-8.5 rounded-[10px] bg-surface shadow-xs"
                     onClick={() => setDsSidebarOpen((v) => !v)}
-                    aria-label="Toggle Design System Sidebar"
+                    aria-label={t('canvas.toggleDsSidebarAria')}
                   >
                     <Icon icon="lucide:panel-left" className="h-4 w-4" />
                   </Button>
                 </TooltipTrigger>
                 <TooltipContent>
-                  {dsSidebarOpen ? 'Hide Design System Sidebar' : 'Show Design System Sidebar'}
+                  {dsSidebarOpen ? t('canvas.hideDsSidebar') : t('canvas.showDsSidebar')}
                 </TooltipContent>
               </Tooltip>
             ) : null}
@@ -1929,11 +1964,11 @@ export const App: React.FC = () => {
                   className="h-8.5 max-w-[340px] gap-1.5 rounded-[10px] px-3 text-[13.5px] text-foreground"
                 >
                   <span className="truncate font-normal text-muted-foreground">
-                    {currentProject?.name ?? 'Project'}
+                    {currentProject?.name ?? t('canvas.projectFallback')}
                   </span>
                   <span className="text-subtle-foreground">/</span>
                   <span className="truncate font-semibold">
-                    {currentArtifactMeta?.title ?? 'Select Artifact'}
+                    {currentArtifactMeta?.title ?? t('canvas.selectArtifactFallback')}
                   </span>
                   <Icon icon="heroicons:chevron-down" className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                 </Button>
@@ -1941,7 +1976,7 @@ export const App: React.FC = () => {
               <PopoverContent align="start" className="w-[332px] space-y-3 rounded-2xl p-3">
                 <div>
                   <div className="mb-1.5 px-1 text-[10.5px] font-semibold uppercase tracking-wider text-subtle-foreground">
-                    Projects
+                    {t('canvas.projectsLabel')}
                   </div>
                   <div className="max-h-32 space-y-1 overflow-y-auto">
                     {projects.map((proj) => (
@@ -1967,7 +2002,7 @@ export const App: React.FC = () => {
                 {currentProject ? (
                   <div className="border-t border-border pt-2.5">
                     <div className="mb-1.5 px-1 text-[10.5px] font-semibold uppercase tracking-wider text-subtle-foreground">
-                      Artifacts
+                      {t('canvas.artifactsLabel')}
                     </div>
                     <div className="max-h-36 space-y-1 overflow-y-auto">
                       {currentProject.artifacts.map((art) => (
@@ -1987,7 +2022,7 @@ export const App: React.FC = () => {
                           <span className="truncate">{art.title}</span>
                           {art.kind === 'design-system' ? (
                             <span className="rounded bg-ds-bg px-1.5 py-0.5 text-[10px] text-ds-fg">
-                              DS
+                              {t('common.dsShort')}
                             </span>
                           ) : null}
                         </button>
@@ -2009,7 +2044,7 @@ export const App: React.FC = () => {
                     <Input
                       value={newProjectName}
                       onChange={(e) => setNewProjectName(e.target.value)}
-                      placeholder="New project..."
+                      placeholder={t('canvas.newProjectPlaceholder')}
                       className="h-7 text-[11.5px]"
                     />
                     <Button
@@ -2053,7 +2088,7 @@ export const App: React.FC = () => {
                         : 'hover:bg-surface-hover'
                     }`}
                   >
-                    <span>All Frames (Overview)</span>
+                    <span>{t('canvas.allFramesOverview')}</span>
                     <span className="text-[12px] tabular-nums opacity-75">{frames.length}</span>
                   </button>
                   <div className="my-1 h-px bg-border" />
@@ -2096,12 +2131,12 @@ export const App: React.FC = () => {
                         ? 'bg-surface text-foreground shadow-xs'
                         : 'text-muted-foreground hover:text-foreground'
                     }`}
-                    aria-label="Canvas overview"
+                    aria-label={t('canvas.canvasOverviewAria')}
                   >
                     <Icon icon="heroicons:squares-2x2" className="h-4 w-4" />
                   </button>
                 </TooltipTrigger>
-                <TooltipContent>Canvas Overview (0)</TooltipContent>
+                <TooltipContent>{t('canvas.canvasOverviewTooltip')}</TooltipContent>
               </Tooltip>
 
               <Tooltip>
@@ -2114,12 +2149,12 @@ export const App: React.FC = () => {
                         ? 'bg-surface text-foreground shadow-xs'
                         : 'text-muted-foreground hover:text-foreground'
                     }`}
-                    aria-label="Single page prototype view"
+                    aria-label={t('canvas.singlePageAria')}
                   >
                     <Icon icon="heroicons:stop" className="h-4 w-4" />
                   </button>
                 </TooltipTrigger>
-                <TooltipContent>Single Page Prototype (1)</TooltipContent>
+                <TooltipContent>{t('canvas.singlePageTooltip')}</TooltipContent>
               </Tooltip>
             </div>
 
@@ -2136,12 +2171,12 @@ export const App: React.FC = () => {
                       ? 'bg-[#e8f0fe] text-[#1a73e8]'
                       : 'text-foreground hover:bg-black/[0.055]'
                   }`}
-                  aria-label="Browse tool (V)"
+                  aria-label={t('canvas.browseToolAria')}
                 >
                   <Icon icon="lucide:mouse-pointer-2" className="h-4 w-4" />
                 </button>
               </TooltipTrigger>
-              <TooltipContent>Select (V)</TooltipContent>
+              <TooltipContent>{t('canvas.selectTooltip')}</TooltipContent>
             </Tooltip>
 
             <Tooltip>
@@ -2154,12 +2189,12 @@ export const App: React.FC = () => {
                       ? 'bg-[#e8f0fe] text-[#1a73e8]'
                       : 'text-foreground hover:bg-black/[0.055]'
                   }`}
-                  aria-label="Hand pan tool (H)"
+                  aria-label={t('canvas.handToolAria')}
                 >
                   <Icon icon="lucide:hand" className="h-4 w-4" />
                 </button>
               </TooltipTrigger>
-              <TooltipContent>Pan Canvas (H, Space, or Middle-click)</TooltipContent>
+              <TooltipContent>{t('canvas.panTooltip')}</TooltipContent>
             </Tooltip>
 
             <Tooltip>
@@ -2172,12 +2207,12 @@ export const App: React.FC = () => {
                       ? 'bg-[#e8f0fe] text-[#1a73e8]'
                       : 'text-foreground hover:bg-black/[0.055]'
                   }`}
-                  aria-label="Pin comment tool (C)"
+                  aria-label={t('canvas.commentToolAria')}
                 >
                   <Icon icon="lucide:message-circle" className="h-4 w-4" />
                 </button>
               </TooltipTrigger>
-              <TooltipContent>Add Comment (C)</TooltipContent>
+              <TooltipContent>{t('canvas.addCommentTooltip')}</TooltipContent>
             </Tooltip>
 
             <div className="mx-0.5 h-3.5 w-px bg-border" />
@@ -2194,7 +2229,7 @@ export const App: React.FC = () => {
                         : 'text-muted-foreground hover:text-foreground'
                     }`}
                   >
-                    Fill
+                    {t('canvas.fill')}
                   </button>
                   <button
                     type="button"
@@ -2205,7 +2240,7 @@ export const App: React.FC = () => {
                         : 'text-muted-foreground hover:text-foreground'
                     }`}
                   >
-                    Fit
+                    {t('canvas.fit')}
                   </button>
                 </div>
 
@@ -2219,7 +2254,11 @@ export const App: React.FC = () => {
                           ? 'bg-[#e8f0fe] text-[#1a73e8]'
                           : 'text-foreground hover:bg-black/[0.055]'
                       }`}
-                      aria-label={playingFrameId ? 'Exit prototype play' : 'Play prototype'}
+                      aria-label={
+                        playingFrameId
+                          ? t('canvas.exitPlayAria')
+                          : t('canvas.playPrototypeAria')
+                      }
                     >
                       <Icon
                         icon={playingFrameId ? 'lucide:square' : 'lucide:play'}
@@ -2228,7 +2267,9 @@ export const App: React.FC = () => {
                     </button>
                   </TooltipTrigger>
                   <TooltipContent>
-                    {playingFrameId ? 'Exit Play (Esc)' : 'Play Prototype'}
+                    {playingFrameId
+                      ? t('canvas.exitPlayTooltip')
+                      : t('canvas.playPrototypeTooltip')}
                   </TooltipContent>
                 </Tooltip>
 
@@ -2256,7 +2297,7 @@ export const App: React.FC = () => {
                   }}
                   className="flex w-full cursor-pointer items-center justify-between rounded-lg px-3 py-2 text-[13.5px] hover:bg-surface-hover"
                 >
-                  <span>Zoom In</span>
+                  <span>{t('canvas.zoomIn')}</span>
                   <span className="text-[12px] text-subtle-foreground">+</span>
                 </button>
                 <button
@@ -2267,7 +2308,7 @@ export const App: React.FC = () => {
                   }}
                   className="flex w-full cursor-pointer items-center justify-between rounded-lg px-3 py-2 text-[13.5px] hover:bg-surface-hover"
                 >
-                  <span>Zoom Out</span>
+                  <span>{t('canvas.zoomOut')}</span>
                   <span className="text-[12px] text-subtle-foreground">−</span>
                 </button>
                 {canvasViewMode === 'single' ? (
@@ -2280,7 +2321,7 @@ export const App: React.FC = () => {
                       }}
                       className="flex w-full cursor-pointer items-center justify-between rounded-lg px-3 py-2 text-[13.5px] hover:bg-surface-hover"
                     >
-                      <span>Fill Viewport</span>
+                      <span>{t('canvas.fillViewport')}</span>
                     </button>
                     <button
                       type="button"
@@ -2290,7 +2331,7 @@ export const App: React.FC = () => {
                       }}
                       className="flex w-full cursor-pointer items-center justify-between rounded-lg px-3 py-2 text-[13.5px] hover:bg-surface-hover"
                     >
-                      <span>Fit Artboard</span>
+                      <span>{t('canvas.fitArtboard')}</span>
                     </button>
                     <button
                       type="button"
@@ -2313,7 +2354,7 @@ export const App: React.FC = () => {
                       }}
                       className="flex w-full cursor-pointer items-center justify-between rounded-lg px-3 py-2 text-[13.5px] hover:bg-surface-hover"
                     >
-                      <span>Fit All</span>
+                      <span>{t('canvas.fitAll')}</span>
                       <span className="text-[12px] text-subtle-foreground">0</span>
                     </button>
                     <button
@@ -2324,7 +2365,7 @@ export const App: React.FC = () => {
                       }}
                       className="flex w-full cursor-pointer items-center justify-between rounded-lg px-3 py-2 text-[13.5px] hover:bg-surface-hover"
                     >
-                      <span>Single Page</span>
+                      <span>{t('canvas.singlePage')}</span>
                       <span className="text-[12px] text-subtle-foreground">1</span>
                     </button>
                   </>
@@ -2333,18 +2374,25 @@ export const App: React.FC = () => {
             </Popover>
           </div>
 
-          {/* Right: Tiny Live Dot + Download + Single Consolidated Inspector Icon (Heroicons list-bullet) */}
+          {/* Right: Tiny Live Dot + Language + Download + Comments */}
           <div className="flex items-center gap-2">
             <span
               title={
                 daemonInfo
-                  ? `Daemon ${wsConnected ? 'Live' : 'Reconnecting'} on :${daemonInfo.port}`
-                  : 'Daemon Disconnected'
+                  ? t('canvas.daemonStatus', {
+                      status: wsConnected
+                        ? t('canvas.daemonLive')
+                        : t('canvas.daemonReconnecting'),
+                      port: daemonInfo.port,
+                    })
+                  : t('canvas.daemonDisconnected')
               }
               className={`mr-0.5 h-2 w-2 rounded-full ${
                 wsConnected ? 'bg-success' : 'bg-accent'
               }`}
             />
+
+            <LanguageSwitcher variant="icon" />
 
             {artifactDetail && currentProject ? (
               <Tooltip>
@@ -2358,19 +2406,23 @@ export const App: React.FC = () => {
                         : 'h-8.5 w-8.5 rounded-[10px] bg-surface shadow-xs'
                     }
                     onClick={() => void handleToggleArtifactLock(currentProject.id, artifactDetail.meta)}
-                    aria-label={isArtifactLocked ? 'Unlock artifact' : 'Lock artifact'}
+                    aria-label={
+                      isArtifactLocked
+                        ? t('canvas.unlockArtifactAria')
+                        : t('canvas.lockArtifactAria')
+                    }
                   >
                     <Icon
                       icon={isArtifactLocked ? 'lucide:lock' : 'lucide:lock-open'}
                       className={`h-4 w-4 ${isArtifactLocked ? 'text-amber-600' : ''}`}
                     />
-                    {isArtifactLocked ? <span>Locked</span> : null}
+                    {isArtifactLocked ? <span>{t('common.locked')}</span> : null}
                   </Button>
                 </TooltipTrigger>
                 <TooltipContent>
                   {isArtifactLocked
-                    ? `Unlock ${isDesignSystemArtifact ? 'Design System' : 'Artifact'}`
-                    : `Lock ${isDesignSystemArtifact ? 'Design System' : 'Artifact'}`}
+                    ? t(isDesignSystemArtifact ? 'canvas.unlockDsTooltip' : 'canvas.unlockArtifactTooltip')
+                    : t(isDesignSystemArtifact ? 'canvas.lockDsTooltip' : 'canvas.lockArtifactTooltip')}
                 </TooltipContent>
               </Tooltip>
             ) : null}
@@ -2398,7 +2450,7 @@ export const App: React.FC = () => {
                       return next;
                     });
                   }}
-                  aria-label="Toggle Comments"
+                  aria-label={t('canvas.toggleCommentsAria')}
                 >
                   <Icon icon="lucide:message-circle-more" className="h-[18px] w-[18px]" />
                   {openCommentsCount > 0 ? (
@@ -2408,7 +2460,7 @@ export const App: React.FC = () => {
                   ) : null}
                 </Button>
               </TooltipTrigger>
-              <TooltipContent>Comments</TooltipContent>
+              <TooltipContent>{t('canvas.commentsTooltip')}</TooltipContent>
             </Tooltip>
           </div>
         </header>
@@ -2454,19 +2506,24 @@ export const App: React.FC = () => {
             {!currentProject || !selectedArtifactId ? (
               <div className="flex h-full w-full items-center justify-center p-6">
                 <div className="ae-glass ae-dialog-in w-full max-w-[400px] rounded-2xl border border-border-strong p-5 text-center shadow-[var(--ae-shadow-float)]">
-                  <h2 className="text-[14px] font-semibold text-foreground">No Artifact Selected</h2>
+                  <h2 className="text-[14px] font-semibold text-foreground">
+                    {t('canvas.noArtifactSelected')}
+                  </h2>
                   <p className="mt-1.5 text-[12.5px] text-muted-foreground">
-                    Return to Home to select, create, or import an artifact.
+                    {t('canvas.noArtifactDesc')}
                   </p>
                   <div className="mt-4 flex justify-center">
                     <Button variant="primary" onClick={() => setViewMode('home')}>
-                      Back to Home
+                      {t('canvas.backToHome')}
                     </Button>
                   </div>
                 </div>
               </div>
             ) : artifactLoading && !artifactDetail ? (
-              <div className="ae-dot-stage h-full w-full" aria-label="Loading artifact" />
+              <div
+                className="ae-dot-stage h-full w-full"
+                aria-label={t('canvas.loadingArtifactAria')}
+              />
             ) : artifactDetail ? (
               <ArtifactViewport
                 artifactId={`${currentProject.id}/${artifactDetail.meta.id}`}

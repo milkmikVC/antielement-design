@@ -108,11 +108,7 @@ describe('studio MCP server end-to-end', () => {
       },
     });
 
-    for (const appTool of [
-      'app_get_studio_state',
-      'app_get_artifact_preview',
-      'app_update_comment_status',
-    ]) {
+    for (const appTool of ['app_get_studio_state', 'app_update_comment_status']) {
       expect(byName.get(appTool)?._meta).toMatchObject({
         ui: { visibility: ['app'] },
       });
@@ -212,12 +208,6 @@ describe('studio MCP server end-to-end', () => {
       activeArtifactId: 'landing',
     });
 
-    const appPreview = await client.callTool({
-      name: 'app_get_artifact_preview',
-      arguments: { projectId: 'mcp-e2e', artifactId: 'landing' },
-    });
-    expect((appPreview.structuredContent as { html: string }).html).toContain('hero-main');
-
     await client.callTool({
       name: 'resolve_comment',
       arguments: { projectId: 'mcp-e2e', artifactId: 'landing', commentId: comment.id },
@@ -288,6 +278,7 @@ describe('studio MCP server end-to-end', () => {
         projectId: 'mcp-e2e',
         artifactId: 'landing',
         frameId: 'hero',
+        locale: 'zh-CN',
       }),
     });
 
@@ -303,6 +294,15 @@ describe('studio MCP server end-to-end', () => {
     expect(
       (activeFromElectron.structuredContent as { openComments: unknown[] }).openComments,
     ).toHaveLength(1);
+
+    const syncedPaneState = await client.callTool({
+      name: 'app_get_studio_state',
+      arguments: {},
+    });
+    expect(syncedPaneState.structuredContent).toMatchObject({
+      daemonOnline: true,
+      appLocale: 'zh-CN',
+    });
 
     // Returning to Home clears Electron active artifact -> falls back to latest open comments
     await fetch(`${baseUrl}/api/studio/context`, {
