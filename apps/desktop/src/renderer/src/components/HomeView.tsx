@@ -757,7 +757,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
         {/* Right: Language Switcher + Antigravity Guide + Import + New */}
         <div className="flex items-center gap-2.5">
-          <LanguageSwitcher variant="pill" />
+          <LanguageSwitcher variant="icon" />
           <Button
             variant="default"
             size="default"

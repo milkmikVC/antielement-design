@@ -572,6 +572,22 @@ export interface ExportArtifactResult {
   error?: string;
 }
 
+export interface CopyPngToClipboardRequest {
+  frame: ExportFrameEntry;
+  scale?: 1 | 2;
+  clipRect?: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  };
+}
+
+export interface CopyPngToClipboardResult {
+  ok: boolean;
+  error?: string;
+}
+
 export interface ThumbnailLookupRequest {
   projectId: string;
   artifactId: string;

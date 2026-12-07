@@ -11,6 +11,7 @@ import {
   type AntigravityConnectionState,
   type AntigravityIntegrationStatus,
   type AppUpdateState,
+  type CopyPngToClipboardRequest,
   type DaemonInfo,
   type DesktopStatusSnapshot,
   type ExportArtifactRequest,
@@ -19,7 +20,7 @@ import {
   type ThumbnailLookupRequest,
   type ThumbnailRenderRequest,
 } from '@antielement/shared';
-import { exportArtifactNative } from './exporter.js';
+import { copyFramePngToClipboard, exportArtifactNative } from './exporter.js';
 import {
   disposeThumbnailWorker,
   getCachedThumbnail,
@@ -523,8 +524,36 @@ function setupApplicationMenu(devIconPath: string | null): void {
     });
   }
 
+  const sendHistoryAction = (action: 'undo' | 'redo') => {
+    const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+    if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+      win.webContents.send('antielement:history-action', action);
+    }
+  };
+
   template.push(
-    { role: 'editMenu' },
+    {
+      label: 'Edit',
+      submenu: [
+        {
+          label: 'Undo',
+          accelerator: 'CmdOrCtrl+Z',
+          click: () => sendHistoryAction('undo'),
+        },
+        {
+          label: 'Redo',
+          accelerator: process.platform === 'darwin' ? 'Shift+Cmd+Z' : 'Ctrl+Y',
+          click: () => sendHistoryAction('redo'),
+        },
+        { type: 'separator' },
+        { role: 'cut' },
+        { role: 'copy' },
+        { role: 'paste' },
+        { role: 'pasteAndMatchStyle' },
+        { role: 'delete' },
+        { role: 'selectAll' },
+      ],
+    },
     { role: 'viewMenu' },
     { role: 'windowMenu' },
   );
@@ -567,6 +596,18 @@ void app.whenReady().then(async () => {
         event.sender.send('antielement:export-progress', progress);
       }
     });
+  });
+  ipcMain.handle(
+    'antielement:copy-png-to-clipboard',
+    async (_event, req: CopyPngToClipboardRequest) => copyFramePngToClipboard(req),
+  );
+  ipcMain.handle('antielement:native-edit-action', (event, action: 'undo' | 'redo') => {
+    if (event.sender.isDestroyed()) return;
+    if (action === 'undo') {
+      event.sender.undo();
+    } else {
+      event.sender.redo();
+    }
   });
   ipcMain.handle('antielement:get-cached-thumbnail', async (_event, req: ThumbnailLookupRequest) =>
     getCachedThumbnail(req),

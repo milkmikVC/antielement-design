@@ -18,6 +18,7 @@ vi.mock('electron', () => ({
 import {
   buildMacReplaceScript,
   createAppUpdater,
+  parseExpandedAssetsHtml,
   resolveAppBundlePath,
   selectMacReleaseAssets,
 } from './updater.js';
@@ -114,6 +115,47 @@ describe('updater pure helpers', () => {
     expect(script).toContain('mv "$BACKUP" "$CURRENT"');
     expect(script).toContain('xattr -dr com.apple.quarantine "$CURRENT"');
     expect(script).toContain('open -n "$CURRENT"');
+  });
+
+  it('parses download links and sha256 digests from GitHub expanded_assets HTML', () => {
+    const zipSha = 'b'.repeat(64);
+    const dmgSha = 'c'.repeat(64);
+    const html = `
+      <ul>
+        <li class="Box-row">
+          <a href="/milkmikVC/antielement-design/releases/download/v0.2.0/Antielement-Design-0.2.0-arm64-mac.zip">zip</a>
+          <span>sha256:${zipSha}</span>
+        </li>
+        <li class="Box-row">
+          <a href="/milkmikVC/antielement-design/releases/download/v0.2.0/Antielement-Design-0.2.0-arm64.dmg">dmg</a>
+          <span>sha256:${dmgSha}</span>
+        </li>
+        <li class="Box-row">
+          <a href="/milkmikVC/antielement-design/releases/download/v0.2.0/checksums.sha256">checksums</a>
+        </li>
+      </ul>
+    `;
+
+    expect(parseExpandedAssetsHtml(html, 'milkmikVC/antielement-design')).toEqual([
+      {
+        name: 'Antielement-Design-0.2.0-arm64-mac.zip',
+        browser_download_url:
+          'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/Antielement-Design-0.2.0-arm64-mac.zip',
+        digest: `sha256:${zipSha}`,
+      },
+      {
+        name: 'Antielement-Design-0.2.0-arm64.dmg',
+        browser_download_url:
+          'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/Antielement-Design-0.2.0-arm64.dmg',
+        digest: `sha256:${dmgSha}`,
+      },
+      {
+        name: 'checksums.sha256',
+        browser_download_url:
+          'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/checksums.sha256',
+        digest: undefined,
+      },
+    ]);
   });
 });
 
@@ -287,5 +329,151 @@ describe('createAppUpdater state machine', () => {
     );
     const saved = await fs.readFile(okDl.state.downloadedFilePath!);
     expect(saved.equals(zipBytes)).toBe(true);
+  });
+
+  it('reuses cached release payload when API responds 304 Not Modified via ETag', async () => {
+    const seenIfNoneMatch: Array<string | null> = [];
+    let callCount = 0;
+
+    const updater = createAppUpdater({
+      currentVersion: '0.1.1',
+      platform: 'darwin',
+      isPackaged: true,
+      execPath: '/Applications/Antielement Design.app/Contents/MacOS/Antielement Design',
+      accessFn: async () => {},
+      onStateChange: () => {},
+      requestQuit: () => {},
+      fetchFn: async (_input, init) => {
+        callCount += 1;
+        const headers = new Headers(init?.headers);
+        seenIfNoneMatch.push(headers.get('if-none-match'));
+        if (callCount === 1) {
+          return new Response(
+            JSON.stringify({
+              tag_name: 'v0.1.1',
+              html_url: 'https://github.com/milkmikVC/antielement-design/releases/tag/v0.1.1',
+              assets: [],
+            }),
+            { status: 200, headers: { etag: '"etag-v011"' } },
+          );
+        }
+        return new Response(null, { status: 304 });
+      },
+    });
+
+    const first = await updater.checkForUpdates();
+    const second = await updater.checkForUpdates();
+
+    expect(first.ok).toBe(true);
+    expect(first.state.status).toBe('up-to-date');
+    expect(second.ok).toBe(true);
+    expect(second.state.status).toBe('up-to-date');
+    expect(seenIfNoneMatch).toEqual([null, '"etag-v011"']);
+  });
+
+  it('falls back to github.com web release endpoint when REST API returns HTTP 403 rate limit (up-to-date)', async () => {
+    const updater = createAppUpdater({
+      currentVersion: '0.1.1',
+      platform: 'darwin',
+      isPackaged: true,
+      execPath: '/Applications/Antielement Design.app/Contents/MacOS/Antielement Design',
+      accessFn: async () => {},
+      onStateChange: () => {},
+      requestQuit: () => {},
+      fetchFn: async (input) => {
+        const url = String(input);
+        if (url === 'https://api.github.com/repos/milkmikVC/antielement-design/releases/latest') {
+          return new Response(
+            JSON.stringify({ message: 'API rate limit exceeded' }),
+            { status: 403, headers: { 'x-ratelimit-remaining': '0' } },
+          );
+        }
+        if (url === 'https://github.com/milkmikVC/antielement-design/releases/latest') {
+          return new Response(JSON.stringify({ tag_name: 'v0.1.1' }), { status: 200 });
+        }
+        return new Response('unexpected url', { status: 500 });
+      },
+    });
+
+    const res = await updater.checkForUpdates();
+    expect(res.ok).toBe(true);
+    expect(res.state.status).toBe('up-to-date');
+    expect(res.state.error).toBeNull();
+  });
+
+  it('falls back to github.com web release + expanded_assets HTML for newer release on HTTP 403', async () => {
+    const armZipSha = 'd'.repeat(64);
+    const updater = createAppUpdater({
+      currentVersion: '0.1.1',
+      platform: 'darwin',
+      arch: 'arm64',
+      isPackaged: true,
+      execPath: '/Applications/Antielement Design.app/Contents/MacOS/Antielement Design',
+      accessFn: async () => {},
+      onStateChange: () => {},
+      requestQuit: () => {},
+      fetchFn: async (input) => {
+        const url = String(input);
+        if (url === 'https://api.github.com/repos/milkmikVC/antielement-design/releases/latest') {
+          return new Response(
+            JSON.stringify({ message: 'API rate limit exceeded' }),
+            { status: 403, headers: { 'x-ratelimit-remaining': '0' } },
+          );
+        }
+        if (url === 'https://github.com/milkmikVC/antielement-design/releases/latest') {
+          return new Response(JSON.stringify({ tag_name: 'v0.2.0' }), { status: 200 });
+        }
+        if (url === 'https://github.com/milkmikVC/antielement-design/releases/expanded_assets/v0.2.0') {
+          return new Response(
+            `<ul>
+              <li>
+                <a href="/milkmikVC/antielement-design/releases/download/v0.2.0/Antielement-Design-0.2.0-arm64-mac.zip">zip</a>
+                <span>sha256:${armZipSha}</span>
+              </li>
+              <li>
+                <a href="/milkmikVC/antielement-design/releases/download/v0.2.0/Antielement-Design-0.2.0-arm64.dmg">dmg</a>
+              </li>
+            </ul>`,
+            { status: 200 },
+          );
+        }
+        return new Response('not found', { status: 404 });
+      },
+    });
+
+    const res = await updater.checkForUpdates();
+    expect(res.ok).toBe(true);
+    expect(res.state.status).toBe('available');
+    expect(res.state.capability).toBe('auto-replace');
+    expect(res.state.release?.version).toBe('0.2.0');
+    expect(res.state.release?.zipSha256).toBe(armZipSha);
+    expect(res.state.release?.dmgName).toBe('Antielement-Design-0.2.0-arm64.dmg');
+  });
+
+  it('reports clear rate-limit error message when API is 403 and web fallback also fails', async () => {
+    const updater = createAppUpdater({
+      currentVersion: '0.1.1',
+      platform: 'darwin',
+      isPackaged: true,
+      execPath: '/Applications/Antielement Design.app/Contents/MacOS/Antielement Design',
+      accessFn: async () => {},
+      onStateChange: () => {},
+      requestQuit: () => {},
+      fetchFn: async (input) => {
+        const url = String(input);
+        if (url === 'https://api.github.com/repos/milkmikVC/antielement-design/releases/latest') {
+          return new Response(
+            JSON.stringify({ message: 'API rate limit exceeded' }),
+            { status: 403, headers: { 'x-ratelimit-remaining': '0' } },
+          );
+        }
+        return new Response('unavailable', { status: 503 });
+      },
+    });
+
+    const res = await updater.checkForUpdates();
+    expect(res.ok).toBe(false);
+    expect(res.state.status).toBe('error');
+    expect(res.state.error).toContain('GitHub API rate limit exceeded');
   });
 });

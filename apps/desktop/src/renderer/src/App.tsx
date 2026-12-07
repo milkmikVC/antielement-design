@@ -28,7 +28,10 @@ import { AntigravitySetupDialog } from './components/AntigravitySetupDialog';
 import { ArtifactExportPopover } from './components/ArtifactExportPopover';
 import {
   ArtifactViewport,
+  type CanvasContextAction,
+  type CanvasContextMenuState,
   type CanvasFrameInfo,
+  type CanvasShortcutAction,
   type CanvasToolMode,
   type CanvasViewMode,
   type SingleFitMode,
@@ -53,6 +56,28 @@ import { Popover, PopoverContent, PopoverTrigger } from './components/ui/popover
 import { HomeSkeleton } from './components/ui/skeleton';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './components/ui/tooltip';
 import { useI18n } from './i18n';
+import {
+  createEmptyHistory,
+  popRedo,
+  popUndo,
+  pushHistory,
+  type ArtifactHistoryState,
+} from './lib/artifactHistory';
+import {
+  deleteElementInHtml,
+  deleteFrameInHtml,
+  duplicateElementInHtml,
+  duplicateFrameInHtml,
+  extractElementOuterHtml,
+  extractFrameBlock,
+  moveElementInHtml,
+  moveFrameInHtml,
+  pasteElementInHtml,
+  pasteFrameBlockInHtml,
+  wrapElementInHtml,
+  wrapFrameContentsInHtml,
+  type CopiedFramePayload,
+} from './lib/artifactDomOps';
 import { sanitizeErrorForUser, type UserFacingError } from './lib/errorSanitizer';
 import { buildFullWindowHtml, buildFullWindowHtmlBatch } from './lib/singleCanvasRuntime';
 import {
@@ -61,9 +86,24 @@ import {
   STARTER_DESIGN_SYSTEM_HTML,
 } from './lib/starterTemplate';
 import {
+  computeSwapFillAndStrokePatch,
+  computeToggleFlipPatch,
+  extractCopyableStyleProperties,
   upsertStyleOverrideInArtifactHtml,
+  type ComputedElementStyles,
   type SelectedElementInfo,
 } from './lib/styleOverrides';
+
+type CopiedCanvasItem =
+  | { kind: 'frame'; payload: CopiedFramePayload }
+  | { kind: 'element'; html: string };
+
+interface SelectedFrameContainerState {
+  frameId: string;
+  frameTitle: string;
+  isLocked: boolean;
+  styles?: ComputedElementStyles;
+}
 
 type StudioViewMode = 'home' | 'canvas' | 'full-window';
 type DialogErrorState = UserFacingError & {
@@ -109,6 +149,22 @@ export const App: React.FC = () => {
   const [notesOpen, setNotesOpen] = useState(false);
   const [propertiesOpen, setPropertiesOpen] = useState(false);
   const [selectedElement, setSelectedElement] = useState<SelectedElementInfo | null>(null);
+  const [selectedFrameContainer, setSelectedFrameContainer] =
+    useState<SelectedFrameContainerState | null>(null);
+  const [copiedCanvasItem, setCopiedCanvasItem] = useState<CopiedCanvasItem | null>(null);
+  const [copiedProperties, setCopiedProperties] = useState<Record<string, string> | null>(null);
+  const [copyingPng, setCopyingPng] = useState(false);
+  const copyingPngRef = useRef(false);
+  const handleCanvasShortcutRef = useRef<(action: CanvasShortcutAction) => void>(() => {});
+  const historyRef = useRef<ArtifactHistoryState>(createEmptyHistory());
+  const [historyCounts, setHistoryCounts] = useState<{ undo: number; redo: number }>({
+    undo: 0,
+    redo: 0,
+  });
+  const styleUndoBaselineRef = useRef<string | null>(null);
+  const historyBusyRef = useRef(false);
+  const lastHistoryTriggerRef = useRef(0);
+  const handleHistoryActionRef = useRef<(action: 'undo' | 'redo') => void>(() => {});
   const [saveState, setSaveState] = useState<SaveState>('idle');
   const [saveError, setSaveError] = useState<string | null>(null);
   const [highlightedCommentId, setHighlightedCommentId] = useState<string | null>(null);
@@ -473,6 +529,9 @@ export const App: React.FC = () => {
         saveTimerRef.current = null;
       }
       pendingStyleOpsRef.current.clear();
+      styleUndoBaselineRef.current = null;
+      historyRef.current = createEmptyHistory();
+      setHistoryCounts({ undo: 0, redo: 0 });
       setArtifactDetail(detail);
       latestHtmlRef.current = {
         projectId: selectedProjectId,
@@ -480,6 +539,7 @@ export const App: React.FC = () => {
         html: detail.html,
       };
       setSelectedElement(null);
+      setSelectedFrameContainer(null);
       setSaveState('idle');
       setSaveError(null);
       setFrames([]);
@@ -702,26 +762,80 @@ export const App: React.FC = () => {
       if (tag === 'input' || tag === 'textarea' || target?.isContentEditable) {
         return;
       }
-      if (e.key === 'v' || e.key === 'V') {
-        setToolMode('interact');
-      } else if (e.key === 'h' || e.key === 'H') {
-        setToolMode('hand');
-      } else if (e.key === 'c' || e.key === 'C') {
-        setToolMode('comment');
-      } else if (e.key === '0') {
-        sendCanvasCommand({ cmd: 'set-view-mode', viewMode: 'overview' });
-      } else if (e.key === '1') {
-        sendCanvasCommand({ cmd: 'set-view-mode', viewMode: 'single' });
-      } else if (e.key === 'Escape') {
+      const mod = Boolean(e.metaKey || e.ctrlKey);
+      const shift = Boolean(e.shiftKey);
+      const alt = Boolean(e.altKey);
+
+      if (!mod && !shift && !alt) {
+        if (e.key === 'v' || e.key === 'V') {
+          setToolMode('interact');
+          return;
+        }
+        if (e.key === 'h' || e.key === 'H') {
+          setToolMode('hand');
+          return;
+        }
+        if (e.key === 'c' || e.key === 'C') {
+          setToolMode('comment');
+          return;
+        }
+        if (e.key === '0') {
+          sendCanvasCommand({ cmd: 'set-view-mode', viewMode: 'overview' });
+          return;
+        }
+        if (e.key === '1') {
+          sendCanvasCommand({ cmd: 'set-view-mode', viewMode: 'single' });
+          return;
+        }
+      }
+
+      if (e.key === 'Escape') {
         setNotesOpen(false);
         setSwitcherOpen(false);
         setFrameMenuOpen(false);
         setZoomMenuOpen(false);
+        return;
+      }
+
+      if (toolMode === 'interact' && !playingFrameId) {
+        const code = e.code || '';
+        let action: CanvasShortcutAction | null = null;
+        if (mod && shift && !alt && code === 'KeyZ') {
+          action = 'redo';
+        } else if (mod && !shift && !alt && (code === 'KeyZ' || code === 'KeyY')) {
+          action = code === 'KeyY' ? 'redo' : 'undo';
+        } else if (selectedElement || selectedFrameContainer) {
+          if (mod && alt && !shift) {
+            if (code === 'KeyC') action = 'copy-properties';
+            else if (code === 'KeyV') action = 'paste-properties';
+          } else if (mod && shift && !alt && code === 'KeyC') {
+            action = 'copy-png';
+          } else if (mod && !shift && !alt) {
+            if (code === 'KeyX') action = 'cut';
+            else if (code === 'KeyC') action = 'copy';
+            else if (code === 'KeyV') action = 'paste';
+            else if (code === 'KeyD') action = 'duplicate';
+            else if (code === 'KeyL') action = 'toggle-lock';
+          } else if (!mod && !alt && shift) {
+            if (code === 'KeyH') action = 'flip-h';
+            else if (code === 'KeyV') action = 'flip-v';
+            else if (code === 'KeyX') action = 'swap-fill-stroke';
+            else if (code === 'KeyA') action = 'wrap-flex';
+          } else if (!mod && !alt && !shift) {
+            if (code === 'BracketRight' || e.key === ']') action = 'move-last';
+            else if (code === 'BracketLeft' || e.key === '[') action = 'move-first';
+            else if (e.key === 'Backspace' || e.key === 'Delete') action = 'delete';
+          }
+        }
+        if (action) {
+          e.preventDefault();
+          handleCanvasShortcutRef.current(action);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [viewMode, sendCanvasCommand]);
+  }, [viewMode, toolMode, playingFrameId, selectedElement, selectedFrameContainer, sendCanvasCommand]);
 
   const handleOpenArtifactFromHome = (projectId: string, artifactId: string) => {
     setSelectedProjectId(projectId);
@@ -858,6 +972,7 @@ export const App: React.FC = () => {
           }
           if (nextLocked) {
             setSelectedElement(null);
+            setSelectedFrameContainer(null);
           }
           showCanvasNotice(
             nextLocked
@@ -908,6 +1023,9 @@ export const App: React.FC = () => {
         if (!isLocked && selectedElement?.frameId === frameId) {
           setSelectedElement(null);
         }
+        setSelectedFrameContainer((prev) =>
+          prev && prev.frameId === frameId ? { ...prev, isLocked: !isLocked } : prev,
+        );
         showCanvasNotice(
           isLocked
             ? t('canvas.noticePageUnlocked', { frameId })
@@ -1222,6 +1340,15 @@ export const App: React.FC = () => {
       }
     }
     pendingStyleOpsRef.current.clear();
+    const baseline = styleUndoBaselineRef.current;
+    styleUndoBaselineRef.current = null;
+    if (baseline !== null && baseline !== nextHtml) {
+      historyRef.current = pushHistory(historyRef.current, baseline);
+      setHistoryCounts({
+        undo: historyRef.current.past.length,
+        redo: historyRef.current.future.length,
+      });
+    }
     latestHtmlRef.current = { ...snap, html: nextHtml };
   }, []);
 
@@ -1266,6 +1393,74 @@ export const App: React.FC = () => {
     }, 420);
   }, [persistLatestHtml]);
 
+  const applyStylePatchToTarget = useCallback(
+    (frameId: string, selector: string, patch: Record<string, string | null>) => {
+      if (!currentProject || !artifactDetail || artifactDetail.meta.locked) {
+        return;
+      }
+      iframeRef.current?.contentWindow?.postMessage(
+        {
+          type: '__studio_apply_element_style',
+          frameId,
+          selector,
+          patch,
+        },
+        '*',
+      );
+      const mergeStyles = (
+        prevStyles: ComputedElementStyles,
+      ): ComputedElementStyles => {
+        const next = { ...prevStyles } as Record<string, string | undefined>;
+        for (const [k, v] of Object.entries(patch)) {
+          if (v === null) {
+            delete next[k];
+          } else {
+            next[k] = v;
+          }
+        }
+        return next as unknown as ComputedElementStyles;
+      };
+      setSelectedElement((prev) =>
+        prev && prev.frameId === frameId && prev.selector === selector
+          ? {
+              ...prev,
+              hasOverrides: true,
+              styles: mergeStyles(prev.styles),
+            }
+          : prev,
+      );
+      if (selector === 'frame') {
+        setSelectedFrameContainer((prev) =>
+          prev && prev.frameId === frameId && prev.styles
+            ? { ...prev, styles: mergeStyles(prev.styles) }
+            : prev,
+        );
+      }
+      if (!latestHtmlRef.current) {
+        latestHtmlRef.current = {
+          projectId: currentProject.id,
+          artifactId: artifactDetail.meta.id,
+          html: artifactDetail.html,
+        };
+      }
+      if (styleUndoBaselineRef.current === null) {
+        styleUndoBaselineRef.current = latestHtmlRef.current.html;
+      }
+      const opKey = `${frameId}::${selector}`;
+      const prevOp = pendingStyleOpsRef.current.get(opKey);
+      pendingStyleOpsRef.current.set(opKey, {
+        projectId: currentProject.id,
+        artifactId: artifactDetail.meta.id,
+        frameId,
+        selector,
+        patch: prevOp ? { ...prevOp.patch, ...patch } : { ...patch },
+        reset: Boolean(prevOp?.reset),
+      });
+      scheduleStyleSave();
+    },
+    [currentProject, artifactDetail, scheduleStyleSave],
+  );
+
   const handleApplyElementStyle = useCallback(
     (patch: Record<string, string | null>) => {
       if (
@@ -1277,44 +1472,9 @@ export const App: React.FC = () => {
       ) {
         return;
       }
-      iframeRef.current?.contentWindow?.postMessage(
-        {
-          type: '__studio_apply_element_style',
-          frameId: selectedElement.frameId,
-          selector: selectedElement.selector,
-          patch,
-        },
-        '*',
-      );
-      setSelectedElement((prev) =>
-        prev
-          ? {
-              ...prev,
-              hasOverrides: true,
-              styles: { ...prev.styles, ...patch } as SelectedElementInfo['styles'],
-            }
-          : prev,
-      );
-      if (!latestHtmlRef.current) {
-        latestHtmlRef.current = {
-          projectId: currentProject.id,
-          artifactId: artifactDetail.meta.id,
-          html: artifactDetail.html,
-        };
-      }
-      const opKey = `${selectedElement.frameId}::${selectedElement.selector}`;
-      const prevOp = pendingStyleOpsRef.current.get(opKey);
-      pendingStyleOpsRef.current.set(opKey, {
-        projectId: currentProject.id,
-        artifactId: artifactDetail.meta.id,
-        frameId: selectedElement.frameId,
-        selector: selectedElement.selector,
-        patch: prevOp ? { ...prevOp.patch, ...patch } : { ...patch },
-        reset: Boolean(prevOp?.reset),
-      });
-      scheduleStyleSave();
+      applyStylePatchToTarget(selectedElement.frameId, selectedElement.selector, patch);
     },
-    [selectedElement, currentProject, artifactDetail, scheduleStyleSave],
+    [selectedElement, currentProject, artifactDetail, applyStylePatchToTarget],
   );
 
   const handleResetElementStyle = useCallback(() => {
@@ -1342,6 +1502,9 @@ export const App: React.FC = () => {
         artifactId: artifactDetail.meta.id,
         html: artifactDetail.html,
       };
+    }
+    if (styleUndoBaselineRef.current === null) {
+      styleUndoBaselineRef.current = latestHtmlRef.current.html;
     }
     const opKey = `${selectedElement.frameId}::${selectedElement.selector}`;
     pendingStyleOpsRef.current.set(opKey, {
@@ -1380,6 +1543,7 @@ export const App: React.FC = () => {
     }
     setPropertiesOpen(false);
     setSelectedElement(null);
+    setSelectedFrameContainer(null);
     setViewMode('home');
   }, [persistLatestHtml]);
 
@@ -1518,7 +1682,7 @@ export const App: React.FC = () => {
       playingFrameId: string | null;
       frames?: CanvasFrameInfo[];
     }) => {
-      setZoom(state.zoom);
+      setZoom((prev) => (Math.round(prev * 100) === Math.round(state.zoom * 100) ? prev : state.zoom));
       setFocusedFrameId(state.focusedFrameId);
       setCanvasViewMode(state.viewMode);
       setSingleFitMode(state.singleFitMode);
@@ -1552,7 +1716,29 @@ export const App: React.FC = () => {
 
   const handleElementSelect = useCallback((nextSel: SelectedElementInfo | null) => {
     setSelectedElement(nextSel);
+    if (nextSel) {
+      setSelectedFrameContainer(null);
+    }
   }, []);
+
+  const handleFrameContainerSelect = useCallback(
+    (frame: SelectedFrameContainerState | null) => {
+      setSelectedFrameContainer(frame);
+      if (frame) {
+        setSelectedElement(null);
+      }
+    },
+    [],
+  );
+
+  const handleFrameStylesUpdated = useCallback(
+    (frameId: string, styles: ComputedElementStyles) => {
+      setSelectedFrameContainer((prev) =>
+        prev && prev.frameId === frameId ? { ...prev, styles } : prev,
+      );
+    },
+    [],
+  );
 
   const handleSelectionLockChange = useCallback((isLocked: boolean) => {
     setSelectedElement((prev) => (prev ? { ...prev, isLocked } : prev));
@@ -1608,6 +1794,630 @@ export const App: React.FC = () => {
     (format: ExportFormat, frameId: string) => handleExportArtifact(format, frameId),
     [handleExportArtifact],
   );
+
+  const getWorkingArtifactHtml = useCallback((): string | null => {
+    if (!currentProject || !artifactDetail) return null;
+    if (
+      latestHtmlRef.current &&
+      latestHtmlRef.current.projectId === currentProject.id &&
+      latestHtmlRef.current.artifactId === artifactDetail.meta.id
+    ) {
+      flushPendingStyleOpsToLatestHtml();
+      return latestHtmlRef.current.html;
+    }
+    return artifactDetail.html;
+  }, [currentProject, artifactDetail, flushPendingStyleOpsToLatestHtml]);
+
+  const persistMutatedHtml = useCallback(
+    async (
+      nextHtml: string,
+      successNotice?: string,
+      opts?: { clearSelection?: boolean; recordHistory?: boolean; beforeHtml?: string },
+    ): Promise<boolean> => {
+      if (!client || !currentProject || !artifactDetail) return false;
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      pendingStyleOpsRef.current.clear();
+      styleUndoBaselineRef.current = null;
+      setSaveState('saving');
+      setSaveError(null);
+      try {
+        const saved = await client.upsertArtifact(currentProject.id, artifactDetail.meta.id, {
+          html: nextHtml,
+        });
+        if (
+          opts?.recordHistory !== false &&
+          typeof opts?.beforeHtml === 'string' &&
+          opts.beforeHtml !== nextHtml
+        ) {
+          historyRef.current = pushHistory(historyRef.current, opts.beforeHtml);
+          setHistoryCounts({
+            undo: historyRef.current.past.length,
+            redo: historyRef.current.future.length,
+          });
+        }
+        latestHtmlRef.current = {
+          projectId: currentProject.id,
+          artifactId: artifactDetail.meta.id,
+          html: nextHtml,
+        };
+        lastSelfSavedRef.current = {
+          projectId: currentProject.id,
+          artifactId: artifactDetail.meta.id,
+          updatedAt: saved.meta.updatedAt,
+        };
+        setArtifactDetail((prev) =>
+          prev && prev.meta.id === artifactDetail.meta.id
+            ? { ...prev, html: nextHtml, meta: saved.meta }
+            : prev,
+        );
+        setSelectedElement(null);
+        setSelectedFrameContainer(null);
+        setSaveState('saved');
+        if (successNotice) {
+          showCanvasNotice(successNotice);
+        }
+        return true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/locked/i.test(msg)) {
+          showCanvasNotice(msg);
+        } else {
+          setSaveState('error');
+          setSaveError(sanitizeErrorForUser(err, 'save', localeRef.current).message);
+        }
+        return false;
+      }
+    },
+    [client, currentProject, artifactDetail, showCanvasNotice],
+  );
+
+  const canPasteForTarget = useCallback(
+    (targetKind: 'artifact' | 'frame' | 'element'): boolean => {
+      if (!copiedCanvasItem) return false;
+      if (copiedCanvasItem.kind === 'frame') {
+        return targetKind === 'frame';
+      }
+      return targetKind === 'frame' || targetKind === 'element';
+    },
+    [copiedCanvasItem],
+  );
+
+  const canDeleteContextTarget = useCallback(
+    (menu: CanvasContextMenuState): boolean => {
+      if (menu.artifactLocked || menu.frameLocked || menu.isLocked) return false;
+      if (menu.targetKind === 'artifact') return false;
+      if (menu.targetKind === 'frame') {
+        const total = Math.max(1, menu.totalFrames ?? frames.length);
+        const hasLockedChildren = Boolean(
+          artifactDetail?.locks?.elements.some((le) => le.frameId === menu.frameId),
+        );
+        return total > 1 && !hasLockedChildren;
+      }
+      return Boolean(menu.frameId && menu.selector && menu.selector !== 'frame');
+    },
+    [frames.length, artifactDetail?.locks?.elements],
+  );
+
+  const handleCanvasContextAction = useCallback(
+    async (action: CanvasContextAction, menu: CanvasContextMenuState) => {
+      if (!artifactDetail || !currentProject) return;
+
+      const isLockedTarget = menu.artifactLocked || menu.frameLocked || menu.isLocked;
+      const frameId = menu.frameId ?? frames[0]?.id ?? 'main';
+
+      if (action === 'toggle-lock') {
+        if (
+          artifactDetail.meta.kind === 'design-system' ||
+          menu.targetKind === 'artifact' ||
+          menu.artifactLocked
+        ) {
+          await handleToggleArtifactLock(currentProject.id, artifactDetail.meta);
+          return;
+        }
+        if (menu.targetKind === 'frame' && menu.frameId) {
+          await handleToggleFrameLock(menu.frameId);
+          return;
+        }
+        if (menu.targetKind === 'element' && menu.frameId && menu.selector) {
+          await handleToggleElementLock({
+            frameId: menu.frameId,
+            selector: menu.selector,
+            dcId: menu.dcId,
+            label: menu.label,
+          });
+          return;
+        }
+        return;
+      }
+
+      if (action === 'copy-png') {
+        if (copyingPngRef.current) return;
+        if (!window.antielement?.copyPngToClipboard) {
+          showCanvasNotice(
+            sanitizeErrorForUser(new Error('Native clipboard bridge unavailable'), 'export', localeRef.current).message,
+          );
+          return;
+        }
+        const rawHtml = getWorkingArtifactHtml();
+        if (!rawHtml) return;
+        const targetMeta = frames.find((f) => f.id === frameId) ?? {
+          id: frameId,
+          title: menu.frameTitle || frameId,
+          width: 1440,
+          height: 900,
+        };
+        const fullHtml = buildFullWindowHtml(rawHtml, frameId, exportFontCss);
+        copyingPngRef.current = true;
+        setCopyingPng(true);
+        try {
+          const res = await window.antielement.copyPngToClipboard({
+            frame: {
+              id: targetMeta.id,
+              title: targetMeta.title,
+              width: targetMeta.width,
+              height: targetMeta.height,
+              html: fullHtml,
+            },
+            scale: 2,
+            ...(menu.targetKind === 'element' && menu.elementRect
+              ? { clipRect: menu.elementRect }
+              : {}),
+          });
+          if (!res.ok) {
+            showCanvasNotice(res.error || t('contextMenu.copyPngFailed'));
+          } else {
+            showCanvasNotice(t('contextMenu.copiedPng'));
+          }
+        } catch (err) {
+          showCanvasNotice(
+            err instanceof Error ? err.message : t('contextMenu.copyPngFailed'),
+          );
+        } finally {
+          copyingPngRef.current = false;
+          setCopyingPng(false);
+        }
+        return;
+      }
+
+      if (action === 'copy-html') {
+        const rawHtml = getWorkingArtifactHtml();
+        if (!rawHtml) return;
+        let htmlText = '';
+        if (menu.targetKind === 'element' && menu.selector && menu.selector !== 'frame') {
+          htmlText =
+            extractElementOuterHtml(rawHtml, frameId, menu.selector) ?? menu.outerHtml ?? '';
+        } else {
+          htmlText = buildFullWindowHtml(rawHtml, frameId, exportFontCss);
+        }
+        if (!htmlText) {
+          showCanvasNotice(t('contextMenu.dynamicElementUnavailable'));
+          return;
+        }
+        try {
+          await navigator.clipboard.writeText(htmlText);
+          showCanvasNotice(t('contextMenu.copiedHtml'));
+        } catch {
+          showCanvasNotice(t('contextMenu.copyFailed'));
+        }
+        return;
+      }
+
+      if (action === 'copy-properties') {
+        if (!menu.styles) return;
+        setCopiedProperties(extractCopyableStyleProperties(menu.styles));
+        showCanvasNotice(t('contextMenu.copiedProperties'));
+        return;
+      }
+
+      if (isLockedTarget) {
+        showCanvasNotice(t('contextMenu.lockedNotice'));
+        return;
+      }
+
+      if (action === 'paste-properties') {
+        if (!copiedProperties) return;
+        const sel = menu.targetKind === 'element' && menu.selector ? menu.selector : 'frame';
+        applyStylePatchToTarget(frameId, sel, copiedProperties);
+        showCanvasNotice(t('contextMenu.pastedProperties'));
+        return;
+      }
+
+      if (action === 'flip-h' || action === 'flip-v') {
+        if (!menu.styles) return;
+        const sel = menu.targetKind === 'element' && menu.selector ? menu.selector : 'frame';
+        const patch = computeToggleFlipPatch(
+          menu.styles.transform,
+          action === 'flip-h' ? 'horizontal' : 'vertical',
+        );
+        applyStylePatchToTarget(frameId, sel, patch);
+        return;
+      }
+
+      if (action === 'swap-fill-stroke') {
+        if (!menu.styles) return;
+        const sel = menu.targetKind === 'element' && menu.selector ? menu.selector : 'frame';
+        const patch = computeSwapFillAndStrokePatch(menu.styles);
+        applyStylePatchToTarget(frameId, sel, patch);
+        return;
+      }
+
+      const rawHtml = getWorkingArtifactHtml();
+      if (!rawHtml) return;
+
+      if (action === 'copy') {
+        if (menu.targetKind === 'frame') {
+          const block = extractFrameBlock(rawHtml, frameId);
+          if (!block) {
+            showCanvasNotice(t('contextMenu.dynamicPageUnavailable'));
+            return;
+          }
+          setCopiedCanvasItem({ kind: 'frame', payload: block });
+          try {
+            await navigator.clipboard.writeText(block.blockHtml);
+          } catch {
+            // Non-fatal: in-app clipboard state is already updated.
+          }
+          showCanvasNotice(t('contextMenu.copiedPage'));
+          return;
+        }
+        if (menu.targetKind === 'element' && menu.selector) {
+          const snippet =
+            extractElementOuterHtml(rawHtml, frameId, menu.selector) ?? menu.outerHtml ?? '';
+          if (!snippet) {
+            showCanvasNotice(t('contextMenu.dynamicElementUnavailable'));
+            return;
+          }
+          setCopiedCanvasItem({ kind: 'element', html: snippet });
+          try {
+            await navigator.clipboard.writeText(snippet);
+          } catch {
+            // Non-fatal.
+          }
+          showCanvasNotice(t('contextMenu.copiedElement'));
+          return;
+        }
+        return;
+      }
+
+      if (action === 'cut') {
+        if (!canDeleteContextTarget(menu)) {
+          showCanvasNotice(t('contextMenu.cannotDeleteLastPage'));
+          return;
+        }
+        if (menu.targetKind === 'frame') {
+          const block = extractFrameBlock(rawHtml, frameId);
+          const del = deleteFrameInHtml(rawHtml, frameId);
+          if (!block || !del.ok) {
+            showCanvasNotice(t('contextMenu.dynamicPageUnavailable'));
+            return;
+          }
+          setCopiedCanvasItem({ kind: 'frame', payload: block });
+          await persistMutatedHtml(del.html, t('contextMenu.cutDone'), {
+            clearSelection: true,
+            beforeHtml: rawHtml,
+          });
+          return;
+        }
+        if (menu.targetKind === 'element' && menu.selector) {
+          const snippet =
+            extractElementOuterHtml(rawHtml, frameId, menu.selector) ?? menu.outerHtml ?? '';
+          const del = deleteElementInHtml(rawHtml, frameId, menu.selector);
+          if (!snippet || !del.ok) {
+            showCanvasNotice(t('contextMenu.dynamicElementUnavailable'));
+            return;
+          }
+          setCopiedCanvasItem({ kind: 'element', html: snippet });
+          await persistMutatedHtml(del.html, t('contextMenu.cutDone'), {
+            clearSelection: true,
+            beforeHtml: rawHtml,
+          });
+          return;
+        }
+        return;
+      }
+
+      if (action === 'paste') {
+        if (!copiedCanvasItem) return;
+        if (copiedCanvasItem.kind === 'frame') {
+          if (menu.targetKind !== 'frame') return;
+          const res = pasteFrameBlockInHtml(
+            rawHtml,
+            frameId,
+            copiedCanvasItem.payload,
+            t('contextMenu.copySuffix'),
+          );
+          if (!res.ok) {
+            showCanvasNotice(
+              res.reason === 'format-mismatch'
+                ? t('contextMenu.pasteFormatMismatch')
+                : t('contextMenu.dynamicPageUnavailable'),
+            );
+            return;
+          }
+          await persistMutatedHtml(res.html, t('contextMenu.pasted'), { beforeHtml: rawHtml });
+          return;
+        }
+        const targetSel = menu.targetKind === 'element' && menu.selector ? menu.selector : 'frame';
+        const res = pasteElementInHtml(rawHtml, frameId, targetSel, copiedCanvasItem.html);
+        if (!res.ok) {
+          showCanvasNotice(t('contextMenu.dynamicElementUnavailable'));
+          return;
+        }
+        await persistMutatedHtml(res.html, t('contextMenu.pasted'), { beforeHtml: rawHtml });
+        return;
+      }
+
+      if (action === 'duplicate') {
+        if (menu.targetKind === 'frame') {
+          const res = duplicateFrameInHtml(rawHtml, frameId, t('contextMenu.copySuffix'));
+          if (!res.ok) {
+            showCanvasNotice(t('contextMenu.dynamicPageUnavailable'));
+            return;
+          }
+          await persistMutatedHtml(res.html, t('contextMenu.duplicated'), { beforeHtml: rawHtml });
+          return;
+        }
+        if (menu.targetKind === 'element' && menu.selector) {
+          const res = duplicateElementInHtml(rawHtml, frameId, menu.selector);
+          if (!res.ok) {
+            showCanvasNotice(t('contextMenu.dynamicElementUnavailable'));
+            return;
+          }
+          await persistMutatedHtml(res.html, t('contextMenu.duplicated'), { beforeHtml: rawHtml });
+          return;
+        }
+        return;
+      }
+
+      if (action === 'move-first' || action === 'move-last') {
+        const pos = action === 'move-first' ? 'first' : 'last';
+        if (menu.targetKind === 'frame') {
+          const res = moveFrameInHtml(rawHtml, frameId, pos);
+          if (!res.ok) {
+            showCanvasNotice(t('contextMenu.dynamicPageUnavailable'));
+            return;
+          }
+          if (res.changed) {
+            await persistMutatedHtml(
+              res.html,
+              pos === 'first' ? t('contextMenu.movedFirst') : t('contextMenu.movedLast'),
+              { beforeHtml: rawHtml },
+            );
+          }
+          return;
+        }
+        if (menu.targetKind === 'element' && menu.selector) {
+          const res = moveElementInHtml(rawHtml, frameId, menu.selector, pos);
+          if (!res.ok) {
+            showCanvasNotice(t('contextMenu.dynamicElementUnavailable'));
+            return;
+          }
+          if (res.changed) {
+            await persistMutatedHtml(
+              res.html,
+              pos === 'first' ? t('contextMenu.movedFirst') : t('contextMenu.movedLast'),
+              { beforeHtml: rawHtml },
+            );
+          }
+          return;
+        }
+        return;
+      }
+
+      if (action === 'wrap-flex' || action === 'wrap-grid') {
+        const layout = action === 'wrap-flex' ? 'flex' : 'grid';
+        if (menu.targetKind === 'frame') {
+          const res = wrapFrameContentsInHtml(rawHtml, frameId, layout);
+          if (!res.ok) {
+            showCanvasNotice(t('contextMenu.dynamicPageUnavailable'));
+            return;
+          }
+          await persistMutatedHtml(
+            res.html,
+            layout === 'flex' ? t('contextMenu.wrappedFlex') : t('contextMenu.wrappedGrid'),
+            { beforeHtml: rawHtml },
+          );
+          return;
+        }
+        if (menu.targetKind === 'element' && menu.selector) {
+          const res = wrapElementInHtml(rawHtml, frameId, menu.selector, layout);
+          if (!res.ok) {
+            showCanvasNotice(t('contextMenu.dynamicElementUnavailable'));
+            return;
+          }
+          await persistMutatedHtml(
+            res.html,
+            layout === 'flex' ? t('contextMenu.wrappedFlex') : t('contextMenu.wrappedGrid'),
+            { clearSelection: true, beforeHtml: rawHtml },
+          );
+          return;
+        }
+        return;
+      }
+
+      if (action === 'delete') {
+        if (!canDeleteContextTarget(menu)) {
+          showCanvasNotice(t('contextMenu.cannotDeleteLastPage'));
+          return;
+        }
+        if (menu.targetKind === 'frame') {
+          const res = deleteFrameInHtml(rawHtml, frameId);
+          if (!res.ok) {
+            showCanvasNotice(
+              res.reason === 'last-frame'
+                ? t('contextMenu.cannotDeleteLastPage')
+                : t('contextMenu.dynamicPageUnavailable'),
+            );
+            return;
+          }
+          await persistMutatedHtml(res.html, t('contextMenu.deleted'), {
+            clearSelection: true,
+            beforeHtml: rawHtml,
+          });
+          return;
+        }
+        if (menu.targetKind === 'element' && menu.selector) {
+          const res = deleteElementInHtml(rawHtml, frameId, menu.selector);
+          if (!res.ok) {
+            showCanvasNotice(t('contextMenu.dynamicElementUnavailable'));
+            return;
+          }
+          await persistMutatedHtml(res.html, t('contextMenu.deleted'), {
+            clearSelection: true,
+            beforeHtml: rawHtml,
+          });
+        }
+      }
+    },
+    [
+      artifactDetail,
+      currentProject,
+      frames,
+      handleToggleArtifactLock,
+      handleToggleFrameLock,
+      handleToggleElementLock,
+      getWorkingArtifactHtml,
+      exportFontCss,
+      showCanvasNotice,
+      t,
+      copiedProperties,
+      applyStylePatchToTarget,
+      canDeleteContextTarget,
+      persistMutatedHtml,
+      copiedCanvasItem,
+    ],
+  );
+
+  const handleHistoryAction = useCallback(
+    async (action: 'undo' | 'redo') => {
+      const now = Date.now();
+      if (now - lastHistoryTriggerRef.current < 80) {
+        return;
+      }
+      lastHistoryTriggerRef.current = now;
+
+      if (
+        historyBusyRef.current ||
+        viewModeRef.current !== 'canvas' ||
+        !artifactDetail ||
+        !currentProject
+      ) {
+        return;
+      }
+      if (artifactDetail.meta.locked) {
+        showCanvasNotice(t('canvas.noticeArtifactLockedUnlockFirst'));
+        return;
+      }
+      const currentHtml = getWorkingArtifactHtml();
+      if (!currentHtml) return;
+
+      const step =
+        action === 'undo'
+          ? popUndo(historyRef.current, currentHtml)
+          : popRedo(historyRef.current, currentHtml);
+      if (!step) {
+        return;
+      }
+
+      historyBusyRef.current = true;
+      try {
+        const ok = await persistMutatedHtml(
+          step.targetHtml,
+          action === 'undo' ? t('canvas.undone') : t('canvas.redone'),
+          { recordHistory: false },
+        );
+        if (ok) {
+          historyRef.current = step.nextState;
+          setHistoryCounts({
+            undo: step.nextState.past.length,
+            redo: step.nextState.future.length,
+          });
+        }
+      } finally {
+        historyBusyRef.current = false;
+      }
+    },
+    [artifactDetail, currentProject, getWorkingArtifactHtml, persistMutatedHtml, showCanvasNotice, t],
+  );
+  handleHistoryActionRef.current = handleHistoryAction;
+
+  useEffect(() => {
+    if (!window.antielement?.onHistoryAction) {
+      return;
+    }
+    return window.antielement.onHistoryAction((action) => {
+      const activeEl = document.activeElement as HTMLElement | null;
+      const tag = activeEl?.tagName?.toLowerCase() ?? '';
+      if (
+        tag === 'input' ||
+        tag === 'textarea' ||
+        tag === 'select' ||
+        Boolean(activeEl?.isContentEditable)
+      ) {
+        void window.antielement?.nativeEditAction?.(action);
+        return;
+      }
+      void handleHistoryActionRef.current(action);
+    });
+  }, []);
+
+  const handleCanvasShortcut = useCallback(
+    (action: CanvasShortcutAction) => {
+      if (action === 'undo' || action === 'redo') {
+        void handleHistoryAction(action);
+        return;
+      }
+      if (!artifactDetail) return;
+      if (selectedElement) {
+        const frameIdx = frames.findIndex((f) => f.id === selectedElement.frameId);
+        void handleCanvasContextAction(action, {
+          targetKind: 'element',
+          frameId: selectedElement.frameId,
+          frameTitle: frames[frameIdx]?.title ?? selectedElement.frameId,
+          frameIndex: frameIdx,
+          totalFrames: Math.max(1, frames.length),
+          selector: selectedElement.selector,
+          dcId: selectedElement.dcId,
+          label: selectedElement.label,
+          styles: selectedElement.styles,
+          isLocked: Boolean(selectedElement.isLocked),
+          frameLocked: Boolean(artifactDetail.locks?.frames.includes(selectedElement.frameId)),
+          artifactLocked: Boolean(artifactDetail.meta.locked),
+          x: 0,
+          y: 0,
+        });
+        return;
+      }
+      if (selectedFrameContainer) {
+        const frameIdx = frames.findIndex((f) => f.id === selectedFrameContainer.frameId);
+        void handleCanvasContextAction(action, {
+          targetKind: 'frame',
+          frameId: selectedFrameContainer.frameId,
+          frameTitle: selectedFrameContainer.frameTitle,
+          frameIndex: frameIdx,
+          totalFrames: Math.max(1, frames.length),
+          styles: selectedFrameContainer.styles,
+          isLocked: selectedFrameContainer.isLocked,
+          frameLocked: selectedFrameContainer.isLocked,
+          artifactLocked: Boolean(artifactDetail.meta.locked),
+          x: 0,
+          y: 0,
+        });
+      }
+    },
+    [
+      artifactDetail,
+      selectedElement,
+      selectedFrameContainer,
+      frames,
+      handleCanvasContextAction,
+      handleHistoryAction,
+    ],
+  );
+  handleCanvasShortcutRef.current = handleCanvasShortcut;
 
   const handleDeleteComment = async (commentId: string) => {
     if (!client || !selectedProjectId || !selectedArtifactId) {
@@ -2215,6 +3025,48 @@ export const App: React.FC = () => {
               <TooltipContent>{t('canvas.addCommentTooltip')}</TooltipContent>
             </Tooltip>
 
+            {!isDesignSystemArtifact ? (
+              <>
+                <div className="mx-0.5 h-3.5 w-px bg-border" />
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      disabled={historyCounts.undo === 0 || isArtifactLocked}
+                      onClick={() => void handleHistoryAction('undo')}
+                      className={`inline-grid h-7 w-7 place-items-center rounded-[8px] transition-colors ${
+                        historyCounts.undo === 0 || isArtifactLocked
+                          ? 'cursor-default text-subtle-foreground/45'
+                          : 'cursor-pointer text-foreground hover:bg-black/[0.055]'
+                      }`}
+                      aria-label={t('canvas.undoAria')}
+                    >
+                      <Icon icon="lucide:undo-2" className="h-4 w-4" />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent>{t('canvas.undoTooltip')}</TooltipContent>
+                </Tooltip>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      disabled={historyCounts.redo === 0 || isArtifactLocked}
+                      onClick={() => void handleHistoryAction('redo')}
+                      className={`inline-grid h-7 w-7 place-items-center rounded-[8px] transition-colors ${
+                        historyCounts.redo === 0 || isArtifactLocked
+                          ? 'cursor-default text-subtle-foreground/45'
+                          : 'cursor-pointer text-foreground hover:bg-black/[0.055]'
+                      }`}
+                      aria-label={t('canvas.redoAria')}
+                    >
+                      <Icon icon="lucide:redo-2" className="h-4 w-4" />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent>{t('canvas.redoTooltip')}</TooltipContent>
+                </Tooltip>
+              </>
+            ) : null}
+
             <div className="mx-0.5 h-3.5 w-px bg-border" />
 
             {canvasViewMode === 'single' ? (
@@ -2398,12 +3250,12 @@ export const App: React.FC = () => {
               <Tooltip>
                 <TooltipTrigger asChild>
                   <Button
-                    variant="default"
-                    size={isArtifactLocked ? 'sm' : 'icon'}
+                    variant="ghost"
+                    size="icon"
                     className={
                       isArtifactLocked
-                        ? 'h-8.5 gap-1.5 rounded-[10px] border-amber-500/35 bg-amber-500/[0.08] px-2.5 text-[12.5px] font-medium text-amber-800 shadow-xs hover:bg-amber-500/[0.14]'
-                        : 'h-8.5 w-8.5 rounded-[10px] bg-surface shadow-xs'
+                        ? 'h-8.5 w-8.5 rounded-[10px] text-amber-600 hover:bg-amber-500/[0.1] hover:text-amber-700'
+                        : 'h-8.5 w-8.5 rounded-[10px]'
                     }
                     onClick={() => void handleToggleArtifactLock(currentProject.id, artifactDetail.meta)}
                     aria-label={
@@ -2414,9 +3266,8 @@ export const App: React.FC = () => {
                   >
                     <Icon
                       icon={isArtifactLocked ? 'lucide:lock' : 'lucide:lock-open'}
-                      className={`h-4 w-4 ${isArtifactLocked ? 'text-amber-600' : ''}`}
+                      className="h-[17px] w-[17px]"
                     />
-                    {isArtifactLocked ? <span>{t('common.locked')}</span> : null}
                   </Button>
                 </TooltipTrigger>
                 <TooltipContent>
@@ -2540,10 +3391,18 @@ export const App: React.FC = () => {
                 totalFrames={Math.max(1, frames.length)}
                 exporting={exporting}
                 exportProgress={exportProgress}
+                canPasteForTarget={canPasteForTarget}
+                hasCopiedProperties={Boolean(copiedProperties)}
+                copyingPng={copyingPng}
+                canDeleteContextTarget={canDeleteContextTarget}
                 registerIframe={registerIframe}
                 onViewportStateChange={handleViewportStateChange}
                 onPinSelect={handlePinSelect}
                 onElementSelect={handleElementSelect}
+                onFrameContainerSelect={handleFrameContainerSelect}
+                onFrameStylesUpdated={handleFrameStylesUpdated}
+                onContextAction={(action, menu) => void handleCanvasContextAction(action, menu)}
+                onCanvasShortcut={handleCanvasShortcut}
                 onSelectionLockChange={handleSelectionLockChange}
                 onSelectionRectChange={handleSelectionRectChange}
                 onApplyElementStyle={handleApplyElementStyle}

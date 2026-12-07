@@ -17,6 +17,84 @@ describe('version and changelog SSOT', () => {
     expect(currentEntry).toBeDefined();
     expect(currentEntry?.sections.length).toBeGreaterThan(0);
     expect(currentEntry?.sections.every((section) => section.items.length > 0)).toBe(true);
+    expect(currentEntry?.locales?.['zh-CN']?.sections.length).toBeGreaterThan(0);
+    expect(currentEntry?.locales?.en?.sections.length).toBeGreaterThan(0);
+  });
+
+  it('parses bilingual Chinese and English release subsections', () => {
+    const sample = [
+      '# Changelog',
+      '',
+      '## [Unreleased]',
+      '',
+      '## [0.2.0] - 2026-12-20',
+      '',
+      '### 中文',
+      '',
+      '全新画布交互升级。',
+      '',
+      '#### 新增',
+      '- 新增右键菜单与快捷操作。',
+      '',
+      '#### 修复',
+      '- 修复缩放卡顿问题。',
+      '',
+      '### English',
+      '',
+      'Upgraded canvas interactions.',
+      '',
+      '#### Added',
+      '- Added canvas context menu and quick actions.',
+      '',
+      '#### Fixed',
+      '- Fixed zoom stutter.',
+    ].join('\n');
+
+    const entries = parseChangelog(sample);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toEqual({
+      version: '0.2.0',
+      date: '2026-12-20',
+      summary: 'Upgraded canvas interactions.',
+      sections: [
+        {
+          category: 'Added',
+          items: ['Added canvas context menu and quick actions.'],
+        },
+        {
+          category: 'Fixed',
+          items: ['Fixed zoom stutter.'],
+        },
+      ],
+      locales: {
+        'zh-CN': {
+          summary: '全新画布交互升级。',
+          sections: [
+            {
+              category: 'Added',
+              items: ['新增右键菜单与快捷操作。'],
+            },
+            {
+              category: 'Fixed',
+              items: ['修复缩放卡顿问题。'],
+            },
+          ],
+        },
+        en: {
+          summary: 'Upgraded canvas interactions.',
+          sections: [
+            {
+              category: 'Added',
+              items: ['Added canvas context menu and quick actions.'],
+            },
+            {
+              category: 'Fixed',
+              items: ['Fixed zoom stutter.'],
+            },
+          ],
+        },
+      },
+    });
   });
 
   it('passes monorepo version and changelog consistency check', () => {

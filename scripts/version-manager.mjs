@@ -18,8 +18,44 @@ export const MANIFEST_PATHS = [
 
 export const GENERATED_VERSION_MODULE_PATH = 'packages/shared/src/version.ts';
 
+function normalizeLocaleHeading(heading) {
+  const normalized = heading.trim().toLowerCase();
+  if (normalized === '中文' || normalized === '简体中文' || normalized === 'zh-cn' || normalized === 'zh') {
+    return 'zh-CN';
+  }
+  if (normalized === 'english' || normalized === 'en' || normalized === 'en-us') {
+    return 'en';
+  }
+  return null;
+}
+
+function normalizeCategoryHeading(heading) {
+  const trimmed = heading.trim();
+  const normalized = trimmed.toLowerCase();
+  if (normalized === '新增' || normalized === 'added') return 'Added';
+  if (normalized === '变更' || normalized === '优化' || normalized === '改进' || normalized === 'changed') {
+    return 'Changed';
+  }
+  if (normalized === '修复' || normalized === 'fixed') return 'Fixed';
+  return trimmed;
+}
+
+function finalizeLocaleBucket(bucket) {
+  const summary = bucket.summaryLines
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const sections = bucket.sections.filter((sec) => sec.items.length > 0);
+  if (!summary && sections.length === 0) {
+    return null;
+  }
+  return summary ? { summary, sections } : { sections };
+}
+
 /**
  * Parse a Keep a Changelog Markdown document into structured release entries.
+ * Supports both traditional monolingual headings (`### Added`) and bilingual
+ * headings (`### 中文` / `### English` with `#### 新增` / `#### Added`).
  * Empty `[Unreleased]` sections are omitted; populated `[Unreleased]` entries use `date: null`.
  */
 export function parseChangelog(markdown) {
@@ -29,34 +65,71 @@ export function parseChangelog(markdown) {
   let currentEntry = null;
   let currentSection = null;
   let summaryLines = [];
+  let activeLocale = null;
+  let localeBuckets = null;
+  let localeCurrentSection = null;
 
   const finalizeCurrent = () => {
     if (!currentEntry) {
       return;
     }
-    const summary = summaryLines
-      .join(' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-    if (summary.length > 0) {
-      currentEntry.summary = summary;
-    }
 
-    const nonEmptySections = currentEntry.sections.filter((sec) => sec.items.length > 0);
-    currentEntry.sections = nonEmptySections;
+    if (localeBuckets) {
+      const locales = {};
+      for (const localeKey of ['zh-CN', 'en']) {
+        const bucket = localeBuckets[localeKey];
+        if (!bucket) {
+          continue;
+        }
+        const finalized = finalizeLocaleBucket(bucket);
+        if (finalized) {
+          locales[localeKey] = finalized;
+        }
+      }
 
-    const isEmptyUnreleased =
-      currentEntry.version.toLowerCase() === 'unreleased' &&
-      nonEmptySections.length === 0 &&
-      !currentEntry.summary;
+      const fallback = locales.en ?? locales['zh-CN'] ?? { sections: [] };
+      const hasAnyContent = Boolean(locales.en || locales['zh-CN']);
+      const isEmptyUnreleased =
+        currentEntry.version.toLowerCase() === 'unreleased' && !hasAnyContent;
 
-    if (!isEmptyUnreleased) {
-      entries.push(currentEntry);
+      if (!isEmptyUnreleased) {
+        if (fallback.summary) {
+          currentEntry.summary = fallback.summary;
+        }
+        currentEntry.sections = fallback.sections;
+        if (hasAnyContent) {
+          currentEntry.locales = locales;
+        }
+        entries.push(currentEntry);
+      }
+    } else {
+      const summary = summaryLines
+        .join(' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (summary.length > 0) {
+        currentEntry.summary = summary;
+      }
+
+      const nonEmptySections = currentEntry.sections.filter((sec) => sec.items.length > 0);
+      currentEntry.sections = nonEmptySections;
+
+      const isEmptyUnreleased =
+        currentEntry.version.toLowerCase() === 'unreleased' &&
+        nonEmptySections.length === 0 &&
+        !currentEntry.summary;
+
+      if (!isEmptyUnreleased) {
+        entries.push(currentEntry);
+      }
     }
 
     currentEntry = null;
     currentSection = null;
     summaryLines = [];
+    activeLocale = null;
+    localeBuckets = null;
+    localeCurrentSection = null;
   };
 
   for (const rawLine of lines) {
@@ -77,13 +150,66 @@ export function parseChangelog(markdown) {
       continue;
     }
 
-    const categoryMatch = rawLine.match(/^###\s+(.+?)\s*$/);
-    if (categoryMatch) {
-      currentSection = {
-        category: categoryMatch[1].trim(),
-        items: [],
-      };
-      currentEntry.sections.push(currentSection);
+    const h3Match = rawLine.match(/^###\s+(.+?)\s*$/);
+    if (h3Match) {
+      const localeKey = normalizeLocaleHeading(h3Match[1]);
+      if (localeKey) {
+        if (!localeBuckets) {
+          localeBuckets = {};
+        }
+        if (!localeBuckets[localeKey]) {
+          localeBuckets[localeKey] = { summaryLines: [], sections: [] };
+        }
+        activeLocale = localeKey;
+        localeCurrentSection = null;
+        continue;
+      }
+
+      if (!localeBuckets) {
+        currentSection = {
+          category: normalizeCategoryHeading(h3Match[1]),
+          items: [],
+        };
+        currentEntry.sections.push(currentSection);
+      }
+      continue;
+    }
+
+    if (localeBuckets && activeLocale) {
+      const activeBucket = localeBuckets[activeLocale];
+      const h4Match = rawLine.match(/^####\s+(.+?)\s*$/);
+      if (h4Match) {
+        localeCurrentSection = {
+          category: normalizeCategoryHeading(h4Match[1]),
+          items: [],
+        };
+        activeBucket.sections.push(localeCurrentSection);
+        continue;
+      }
+
+      const bulletMatch = rawLine.match(/^\s*[-*]\s+(.+?)\s*$/);
+      if (bulletMatch) {
+        if (!localeCurrentSection) {
+          localeCurrentSection = {
+            category: 'Changed',
+            items: [],
+          };
+          activeBucket.sections.push(localeCurrentSection);
+        }
+        localeCurrentSection.items.push(bulletMatch[1].trim());
+        continue;
+      }
+
+      if (localeCurrentSection && localeCurrentSection.items.length > 0 && /^\s{2,}\S/.test(rawLine)) {
+        const lastIdx = localeCurrentSection.items.length - 1;
+        localeCurrentSection.items[lastIdx] = `${localeCurrentSection.items[lastIdx]} ${rawLine.trim()}`;
+        continue;
+      }
+
+      const trimmed = rawLine.trim();
+      if (!localeCurrentSection && trimmed.length > 0) {
+        activeBucket.summaryLines.push(trimmed);
+      }
       continue;
     }
 
@@ -126,9 +252,16 @@ export function generateVersionModule(version, entries) {
     '',
     `export const APP_VERSION: string = ${JSON.stringify(version)};`,
     '',
+    'export type ChangelogLocale = \'en\' | \'zh-CN\';',
+    '',
     'export interface ChangelogSection {',
     '  category: string;',
     '  items: readonly string[];',
+    '}',
+    '',
+    'export interface ChangelogLocalizedContent {',
+    '  summary?: string;',
+    '  sections: readonly ChangelogSection[];',
     '}',
     '',
     'export interface ChangelogEntry {',
@@ -136,6 +269,7 @@ export function generateVersionModule(version, entries) {
     '  date: string | null;',
     '  summary?: string;',
     '  sections: readonly ChangelogSection[];',
+    '  locales?: Partial<Record<ChangelogLocale, ChangelogLocalizedContent>>;',
     '}',
     '',
     `export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = ${serializedEntries};`,

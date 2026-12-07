@@ -1,13 +1,15 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { BrowserWindow, app, dialog, screen } from 'electron';
+import { BrowserWindow, app, clipboard, dialog, nativeImage, screen } from 'electron';
 import { strToU8, zip, type AsyncZipOptions } from 'fflate';
 import { PDFDocument } from 'pdf-lib';
 import {
   getArtifactCommentsPath,
   getProjectDesignSystemPath,
   normalizeLocale,
+  type CopyPngToClipboardRequest,
+  type CopyPngToClipboardResult,
   type ExportArtifactRequest,
   type ExportArtifactResult,
   type ExportFormat,
@@ -269,6 +271,7 @@ async function renderSingleFrameOffscreen(
   mode: 'png' | 'pdf',
   scale: number,
   displayScale: number,
+  clipRect?: CopyPngToClipboardRequest['clipRect'],
 ): Promise<Buffer> {
   const tmpFile = path.join(tmpDir, `frame-${index}.html`);
   await fs.writeFile(tmpFile, frame.html, 'utf8');
@@ -285,13 +288,41 @@ async function renderSingleFrameOffscreen(
   await waitForPaint(win, 450);
 
   if (mode === 'png') {
-    const targetW = width * scale;
-    const targetH = fullHeight * scale;
-    if (scale === 2 && displayScale < 2) {
+    const zoomApplied = scale === 2 && displayScale < 2 ? 2 : 1;
+    if (zoomApplied === 2) {
       win.webContents.setZoomFactor(2);
       win.setContentSize(width * 2, fullHeight * 2);
       await waitForPaint(win, 450);
     }
+
+    if (clipRect && clipRect.width > 0 && clipRect.height > 0) {
+      const clampedX = Math.max(0, Math.min(width - 1, Math.floor(clipRect.x)));
+      const clampedY = Math.max(0, Math.min(fullHeight - 1, Math.floor(clipRect.y)));
+      const clampedW = Math.max(1, Math.min(width - clampedX, Math.ceil(clipRect.width)));
+      const clampedH = Math.max(1, Math.min(fullHeight - clampedY, Math.ceil(clipRect.height)));
+      const captureRect = {
+        x: Math.round(clampedX * zoomApplied),
+        y: Math.round(clampedY * zoomApplied),
+        width: Math.max(1, Math.round(clampedW * zoomApplied)),
+        height: Math.max(1, Math.round(clampedH * zoomApplied)),
+      };
+      const image = await withTimeout(
+        win.webContents.capturePage(captureRect),
+        15_000,
+        'capturePage',
+      );
+      const targetW = Math.max(1, Math.round(clampedW * scale));
+      const targetH = Math.max(1, Math.round(clampedH * scale));
+      const size = image.getSize();
+      const finalImage =
+        size.width !== targetW || size.height !== targetH
+          ? image.resize({ width: targetW, height: targetH, quality: 'best' })
+          : image;
+      return finalImage.toPNG();
+    }
+
+    const targetW = width * scale;
+    const targetH = fullHeight * scale;
     const image = await withTimeout(win.webContents.capturePage(), 15_000, 'capturePage');
     const size = image.getSize();
     const finalImage =
@@ -561,5 +592,64 @@ export async function exportArtifactNative(
       ok: false,
       error: err instanceof Error ? err.message : 'Export failed.',
     };
+  }
+}
+
+/**
+ * Renders a frame (or an element sub-rectangle within it) offscreen to PNG
+ * and writes the resulting image directly to the OS clipboard.
+ */
+export async function copyFramePngToClipboard(
+  request: CopyPngToClipboardRequest,
+): Promise<CopyPngToClipboardResult> {
+  const scale = request.scale === 1 ? 1 : 2;
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'antielement-copy-png-'));
+  let win: BrowserWindow | null = null;
+
+  try {
+    const displayScale = screen.getPrimaryDisplay().scaleFactor || 1;
+    win = new BrowserWindow({
+      show: false,
+      width: 1440,
+      height: 900,
+      useContentSize: true,
+      backgroundColor: '#ffffff',
+      webPreferences: {
+        offscreen: true,
+        backgroundThrottling: false,
+        partition: 'antielement-export',
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+    win.webContents.setFrameRate(60);
+
+    const pngBuf = await renderSingleFrameOffscreen(
+      win,
+      tmpDir,
+      request.frame,
+      0,
+      'png',
+      scale,
+      displayScale,
+      request.clipRect,
+    );
+    const img = nativeImage.createFromBuffer(pngBuf);
+    if (img.isEmpty()) {
+      return { ok: false, error: 'Captured PNG image was empty.' };
+    }
+    clipboard.writeImage(img);
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to copy PNG to clipboard.',
+    };
+  } finally {
+    if (win && !win.isDestroyed()) {
+      win.destroy();
+    }
+    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
   }
 }

@@ -98,6 +98,83 @@ export function isSafeUpdateUrl(rawUrl: string, allowedOverrideOrigin?: string |
   );
 }
 
+function extractGitHubApiRepoSlug(rawUrl: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+
+  if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== 'api.github.com') {
+    return null;
+  }
+
+  const match = parsed.pathname.match(/^\/repos\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/releases\/latest\/?$/);
+  return match?.[1] ?? null;
+}
+
+function isGitHubRateLimitResponse(res: Response, bodyText: string): boolean {
+  if (res.status === 429) {
+    return true;
+  }
+  if (res.status === 403) {
+    return (
+      res.headers.get('x-ratelimit-remaining') === '0' ||
+      /rate limit/i.test(bodyText)
+    );
+  }
+  return false;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Parse release download links and SHA-256 digests from GitHub's
+ * `/releases/expanded_assets/<tag>` HTML fragment.
+ */
+export function parseExpandedAssetsHtml(html: string, repoSlug: string): GitHubReleaseAsset[] {
+  const escapedSlug = escapeRegExp(repoSlug);
+  const hrefPattern = new RegExp(`href="(\\/${escapedSlug}\\/releases\\/download\\/[^"]+)"`, 'i');
+  const liPattern = /<li\b[^>]*>([\s\S]*?)<\/li>/gi;
+  const seenUrls = new Set<string>();
+  const assets: GitHubReleaseAsset[] = [];
+
+  let liMatch: RegExpExecArray | null;
+  while ((liMatch = liPattern.exec(html)) !== null) {
+    const block = liMatch[1] ?? '';
+    const hrefMatch = block.match(hrefPattern);
+    if (!hrefMatch?.[1]) {
+      continue;
+    }
+
+    const downloadUrl = `https://github.com${hrefMatch[1]}`;
+    if (seenUrls.has(downloadUrl)) {
+      continue;
+    }
+    seenUrls.add(downloadUrl);
+
+    const lastSegment = hrefMatch[1].split('/').pop() ?? '';
+    let decodedName = lastSegment;
+    try {
+      decodedName = decodeURIComponent(lastSegment);
+    } catch {
+      // Keep raw segment if percent-encoding is malformed.
+    }
+
+    const shaMatch = block.match(/sha256:([a-fA-F0-9]{64})/i);
+    assets.push({
+      name: decodedName,
+      browser_download_url: downloadUrl,
+      digest: shaMatch?.[1] ? `sha256:${shaMatch[1].toLowerCase()}` : undefined,
+    });
+  }
+
+  return assets;
+}
+
 function isMacZipAssetName(name: string): boolean {
   const lower = name.toLowerCase();
   if (!lower.endsWith('.zip')) {
@@ -429,6 +506,92 @@ export function createAppUpdater(options: AppUpdaterOptions): AppUpdaterControll
   );
   let activeAbortController: AbortController | null = null;
   let cancelRequested = false;
+  let cachedFeedEtag: string | null = null;
+  let cachedFeedPayload: GitHubReleasePayload | null = null;
+
+  const fetchGitHubWebReleaseFallback = async (
+    repoSlug: string,
+  ): Promise<GitHubReleasePayload | null> => {
+    const webLatestUrl = `https://github.com/${repoSlug}/releases/latest`;
+    if (!isSafeUpdateUrl(webLatestUrl, allowedOverrideOrigin)) {
+      return null;
+    }
+
+    const webRes = await fetchFn(webLatestUrl, {
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': `Antielement-Design/${currentVersion}`,
+      },
+      signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
+    });
+    if (!webRes.ok) {
+      return null;
+    }
+
+    let tagName = '';
+    try {
+      const json = (await webRes.json()) as { tag_name?: unknown };
+      if (typeof json.tag_name === 'string') {
+        tagName = json.tag_name.trim();
+      }
+    } catch {
+      // Fallback to redirected URL below if body isn't JSON.
+    }
+
+    if (!tagName && typeof webRes.url === 'string') {
+      const tagMatch = webRes.url.match(/\/releases\/tag\/([^/?#]+)/);
+      if (tagMatch?.[1]) {
+        try {
+          tagName = decodeURIComponent(tagMatch[1]).trim();
+        } catch {
+          tagName = tagMatch[1].trim();
+        }
+      }
+    }
+
+    const parsed = parseSemver(tagName);
+    if (!parsed) {
+      return null;
+    }
+
+    const releaseUrl = `https://github.com/${repoSlug}/releases/tag/${encodeURIComponent(tagName)}`;
+    const version = `${parsed.major}.${parsed.minor}.${parsed.patch}${
+      parsed.prerelease.length > 0 ? `-${parsed.prerelease.join('.')}` : ''
+    }`;
+    if (!isNewerVersion(version, currentVersion)) {
+      return {
+        tag_name: tagName,
+        html_url: releaseUrl,
+        assets: [],
+      };
+    }
+
+    let assets: GitHubReleaseAsset[] = [];
+    const expandedAssetsUrl = `https://github.com/${repoSlug}/releases/expanded_assets/${encodeURIComponent(tagName)}`;
+    if (isSafeUpdateUrl(expandedAssetsUrl, allowedOverrideOrigin)) {
+      try {
+        const assetsRes = await fetchFn(expandedAssetsUrl, {
+          headers: {
+            Accept: 'text/html',
+            'User-Agent': `Antielement-Design/${currentVersion}`,
+          },
+          signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
+        });
+        if (assetsRes.ok) {
+          const html = await assetsRes.text();
+          assets = parseExpandedAssetsHtml(html, repoSlug);
+        }
+      } catch {
+        // Best-effort asset discovery; user still gets releaseUrl for manual download.
+      }
+    }
+
+    return {
+      tag_name: tagName,
+      html_url: releaseUrl,
+      assets,
+    };
+  };
 
   const emitState = (next: AppUpdateState): AppUpdateState => {
     state = next;
@@ -498,18 +661,48 @@ export function createAppUpdater(options: AppUpdaterOptions): AppUpdaterControll
         throw new Error('Invalid update feed URL.');
       }
 
-      const res = await fetchFn(feedUrl, {
-        headers: {
-          Accept: 'application/vnd.github+json',
-          'User-Agent': `Antielement-Design/${currentVersion}`,
-        },
-        signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
-      });
-      if (!res.ok) {
-        throw new Error(`Update check returned HTTP ${res.status}.`);
+      const requestHeaders: Record<string, string> = {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': `Antielement-Design/${currentVersion}`,
+      };
+      if (cachedFeedEtag) {
+        requestHeaders['If-None-Match'] = cachedFeedEtag;
       }
 
-      const payload = (await res.json()) as GitHubReleasePayload;
+      const res = await fetchFn(feedUrl, {
+        headers: requestHeaders,
+        signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
+      });
+
+      let payload: GitHubReleasePayload | null = null;
+      if (res.status === 304 && cachedFeedPayload) {
+        payload = cachedFeedPayload;
+      } else if (res.ok) {
+        payload = (await res.json()) as GitHubReleasePayload;
+        cachedFeedPayload = payload;
+        const etag = res.headers.get('etag')?.trim();
+        if (etag) {
+          cachedFeedEtag = etag;
+        }
+      } else {
+        const errorBody = await res.text().catch(() => '');
+        const rateLimited = isGitHubRateLimitResponse(res, errorBody);
+        if (res.status === 403 || res.status === 429) {
+          const repoSlug = extractGitHubApiRepoSlug(feedUrl);
+          if (repoSlug) {
+            payload = await fetchGitHubWebReleaseFallback(repoSlug).catch(() => null);
+          }
+        }
+        if (!payload) {
+          if (rateLimited) {
+            throw new Error(
+              'GitHub API rate limit exceeded. Please try again later or open GitHub Releases.',
+            );
+          }
+          throw new Error(`Update check returned HTTP ${res.status}.`);
+        }
+      }
+
       const selected = selectMacReleaseAssets(payload, arch);
       const checkedAt = new Date().toISOString();
 

@@ -2,9 +2,16 @@
 
 export const APP_VERSION: string = "0.1.1";
 
+export type ChangelogLocale = 'en' | 'zh-CN';
+
 export interface ChangelogSection {
   category: string;
   items: readonly string[];
+}
+
+export interface ChangelogLocalizedContent {
+  summary?: string;
+  sections: readonly ChangelogSection[];
 }
 
 export interface ChangelogEntry {
@@ -12,6 +19,7 @@ export interface ChangelogEntry {
   date: string | null;
   summary?: string;
   sections: readonly ChangelogSection[];
+  locales?: Partial<Record<ChangelogLocale, ChangelogLocalizedContent>>;
 }
 
 export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
@@ -22,17 +30,53 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
       {
         "category": "Fixed",
         "items": [
-          "Enabled explicit macOS ad-hoc code signing (`identity: \"-\"`, `hardenedRuntime: false`, `timestamp: none`) in `electron-builder` so downloaded `.dmg` bundles pass strict `codesign` verification and can be opened via **System Settings → Privacy & Security → Open Anyway** instead of reporting the app as damaged."
+          "Fixed an issue where downloaded macOS builds could be reported as damaged; the app can now be approved normally in System Settings → Privacy & Security."
         ]
       },
       {
         "category": "Changed",
         "items": [
-          "Refreshed `README.md` with product screenshots and first-launch macOS Gatekeeper approval guidance."
+          "Updated product overview and first-launch guidance for macOS."
         ]
       }
     ],
-    "summary": "Patch release enabling macOS ad-hoc code signing so downloaded `.dmg` builds can be approved in macOS Privacy & Security, plus refreshed product documentation."
+    "summary": "Improved macOS installation so downloaded builds open reliably.",
+    "locales": {
+      "zh-CN": {
+        "summary": "优化 macOS 安装体验，修复下载后无法正常打开的问题。",
+        "sections": [
+          {
+            "category": "Fixed",
+            "items": [
+              "修复 macOS 安装包下载后提示应用已损坏的问题，现在可在系统设置的「隐私与安全性」中正常允许打开。"
+            ]
+          },
+          {
+            "category": "Changed",
+            "items": [
+              "更新产品介绍与 macOS 首次启动指引。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Improved macOS installation so downloaded builds open reliably.",
+        "sections": [
+          {
+            "category": "Fixed",
+            "items": [
+              "Fixed an issue where downloaded macOS builds could be reported as damaged; the app can now be approved normally in System Settings → Privacy & Security."
+            ]
+          },
+          {
+            "category": "Changed",
+            "items": [
+              "Updated product overview and first-launch guidance for macOS."
+            ]
+          }
+        ]
+      }
+    }
   },
   {
     "version": "0.1.0",
@@ -41,29 +85,67 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
       {
         "category": "Added",
         "items": [
-          "Multi-artboard canvas overview and focused single-page Prototype View (`Fill` / `Fit`) with artboard switcher and interactive Play mode.",
-          "Native offscreen export for single artboards (`PNG 1x`, `PNG 2x`, `PDF`, `HTML`) and multi-artboard / entire artifact bundles (`.pdf`, `.zip`).",
-          "Live local daemon (`Project -> Artifact -> DESIGN.md`) with WebSocket sync, pinned canvas comments, element style overrides, and `/*EDITMODE-BEGIN*/` writeback.",
-          "Structure-first progressive artboard skeleton loading and universal sanitized error dialogs across startup, daemon, import, export, and save flows.",
-          "Self-contained macOS Antigravity plugin (`studio` MCP server, MCP App preview pane, `assets/logo.svg` plugin icon, and core design skills) bundled inside the desktop `.app` with one-click Install / Update setup.",
-          "Claude Design `.html` / `.zip` / bundle folder import with inline asset resolution and optional `DESIGN.md` extraction."
-        ]
-      },
-      {
-        "category": "Changed",
-        "items": [
-          "Standardized all workspace packages, daemon, MCP server, and plugin manifests on unified `0.1.0` version management synced from root `package.json` and `CHANGELOG.md`.",
-          "Updated `design-comments` and `design-orchestrator` skills to summarize visual edits in clear, user-facing language."
+          "Multi-artboard canvas overview and focused single-page view with quick artboard switching and interactive Play mode.",
+          "Native export for individual artboards or full artifacts in PNG (1x / 2x), PDF, HTML, and ZIP archives.",
+          "Pinned canvas comments and inline element style adjustments synced live with your local projects.",
+          "Bundled Antigravity plugin with one-click install and update from the desktop app.",
+          "Support for importing HTML files, ZIP archives, and bundle folders with optional design system extraction."
         ]
       },
       {
         "category": "Fixed",
         "items": [
-          "Resolved Play mode iframe interaction blocking and native offscreen artboard export hangs on macOS.",
-          "Fixed export and action popover outside-click and Escape key dismissal over live canvas iframes and Home cards."
+          "Fixed blocked interactions in Play mode and stalls when exporting certain artboards.",
+          "Fixed export and action popovers not closing on outside clicks or pressing Escape."
         ]
       }
     ],
-    "summary": "Initial macOS release pairing the Antielement Design desktop studio with the bundled Antigravity plugin."
+    "summary": "Initial macOS release of Antielement Design for previewing, annotating, and iterating on designs with Antigravity.",
+    "locales": {
+      "zh-CN": {
+        "summary": "Antielement Design 首个 macOS 桌面版发布，支持与 Antigravity 协同完成设计稿预览、标注与迭代。",
+        "sections": [
+          {
+            "category": "Added",
+            "items": [
+              "支持多画板总览与单页原型视图，支持画板快速切换与可交互的 Play 预览模式。",
+              "支持将单个画板或整套设计稿导出为 PNG（1x / 2x）、PDF、HTML 或打包归档。",
+              "支持画布钉选评论、选中元素微调样式，并与本地项目实时同步。",
+              "内置 Antigravity 插件，支持一键安装、更新与连接。",
+              "支持导入设计稿 HTML、压缩包或目录，并自动识别或提取设计系统。"
+            ]
+          },
+          {
+            "category": "Fixed",
+            "items": [
+              "修复 Play 模式下画面交互被遮挡的问题，以及部分画板导出时卡住的情况。",
+              "修复在画布与首页打开的导出、操作菜单无法通过点击外部或按 Esc 关闭的问题。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Initial macOS release of Antielement Design for previewing, annotating, and iterating on designs with Antigravity.",
+        "sections": [
+          {
+            "category": "Added",
+            "items": [
+              "Multi-artboard canvas overview and focused single-page view with quick artboard switching and interactive Play mode.",
+              "Native export for individual artboards or full artifacts in PNG (1x / 2x), PDF, HTML, and ZIP archives.",
+              "Pinned canvas comments and inline element style adjustments synced live with your local projects.",
+              "Bundled Antigravity plugin with one-click install and update from the desktop app.",
+              "Support for importing HTML files, ZIP archives, and bundle folders with optional design system extraction."
+            ]
+          },
+          {
+            "category": "Fixed",
+            "items": [
+              "Fixed blocked interactions in Play mode and stalls when exporting certain artboards.",
+              "Fixed export and action popovers not closing on outside clicks or pressing Escape."
+            ]
+          }
+        ]
+      }
+    }
   }
 ];

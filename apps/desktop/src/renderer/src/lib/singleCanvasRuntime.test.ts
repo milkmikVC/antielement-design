@@ -361,4 +361,40 @@ describe('injectSingleCanvasRuntime', () => {
     expect(decodedBridgeJs).toContain('__ae_child_lock_blocked');
     expect(decodedBridgeJs).toContain('findOutermostLockedChildAncestor');
   });
+
+  it('defaults right-click to page container selection while preserving left-selected element right-click and shortcuts', () => {
+    const canvasHtml = injectSingleCanvasRuntime(
+      '<section data-ae-frame="home" data-title="Home"><button>Action</button></section>',
+    );
+    const runtimeMatch = canvasHtml.match(/<script data-ae-runtime="1">([\s\S]*?)<\/script>/);
+    expect(runtimeMatch?.[1]).toBeTruthy();
+    const runtimeBody = runtimeMatch![1]!;
+    expect(() => new Function(runtimeBody)).not.toThrow();
+
+    const bridgeMatch = runtimeBody.match(
+      /var CHILD_BRIDGE_URI = "data:text\/javascript;charset=utf-8;base64,([^"]+)";/,
+    );
+    expect(bridgeMatch?.[1]).toBeTruthy();
+    const decodedBridgeJs = new TextDecoder().decode(
+      Uint8Array.from(atob(bridgeMatch![1]!), (c) => c.charCodeAt(0)),
+    );
+    expect(() => new Function(decodedBridgeJs)).not.toThrow();
+
+    expect(runtimeBody).toContain('function selectFrameContainer(');
+    expect(runtimeBody).toContain("type: '__studio_frame_selected'");
+    expect(runtimeBody).toContain("type: '__studio_canvas_shortcut'");
+    expect(runtimeBody).toContain("type: '__studio_dismiss_context_menu'");
+    expect(runtimeBody).toContain("selectedTarget.kind === 'frame-container'");
+    expect(decodedBridgeJs).toContain('activeSelectedEl');
+    expect(decodedBridgeJs).toContain('__ae_child_clear_active_el');
+    expect(decodedBridgeJs).toContain('__ae_child_shortcut');
+    expect(decodedBridgeJs).toContain('__ae_child_dismiss_context_menu');
+    expect(decodedBridgeJs).toContain("return 'undo'");
+    expect(decodedBridgeJs).toContain("return 'redo'");
+    expect(runtimeBody).toContain("return 'undo'");
+    expect(runtimeBody).toContain("return 'redo'");
+    expect(runtimeBody).toContain('translate3d(');
+    expect(runtimeBody).toContain('data-zooming');
+    expect(runtimeBody).toContain('__studio_viewport_transform_active');
+  });
 });

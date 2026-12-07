@@ -37,71 +37,87 @@ function summarizeReleaseNotes(notes: string): string {
   return `${cleaned.slice(0, 277).trimEnd()}...`;
 }
 
-function getCategoryBadgeClass(category: string): string {
-  const normalized = category.trim().toLowerCase();
-  if (normalized === 'added') {
-    return 'border-emerald-500/20 bg-emerald-500/10 text-emerald-700';
+function renderInlineMarkdown(text: string): React.ReactNode {
+  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  if (parts.length === 1) {
+    return text;
   }
-  if (normalized === 'changed') {
-    return 'border-[#1a73e8]/20 bg-[#e8f0fe] text-[#1a73e8]';
-  }
-  if (normalized === 'fixed') {
-    return 'border-amber-500/25 bg-amber-500/10 text-amber-800';
-  }
-  return 'border-border bg-black/[0.04] text-muted-foreground';
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return (
+        <strong key={idx} className="font-medium text-foreground">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      return (
+        <code
+          key={idx}
+          className="rounded bg-foreground/[0.06] px-1 py-0.5 font-mono text-[0.9em] text-foreground"
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
 }
 
 const ReleaseEntryBlock: React.FC<{ entry: ChangelogEntry }> = ({ entry }) => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const isCurrent = entry.version === APP_VERSION;
+  const localized = entry.locales?.[locale] ?? entry.locales?.en;
+  const summary = localized?.summary ?? entry.summary;
+  const sections = localized?.sections ?? entry.sections;
 
   const translateCategory = (category: string): string => {
     const normalized = category.trim().toLowerCase();
-    if (normalized === 'added') return t('changelog.catAdded');
-    if (normalized === 'changed') return t('changelog.catChanged');
-    if (normalized === 'fixed') return t('changelog.catFixed');
+    if (normalized === 'added' || normalized === '新增') return t('changelog.catAdded');
+    if (normalized === 'changed' || normalized === '变更' || normalized === '优化' || normalized === '改进') {
+      return t('changelog.catChanged');
+    }
+    if (normalized === 'fixed' || normalized === '修复') return t('changelog.catFixed');
     return category;
   };
 
   return (
-    <section className="rounded-xl border border-border bg-background/60 p-4">
+    <section className="py-5 first:pt-1 last:pb-1">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <h3 className="text-[14px] font-semibold tracking-[-0.015em] text-foreground tabular-nums">
+          <h3 className="text-[15px] font-semibold tracking-[-0.02em] text-foreground tabular-nums">
             v{entry.version}
           </h3>
           {isCurrent ? (
-            <span className="inline-flex items-center rounded-full border border-accent/25 bg-accent/10 px-2 py-0.5 text-[10.5px] font-semibold text-accent">
+            <span className="inline-flex items-center rounded-full border border-accent/20 bg-accent/10 px-2 py-0.5 text-[10.5px] font-medium text-accent">
               {t('changelog.currentBadge')}
             </span>
           ) : null}
         </div>
         {entry.date ? (
-          <span className="text-[11.5px] font-medium text-muted-foreground tabular-nums">
+          <span className="text-[12px] font-medium text-subtle-foreground tabular-nums">
             {entry.date}
           </span>
         ) : null}
       </div>
 
-      {entry.summary ? (
-        <p className="mt-2 text-[12.5px] leading-relaxed text-muted-foreground">{entry.summary}</p>
+      {summary ? (
+        <p className="mt-2 text-[13px] leading-relaxed text-muted-foreground">
+          {renderInlineMarkdown(summary)}
+        </p>
       ) : null}
 
-      {entry.sections.length > 0 ? (
-        <div className="mt-3 space-y-3">
-          {entry.sections.map((section) => (
+      {sections.length > 0 ? (
+        <div className="mt-3.5 space-y-3">
+          {sections.map((section) => (
             <div key={`${entry.version}-${section.category}`}>
-              <span
-                className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-[10.5px] font-semibold tracking-[0.01em] ${getCategoryBadgeClass(
-                  section.category,
-                )}`}
-              >
+              <h4 className="text-[11.5px] font-semibold text-foreground/70">
                 {translateCategory(section.category)}
-              </span>
-              <ul className="mt-1.5 space-y-1.5 pl-4 text-[12.5px] leading-relaxed text-foreground/90">
+              </h4>
+              <ul className="mt-1.5 space-y-1.5 pl-4 text-[13px] leading-[1.6] text-foreground/90">
                 {section.items.map((item, idx) => (
                   <li key={idx} className="list-disc marker:text-subtle-foreground">
-                    {item}
+                    {renderInlineMarkdown(item)}
                   </li>
                 ))}
               </ul>
@@ -136,9 +152,9 @@ const UpdateStatusBanner: React.FC<UpdateStatusBannerProps> = ({
 
   if (status === 'checking') {
     return (
-      <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-background/60 px-3.5 py-2.5">
+      <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface-elevated/70 px-3.5 py-2.5">
         <div className="flex items-center gap-2 text-[12.5px] text-muted-foreground">
-          <Icon icon="heroicons:arrow-path" className="h-4 w-4 animate-spin text-foreground/70" />
+          <Icon icon="heroicons:arrow-path" className="h-3.5 w-3.5 animate-spin text-foreground/70" />
           <span>{t('changelog.checkingUpdates')}</span>
         </div>
         <Button variant="default" size="sm" disabled className="h-7 px-2.5 text-[11.5px]">
@@ -151,7 +167,7 @@ const UpdateStatusBanner: React.FC<UpdateStatusBannerProps> = ({
   if (status === 'available' && release) {
     const summary = summarizeReleaseNotes(release.notes);
     return (
-      <div className="rounded-xl border border-accent/25 bg-accent/[0.05] p-3.5">
+      <div className="rounded-xl border border-accent/25 bg-accent/[0.04] p-3.5">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <span className="h-2 w-2 rounded-full bg-accent" />
@@ -238,9 +254,9 @@ const UpdateStatusBanner: React.FC<UpdateStatusBannerProps> = ({
           </span>
         </div>
 
-        <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-black/[0.08]">
+        <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-foreground/[0.08]">
           <div
-            className={`h-full rounded-full bg-[#14161b] transition-all duration-150 ${
+            className={`h-full rounded-full bg-accent transition-all duration-150 ${
               isVerifying ? 'animate-pulse' : ''
             }`}
             style={{ width: `${isVerifying ? 100 : Math.max(4, pct)}%` }}
@@ -264,7 +280,7 @@ const UpdateStatusBanner: React.FC<UpdateStatusBannerProps> = ({
 
   if (status === 'ready-to-install' && release) {
     return (
-      <div className="flex items-center justify-between gap-3 rounded-xl border border-success/25 bg-success/10 p-3.5">
+      <div className="flex items-center justify-between gap-3 rounded-xl border border-success/25 bg-success/[0.06] p-3.5">
         <div className="min-w-0">
           <div className="flex items-center gap-1.5 text-[13px] font-semibold text-foreground">
             <Icon icon="heroicons:check-circle" className="h-4 w-4 shrink-0 text-success" />
@@ -311,10 +327,14 @@ const UpdateStatusBanner: React.FC<UpdateStatusBannerProps> = ({
     };
 
     return (
-      <div className="rounded-xl border border-danger/25 bg-danger/10 p-3.5">
+      <div className="rounded-xl border border-danger/25 bg-danger/[0.05] p-3.5">
         <div className="flex items-start gap-2 text-[12px] text-danger">
           <Icon icon="heroicons:exclamation-triangle" className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>{updateState.error ?? t('changelog.updateErrorFallback')}</span>
+          <span>
+            {updateState.error && /rate limit/i.test(updateState.error)
+              ? t('changelog.updateRateLimited')
+              : (updateState.error ?? t('changelog.updateErrorFallback'))}
+          </span>
         </div>
         <div className="mt-2.5 flex flex-wrap items-center gap-2">
           {updateState.canRetry ? (
@@ -338,11 +358,11 @@ const UpdateStatusBanner: React.FC<UpdateStatusBannerProps> = ({
   }
 
   return (
-    <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-background/60 px-3.5 py-2.5">
+    <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface-elevated/70 px-3.5 py-2.5">
       <div className="flex items-center gap-2 text-[12.5px] text-muted-foreground">
         {status === 'up-to-date' ? (
           <>
-            <Icon icon="heroicons:check-circle" className="h-4 w-4 text-success" />
+            <Icon icon="heroicons:check-circle" className="h-4 w-4 shrink-0 text-success" />
             <span className="font-medium text-foreground">{t('changelog.upToDate')}</span>
             <span className="text-[11.5px] tabular-nums">(v{APP_VERSION})</span>
           </>
@@ -411,26 +431,19 @@ export const ChangelogDialog: React.FC<ChangelogDialogProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="ae-dialog-in flex w-full max-w-[560px] flex-col overflow-hidden rounded-2xl border border-border-strong bg-surface text-foreground shadow-[0_24px_64px_rgba(17,19,24,0.18)]"
+        className="ae-dialog-in flex w-full max-w-[540px] flex-col overflow-hidden rounded-2xl border border-border-strong bg-surface text-foreground shadow-[0_24px_64px_rgba(17,19,24,0.18)]"
       >
-        <div className="flex items-start justify-between gap-3 border-b border-border px-5 py-4">
-          <div className="flex items-start gap-3">
-            <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-border bg-background text-foreground">
-              <Icon icon="heroicons:sparkles" className="h-4.5 w-4.5" />
-            </div>
+        <div className="flex items-start justify-between gap-3 px-6 pt-5 pb-4">
+          <div className="flex items-center gap-3">
+            <Icon icon="lucide:circle-fading-arrow-up" className="h-[26px] w-[26px] shrink-0 text-accent" />
             <div>
-              <div className="flex items-center gap-2">
-                <h2
-                  id="ae-changelog-title"
-                  className="text-[15px] font-semibold tracking-[-0.02em] text-foreground"
-                >
-                  {t('changelog.title')}
-                </h2>
-                <span className="inline-flex items-center rounded-full border border-border bg-background px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
-                  v{APP_VERSION}
-                </span>
-              </div>
-              <p className="mt-0.5 text-[12.5px] text-muted-foreground">
+              <h2
+                id="ae-changelog-title"
+                className="text-[15px] font-semibold tracking-[-0.02em] text-foreground"
+              >
+                {t('changelog.title')}
+              </h2>
+              <p className="mt-0.5 text-[12px] text-muted-foreground">
                 {t('changelog.subtitle')}
               </p>
             </div>
@@ -449,7 +462,7 @@ export const ChangelogDialog: React.FC<ChangelogDialogProps> = ({
         </div>
 
         {updateState ? (
-          <div className="border-b border-border px-5 py-3.5">
+          <div className="px-6 pb-3">
             <UpdateStatusBanner
               updateState={updateState}
               onCheckUpdates={onCheckUpdates}
@@ -461,7 +474,7 @@ export const ChangelogDialog: React.FC<ChangelogDialogProps> = ({
           </div>
         ) : null}
 
-        <div className="max-h-[55vh] overflow-y-auto px-5 py-4">
+        <div className="max-h-[55vh] overflow-y-auto px-6 py-2">
           {CHANGELOG_ENTRIES.length === 0 ? (
             <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border bg-background/40 px-6 py-10 text-center">
               <Icon icon="heroicons:document-text" className="h-7 w-7 text-subtle-foreground" />
@@ -473,7 +486,7 @@ export const ChangelogDialog: React.FC<ChangelogDialogProps> = ({
               </p>
             </div>
           ) : (
-            <div className="space-y-3.5">
+            <div className="divide-y divide-border">
               {CHANGELOG_ENTRIES.map((entry) => (
                 <ReleaseEntryBlock key={`${entry.version}-${entry.date ?? 'nodate'}`} entry={entry} />
               ))}
@@ -481,11 +494,17 @@ export const ChangelogDialog: React.FC<ChangelogDialogProps> = ({
           )}
         </div>
 
-        <div className="flex items-center justify-between border-t border-border px-5 py-3.5">
-          <span className="text-[12px] font-medium tabular-nums text-muted-foreground">
+        <div className="flex items-center justify-between border-t border-border px-6 py-3">
+          <span className="text-[12px] font-medium tabular-nums text-subtle-foreground">
             {t('changelog.footerBrand', { version: APP_VERSION })}
           </span>
-          <Button variant="primary" disabled={isInstalling} onClick={onClose}>
+          <Button
+            variant="default"
+            size="sm"
+            className="h-8 px-3.5 text-[12.5px]"
+            disabled={isInstalling}
+            onClick={onClose}
+          >
             {t('common.close')}
           </Button>
         </div>

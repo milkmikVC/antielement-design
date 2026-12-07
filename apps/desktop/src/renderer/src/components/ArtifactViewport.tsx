@@ -22,6 +22,11 @@ import googleSansLatinExtUrl from '../assets/fonts/google-sans-latin-ext.woff2?u
 import googleSansLatinUrl from '../assets/fonts/google-sans-latin.woff2?url';
 import { ArtboardExportMenu, type ArtboardExportTarget } from './ArtboardExportMenu';
 import {
+  CanvasContextMenu,
+  type CanvasContextAction,
+  type CanvasContextMenuState,
+} from './CanvasContextMenu';
+import {
   DesignSystemTokenEditorPopover,
   type DsEditorState,
   type DsTypeLiveView,
@@ -49,19 +54,8 @@ interface PendingCommentDraft {
   y: number;
 }
 
-interface CanvasContextMenuState {
-  targetKind: 'artifact' | 'frame' | 'element';
-  frameId?: string;
-  frameTitle?: string;
-  selector?: string;
-  dcId?: string;
-  label?: string;
-  isLocked: boolean;
-  frameLocked: boolean;
-  artifactLocked: boolean;
-  x: number;
-  y: number;
-}
+export type CanvasShortcutAction = CanvasContextAction | 'undo' | 'redo';
+export type { CanvasContextAction, CanvasContextMenuState };
 
 interface ArtifactViewportProps {
   artifactId: string;
@@ -78,6 +72,10 @@ interface ArtifactViewportProps {
   totalFrames: number;
   exporting: boolean;
   exportProgress: ExportProgressEvent | null;
+  canPasteForTarget: (targetKind: 'artifact' | 'frame' | 'element') => boolean;
+  hasCopiedProperties: boolean;
+  copyingPng: boolean;
+  canDeleteContextTarget: (menu: CanvasContextMenuState) => boolean;
   registerIframe: (iframe: HTMLIFrameElement | null) => void;
   onViewportStateChange: (state: {
     zoom: number;
@@ -89,6 +87,17 @@ interface ArtifactViewportProps {
   }) => void;
   onPinSelect: (commentId: string) => void;
   onElementSelect: (selection: SelectedElementInfo | null) => void;
+  onFrameContainerSelect: (
+    frame: {
+      frameId: string;
+      frameTitle: string;
+      isLocked: boolean;
+      styles?: ComputedElementStyles;
+    } | null,
+  ) => void;
+  onFrameStylesUpdated: (frameId: string, styles: ComputedElementStyles) => void;
+  onContextAction: (action: CanvasContextAction, menu: CanvasContextMenuState) => void;
+  onCanvasShortcut: (action: CanvasShortcutAction) => void;
   onSelectionLockChange: (isLocked: boolean) => void;
   onSelectionRectChange: (payload: {
     rect: SelectionScreenRect;
@@ -128,16 +137,24 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
   totalFrames,
   exporting,
   exportProgress,
+  canPasteForTarget,
+  hasCopiedProperties,
+  copyingPng,
+  canDeleteContextTarget,
   registerIframe,
   onViewportStateChange,
   onPinSelect,
   onElementSelect,
+  onFrameContainerSelect,
+  onFrameStylesUpdated,
+  onContextAction,
+  onCanvasShortcut,
   onSelectionLockChange,
   onSelectionRectChange,
   onApplyElementStyle,
   onDsTokenCommit,
   onToggleProperties,
-  onToggleArtifactLock,
+  onToggleArtifactLock: _onToggleArtifactLock,
   onToggleFrameLock,
   onToggleElementLock,
   onLockBlockedNotice,
@@ -155,6 +172,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
   const [exportMenuTarget, setExportMenuTarget] = useState<ArtboardExportTarget | null>(null);
   const [dsEditor, setDsEditor] = useState<DsEditorState | null>(null);
   const [contextMenu, setContextMenu] = useState<CanvasContextMenuState | null>(null);
+  const [transforming, setTransforming] = useState(false);
   const [commentText, setCommentText] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>({
@@ -166,6 +184,9 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
     onViewportStateChange,
     onPinSelect,
     onElementSelect,
+    onFrameContainerSelect,
+    onFrameStylesUpdated,
+    onCanvasShortcut,
     onSelectionLockChange,
     onSelectionRectChange,
     onDsTokenCommit,
@@ -178,6 +199,9 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
     onViewportStateChange,
     onPinSelect,
     onElementSelect,
+    onFrameContainerSelect,
+    onFrameStylesUpdated,
+    onCanvasShortcut,
     onSelectionLockChange,
     onSelectionRectChange,
     onDsTokenCommit,
@@ -279,17 +303,35 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
     if (!contextMenu) {
       return;
     }
-    const onDismissPointer = () => setContextMenu(null);
+    const isInsideMenu = (target: EventTarget | null) =>
+      target instanceof Element && Boolean(target.closest('[data-ae-context-menu="1"]'));
+    const onDismissPointer = (e: PointerEvent) => {
+      if (isInsideMenu(e.target)) {
+        return;
+      }
+      setContextMenu(null);
+    };
+    const onDismissWheel = (e: WheelEvent) => {
+      if (isInsideMenu(e.target)) {
+        return;
+      }
+      setContextMenu(null);
+    };
     const onDismissKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setContextMenu(null);
       }
     };
-    window.addEventListener('pointerdown', onDismissPointer);
-    window.addEventListener('keydown', onDismissKey);
+    const onDismissBlur = () => setContextMenu(null);
+    window.addEventListener('pointerdown', onDismissPointer, true);
+    window.addEventListener('wheel', onDismissWheel, true);
+    window.addEventListener('keydown', onDismissKey, true);
+    window.addEventListener('blur', onDismissBlur);
     return () => {
-      window.removeEventListener('pointerdown', onDismissPointer);
-      window.removeEventListener('keydown', onDismissKey);
+      window.removeEventListener('pointerdown', onDismissPointer, true);
+      window.removeEventListener('wheel', onDismissWheel, true);
+      window.removeEventListener('keydown', onDismissKey, true);
+      window.removeEventListener('blur', onDismissBlur);
     };
   }, [contextMenu]);
 
@@ -298,6 +340,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
     setExportMenuTarget(null);
     setDsEditor(null);
     setContextMenu(null);
+    setTransforming(false);
     setCommentText('');
   }, [artifactId]);
 
@@ -371,9 +414,35 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
           x: cx,
           y: cy,
         });
-      } else if (data.type === '__studio_element_selected') {
+      } else if (data.type === '__studio_viewport_transform_active') {
+        setTransforming(Boolean(data.active));
+      } else if (data.type === '__studio_dismiss_context_menu') {
         setContextMenu(null);
-        cbs.onElementSelect((data.selection as SelectedElementInfo | null) ?? null);
+      } else if (data.type === '__studio_element_selected') {
+        const nextSel = (data.selection as SelectedElementInfo | null) ?? null;
+        if (nextSel) {
+          setContextMenu(null);
+        }
+        cbs.onElementSelect(nextSel);
+      } else if (data.type === '__studio_frame_selected') {
+        if (typeof data.frameId === 'string') {
+          cbs.onFrameContainerSelect({
+            frameId: data.frameId,
+            frameTitle: typeof data.frameTitle === 'string' ? data.frameTitle : data.frameId,
+            isLocked: Boolean(data.isLocked),
+            styles: data.styles as ComputedElementStyles | undefined,
+          });
+        } else {
+          cbs.onFrameContainerSelect(null);
+        }
+      } else if (
+        data.type === '__studio_frame_styles_updated' &&
+        typeof data.frameId === 'string' &&
+        data.styles
+      ) {
+        cbs.onFrameStylesUpdated(data.frameId, data.styles as ComputedElementStyles);
+      } else if (data.type === '__studio_canvas_shortcut' && typeof data.action === 'string') {
+        cbs.onCanvasShortcut(data.action as CanvasShortcutAction);
       } else if (data.type === '__studio_selection_lock_state') {
         cbs.onSelectionLockChange(Boolean(data.isLocked));
       } else if (data.type === '__studio_toggle_frame_lock' && typeof data.frameId === 'string') {
@@ -389,8 +458,9 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
       } else if (data.type === '__studio_context_menu') {
         const cx = typeof data.clientX === 'number' ? data.clientX : 200;
         const cy = typeof data.clientY === 'number' ? data.clientY : 160;
-        const maxW = Math.max(240, stageWidthRef.current);
-        const maxH = Math.max(180, stageHeightRef.current);
+        const elRectRaw = data.elementRect as
+          | { x?: unknown; y?: unknown; width?: unknown; height?: unknown }
+          | undefined;
         setContextMenu({
           targetKind:
             data.targetKind === 'artifact'
@@ -400,14 +470,33 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
                 : 'element',
           frameId: typeof data.frameId === 'string' ? data.frameId : undefined,
           frameTitle: typeof data.frameTitle === 'string' ? data.frameTitle : undefined,
+          frameIndex: typeof data.frameIndex === 'number' ? data.frameIndex : undefined,
+          totalFrames: typeof data.totalFrames === 'number' ? data.totalFrames : undefined,
           selector: typeof data.selector === 'string' ? data.selector : undefined,
           dcId: typeof data.dcId === 'string' ? data.dcId : undefined,
           label: typeof data.label === 'string' ? data.label : undefined,
+          styles: data.styles as ComputedElementStyles | undefined,
+          elementRect:
+            elRectRaw &&
+            typeof elRectRaw.x === 'number' &&
+            typeof elRectRaw.y === 'number' &&
+            typeof elRectRaw.width === 'number' &&
+            typeof elRectRaw.height === 'number'
+              ? {
+                  x: elRectRaw.x,
+                  y: elRectRaw.y,
+                  width: elRectRaw.width,
+                  height: elRectRaw.height,
+                }
+              : undefined,
+          outerHtml: typeof data.outerHtml === 'string' ? data.outerHtml : undefined,
+          canMoveFirst: typeof data.canMoveFirst === 'boolean' ? data.canMoveFirst : undefined,
+          canMoveLast: typeof data.canMoveLast === 'boolean' ? data.canMoveLast : undefined,
           isLocked: Boolean(data.isLocked),
           frameLocked: Boolean(data.frameLocked),
           artifactLocked: Boolean(data.artifactLocked),
-          x: Math.max(12, Math.min(maxW - 220, cx)),
-          y: Math.max(12, Math.min(maxH - 130, cy)),
+          x: cx,
+          y: cy,
         });
       } else if (data.type === '__studio_selection_rect' && data.rect) {
         cbs.onSelectionRectChange({
@@ -535,7 +624,13 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
         onLoad={syncIframeState}
       />
 
-      {!isDesignSystem && !artifactLocked && toolMode === 'interact' && selectedElement && !draft ? (
+      {!isDesignSystem &&
+      !artifactLocked &&
+      toolMode === 'interact' &&
+      selectedElement &&
+      !draft &&
+      !contextMenu &&
+      !transforming ? (
         <ElementSelectionToolbar
           selection={selectedElement}
           stageWidth={stageSize.width}
@@ -556,106 +651,21 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
       ) : null}
 
       {contextMenu ? (
-        <div
-          role="menu"
-          onPointerDown={(e) => e.stopPropagation()}
-          onClick={(e) => e.stopPropagation()}
-          onContextMenu={(e) => e.preventDefault()}
-          style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
-          className="ae-glass ae-pop-in absolute z-40 min-w-[196px] rounded-[14px] border border-border-strong bg-surface/98 p-1.5 text-foreground shadow-[var(--ae-shadow-pop)] backdrop-blur-md"
-        >
-          {contextMenu.targetKind === 'artifact' || contextMenu.artifactLocked ? (
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setContextMenu(null);
-                onToggleArtifactLock();
-              }}
-              className="flex w-full cursor-pointer items-center gap-2 rounded-[9px] px-2.5 py-2 text-left text-[13px] text-foreground transition-colors hover:bg-black/[0.055]"
-            >
-              <Icon icon="lucide:lock-open" className="h-3.5 w-3.5 text-amber-600" />
-              <span>{t('viewport.unlockArtifact')}</span>
-            </button>
-          ) : (
-            <>
-              {contextMenu.targetKind === 'element' && contextMenu.frameId && contextMenu.selector ? (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    const target = contextMenu;
-                    setContextMenu(null);
-                    onToggleElementLock({
-                      frameId: target.frameId!,
-                      selector: target.selector!,
-                      dcId: target.dcId,
-                      label: target.label,
-                    });
-                  }}
-                  className="flex w-full cursor-pointer items-center gap-2 rounded-[9px] px-2.5 py-2 text-left text-[13px] text-foreground transition-colors hover:bg-black/[0.055]"
-                >
-                  <Icon
-                    icon={contextMenu.isLocked ? 'lucide:lock-open' : 'lucide:lock'}
-                    className={`h-3.5 w-3.5 ${contextMenu.isLocked ? 'text-amber-600' : 'text-foreground'}`}
-                  />
-                  <span>
-                    {contextMenu.isLocked ? t('viewport.unlockElement') : t('viewport.lockElement')}
-                  </span>
-                </button>
-              ) : null}
-
-              {!isDesignSystem && contextMenu.frameId ? (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    const fid = contextMenu.frameId!;
-                    setContextMenu(null);
-                    onToggleFrameLock(fid);
-                  }}
-                  className="flex w-full cursor-pointer items-center gap-2 rounded-[9px] px-2.5 py-2 text-left text-[13px] text-foreground transition-colors hover:bg-black/[0.055]"
-                >
-                  <Icon
-                    icon={
-                      contextMenu.frameLocked ||
-                      (contextMenu.targetKind === 'frame' && contextMenu.isLocked)
-                        ? 'lucide:lock-open'
-                        : 'lucide:lock'
-                    }
-                    className={`h-3.5 w-3.5 ${
-                      contextMenu.frameLocked ||
-                      (contextMenu.targetKind === 'frame' && contextMenu.isLocked)
-                        ? 'text-amber-600'
-                        : 'text-foreground'
-                    }`}
-                  />
-                  <span>
-                    {contextMenu.frameLocked ||
-                    (contextMenu.targetKind === 'frame' && contextMenu.isLocked)
-                      ? t('viewport.unlockPage')
-                      : t('viewport.lockPage')}
-                  </span>
-                </button>
-              ) : null}
-
-              {isDesignSystem ? (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setContextMenu(null);
-                    onToggleArtifactLock();
-                  }}
-                  className="flex w-full cursor-pointer items-center gap-2 rounded-[9px] px-2.5 py-2 text-left text-[13px] text-foreground transition-colors hover:bg-black/[0.055]"
-                >
-                  <Icon icon="lucide:lock" className="h-3.5 w-3.5 text-foreground" />
-                  <span>{t('viewport.lockDesignSystem')}</span>
-                </button>
-              ) : null}
-            </>
-          )}
-        </div>
+        <CanvasContextMenu
+          menu={contextMenu}
+          isDesignSystem={isDesignSystem}
+          stageWidth={stageSize.width}
+          stageHeight={stageSize.height}
+          canPaste={canPasteForTarget(contextMenu.targetKind)}
+          hasCopiedProperties={hasCopiedProperties}
+          copyingPng={copyingPng}
+          canDeleteTarget={canDeleteContextTarget(contextMenu)}
+          onAction={(action) => {
+            const target = contextMenu;
+            setContextMenu(null);
+            onContextAction(action, target);
+          }}
+        />
       ) : null}
 
       {isDesignSystem && dsEditor && toolMode === 'interact' ? (
