@@ -10,7 +10,7 @@
     "icons:extract": "node scripts/extract-icons.mjs",
     "build": "pnpm run icons:extract && electron-vite build",
     "dist:mac:dir": "pnpm run build && electron-builder --mac --dir",
-    "dist:mac": "pnpm run build && electron-builder --mac dmg",
+    "dist:mac": "pnpm run build && electron-builder --mac dmg zip && node ../../scripts/generate-checksums.mjs",
     "preview": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json"
   },

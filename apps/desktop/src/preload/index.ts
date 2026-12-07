@@ -1,5 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
+  AppUpdateActionResult,
+  AppUpdateState,
   DesktopStatusSnapshot,
   ExportArtifactRequest,
   ExportArtifactResult,
@@ -14,6 +16,14 @@ export interface AntielementBridge {
   getStatus: () => Promise<DesktopStatusSnapshot>;
   ensureDaemon: () => Promise<DesktopStatusSnapshot>;
   installPlugin: () => Promise<PluginInstallResult>;
+  getUpdateState: () => Promise<AppUpdateState>;
+  checkForUpdates: (opts?: { silent?: boolean }) => Promise<AppUpdateActionResult>;
+  downloadUpdate: () => Promise<AppUpdateActionResult>;
+  cancelUpdateDownload: () => Promise<AppUpdateActionResult>;
+  installUpdate: () => Promise<AppUpdateActionResult>;
+  openReleasePage: () => Promise<{ ok: boolean; error?: string }>;
+  onUpdateState: (cb: (state: AppUpdateState) => void) => () => void;
+  onOpenUpdatesDialog: (cb: () => void) => () => void;
   exportArtifact: (req: ExportArtifactRequest) => Promise<ExportArtifactResult>;
   onExportProgress: (cb: (ev: ExportProgressEvent) => void) => () => void;
   getCachedThumbnail: (req: ThumbnailLookupRequest) => Promise<ThumbnailResult>;
@@ -27,6 +37,32 @@ const bridge: AntielementBridge = {
     ipcRenderer.invoke('antielement:ensure-daemon') as Promise<DesktopStatusSnapshot>,
   installPlugin: () =>
     ipcRenderer.invoke('antielement:install-plugin') as Promise<PluginInstallResult>,
+  getUpdateState: () =>
+    ipcRenderer.invoke('antielement:get-update-state') as Promise<AppUpdateState>,
+  checkForUpdates: (opts) =>
+    ipcRenderer.invoke('antielement:check-for-updates', opts) as Promise<AppUpdateActionResult>,
+  downloadUpdate: () =>
+    ipcRenderer.invoke('antielement:download-update') as Promise<AppUpdateActionResult>,
+  cancelUpdateDownload: () =>
+    ipcRenderer.invoke('antielement:cancel-update-download') as Promise<AppUpdateActionResult>,
+  installUpdate: () =>
+    ipcRenderer.invoke('antielement:install-update') as Promise<AppUpdateActionResult>,
+  openReleasePage: () =>
+    ipcRenderer.invoke('antielement:open-release-page') as Promise<{ ok: boolean; error?: string }>,
+  onUpdateState: (cb) => {
+    const listener = (_event: Electron.IpcRendererEvent, state: AppUpdateState) => {
+      cb(state);
+    };
+    ipcRenderer.on('antielement:update-state', listener);
+    return () => ipcRenderer.removeListener('antielement:update-state', listener);
+  },
+  onOpenUpdatesDialog: (cb) => {
+    const listener = () => {
+      cb();
+    };
+    ipcRenderer.on('antielement:open-updates-dialog', listener);
+    return () => ipcRenderer.removeListener('antielement:open-updates-dialog', listener);
+  },
   exportArtifact: (req) =>
     ipcRenderer.invoke('antielement:export-artifact', req) as Promise<ExportArtifactResult>,
   onExportProgress: (cb) => {

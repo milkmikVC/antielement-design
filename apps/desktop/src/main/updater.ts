@@ -1,0 +1,935 @@
+import { execFile as execFileCb, spawn as spawnCb } from 'node:child_process';
+import { constants as fsConstants, createWriteStream } from 'node:fs';
+import fs from 'node:fs/promises';
+import crypto from 'node:crypto';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { app, shell } from 'electron';
+import {
+  APP_VERSION,
+  extractSha256Digest,
+  isNewerVersion,
+  parseSemver,
+  parseSha256Checksums,
+  type AppUpdateActionResult,
+  type AppUpdateInstallCapability,
+  type AppUpdateReleaseInfo,
+  type AppUpdateState,
+} from '@antielement/shared';
+
+const execFileAsync = promisify(execFileCb);
+
+const DEFAULT_UPDATE_REPO = 'milkmikVC/antielement-design';
+const DEFAULT_RELEASES_URL = `https://github.com/${DEFAULT_UPDATE_REPO}/releases`;
+const CHECK_TIMEOUT_MS = 12_000;
+const DOWNLOAD_PROGRESS_THROTTLE_MS = 150;
+const BUNDLE_ID = 'com.antielement.design';
+
+interface GitHubReleaseAsset {
+  name?: unknown;
+  browser_download_url?: unknown;
+  size?: unknown;
+  digest?: unknown;
+}
+
+export interface GitHubReleasePayload {
+  tag_name?: unknown;
+  name?: unknown;
+  html_url?: unknown;
+  published_at?: unknown;
+  body?: unknown;
+  draft?: unknown;
+  prerelease?: unknown;
+  assets?: unknown;
+}
+
+export interface SelectedMacReleaseAssets {
+  version: string;
+  tagName: string;
+  publishedAt: string | null;
+  releaseUrl: string;
+  notes: string;
+  zipUrl: string | null;
+  zipName: string | null;
+  zipSize: number | null;
+  zipSha256: string | null;
+  dmgUrl: string | null;
+  dmgName: string | null;
+  checksumUrl: string | null;
+}
+
+function getRepoSlug(): string {
+  const override = process.env.ANTIELEMENT_UPDATE_REPO?.trim();
+  if (override && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(override)) {
+    return override;
+  }
+  return DEFAULT_UPDATE_REPO;
+}
+
+function getDefaultFeedUrl(): string {
+  const override = process.env.ANTIELEMENT_UPDATE_FEED_URL?.trim();
+  if (override) {
+    return override;
+  }
+  return `https://api.github.com/repos/${getRepoSlug()}/releases/latest`;
+}
+
+export function isSafeUpdateUrl(rawUrl: string, allowedOverrideOrigin?: string | null): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+
+  if (allowedOverrideOrigin && parsed.origin === allowedOverrideOrigin) {
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  }
+
+  if (parsed.protocol !== 'https:') {
+    return false;
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  return (
+    host === 'github.com' ||
+    host === 'api.github.com' ||
+    host.endsWith('.githubusercontent.com')
+  );
+}
+
+function isMacZipAssetName(name: string): boolean {
+  const lower = name.toLowerCase();
+  if (!lower.endsWith('.zip')) {
+    return false;
+  }
+  if (lower.includes('win') || lower.includes('linux')) {
+    return false;
+  }
+  return true;
+}
+
+function isChecksumAssetName(name: string, zipName: string | null): boolean {
+  const lower = name.toLowerCase();
+  if (
+    lower === 'checksums.sha256' ||
+    lower === 'sha256sums' ||
+    lower === 'sha256sums.txt'
+  ) {
+    return true;
+  }
+  if (zipName && lower === `${zipName.toLowerCase()}.sha256`) {
+    return true;
+  }
+  return false;
+}
+
+function sanitizeAssetFilename(name: string): string {
+  const base = path.basename(name).replace(/[^A-Za-z0-9._-]/g, '_');
+  return base || 'update-package.zip';
+}
+
+/**
+ * Extract normalized release metadata and macOS `.zip` / `.dmg` / checksum assets
+ * from a GitHub Releases API payload.
+ */
+export function selectMacReleaseAssets(
+  releaseJson: GitHubReleasePayload,
+  arch: string = process.arch,
+): SelectedMacReleaseAssets | null {
+  const rawTag = typeof releaseJson.tag_name === 'string' ? releaseJson.tag_name.trim() : '';
+  const parsed = parseSemver(rawTag);
+  if (!parsed) {
+    return null;
+  }
+
+  const version = `${parsed.major}.${parsed.minor}.${parsed.patch}${
+    parsed.prerelease.length > 0 ? `-${parsed.prerelease.join('.')}` : ''
+  }`;
+  const releaseUrl =
+    typeof releaseJson.html_url === 'string' && releaseJson.html_url.trim()
+      ? releaseJson.html_url.trim()
+      : `https://github.com/${getRepoSlug()}/releases/tag/${encodeURIComponent(rawTag)}`;
+  const publishedAt =
+    typeof releaseJson.published_at === 'string' && releaseJson.published_at.trim()
+      ? releaseJson.published_at.trim()
+      : null;
+  const notes = typeof releaseJson.body === 'string' ? releaseJson.body.trim() : '';
+
+  const rawAssets = Array.isArray(releaseJson.assets)
+    ? (releaseJson.assets as GitHubReleaseAsset[])
+    : [];
+
+  const validAssets = rawAssets
+    .map((asset) => {
+      const name = typeof asset.name === 'string' ? asset.name.trim() : '';
+      const url =
+        typeof asset.browser_download_url === 'string'
+          ? asset.browser_download_url.trim()
+          : '';
+      const size =
+        typeof asset.size === 'number' && Number.isFinite(asset.size) && asset.size > 0
+          ? asset.size
+          : null;
+      const digest =
+        typeof asset.digest === 'string' ? extractSha256Digest(asset.digest) : null;
+      return { name, url, size, digest };
+    })
+    .filter((asset) => asset.name.length > 0 && asset.url.length > 0);
+
+  const normalizedArch = arch === 'x64' ? 'x64' : 'arm64';
+  const otherArch = normalizedArch === 'arm64' ? 'x64' : 'arm64';
+
+  const zipCandidates = validAssets.filter((asset) => isMacZipAssetName(asset.name));
+  const preferredZip =
+    zipCandidates.find((a) => a.name.toLowerCase().includes(normalizedArch)) ??
+    zipCandidates.find((a) => {
+      const lower = a.name.toLowerCase();
+      return (lower.includes('mac') || lower.includes('darwin')) && !lower.includes(otherArch);
+    }) ??
+    zipCandidates.find((a) => !a.name.toLowerCase().includes(otherArch)) ??
+    zipCandidates[0] ??
+    null;
+
+  const dmgCandidates = validAssets.filter((a) => a.name.toLowerCase().endsWith('.dmg'));
+  const preferredDmg =
+    dmgCandidates.find((a) => a.name.toLowerCase().includes(normalizedArch)) ??
+    dmgCandidates.find((a) => !a.name.toLowerCase().includes(otherArch)) ??
+    dmgCandidates[0] ??
+    null;
+
+  const checksumAsset =
+    validAssets.find((a) => isChecksumAssetName(a.name, preferredZip?.name ?? null)) ?? null;
+
+  return {
+    version,
+    tagName: rawTag,
+    publishedAt,
+    releaseUrl,
+    notes,
+    zipUrl: preferredZip?.url ?? null,
+    zipName: preferredZip?.name ?? null,
+    zipSize: preferredZip?.size ?? null,
+    zipSha256: preferredZip?.digest ?? null,
+    dmgUrl: preferredDmg?.url ?? null,
+    dmgName: preferredDmg?.name ?? null,
+    checksumUrl: checksumAsset?.url ?? null,
+  };
+}
+
+/**
+ * Resolve the enclosing macOS `.app` bundle path from `process.execPath`
+ * (`/Applications/Antielement Design.app/Contents/MacOS/Antielement Design`).
+ */
+export function resolveAppBundlePath(execPath: string): string | null {
+  if (!execPath) {
+    return null;
+  }
+  const bundlePath = path.resolve(execPath, '../../..');
+  return bundlePath.endsWith('.app') ? bundlePath : null;
+}
+
+/**
+ * Return a POSIX `/bin/sh` helper script that waits for the parent Electron PID to exit,
+ * swaps in the verified extracted `.app` via `ditto` with rollback protection, strips
+ * quarantine xattrs, cleans up update staging files, and relaunches the app.
+ *
+ * All paths are passed via positional parameters (`$1`..`$5`), never interpolated.
+ */
+export function buildMacReplaceScript(): string {
+  return [
+    '#!/bin/sh',
+    'set -eu',
+    'PARENT_PID="$1"',
+    'CURRENT="$2"',
+    'NEW_APP="$3"',
+    'CACHE_DIR="$4"',
+    'LOG_FILE="$5"',
+    '',
+    'exec >"$LOG_FILE" 2>&1',
+    'echo "[updater] Starting app replacement for PID $PARENT_PID"',
+    '',
+    'WAIT_STEPS=0',
+    'while kill -0 "$PARENT_PID" 2>/dev/null; do',
+    '  WAIT_STEPS=$((WAIT_STEPS + 1))',
+    '  if [ "$WAIT_STEPS" -ge 150 ]; then',
+    '    echo "[updater] Timed out waiting for parent process $PARENT_PID to exit"',
+    '    exit 1',
+    '  fi',
+    '  sleep 0.2',
+    'done',
+    '',
+    'BACKUP="${CURRENT}.backup-$$"',
+    'if ! mv "$CURRENT" "$BACKUP"; then',
+    '  echo "[updater] Failed to move current app to backup: $BACKUP"',
+    '  open -n "$CURRENT" || true',
+    '  exit 1',
+    'fi',
+    '',
+    'if ! ditto "$NEW_APP" "$CURRENT"; then',
+    '  echo "[updater] Failed to copy new app bundle via ditto; rolling back"',
+    '  rm -rf "$CURRENT" || true',
+    '  mv "$BACKUP" "$CURRENT" || true',
+    '  open -n "$CURRENT" || true',
+    '  exit 1',
+    'fi',
+    '',
+    'xattr -dr com.apple.quarantine "$CURRENT" 2>/dev/null || true',
+    'rm -rf "$BACKUP" || true',
+    'rm -rf "$CACHE_DIR" || true',
+    'echo "[updater] Update applied cleanly; relaunching $CURRENT"',
+    'open -n "$CURRENT"',
+    '',
+  ].join('\n');
+}
+
+export interface InstallCapabilityResult {
+  capability: AppUpdateInstallCapability;
+  reason: string | null;
+  appBundlePath: string | null;
+}
+
+export interface DetectCapabilityOptions {
+  platform?: NodeJS.Platform;
+  isPackaged?: boolean;
+  execPath?: string;
+  accessFn?: (targetPath: string, mode: number) => Promise<void>;
+}
+
+export async function detectInstallCapability(
+  options: DetectCapabilityOptions = {},
+): Promise<InstallCapabilityResult> {
+  const platform = options.platform ?? process.platform;
+  const isPackaged = options.isPackaged ?? app.isPackaged;
+  const execPath = options.execPath ?? process.execPath;
+  const accessFn = options.accessFn ?? ((p, m) => fs.access(p, m));
+
+  if (platform !== 'darwin') {
+    return {
+      capability: 'unsupported',
+      reason: 'In-app updates are currently supported on macOS only.',
+      appBundlePath: null,
+    };
+  }
+
+  if (!isPackaged) {
+    return {
+      capability: 'manual-download',
+      reason: 'Development build — download releases manually from GitHub.',
+      appBundlePath: null,
+    };
+  }
+
+  const appBundlePath = resolveAppBundlePath(execPath);
+  if (
+    !appBundlePath ||
+    appBundlePath.startsWith('/Volumes/') ||
+    appBundlePath.includes('/AppTranslocation/')
+  ) {
+    return {
+      capability: 'manual-download',
+      reason: 'Move Antielement Design.app into Applications to enable one-click updates.',
+      appBundlePath: null,
+    };
+  }
+
+  try {
+    await accessFn(path.dirname(appBundlePath), fsConstants.W_OK);
+    await accessFn(appBundlePath, fsConstants.W_OK);
+  } catch {
+    return {
+      capability: 'manual-download',
+      reason: 'Applications folder is not writable by the current user.',
+      appBundlePath,
+    };
+  }
+
+  return {
+    capability: 'auto-replace',
+    reason: null,
+    appBundlePath,
+  };
+}
+
+export interface AppUpdaterOptions {
+  onStateChange: (state: AppUpdateState) => void;
+  requestQuit: () => void;
+  currentVersion?: string;
+  feedUrl?: string;
+  platform?: NodeJS.Platform;
+  arch?: string;
+  isPackaged?: boolean;
+  execPath?: string;
+  userDataDir?: string;
+  fetchFn?: typeof fetch;
+  openExternalFn?: (url: string) => Promise<void>;
+  execFileFn?: (file: string, args: string[]) => Promise<{ stdout: string; stderr: string }>;
+  spawnFn?: typeof spawnCb;
+  accessFn?: (targetPath: string, mode: number) => Promise<void>;
+}
+
+export interface AppUpdaterController {
+  getState: () => AppUpdateState;
+  checkForUpdates: (opts?: { silent?: boolean }) => Promise<AppUpdateActionResult>;
+  downloadUpdate: () => Promise<AppUpdateActionResult>;
+  cancelDownload: () => Promise<AppUpdateActionResult>;
+  installUpdate: () => Promise<AppUpdateActionResult>;
+  openReleasePage: () => Promise<{ ok: boolean; error?: string }>;
+}
+
+function createInitialState(
+  currentVersion: string,
+  capability: AppUpdateInstallCapability,
+  capabilityReason: string | null,
+): AppUpdateState {
+  return {
+    status: 'idle',
+    currentVersion,
+    checkedAt: null,
+    capability,
+    capabilityReason,
+    release: null,
+    downloadedBytes: 0,
+    totalBytes: null,
+    progressPercent: null,
+    downloadedFilePath: null,
+    error: null,
+    canRetry: false,
+  };
+}
+
+export function createAppUpdater(options: AppUpdaterOptions): AppUpdaterController {
+  const currentVersion = options.currentVersion ?? APP_VERSION;
+  const feedUrl = options.feedUrl ?? getDefaultFeedUrl();
+  const feedOrigin = (() => {
+    try {
+      return new URL(feedUrl).origin;
+    } catch {
+      return null;
+    }
+  })();
+  const allowedOverrideOrigin = process.env.ANTIELEMENT_UPDATE_FEED_URL?.trim() || options.feedUrl
+    ? feedOrigin
+    : null;
+  const platform = options.platform ?? process.platform;
+  const arch = options.arch ?? process.arch;
+  const fetchFn = options.fetchFn ?? fetch;
+  const openExternalFn = options.openExternalFn ?? ((url: string) => shell.openExternal(url));
+  const execFileFn =
+    options.execFileFn ?? ((file: string, args: string[]) => execFileAsync(file, args));
+  const spawnFn = options.spawnFn ?? spawnCb;
+
+  const getUserDataDir = () => options.userDataDir ?? app.getPath('userData');
+  const getUpdatesRoot = () => path.join(getUserDataDir(), 'updates');
+
+  let state: AppUpdateState = createInitialState(
+    currentVersion,
+    platform === 'darwin' ? 'manual-download' : 'unsupported',
+    null,
+  );
+  let activeAbortController: AbortController | null = null;
+  let cancelRequested = false;
+
+  const emitState = (next: AppUpdateState): AppUpdateState => {
+    state = next;
+    options.onStateChange({ ...state });
+    return state;
+  };
+
+  const refreshCapability = async (): Promise<InstallCapabilityResult> => {
+    return detectInstallCapability({
+      platform,
+      isPackaged: options.isPackaged,
+      execPath: options.execPath,
+      accessFn: options.accessFn,
+    });
+  };
+
+  const cleanupOldUpdateDirs = async (keepVersion?: string) => {
+    const root = getUpdatesRoot();
+    try {
+      const entries = await fs.readdir(root, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isDirectory()) {
+          continue;
+        }
+        if (keepVersion && entry.name === keepVersion) {
+          continue;
+        }
+        await fs.rm(path.join(root, entry.name), { recursive: true, force: true }).catch(() => {});
+      }
+    } catch {
+      // Root directory does not exist yet.
+    }
+  };
+
+  const checkForUpdates = async (opts?: { silent?: boolean }): Promise<AppUpdateActionResult> => {
+    const silent = opts?.silent ?? false;
+
+    if (
+      state.status === 'checking' ||
+      state.status === 'downloading' ||
+      state.status === 'verifying' ||
+      state.status === 'installing'
+    ) {
+      return { ok: true, state };
+    }
+
+    const cap = await refreshCapability();
+    if (cap.capability === 'unsupported') {
+      const next = emitState({
+        ...createInitialState(currentVersion, 'unsupported', cap.reason),
+        checkedAt: new Date().toISOString(),
+      });
+      return { ok: true, state: next };
+    }
+
+    emitState({
+      ...state,
+      status: 'checking',
+      capability: cap.capability,
+      capabilityReason: cap.reason,
+      error: null,
+      canRetry: false,
+    });
+
+    try {
+      if (!isSafeUpdateUrl(feedUrl, allowedOverrideOrigin)) {
+        throw new Error('Invalid update feed URL.');
+      }
+
+      const res = await fetchFn(feedUrl, {
+        headers: {
+          Accept: 'application/vnd.github+json',
+          'User-Agent': `Antielement-Design/${currentVersion}`,
+        },
+        signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
+      });
+      if (!res.ok) {
+        throw new Error(`Update check returned HTTP ${res.status}.`);
+      }
+
+      const payload = (await res.json()) as GitHubReleasePayload;
+      const selected = selectMacReleaseAssets(payload, arch);
+      const checkedAt = new Date().toISOString();
+
+      if (!selected || !isNewerVersion(selected.version, currentVersion)) {
+        const next = emitState({
+          ...createInitialState(currentVersion, cap.capability, cap.reason),
+          status: 'up-to-date',
+          checkedAt,
+        });
+        return { ok: true, state: next };
+      }
+
+      let zipSha256 = selected.zipSha256;
+      if (!zipSha256 && selected.zipName && selected.checksumUrl) {
+        if (!isSafeUpdateUrl(selected.checksumUrl, allowedOverrideOrigin)) {
+          throw new Error('Blocked unsafe checksum asset URL.');
+        }
+        const sumRes = await fetchFn(selected.checksumUrl, {
+          headers: { 'User-Agent': `Antielement-Design/${currentVersion}` },
+          signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
+        });
+        if (sumRes.ok) {
+          const sumText = await sumRes.text();
+          const map = parseSha256Checksums(sumText);
+          zipSha256 = map[selected.zipName] ?? null;
+        }
+      }
+
+      const releaseInfo: AppUpdateReleaseInfo = {
+        version: selected.version,
+        tagName: selected.tagName,
+        publishedAt: selected.publishedAt,
+        releaseUrl: selected.releaseUrl,
+        notes: selected.notes,
+        zipUrl: selected.zipUrl,
+        zipName: selected.zipName,
+        zipSize: selected.zipSize,
+        zipSha256,
+        dmgUrl: selected.dmgUrl,
+        dmgName: selected.dmgName,
+      };
+
+      let effectiveCapability = cap.capability;
+      let effectiveReason = cap.reason;
+      if (effectiveCapability === 'auto-replace' && (!releaseInfo.zipUrl || !releaseInfo.zipSha256)) {
+        effectiveCapability = 'manual-download';
+        effectiveReason =
+          'This release does not include a verified macOS update package. Download it from GitHub.';
+      }
+
+      const next = emitState({
+        status: 'available',
+        currentVersion,
+        checkedAt,
+        capability: effectiveCapability,
+        capabilityReason: effectiveReason,
+        release: releaseInfo,
+        downloadedBytes: 0,
+        totalBytes: releaseInfo.zipSize,
+        progressPercent: null,
+        downloadedFilePath: null,
+        error: null,
+        canRetry: false,
+      });
+      return { ok: true, state: next };
+    } catch (err) {
+      if (silent) {
+        const next = emitState({
+          ...createInitialState(currentVersion, cap.capability, cap.reason),
+          status: 'idle',
+        });
+        return { ok: false, state: next };
+      }
+      const message =
+        err instanceof Error ? err.message : 'Unable to check for updates right now.';
+      const next = emitState({
+        ...state,
+        status: 'error',
+        capability: cap.capability,
+        capabilityReason: cap.reason,
+        error: message,
+        canRetry: true,
+      });
+      return { ok: false, state: next, error: message };
+    }
+  };
+
+  const downloadUpdate = async (): Promise<AppUpdateActionResult> => {
+    const release = state.release;
+    if (
+      (state.status !== 'available' && state.status !== 'error') ||
+      !release ||
+      state.capability !== 'auto-replace' ||
+      !release.zipUrl ||
+      !release.zipSha256 ||
+      !release.zipName
+    ) {
+      const msg = 'No verified downloadable update is available.';
+      return { ok: false, state, error: msg };
+    }
+
+    if (!isSafeUpdateUrl(release.zipUrl, allowedOverrideOrigin)) {
+      const msg = 'Blocked update download from an untrusted host.';
+      const next = emitState({ ...state, status: 'error', error: msg, canRetry: false });
+      return { ok: false, state: next, error: msg };
+    }
+
+    const versionDir = path.join(getUpdatesRoot(), release.version);
+    const safeName = sanitizeAssetFilename(release.zipName);
+    const partPath = path.join(versionDir, `${safeName}.part`);
+    const finalPath = path.join(versionDir, safeName);
+
+    await cleanupOldUpdateDirs(release.version);
+    await fs.mkdir(versionDir, { recursive: true });
+    await fs.rm(partPath, { force: true }).catch(() => {});
+
+    const controller = new AbortController();
+    activeAbortController = controller;
+    cancelRequested = false;
+
+    emitState({
+      ...state,
+      status: 'downloading',
+      downloadedBytes: 0,
+      totalBytes: release.zipSize,
+      progressPercent: 0,
+      downloadedFilePath: null,
+      error: null,
+      canRetry: false,
+    });
+
+    let writeStream: ReturnType<typeof createWriteStream> | null = null;
+
+    try {
+      const res = await fetchFn(release.zipUrl, {
+        headers: { 'User-Agent': `Antielement-Design/${currentVersion}` },
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        throw new Error(`Download failed with HTTP ${res.status}.`);
+      }
+      if (!res.body) {
+        throw new Error('Download response stream is empty.');
+      }
+
+      const contentLenHeader = res.headers.get('content-length');
+      const parsedLen = contentLenHeader ? Number(contentLenHeader) : NaN;
+      const totalBytes =
+        Number.isFinite(parsedLen) && parsedLen > 0 ? parsedLen : release.zipSize;
+
+      const hash = crypto.createHash('sha256');
+      writeStream = createWriteStream(partPath);
+      const reader = res.body.getReader();
+
+      let downloadedBytes = 0;
+      let lastEmitAt = 0;
+
+      const writeChunk = (chunk: Uint8Array) =>
+        new Promise<void>((resolve, reject) => {
+          if (!writeStream) {
+            reject(new Error('Write stream closed'));
+            return;
+          }
+          const ok = writeStream.write(chunk, (err) => {
+            if (err) reject(err);
+          });
+          if (ok) {
+            resolve();
+          } else {
+            writeStream.once('drain', resolve);
+          }
+        });
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) {
+          break;
+        }
+        if (value && value.byteLength > 0) {
+          hash.update(value);
+          await writeChunk(value);
+          downloadedBytes += value.byteLength;
+
+          const now = Date.now();
+          if (now - lastEmitAt >= DOWNLOAD_PROGRESS_THROTTLE_MS) {
+            lastEmitAt = now;
+            const progressPercent =
+              totalBytes && totalBytes > 0
+                ? Math.min(99, Math.round((downloadedBytes / totalBytes) * 100))
+                : null;
+            emitState({
+              ...state,
+              status: 'downloading',
+              downloadedBytes,
+              totalBytes,
+              progressPercent,
+            });
+          }
+        }
+      }
+
+      await new Promise<void>((resolve, reject) => {
+        if (!writeStream) {
+          resolve();
+          return;
+        }
+        writeStream.on('error', reject);
+        writeStream.end(() => resolve());
+      });
+      writeStream = null;
+
+      emitState({
+        ...state,
+        status: 'verifying',
+        downloadedBytes,
+        totalBytes,
+        progressPercent: 100,
+      });
+
+      const actualDigest = hash.digest('hex').toLowerCase();
+      if (actualDigest !== release.zipSha256.toLowerCase()) {
+        throw new Error('Downloaded update failed SHA-256 verification.');
+      }
+
+      await fs.rm(finalPath, { force: true }).catch(() => {});
+      await fs.rename(partPath, finalPath);
+
+      const next = emitState({
+        ...state,
+        status: 'ready-to-install',
+        downloadedBytes,
+        totalBytes,
+        progressPercent: 100,
+        downloadedFilePath: finalPath,
+        error: null,
+        canRetry: false,
+      });
+      return { ok: true, state: next };
+    } catch (err) {
+      if (writeStream) {
+        await new Promise<void>((resolve) => {
+          writeStream?.close(() => resolve());
+        });
+        writeStream = null;
+      }
+      await fs.rm(partPath, { force: true }).catch(() => {});
+
+      if (cancelRequested || (err instanceof Error && err.name === 'AbortError')) {
+        const next = emitState({
+          ...state,
+          status: 'available',
+          downloadedBytes: 0,
+          totalBytes: release.zipSize,
+          progressPercent: null,
+          downloadedFilePath: null,
+          error: null,
+          canRetry: false,
+        });
+        return { ok: true, state: next };
+      }
+
+      const message = err instanceof Error ? err.message : 'Failed to download update.';
+      const next = emitState({
+        ...state,
+        status: 'error',
+        downloadedBytes: 0,
+        progressPercent: null,
+        downloadedFilePath: null,
+        error: message,
+        canRetry: true,
+      });
+      return { ok: false, state: next, error: message };
+    } finally {
+      activeAbortController = null;
+      cancelRequested = false;
+    }
+  };
+
+  const cancelDownload = async (): Promise<AppUpdateActionResult> => {
+    if (state.status !== 'downloading' || !activeAbortController) {
+      return { ok: true, state };
+    }
+    cancelRequested = true;
+    activeAbortController.abort();
+    return { ok: true, state };
+  };
+
+  const installUpdate = async (): Promise<AppUpdateActionResult> => {
+    const release = state.release;
+    const zipPath = state.downloadedFilePath;
+    if (
+      state.status !== 'ready-to-install' ||
+      state.capability !== 'auto-replace' ||
+      !release ||
+      !zipPath
+    ) {
+      const msg = 'No downloaded update is ready to install.';
+      return { ok: false, state, error: msg };
+    }
+
+    const cap = await refreshCapability();
+    if (cap.capability !== 'auto-replace' || !cap.appBundlePath) {
+      const msg = cap.reason ?? 'Automatic update replacement is unavailable here.';
+      const next = emitState({
+        ...state,
+        status: 'available',
+        capability: cap.capability,
+        capabilityReason: cap.reason,
+        error: msg,
+        canRetry: false,
+      });
+      return { ok: false, state: next, error: msg };
+    }
+
+    emitState({
+      ...state,
+      status: 'installing',
+      error: null,
+      canRetry: false,
+    });
+
+    const versionDir = path.dirname(zipPath);
+    const extractDir = path.join(versionDir, 'extracted');
+
+    try {
+      await fs.access(zipPath);
+      await fs.rm(extractDir, { recursive: true, force: true }).catch(() => {});
+      await fs.mkdir(extractDir, { recursive: true });
+
+      await execFileFn('ditto', ['-xk', zipPath, extractDir]);
+
+      const entries = await fs.readdir(extractDir, { withFileTypes: true });
+      const appEntry = entries.find((e) => e.isDirectory() && e.name.endsWith('.app'));
+      if (!appEntry) {
+        throw new Error('Extracted update archive did not contain a macOS .app bundle.');
+      }
+
+      const extractedAppPath = path.join(extractDir, appEntry.name);
+      const infoPlistPath = path.join(extractedAppPath, 'Contents', 'Info.plist');
+      const { stdout: plistJsonRaw } = await execFileFn('plutil', [
+        '-convert',
+        'json',
+        '-o',
+        '-',
+        infoPlistPath,
+      ]);
+      const plist = JSON.parse(plistJsonRaw) as {
+        CFBundleIdentifier?: string;
+        CFBundleExecutable?: string;
+      };
+      if (plist.CFBundleIdentifier !== BUNDLE_ID) {
+        throw new Error(
+          `Unexpected bundle identifier "${plist.CFBundleIdentifier ?? 'unknown'}".`,
+        );
+      }
+      const executableName = plist.CFBundleExecutable?.trim();
+      if (!executableName) {
+        throw new Error('Extracted app Info.plist is missing CFBundleExecutable.');
+      }
+      await fs.access(path.join(extractedAppPath, 'Contents', 'MacOS', executableName));
+
+      const scriptPath = path.join(versionDir, 'apply-update.sh');
+      const logPath = path.join(getUserDataDir(), 'update-install.log');
+      await fs.writeFile(scriptPath, buildMacReplaceScript(), { mode: 0o700 });
+
+      const child = spawnFn(
+        '/bin/sh',
+        [
+          scriptPath,
+          String(process.pid),
+          cap.appBundlePath,
+          extractedAppPath,
+          versionDir,
+          logPath,
+        ],
+        {
+          detached: true,
+          stdio: 'ignore',
+        },
+      );
+      child.unref();
+
+      options.requestQuit();
+      return { ok: true, state };
+    } catch (err) {
+      await fs.rm(extractDir, { recursive: true, force: true }).catch(() => {});
+      const message =
+        err instanceof Error ? err.message : 'Failed to prepare update installation.';
+      const next = emitState({
+        ...state,
+        status: 'error',
+        error: message,
+        canRetry: true,
+      });
+      return { ok: false, state: next, error: message };
+    }
+  };
+
+  const openReleasePage = async (): Promise<{ ok: boolean; error?: string }> => {
+    const targetUrl = state.release?.releaseUrl ?? DEFAULT_RELEASES_URL;
+    if (!targetUrl.startsWith('https://github.com/')) {
+      return { ok: false, error: 'Blocked external URL outside github.com.' };
+    }
+    try {
+      await openExternalFn(targetUrl);
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to open release page.',
+      };
+    }
+  };
+
+  return {
+    getState: () => state,
+    checkForUpdates,
+    downloadUpdate,
+    cancelDownload,
+    installUpdate,
+    openReleasePage,
+  };
+}

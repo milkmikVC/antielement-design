@@ -17,6 +17,7 @@
 | [planning/roadmap.md](./planning/roadmap.md) | 阶段路线图 | Phase 1（MVP 核心黄金闭环）与 Phase 2（扩展与交付）的优先级与排期 |
 | [planning/implementation-status.md](./planning/implementation-status.md) | 当前代码真值 | 对比文档期望与仓库真实代码状态，禁止把规划或草案写成已实现 |
 | [contributing/documentation.md](./contributing/documentation.md) | 文档治理规范 | 本项目的文档工作流、分类隔离规则、状态标记规范与完成自检清单 |
+| [contributing/release.md](./contributing/release.md) | 发布与部署指南 (`Current`) | macOS 打包（`.dmg` + `.zip` + `checksums.sha256`）、GitHub Release 上传清单与应用内更新注意事项 |
 
 ## 使用原则
 
