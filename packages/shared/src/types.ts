@@ -160,11 +160,24 @@ export interface PluginInstallResult {
 export type DaemonWsEvent =
   | { type: 'projects.updated'; projects: ProjectManifest[] }
   | { type: 'project.updated'; projectId: string; manifest: ProjectManifest }
-  | { type: 'designSystem.updated'; projectId: string; updatedAt: string }
-  | { type: 'artifact.updated'; projectId: string; artifactId: string; updatedAt: string }
+  | { type: 'designSystem.updated'; projectId: string; updatedAt: string; mutationId?: string }
+  | {
+      type: 'artifact.updated';
+      projectId: string;
+      artifactId: string;
+      updatedAt: string;
+      mutationId?: string;
+    }
   | { type: 'artifact.deleted'; projectId: string; artifactId: string }
   | { type: 'comments.updated'; projectId: string; artifactId: string; comments: CommentItem[] }
   | { type: 'locks.updated'; projectId: string; artifactId: string; locks: ArtifactLocks }
+  | {
+      type: 'fonts.updated';
+      projectId: string;
+      artifactId?: string;
+      scope: 'project' | 'artifact';
+      updatedAt: string;
+    }
   | { type: 'mcp.connected'; lastSeenAt: string }
   | {
       type: 'studio.openArtifact';
@@ -607,4 +620,74 @@ export interface ThumbnailResult {
   width?: number;
   height?: number;
   error?: string;
+}
+
+export type WorkspaceFontScope = 'project' | 'artifact' | 'design-system';
+
+export type WorkspaceFontFallback =
+  | 'sans-serif'
+  | 'serif'
+  | 'monospace'
+  | 'cursive'
+  | 'fantasy'
+  | 'system-ui';
+
+export interface WorkspaceFontEntry {
+  id: string;
+  family: string;
+  label?: string;
+  scope: WorkspaceFontScope;
+  artifactId?: string;
+  kind: 'file' | 'css-url';
+  fallback?: WorkspaceFontFallback;
+  note?: string;
+  file?: string;
+  mimeType?: string;
+  weight?: string;
+  style?: string;
+  unicodeRange?: string;
+  cssUrl?: string;
+  fileUrl?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface InjectFontInput {
+  id?: string;
+  family?: string;
+  label?: string;
+  fallback?: WorkspaceFontFallback;
+  note?: string;
+  sourcePath?: string;
+  contentBase64?: string;
+  file?: string;
+  fontUrl?: string;
+  cssUrl?: string;
+  googleFont?: string;
+  weights?: string;
+  weight?: string;
+  style?: string;
+  unicodeRange?: string;
+}
+
+export interface InjectFontsRequest {
+  scope?: 'project' | 'artifact';
+  artifactId?: string;
+  fonts: InjectFontInput[];
+}
+
+export interface WorkspaceFontsResponse {
+  projectId: string;
+  artifactId?: string;
+  fonts: WorkspaceFontEntry[];
+  updatedAt: string;
+}
+
+export interface InjectFontsResult {
+  projectId: string;
+  scope: 'project' | 'artifact';
+  artifactId?: string;
+  injected: WorkspaceFontEntry[];
+  fonts: WorkspaceFontEntry[];
+  updatedAt: string;
 }

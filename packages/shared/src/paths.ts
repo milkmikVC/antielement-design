@@ -69,6 +69,14 @@ export function getProjectDesignSystemDir(projectId: string, homeDir?: string): 
   return path.join(getProjectDir(projectId, homeDir), 'design-system');
 }
 
+export function getProjectFontsDir(projectId: string, homeDir?: string): string {
+  return path.join(getProjectDir(projectId, homeDir), 'fonts');
+}
+
+export function getProjectFontsManifestPath(projectId: string, homeDir?: string): string {
+  return path.join(getProjectFontsDir(projectId, homeDir), 'fonts.json');
+}
+
 export function getProjectArtifactsDir(projectId: string, homeDir?: string): string {
   return path.join(getProjectDir(projectId, homeDir), 'artifacts');
 }
@@ -112,6 +120,22 @@ export function getArtifactDesignSystemDir(
   homeDir?: string,
 ): string {
   return path.join(getArtifactDir(projectId, artifactId, homeDir), 'design-system');
+}
+
+export function getArtifactFontsDir(
+  projectId: string,
+  artifactId: string,
+  homeDir?: string,
+): string {
+  return path.join(getArtifactDir(projectId, artifactId, homeDir), 'fonts');
+}
+
+export function getArtifactFontsManifestPath(
+  projectId: string,
+  artifactId: string,
+  homeDir?: string,
+): string {
+  return path.join(getArtifactFontsDir(projectId, artifactId, homeDir), 'fonts.json');
 }
 
 export function getProjectAssetsDir(projectId: string, homeDir?: string): string {

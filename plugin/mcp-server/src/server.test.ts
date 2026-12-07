@@ -580,4 +580,93 @@ describe('studio MCP server end-to-end', () => {
     expect(dsWriteRes.isError).toBe(true);
     expect((dsWriteRes.content[0] as { text: string }).text).toContain('locked');
   });
+
+  it('injects, lists, and removes project/artifact fonts via MCP tools', async () => {
+    const { client } = await setupMcpAndDaemon();
+
+    await client.callTool({
+      name: 'create_project',
+      arguments: { id: 'mcp-fonts', name: 'MCP Fonts Project' },
+    });
+
+    await client.callTool({
+      name: 'upsert_artifact',
+      arguments: {
+        projectId: 'mcp-fonts',
+        artifactId: 'hero',
+        title: 'Hero',
+        html: '<section data-ae-frame="main"><h1>Compare Fonts</h1></section>',
+      },
+    });
+
+    const injectProj = await client.callTool({
+      name: 'inject_fonts',
+      arguments: {
+        projectId: 'mcp-fonts',
+        scope: 'project',
+        fonts: [
+          {
+            id: 'noto-serif-sc',
+            googleFont: 'Noto Serif SC',
+            weights: '400;700',
+            fallback: 'serif',
+            label: 'Serif Option',
+          },
+        ],
+      },
+    });
+    expect(injectProj.isError).toBeFalsy();
+    expect(injectProj.structuredContent).toMatchObject({
+      projectId: 'mcp-fonts',
+      scope: 'project',
+      injected: [{ id: 'noto-serif-sc', family: 'Noto Serif SC', kind: 'css-url' }],
+    });
+
+    const injectArt = await client.callTool({
+      name: 'inject_fonts',
+      arguments: {
+        projectId: 'mcp-fonts',
+        scope: 'artifact',
+        artifactId: 'hero',
+        fonts: [
+          {
+            id: 'hero-sans',
+            family: 'Hero Sans',
+            contentBase64: Buffer.from('wOF2-hero-sans').toString('base64'),
+            file: 'hero-sans.woff2',
+            fallback: 'sans-serif',
+          },
+        ],
+      },
+    });
+    expect(injectArt.isError).toBeFalsy();
+    expect(injectArt.structuredContent).toMatchObject({
+      scope: 'artifact',
+      artifactId: 'hero',
+      injected: [{ id: 'hero-sans', family: 'Hero Sans', kind: 'file' }],
+    });
+
+    const listed = await client.callTool({
+      name: 'list_fonts',
+      arguments: { projectId: 'mcp-fonts', artifactId: 'hero' },
+    });
+    expect(listed.isError).toBeFalsy();
+    const listStruct = listed.structuredContent as { fonts: Array<{ id: string; fileUrl?: string }> };
+    expect(listStruct.fonts.some((f) => f.id === 'noto-serif-sc')).toBe(true);
+    expect(listStruct.fonts.some((f) => f.id === 'hero-sans' && Boolean(f.fileUrl))).toBe(true);
+
+    const removed = await client.callTool({
+      name: 'remove_font',
+      arguments: { projectId: 'mcp-fonts', fontId: 'hero-sans', scope: 'artifact', artifactId: 'hero' },
+    });
+    expect(removed.isError).toBeFalsy();
+
+    const afterRemove = await client.callTool({
+      name: 'list_fonts',
+      arguments: { projectId: 'mcp-fonts', artifactId: 'hero' },
+    });
+    const afterStruct = afterRemove.structuredContent as { fonts: Array<{ id: string }> };
+    expect(afterStruct.fonts.some((f) => f.id === 'hero-sans')).toBe(false);
+    expect(afterStruct.fonts.some((f) => f.id === 'noto-serif-sc')).toBe(true);
+  });
 });

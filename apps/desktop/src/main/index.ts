@@ -1,7 +1,9 @@
+import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { app, BrowserWindow, ipcMain, Menu, nativeImage, nativeTheme, type MenuItemConstructorOptions } from 'electron';
 import { listProjects, startDaemon, type DaemonInstance } from '@antielement/daemon';
 import {
@@ -29,12 +31,99 @@ import {
 import { createAppUpdater } from './updater.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const execFileAsync = promisify(execFile);
 const DEFAULT_DAEMON_PORT = 47821;
 
 let ownedDaemon: DaemonInstance | null = null;
 let ensureInFlight: Promise<DesktopStatusSnapshot> | null = null;
 let autoSyncedPluginVersion: string | null = null;
 let appUpdater: ReturnType<typeof createAppUpdater> | null = null;
+let cachedSystemFonts: string[] | null = null;
+let systemFontsInFlight: Promise<string[]> | null = null;
+
+async function queryOsInstalledFonts(): Promise<string[]> {
+  if (process.platform === 'darwin') {
+    const { stdout } = await execFileAsync(
+      'osascript',
+      [
+        '-l',
+        'JavaScript',
+        '-e',
+        'ObjC.import("AppKit"); var f = $.NSFontManager.sharedFontManager.availableFontFamilies; var a = []; for (var i = 0; i < f.count; i++) a.push(ObjC.unwrap(f.objectAtIndex(i))); JSON.stringify(a);',
+      ],
+      { timeout: 6000, maxBuffer: 4 * 1024 * 1024 },
+    );
+    const parsed = JSON.parse(stdout.trim()) as unknown;
+    return Array.isArray(parsed)
+      ? parsed.filter((item): item is string => typeof item === 'string')
+      : [];
+  }
+
+  if (process.platform === 'linux') {
+    const { stdout } = await execFileAsync('fc-list', [':', 'family'], {
+      timeout: 6000,
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    const out: string[] = [];
+    for (const line of stdout.split(/\r?\n/)) {
+      for (const part of line.split(',')) {
+        const trimmed = part.trim();
+        if (trimmed) out.push(trimmed);
+      }
+    }
+    return out;
+  }
+
+  if (process.platform === 'win32') {
+    const { stdout } = await execFileAsync(
+      'powershell',
+      [
+        '-NoProfile',
+        '-Command',
+        'Add-Type -AssemblyName System.Drawing; (New-Object System.Drawing.Text.InstalledFontCollection).Families.Name',
+      ],
+      { timeout: 6000, maxBuffer: 4 * 1024 * 1024 },
+    );
+    return stdout
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+
+  return [];
+}
+
+async function listSystemFonts(): Promise<string[]> {
+  if (cachedSystemFonts) {
+    return cachedSystemFonts;
+  }
+  if (systemFontsInFlight) {
+    return systemFontsInFlight;
+  }
+  systemFontsInFlight = (async () => {
+    try {
+      const raw = await queryOsInstalledFonts();
+      const deduped = new Set<string>();
+      for (const name of raw) {
+        const clean = name.trim();
+        if (!clean || clean.startsWith('.')) {
+          continue;
+        }
+        deduped.add(clean);
+      }
+      const sorted = Array.from(deduped).sort((a, b) => a.localeCompare(b));
+      if (sorted.length > 0) {
+        cachedSystemFonts = sorted;
+      }
+      return sorted;
+    } catch {
+      return [];
+    } finally {
+      systemFontsInFlight = null;
+    }
+  })();
+  return systemFontsInFlight;
+}
 
 async function fileExists(targetPath: string): Promise<boolean> {
   try {
@@ -615,6 +704,7 @@ void app.whenReady().then(async () => {
   ipcMain.handle('antielement:render-thumbnail', async (_event, req: ThumbnailRenderRequest) =>
     renderArtifactThumbnail(req),
   );
+  ipcMain.handle('antielement:list-system-fonts', async () => listSystemFonts());
   ipcMain.handle('antielement:reveal-window', async (event, focus = false) => {
     const win = BrowserWindow.fromWebContents(event.sender) ?? BrowserWindow.getAllWindows()[0];
     if (!win || win.isDestroyed()) {

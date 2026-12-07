@@ -7,6 +7,8 @@ import {
   getArtifactCommentsPath,
   getArtifactDesignSystemDir,
   getArtifactDir,
+  getArtifactFontsDir,
+  getArtifactFontsManifestPath,
   getArtifactHtmlPath,
   getArtifactLocksPath,
   getDaemonInfoPath,
@@ -16,6 +18,8 @@ import {
   getProjectDesignSystemDir,
   getProjectDesignSystemPath,
   getProjectDir,
+  getProjectFontsDir,
+  getProjectFontsManifestPath,
   getProjectManifestPath,
   getProjectVersionsDir,
   getProjectsDir,
@@ -36,6 +40,9 @@ import {
   type DesignSystemTokenPatch,
   type DesignSystemTokens,
   type DesignSystemTypeFont,
+  type InjectFontInput,
+  type InjectFontsRequest,
+  type InjectFontsResult,
   type LockedElementEntry,
   type PatchArtifactFrameInput,
   type ProjectManifest,
@@ -48,6 +55,10 @@ import {
   type UpsertArtifactInput,
   type UpsertDesignSystemPackageInput,
   type UpsertDesignSystemPackageResult,
+  type WorkspaceFontEntry,
+  type WorkspaceFontFallback,
+  type WorkspaceFontScope,
+  type WorkspaceFontsResponse,
 } from '@antielement/shared';
 import {
   buildFromPackageInput,
@@ -199,11 +210,15 @@ export async function readDesignSystemPackage(
   }
 }
 
-async function writeFileAtomic(filePath: string, content: string): Promise<void> {
+async function writeFileAtomic(filePath: string, content: string | Buffer): Promise<void> {
   const dir = path.dirname(filePath);
   await fs.mkdir(dir, { recursive: true });
   const tempPath = `${filePath}.${process.pid}.${crypto.randomUUID().slice(0, 8)}.tmp`;
-  await fs.writeFile(tempPath, content, 'utf8');
+  if (typeof content === 'string') {
+    await fs.writeFile(tempPath, content, 'utf8');
+  } else {
+    await fs.writeFile(tempPath, content);
+  }
   await fs.rename(tempPath, filePath);
 }
 
@@ -1541,6 +1556,29 @@ export async function upsertDesignSystemPackage(
   });
 }
 
+const GENERIC_CSS_FONTS = new Set([
+  'system-ui',
+  'sans-serif',
+  'serif',
+  'monospace',
+  'cursive',
+  'fantasy',
+  'ui-sans-serif',
+  'ui-serif',
+  'ui-monospace',
+  'ui-rounded',
+  '-apple-system',
+  'blinkmacsystemfont',
+  'inherit',
+  'initial',
+  'unset',
+]);
+
+function extractPrimaryFontFamilyName(raw: string): string {
+  const first = (raw || '').split(',')[0] ?? '';
+  return first.replace(/^["']|["']$/g, '').trim();
+}
+
 export async function patchDesignSystemToken(
   projectId: string,
   artifactId: string,
@@ -1597,20 +1635,72 @@ export async function patchDesignSystemToken(
         throw new StoreError(404, `Typography style "${patch.styleName}" not found.`);
       }
       if (patch.family !== undefined && patch.family.trim()) {
-        if (tokens.type?.families?.[patch.family]) {
-          grp.family = patch.family;
+        const rawFamily = patch.family.trim();
+        const existingFamilies = tokens.type?.families ?? {};
+        if (existingFamilies[rawFamily]) {
+          grp.family = rawFamily;
         } else {
-          const famKey = patch.family
-            .trim()
-            .toLowerCase()
-            .replace(/[^a-z0-9_-]+/g, '-')
-            .replace(/^-+|-+$/g, '') || 'custom';
-          tokens.type = tokens.type ?? {};
-          tokens.type.families = tokens.type.families ?? {};
-          if (!tokens.type.families[famKey]) {
-            tokens.type.families[famKey] = `${JSON.stringify(patch.family.trim())}, system-ui, sans-serif`;
+          const primaryName = extractPrimaryFontFamilyName(rawFamily);
+          const matchedEntry = Object.entries(existingFamilies).find(
+            ([, cssVal]) =>
+              extractPrimaryFontFamilyName(cssVal).toLowerCase() === primaryName.toLowerCase(),
+          );
+          if (matchedEntry) {
+            grp.family = matchedEntry[0];
+          } else {
+            const famKey = sanitizeDesignSystemSlug(primaryName) || 'custom';
+            const cssStack =
+              rawFamily.includes(',') || GENERIC_CSS_FONTS.has(primaryName.toLowerCase())
+                ? rawFamily
+                : `${JSON.stringify(primaryName)}, system-ui, sans-serif`;
+            tokens.type = tokens.type ?? {};
+            tokens.type.families = tokens.type.families ?? {};
+            tokens.type.families[famKey] = cssStack;
+            grp.family = famKey;
+
+            // Bundle matching workspace binary font (if any) into design-system/fonts/ so DS stays self-contained.
+            const wsFonts = await listWorkspaceFonts(projectId, artifactId, homeDir).catch(
+              () => null,
+            );
+            const matchedBinaries = (wsFonts?.fonts ?? []).filter(
+              (f) =>
+                f.kind === 'file' &&
+                f.file &&
+                f.scope !== 'design-system' &&
+                f.family.toLowerCase() === primaryName.toLowerCase(),
+            );
+            if (matchedBinaries.length > 0) {
+              tokens.type.fonts = tokens.type.fonts ?? [];
+              for (const wf of matchedBinaries) {
+                if (!wf.file) continue;
+                const relFontPath = normalizeSafeRelPath(`fonts/${wf.file}`);
+                const alreadyInDs = tokens.type.fonts.some(
+                  (df) =>
+                    df.family.toLowerCase() === wf.family.toLowerCase() &&
+                    (df.file ? normalizeSafeRelPath(df.file) === relFontPath : false),
+                );
+                if (!alreadyInDs) {
+                  const { buffer } = await readWorkspaceFontBinary(
+                    projectId,
+                    wf.scope,
+                    wf.file,
+                    wf.artifactId ?? artifactId,
+                    homeDir,
+                  ).catch(() => ({ buffer: null as Buffer | null }));
+                  if (buffer) {
+                    files.set(relFontPath, buffer);
+                    tokens.type.fonts.push({
+                      family: wf.family,
+                      file: relFontPath,
+                      ...(wf.weight ? { weight: wf.weight } : {}),
+                      ...(wf.style ? { style: wf.style } : {}),
+                      ...(wf.unicodeRange ? { unicodeRange: wf.unicodeRange } : {}),
+                    });
+                  }
+                }
+              }
+            }
           }
-          grp.family = famKey;
         }
       }
       if (patch.fontSize !== undefined) st.fontSize = patch.fontSize;
@@ -1729,4 +1819,591 @@ export async function writeStudioSettings(
   };
   await writeFileAtomic(getStudioSettingsPath(homeDir), JSON.stringify(next, null, 2) + '\n');
   return next;
+}
+
+const WORKSPACE_FONT_MAX_BYTES = 20 * 1024 * 1024;
+const WORKSPACE_FONT_MIME_BY_EXT: Record<string, string> = {
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
+};
+const VALID_FONT_FALLBACKS = new Set<WorkspaceFontFallback>([
+  'sans-serif',
+  'serif',
+  'monospace',
+  'cursive',
+  'fantasy',
+  'system-ui',
+]);
+
+interface WorkspaceFontsManifestFile {
+  version: 1;
+  updatedAt: string;
+  fonts: WorkspaceFontEntry[];
+}
+
+function sanitizeSafeFontFileName(rawName: string, defaultExt = '.woff2'): string {
+  const baseOnly = path.posix.basename(rawName.replace(/\\/g, '/'));
+  const extRaw = path.posix.extname(baseOnly).toLowerCase();
+  const ext = WORKSPACE_FONT_MIME_BY_EXT[extRaw] ? extRaw : defaultExt;
+  const stem =
+    path.posix.basename(baseOnly, path.posix.extname(baseOnly)).replace(/[^a-zA-Z0-9._-]+/g, '-') ||
+    'font';
+  return `${stem}${ext}`;
+}
+
+function inferFontExtFromBytesOrHeader(
+  buf: Buffer,
+  contentType: string | null,
+  urlPathname: string,
+): string {
+  const pathExt = path.posix.extname(urlPathname).toLowerCase();
+  if (WORKSPACE_FONT_MIME_BY_EXT[pathExt]) {
+    return pathExt;
+  }
+  const ct = (contentType ?? '').toLowerCase();
+  if (ct.includes('woff2')) return '.woff2';
+  if (ct.includes('woff')) return '.woff';
+  if (ct.includes('otf') || ct.includes('opentype')) return '.otf';
+  if (ct.includes('ttf') || ct.includes('truetype')) return '.ttf';
+  if (buf.length >= 4) {
+    const sig = buf.subarray(0, 4).toString('ascii');
+    if (sig === 'wOF2') return '.woff2';
+    if (sig === 'wOFF') return '.woff';
+    if (sig === 'OTTO') return '.otf';
+    if (buf[0] === 0x00 && buf[1] === 0x01 && buf[2] === 0x00 && buf[3] === 0x00) return '.ttf';
+  }
+  return '.woff2';
+}
+
+function buildGoogleFontsCssUrl(family: string, weights?: string): string {
+  const encodedFamily = encodeURIComponent(family.trim()).replace(/%20/g, '+');
+  const w = weights?.trim();
+  const spec = w ? `:wght@${w}` : ':wght@300;400;500;600;700';
+  return `https://fonts.googleapis.com/css2?family=${encodedFamily}${spec}&display=swap`;
+}
+
+async function readWorkspaceFontsManifest(
+  manifestPath: string,
+  fontsDir: string,
+  scope: 'project' | 'artifact',
+  artifactId?: string,
+): Promise<{ updatedAt: string; fonts: WorkspaceFontEntry[] }> {
+  try {
+    const raw = await fs.readFile(manifestPath, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<WorkspaceFontsManifestFile>;
+    const list = Array.isArray(parsed.fonts) ? parsed.fonts : [];
+    const valid: WorkspaceFontEntry[] = [];
+    for (const item of list) {
+      if (!item || typeof item !== 'object' || typeof item.family !== 'string') continue;
+      if (item.kind === 'file') {
+        if (!item.file || path.posix.basename(item.file) !== item.file) continue;
+        const abs = path.join(fontsDir, item.file);
+        const stat = await fs.stat(abs).catch(() => null);
+        if (!stat || !stat.isFile()) continue;
+      } else if (item.kind === 'css-url') {
+        if (!item.cssUrl || !/^https:\/\//i.test(item.cssUrl)) continue;
+      } else {
+        continue;
+      }
+      valid.push({
+        ...item,
+        scope,
+        ...(scope === 'artifact' && artifactId ? { artifactId } : {}),
+      });
+    }
+    return {
+      updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : '',
+      fonts: valid,
+    };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { updatedAt: '', fonts: [] };
+    }
+    throw error;
+  }
+}
+
+async function listDesignSystemWorkspaceFonts(
+  projectId: string,
+  artifactId?: string,
+  homeDir?: string,
+): Promise<WorkspaceFontEntry[]> {
+  const dirsToCheck: string[] = [];
+  if (artifactId) {
+    dirsToCheck.push(getArtifactDesignSystemDir(projectId, artifactId, homeDir));
+  }
+  dirsToCheck.push(getProjectDesignSystemDir(projectId, homeDir));
+
+  let pkg: DesignSystemPackage | null = null;
+  let pkgDir = '';
+  for (const dir of dirsToCheck) {
+    const candidate = await readDesignSystemPackage(dir);
+    if (candidate) {
+      pkg = candidate;
+      pkgDir = dir;
+      break;
+    }
+  }
+  if (!pkg || !pkg.tokens?.type?.fonts?.length) {
+    return [];
+  }
+
+  const out: WorkspaceFontEntry[] = [];
+  const seen = new Set<string>();
+  const now = pkg.syncedAt ?? new Date().toISOString();
+  for (const font of pkg.tokens.type.fonts) {
+    if (!font?.family?.trim() || !font.file?.trim()) continue;
+    const fileName = path.posix.basename(font.file.replace(/\\/g, '/'));
+    const ext = path.posix.extname(fileName).toLowerCase();
+    const mimeType = WORKSPACE_FONT_MIME_BY_EXT[ext];
+    if (!mimeType) continue;
+    const abs = path.join(pkgDir, 'fonts', fileName);
+    const stat = await fs.stat(abs).catch(() => null);
+    if (!stat || !stat.isFile()) continue;
+    const id = `ds:${sanitizeDesignSystemSlug(font.family)}-${sanitizeDesignSystemSlug(fileName)}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      id,
+      family: font.family.trim(),
+      scope: 'design-system',
+      kind: 'file',
+      file: fileName,
+      mimeType,
+      ...(font.weight ? { weight: font.weight } : {}),
+      ...(font.style ? { style: font.style } : {}),
+      ...(font.unicodeRange ? { unicodeRange: font.unicodeRange } : {}),
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+  return out;
+}
+
+export async function listWorkspaceFonts(
+  projectId: string,
+  artifactId?: string,
+  homeDir?: string,
+): Promise<WorkspaceFontsResponse> {
+  assertSafeIdOrThrow(projectId, 'projectId');
+  const manifest = await readManifestOrThrow(projectId, homeDir);
+  if (artifactId) {
+    assertSafeIdOrThrow(artifactId, 'artifactId');
+    if (!manifest.artifacts.some((a) => a.id === artifactId)) {
+      throw new StoreError(404, `Artifact "${artifactId}" not found in project "${projectId}".`);
+    }
+  }
+
+  const projectFonts = await readWorkspaceFontsManifest(
+    getProjectFontsManifestPath(projectId, homeDir),
+    getProjectFontsDir(projectId, homeDir),
+    'project',
+  );
+  const artifactFonts = artifactId
+    ? await readWorkspaceFontsManifest(
+        getArtifactFontsManifestPath(projectId, artifactId, homeDir),
+        getArtifactFontsDir(projectId, artifactId, homeDir),
+        'artifact',
+        artifactId,
+      )
+    : { updatedAt: '', fonts: [] };
+  const dsFonts = await listDesignSystemWorkspaceFonts(projectId, artifactId, homeDir);
+
+  const timestamps = [projectFonts.updatedAt, artifactFonts.updatedAt].filter(Boolean).sort();
+  const updatedAt = timestamps[timestamps.length - 1] ?? new Date(0).toISOString();
+
+  return {
+    projectId,
+    ...(artifactId ? { artifactId } : {}),
+    fonts: [...artifactFonts.fonts, ...projectFonts.fonts, ...dsFonts],
+    updatedAt,
+  };
+}
+
+async function resolveWorkspaceFontSource(
+  entry: InjectFontInput,
+  family: string,
+): Promise<
+  | { kind: 'file'; buffer: Buffer; fileName: string; mimeType: string }
+  | { kind: 'css-url'; cssUrl: string }
+> {
+  if (entry.sourcePath?.trim()) {
+    const srcPath = path.resolve(entry.sourcePath.trim());
+    const ext = path.extname(srcPath).toLowerCase();
+    const mimeType = WORKSPACE_FONT_MIME_BY_EXT[ext];
+    if (!mimeType) {
+      throw new StoreError(
+        400,
+        `Unsupported font extension "${ext}" in "${entry.sourcePath}". Allowed: .woff2, .woff, .ttf, .otf.`,
+      );
+    }
+    const stat = await fs.stat(srcPath).catch(() => null);
+    if (!stat || !stat.isFile()) {
+      throw new StoreError(400, `Font file "${entry.sourcePath}" not found.`);
+    }
+    if (stat.size > WORKSPACE_FONT_MAX_BYTES) {
+      throw new StoreError(400, `Font file "${entry.sourcePath}" exceeds 20MB limit.`);
+    }
+    const buffer = await fs.readFile(srcPath);
+    const fileName = sanitizeSafeFontFileName(entry.file?.trim() || path.basename(srcPath), ext);
+    const finalExt = path.posix.extname(fileName).toLowerCase();
+    return {
+      kind: 'file',
+      buffer,
+      fileName,
+      mimeType: WORKSPACE_FONT_MIME_BY_EXT[finalExt] ?? mimeType,
+    };
+  }
+
+  if (entry.contentBase64?.trim()) {
+    const raw = entry.contentBase64.replace(/^data:[^;]+;base64,/i, '').trim();
+    const buffer = Buffer.from(raw, 'base64');
+    if (buffer.byteLength === 0) {
+      throw new StoreError(400, `Empty base64 font payload for "${family}".`);
+    }
+    if (buffer.byteLength > WORKSPACE_FONT_MAX_BYTES) {
+      throw new StoreError(400, `Font payload for "${family}" exceeds 20MB limit.`);
+    }
+    const inferredExt = inferFontExtFromBytesOrHeader(buffer, null, entry.file ?? '');
+    const fileName = sanitizeSafeFontFileName(
+      entry.file?.trim() || `${sanitizeDesignSystemSlug(family)}${inferredExt}`,
+      inferredExt,
+    );
+    const finalExt = path.posix.extname(fileName).toLowerCase();
+    return {
+      kind: 'file',
+      buffer,
+      fileName,
+      mimeType: WORKSPACE_FONT_MIME_BY_EXT[finalExt] ?? 'font/woff2',
+    };
+  }
+
+  if (entry.fontUrl?.trim()) {
+    const rawUrl = entry.fontUrl.trim();
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(rawUrl);
+    } catch {
+      throw new StoreError(400, `Invalid fontUrl "${rawUrl}".`);
+    }
+    if (parsedUrl.protocol !== 'https:') {
+      throw new StoreError(400, `fontUrl must use https:// ("${rawUrl}").`);
+    }
+    const res = await fetch(parsedUrl.toString(), {
+      signal: AbortSignal.timeout(15000),
+    }).catch((err) => {
+      throw new StoreError(
+        400,
+        `Failed to fetch fontUrl "${rawUrl}": ${err instanceof Error ? err.message : String(err)}`,
+      );
+    });
+    if (!res.ok) {
+      throw new StoreError(400, `Failed to fetch fontUrl "${rawUrl}" (HTTP ${res.status}).`);
+    }
+    const arrBuf = await res.arrayBuffer();
+    if (arrBuf.byteLength === 0) {
+      throw new StoreError(400, `Empty response from fontUrl "${rawUrl}".`);
+    }
+    if (arrBuf.byteLength > WORKSPACE_FONT_MAX_BYTES) {
+      throw new StoreError(400, `Font from "${rawUrl}" exceeds 20MB limit.`);
+    }
+    const buffer = Buffer.from(arrBuf);
+    const ext = inferFontExtFromBytesOrHeader(
+      buffer,
+      res.headers.get('content-type'),
+      parsedUrl.pathname,
+    );
+    const fallbackName = `${sanitizeDesignSystemSlug(family)}${ext}`;
+    const urlBase = path.posix.basename(parsedUrl.pathname || '') || fallbackName;
+    const fileName = sanitizeSafeFontFileName(entry.file?.trim() || urlBase, ext);
+    const finalExt = path.posix.extname(fileName).toLowerCase();
+    return {
+      kind: 'file',
+      buffer,
+      fileName,
+      mimeType: WORKSPACE_FONT_MIME_BY_EXT[finalExt] ?? 'font/woff2',
+    };
+  }
+
+  if (entry.cssUrl?.trim()) {
+    const rawCssUrl = entry.cssUrl.trim();
+    if (!/^https:\/\//i.test(rawCssUrl)) {
+      throw new StoreError(400, `cssUrl must use https:// ("${rawCssUrl}").`);
+    }
+    return { kind: 'css-url', cssUrl: rawCssUrl };
+  }
+
+  if (entry.googleFont?.trim()) {
+    return {
+      kind: 'css-url',
+      cssUrl: buildGoogleFontsCssUrl(entry.googleFont.trim(), entry.weights),
+    };
+  }
+
+  throw new StoreError(
+    400,
+    `Font "${family}" must specify one of sourcePath, contentBase64, fontUrl, cssUrl, or googleFont.`,
+  );
+}
+
+export async function injectWorkspaceFonts(
+  projectId: string,
+  input: InjectFontsRequest,
+  homeDir?: string,
+): Promise<InjectFontsResult> {
+  if (!input || !Array.isArray(input.fonts) || input.fonts.length === 0) {
+    throw new StoreError(400, 'fonts array must be non-empty.');
+  }
+  const scope: 'project' | 'artifact' = input.scope === 'artifact' ? 'artifact' : 'project';
+  const artifactId = input.artifactId?.trim() || undefined;
+  if (scope === 'artifact' && !artifactId) {
+    throw new StoreError(400, 'artifactId is required when scope is "artifact".');
+  }
+  if (artifactId) {
+    assertSafeIdOrThrow(artifactId, 'artifactId');
+  }
+
+  return withProjectLock(projectId, homeDir, async () => {
+    const manifest = await readManifestOrThrow(projectId, homeDir);
+    if (artifactId && !manifest.artifacts.some((a) => a.id === artifactId)) {
+      throw new StoreError(404, `Artifact "${artifactId}" not found in project "${projectId}".`);
+    }
+
+    const fontsDir =
+      scope === 'artifact' && artifactId
+        ? getArtifactFontsDir(projectId, artifactId, homeDir)
+        : getProjectFontsDir(projectId, homeDir);
+    const manifestPath =
+      scope === 'artifact' && artifactId
+        ? getArtifactFontsManifestPath(projectId, artifactId, homeDir)
+        : getProjectFontsManifestPath(projectId, homeDir);
+
+    const existing = await readWorkspaceFontsManifest(manifestPath, fontsDir, scope, artifactId);
+    const byId = new Map<string, WorkspaceFontEntry>(existing.fonts.map((f) => [f.id, f]));
+    const injected: WorkspaceFontEntry[] = [];
+    const now = new Date().toISOString();
+
+    for (const rawEntry of input.fonts) {
+      const family = rawEntry?.family?.trim() || rawEntry?.googleFont?.trim() || '';
+      if (!family) {
+        throw new StoreError(400, 'Each font entry must provide family or googleFont.');
+      }
+      const resolved = await resolveWorkspaceFontSource(rawEntry, family);
+      const id =
+        rawEntry.id?.trim() ||
+        `${sanitizeDesignSystemSlug(family)}-${sanitizeDesignSystemSlug(rawEntry.weight || 'any')}-${sanitizeDesignSystemSlug(rawEntry.style || 'normal')}`;
+      const prev = byId.get(id);
+      const fallback =
+        rawEntry.fallback && VALID_FONT_FALLBACKS.has(rawEntry.fallback)
+          ? rawEntry.fallback
+          : undefined;
+
+      if (resolved.kind === 'file') {
+        await fs.mkdir(fontsDir, { recursive: true });
+        await writeFileAtomic(path.join(fontsDir, resolved.fileName), resolved.buffer);
+      }
+
+      const nextEntry: WorkspaceFontEntry = {
+        id,
+        family,
+        ...(rawEntry.label?.trim() ? { label: rawEntry.label.trim() } : {}),
+        scope,
+        ...(scope === 'artifact' && artifactId ? { artifactId } : {}),
+        kind: resolved.kind,
+        ...(fallback ? { fallback } : {}),
+        ...(rawEntry.note?.trim() ? { note: rawEntry.note.trim() } : {}),
+        ...(resolved.kind === 'file'
+          ? { file: resolved.fileName, mimeType: resolved.mimeType }
+          : { cssUrl: resolved.cssUrl }),
+        ...(rawEntry.weight?.trim() ? { weight: rawEntry.weight.trim() } : {}),
+        ...(rawEntry.style?.trim() ? { style: rawEntry.style.trim() } : {}),
+        ...(rawEntry.unicodeRange?.trim() ? { unicodeRange: rawEntry.unicodeRange.trim() } : {}),
+        createdAt: prev?.createdAt ?? now,
+        updatedAt: now,
+      };
+      byId.set(id, nextEntry);
+      injected.push(nextEntry);
+    }
+
+    const nextManifest: WorkspaceFontsManifestFile = {
+      version: 1,
+      updatedAt: now,
+      fonts: Array.from(byId.values()),
+    };
+    await writeFileAtomic(manifestPath, JSON.stringify(nextManifest, null, 2) + '\n');
+
+    const listed = await listWorkspaceFonts(projectId, artifactId, homeDir);
+    return {
+      projectId,
+      scope,
+      ...(artifactId ? { artifactId } : {}),
+      injected,
+      fonts: listed.fonts,
+      updatedAt: now,
+    };
+  });
+}
+
+export async function removeWorkspaceFont(
+  projectId: string,
+  fontId: string,
+  opts?: { scope?: 'project' | 'artifact'; artifactId?: string },
+  homeDir?: string,
+): Promise<{
+  deleted: boolean;
+  scope: 'project' | 'artifact';
+  artifactId?: string;
+  updatedAt: string;
+}> {
+  const targetId = fontId.trim();
+  if (!targetId) {
+    throw new StoreError(400, 'fontId is required.');
+  }
+  const artifactId = opts?.artifactId?.trim() || undefined;
+  if (artifactId) {
+    assertSafeIdOrThrow(artifactId, 'artifactId');
+  }
+
+  return withProjectLock(projectId, homeDir, async () => {
+    await readManifestOrThrow(projectId, homeDir);
+
+    const candidateScopes: Array<{
+      scope: 'project' | 'artifact';
+      fontsDir: string;
+      manifestPath: string;
+      artifactId?: string;
+    }> = [];
+
+    if (opts?.scope === 'artifact') {
+      if (!artifactId) {
+        throw new StoreError(400, 'artifactId is required when scope is "artifact".');
+      }
+      candidateScopes.push({
+        scope: 'artifact',
+        fontsDir: getArtifactFontsDir(projectId, artifactId, homeDir),
+        manifestPath: getArtifactFontsManifestPath(projectId, artifactId, homeDir),
+        artifactId,
+      });
+    } else if (opts?.scope === 'project') {
+      candidateScopes.push({
+        scope: 'project',
+        fontsDir: getProjectFontsDir(projectId, homeDir),
+        manifestPath: getProjectFontsManifestPath(projectId, homeDir),
+      });
+    } else {
+      if (artifactId) {
+        candidateScopes.push({
+          scope: 'artifact',
+          fontsDir: getArtifactFontsDir(projectId, artifactId, homeDir),
+          manifestPath: getArtifactFontsManifestPath(projectId, artifactId, homeDir),
+          artifactId,
+        });
+      }
+      candidateScopes.push({
+        scope: 'project',
+        fontsDir: getProjectFontsDir(projectId, homeDir),
+        manifestPath: getProjectFontsManifestPath(projectId, homeDir),
+      });
+    }
+
+    for (const target of candidateScopes) {
+      const existing = await readWorkspaceFontsManifest(
+        target.manifestPath,
+        target.fontsDir,
+        target.scope,
+        target.artifactId,
+      );
+      const removed = existing.fonts.find((f) => f.id === targetId);
+      if (!removed) {
+        continue;
+      }
+      const remaining = existing.fonts.filter((f) => f.id !== targetId);
+      const now = new Date().toISOString();
+      await writeFileAtomic(
+        target.manifestPath,
+        JSON.stringify({ version: 1, updatedAt: now, fonts: remaining }, null, 2) + '\n',
+      );
+      if (
+        removed.kind === 'file' &&
+        removed.file &&
+        !remaining.some((f) => f.kind === 'file' && f.file === removed.file)
+      ) {
+        await fs.unlink(path.join(target.fontsDir, removed.file)).catch(() => undefined);
+      }
+      return {
+        deleted: true,
+        scope: target.scope,
+        ...(target.artifactId ? { artifactId: target.artifactId } : {}),
+        updatedAt: now,
+      };
+    }
+
+    throw new StoreError(404, `Font "${targetId}" not found in project "${projectId}".`);
+  });
+}
+
+export async function readWorkspaceFontBinary(
+  projectId: string,
+  scope: WorkspaceFontScope,
+  fileName: string,
+  artifactId?: string,
+  homeDir?: string,
+): Promise<{ buffer: Buffer; mimeType: string }> {
+  assertSafeIdOrThrow(projectId, 'projectId');
+  const cleanName = path.posix.basename(fileName.replace(/\\/g, '/'));
+  if (!fileName || cleanName !== fileName || cleanName.startsWith('.')) {
+    throw new StoreError(400, `Invalid font filename "${fileName}".`);
+  }
+  const ext = path.posix.extname(cleanName).toLowerCase();
+  const mimeType = WORKSPACE_FONT_MIME_BY_EXT[ext];
+  if (!mimeType) {
+    throw new StoreError(400, `Unsupported font extension "${ext}".`);
+  }
+  await readManifestOrThrow(projectId, homeDir);
+
+  if (scope === 'artifact') {
+    if (!artifactId) {
+      throw new StoreError(400, 'artifactId is required for artifact font file.');
+    }
+    assertSafeIdOrThrow(artifactId, 'artifactId');
+    const abs = path.join(getArtifactFontsDir(projectId, artifactId, homeDir), cleanName);
+    const buffer = await fs.readFile(abs).catch((err) => {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+        throw new StoreError(404, `Font file "${cleanName}" not found.`);
+      }
+      throw err;
+    });
+    return { buffer, mimeType };
+  }
+
+  if (scope === 'design-system') {
+    const candidateDirs = [
+      ...(artifactId
+        ? [path.join(getArtifactDesignSystemDir(projectId, artifactId, homeDir), 'fonts')]
+        : []),
+      path.join(getProjectDesignSystemDir(projectId, homeDir), 'fonts'),
+    ];
+    for (const dir of candidateDirs) {
+      const abs = path.join(dir, cleanName);
+      const buffer = await fs.readFile(abs).catch((err) => {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        throw err;
+      });
+      if (buffer) {
+        return { buffer, mimeType };
+      }
+    }
+    throw new StoreError(404, `Design system font file "${cleanName}" not found.`);
+  }
+
+  const abs = path.join(getProjectFontsDir(projectId, homeDir), cleanName);
+  const buffer = await fs.readFile(abs).catch((err) => {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      throw new StoreError(404, `Font file "${cleanName}" not found.`);
+    }
+    throw err;
+  });
+  return { buffer, mimeType };
 }

@@ -1874,23 +1874,50 @@ ${tokensCss}
       }
 
       function applyTypeTokenDom(payload) {
+        const isPreview = Boolean(payload.preview);
         const key = payload.groupName + '::' + payload.styleName;
         const spec = document.querySelector('[data-ds-type-specimen="' + CSS.escape(key) + '"]');
         const meta = document.querySelector('[data-ds-type-meta="' + CSS.escape(key) + '"]');
+        const groupPills = [];
         let pill = null;
         document.querySelectorAll('[data-ds-token-edit="type"]').forEach((el) => {
-          if (el.getAttribute('data-group-name') === payload.groupName && el.getAttribute('data-style-name') === payload.styleName) {
-            pill = el;
+          if (el.getAttribute('data-group-name') === payload.groupName) {
+            groupPills.push(el);
+            if (el.getAttribute('data-style-name') === payload.styleName) {
+              pill = el;
+            }
           }
         });
         const famCss = payload.familyCss || (payload.familyKey && DS_TYPE_FAMILIES[payload.familyKey]) || '';
         const famLabel = payload.familyLabel || (famCss ? famCss.split(',')[0].replace(/['"]/g, '').trim() : '');
+        if (famCss) {
+          groupPills.forEach((gp) => {
+            const stName = gp.getAttribute('data-style-name');
+            if (!stName) return;
+            const gSpec = document.querySelector('[data-ds-type-specimen="' + CSS.escape(payload.groupName + '::' + stName) + '"]');
+            if (gSpec) gSpec.style.fontFamily = famCss;
+          });
+        }
         if (spec) {
           if (famCss) spec.style.fontFamily = famCss;
           if (payload.fontSize !== undefined && payload.fontSize !== '') spec.style.fontSize = String(payload.fontSize);
           if (payload.lineHeight !== undefined && payload.lineHeight !== '') spec.style.lineHeight = String(payload.lineHeight);
           if (payload.fontWeight !== undefined && payload.fontWeight !== '') spec.style.fontWeight = String(payload.fontWeight);
           if (payload.letterSpacing !== undefined && payload.letterSpacing !== '') spec.style.letterSpacing = String(payload.letterSpacing);
+        }
+        if (isPreview) {
+          return;
+        }
+        if (payload.familyKey && famCss) {
+          DS_TYPE_FAMILIES[payload.familyKey] = famCss;
+        }
+        if (famCss) {
+          groupPills.forEach((gp) => {
+            if (payload.familyKey) gp.setAttribute('data-family-key', String(payload.familyKey));
+            if (famLabel) gp.setAttribute('data-family-label', famLabel);
+            const gSize = String(gp.getAttribute('data-font-size') || '').replace(/px$/i, '').trim();
+            gp.textContent = (famLabel || gp.getAttribute('data-family-label') || 'Sans') + ' · ' + gSize;
+          });
         }
         if (meta) {
           const parts = [

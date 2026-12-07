@@ -34,6 +34,7 @@ declare global {
       onExportProgress: (cb: (ev: ExportProgressEvent) => void) => () => void;
       getCachedThumbnail?: (req: ThumbnailLookupRequest) => Promise<ThumbnailResult>;
       renderThumbnail?: (req: ThumbnailRenderRequest) => Promise<ThumbnailResult>;
+      listSystemFonts?: () => Promise<string[]>;
       revealWindow?: (focus?: boolean) => Promise<void>;
     };
   }
