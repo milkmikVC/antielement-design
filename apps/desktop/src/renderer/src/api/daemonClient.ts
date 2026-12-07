@@ -1,5 +1,6 @@
 import type {
   ActiveStudioContext,
+  ArtifactDesignSystemResponse,
   ArtifactDetail,
   ArtifactMeta,
   CommentItem,
@@ -7,6 +8,7 @@ import type {
   CreateProjectInput,
   DaemonInfo,
   DaemonWsEvent,
+  DesignSystemFilePayload,
   ImportArtifactInput,
   ImportArtifactResult,
   ProjectManifest,
@@ -27,6 +29,15 @@ export interface DaemonClient {
     projectId: string,
     content: string,
   ) => Promise<{ content: string; updatedAt: string }>;
+  getArtifactDesignSystem: (
+    projectId: string,
+    artifactId: string,
+  ) => Promise<ArtifactDesignSystemResponse>;
+  getDesignSystemFile: (
+    projectId: string,
+    relPath: string,
+    artifactId?: string,
+  ) => Promise<DesignSystemFilePayload>;
   getArtifact: (projectId: string, artifactId: string) => Promise<ArtifactDetail>;
   upsertArtifact: (
     projectId: string,
@@ -121,6 +132,20 @@ export function createDaemonClient(daemonInfo: DaemonInfo): DaemonClient {
           method: 'PUT',
           body: JSON.stringify({ content }),
         },
+      );
+    },
+    getArtifactDesignSystem(projectId, artifactId) {
+      return requestJson<ArtifactDesignSystemResponse>(
+        `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/design-system`,
+      );
+    },
+    getDesignSystemFile(projectId, relPath, artifactId) {
+      const params = new URLSearchParams({ path: relPath });
+      if (artifactId) {
+        params.set('artifactId', artifactId);
+      }
+      return requestJson<DesignSystemFilePayload>(
+        `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/design-system/file?${params.toString()}`,
       );
     },
     getArtifact(projectId, artifactId) {

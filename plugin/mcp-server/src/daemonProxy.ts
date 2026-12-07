@@ -2,11 +2,13 @@ import fs from 'node:fs/promises';
 import {
   getDaemonInfoPath,
   type ActiveStudioContext,
+  type ArtifactDesignSystemResponse,
   type ArtifactDetail,
   type ArtifactMeta,
   type CommentItem,
   type CreateProjectInput,
   type DaemonInfo,
+  type DesignSystemFilePayload,
   type ImportArtifactInput,
   type ImportArtifactResult,
   type OpenArtifactRequest,
@@ -15,6 +17,8 @@ import {
   type ProjectSnapshot,
   type UpdateArtifactMetaInput,
   type UpsertArtifactInput,
+  type UpsertDesignSystemPackageInput,
+  type UpsertDesignSystemPackageResult,
 } from '@antielement/shared';
 
 export class DaemonUnavailableError extends Error {
@@ -180,6 +184,47 @@ export function createDaemonProxy(homeDir?: string) {
           method: 'PUT',
           body: JSON.stringify({ content }),
         },
+      );
+      return data;
+    },
+
+    async getDesignSystemPackage(
+      projectId: string,
+      artifactId?: string,
+    ): Promise<ArtifactDesignSystemResponse> {
+      const url = artifactId
+        ? `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/design-system`
+        : `/api/projects/${encodeURIComponent(projectId)}/design-system/package`;
+      const { data } = await requestJson<ArtifactDesignSystemResponse>(url);
+      return data;
+    },
+
+    async upsertDesignSystemPackage(
+      projectId: string,
+      input: UpsertDesignSystemPackageInput,
+    ): Promise<UpsertDesignSystemPackageResult> {
+      const { data } = await requestJson<UpsertDesignSystemPackageResult>(
+        `/api/projects/${encodeURIComponent(projectId)}/design-system/package`,
+        {
+          method: 'PUT',
+          body: JSON.stringify(input),
+        },
+        15000,
+      );
+      return data;
+    },
+
+    async getDesignSystemFile(
+      projectId: string,
+      relPath: string,
+      artifactId?: string,
+    ): Promise<DesignSystemFilePayload> {
+      const params = new URLSearchParams({ path: relPath });
+      if (artifactId) {
+        params.set('artifactId', artifactId);
+      }
+      const { data } = await requestJson<DesignSystemFilePayload>(
+        `/api/projects/${encodeURIComponent(projectId)}/design-system/file?${params.toString()}`,
       );
       return data;
     },

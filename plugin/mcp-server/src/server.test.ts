@@ -386,5 +386,71 @@ describe('studio MCP server end-to-end', () => {
       projectId: 'mcp-e2e',
       artifactId: 'landing',
     });
+
+    // Structured Design System v2 MCP tools
+    const upsertDsPkg = await client.callTool({
+      name: 'upsert_design_system_package',
+      arguments: {
+        projectId: 'mcp-e2e',
+        artifactId: 'core-ds',
+        title: 'MCP Core DS',
+        tokens: {
+          color: {
+            tokens: [{ name: 'ae-accent', value: '#c86446', usage: 'Primary terracotta accent' }],
+          },
+          spacing: {
+            tokens: [{ name: 'space-4', value: '16px', usage: 'Base grid spacing' }],
+          },
+        },
+        readme: '# MCP Core DS\n\n## Rules\n\n- Keep chrome monochrome.\n',
+        componentPreviews: [
+          {
+            name: 'PrimaryButton',
+            group: 'Actions',
+            subtitle: 'Main CTA',
+            height: 140,
+            html: '<!doctype html><html><body><button style="background:var(--ae-accent)">Run</button></body></html>',
+            readme: '# PrimaryButton\n\nSingle CTA per screen.\n',
+          },
+        ],
+      },
+    });
+    expect(upsertDsPkg.isError).toBeFalsy();
+    expect(upsertDsPkg.structuredContent).toMatchObject({
+      projectId: 'mcp-e2e',
+      syncedDesignMd: true,
+      artifact: { meta: { id: 'core-ds', kind: 'design-system', designSystemVersion: 2 } },
+      package: { schemaVersion: 2, title: 'MCP Core DS', componentCount: 1 },
+    });
+
+    const getDsPkg = await client.callTool({
+      name: 'get_design_system_package',
+      arguments: { projectId: 'mcp-e2e', artifactId: 'core-ds' },
+    });
+    expect(getDsPkg.isError).toBeFalsy();
+    expect(getDsPkg.structuredContent).toMatchObject({
+      isLegacy: false,
+      package: { title: 'MCP Core DS', componentCount: 1 },
+    });
+
+    const getDsFile = await client.callTool({
+      name: 'get_design_system_file',
+      arguments: { projectId: 'mcp-e2e', artifactId: 'core-ds', path: 'tokens.json' },
+    });
+    expect(getDsFile.isError).toBeFalsy();
+    expect(getDsFile.structuredContent).toMatchObject({
+      path: 'tokens.json',
+      encoding: 'utf8',
+    });
+
+    const getDsMd = await client.callTool({
+      name: 'get_design_system',
+      arguments: { projectId: 'mcp-e2e' },
+    });
+    expect(getDsMd.structuredContent).toMatchObject({
+      hasStructuredPackage: true,
+      packageTitle: 'MCP Core DS',
+      componentCount: 1,
+    });
   });
 });

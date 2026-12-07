@@ -245,4 +245,43 @@ describe('injectSingleCanvasRuntime', () => {
     expect(batch.get('b')).toBe(buildFullWindowHtml(bundleHtml, 'b', '/*font*/'));
     expect(batch.get('a')).toContain('/*font*/');
   });
+
+  it('uses marquee box-select in interact mode and middle-click grabbing pan across parent & child iframes', () => {
+    const canvasHtml = injectSingleCanvasRuntime('<section data-ae-frame="a">Hello</section>');
+    const runtimeMatch = canvasHtml.match(/<script data-ae-runtime="1">([\s\S]*?)<\/script>/);
+    expect(runtimeMatch?.[1]).toBeTruthy();
+    const runtimeBody = runtimeMatch![1]!;
+    expect(() => new Function(runtimeBody)).not.toThrow();
+
+    const bridgeMatch = runtimeBody.match(
+      /var CHILD_BRIDGE_URI = "data:text\/javascript;charset=utf-8;base64,([^"]+)";/,
+    );
+    expect(bridgeMatch?.[1]).toBeTruthy();
+    const decodedBridgeJs = new TextDecoder().decode(
+      Uint8Array.from(atob(bridgeMatch![1]!), (c) => c.charCodeAt(0)),
+    );
+    expect(() => new Function(decodedBridgeJs)).not.toThrow();
+
+    // Child bridge: middle-click pan in all modes + grabbing cursor + marquee selection
+    expect(decodedBridgeJs).not.toContain('if (e.button === 1) return;');
+    expect(decodedBridgeJs).toContain('__ae_child_pan_start');
+    expect(decodedBridgeJs).toContain('__ae_child_pan_end');
+    expect(decodedBridgeJs).toContain('data-ae-panning');
+    expect(decodedBridgeJs).toContain('cursor: grabbing !important');
+    expect(decodedBridgeJs).toContain('__ae_child_marquee_start');
+    expect(decodedBridgeJs).toContain('__ae_child_marquee_move');
+    expect(decodedBridgeJs).toContain('__ae_child_marquee_end');
+    expect(decodedBridgeJs).toContain('__ae_child_marquee_select');
+    expect(decodedBridgeJs).toContain('pickElementInMarquee');
+    expect(decodedBridgeJs).not.toContain('if (ptrDown && activeMode === \'interact\') {\n      var dist');
+
+    // Parent runtime: marquee box, multi-frame box, grabbing cursor during parent/child pan
+    expect(canvasHtml).toContain('#ae-marquee-box');
+    expect(canvasHtml).toContain('.ae-multi-sel-box');
+    expect(canvasHtml).toContain('#ae-canvas-stage[data-panning="1"]');
+    expect(canvasHtml).toContain('#ae-canvas-stage[data-child-panning="1"]');
+    expect(canvasHtml).toContain('#ae-canvas-stage[data-marquee="1"]');
+    expect(runtimeBody).toContain('finishMarqueeSelection');
+    expect(runtimeBody).toContain("stageEl.setAttribute('data-marquee', '1')");
+  });
 });

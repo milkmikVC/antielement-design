@@ -16,11 +16,13 @@
 ```text
 ~/.antielement-design/projects/<project-id>/
 ├── DESIGN.md                    # 项目设计系统（YAML tokens + Markdown 审美规范与禁忌）
+├── design-system/               # 可选：项目级结构化 Design System v2 包（ae-ds-package.json、tokens.json、tokens.css、README.md、components/、assets/、fonts/）
 ├── manifest.json                # 项目元数据与 artifacts[] 列表（含可选 workspacePath）
 ├── artifacts/
 │   └── <artifact-id>/
 │       ├── index.html           # 自包含可运行单层画布源码（含 [data-ae-frame]、EDITMODE 与 data-dc-id）
-│       └── comments.json        # 当前 Artifact 的打点内联批注集合
+│       ├── comments.json        # 当前 Artifact 的打点内联批注集合
+│       └── design-system/       # 可选：当前 Design System Artifact 的结构化 v2 包（支持同项目多套 DS 并存）
 ├── versions/                    # 轻量快照目录（Phase 2 深化可视化 Diff）
 └── assets/                      # 本地图片、图标等静态资源
 ```
@@ -96,9 +98,9 @@
 ### 4.2 Phase 1 MCP 资源与工具组（已实现并验证）
 
 - **UI 资源**：`ui://antielement/studio-pane.html`（MIME `text/html;profile=mcp-app`，由 `esbuild` 打包为单文件 HTML `dist/studio-pane.html`）
-- **模型可见工具（16 个）**：
+- **模型可见工具（19 个）**：
   - 健康与项目：`get_daemon_status`、`list_projects`、`create_project`、`get_project_state`、`get_active_artifact`
-  - 设计系统：`get_design_system`、`upsert_design_system`
+  - 设计系统：`get_design_system`、`upsert_design_system`、`get_design_system_package`、`get_design_system_file`、`upsert_design_system_package`
   - Artifact 管理：`get_artifact`、`upsert_artifact`、`patch_artifact_editmode`、`delete_artifact`、`open_artifact`（驱动 Electron 桌面端跳转打开目标 Artifact 与可选 `[data-ae-frame]`）
   - 导入与批注联动：`import_claude_bundle`、`list_comments`、`resolve_comment`
   - 侧边栏入口：`open_studio_pane`（声明 `aux_pane` 与 `global` entrypoints，关联 `ui://antielement/studio-pane.html`）
@@ -111,7 +113,7 @@
 Daemon 默认绑定 `127.0.0.1` 并在 `~/.antielement-design/daemon.json` 暴露端口与 PID；`/ws` 端点广播 `projects.updated`、`project.updated`、`designSystem.updated`、`artifact.updated`、`artifact.deleted`、`comments.updated` 与 `studio.openArtifact` 事件。
 
 - **健康与实时上下文**：`GET /healthz`、`GET|PUT /api/studio/context`、`POST /api/studio/open`、`GET|POST /api/projects`、`GET|PATCH|DELETE /api/projects/:projectId`
-- **设计系统**：`GET|PUT /api/projects/:projectId/design-system`
+- **设计系统**：`GET|PUT /api/projects/:projectId/design-system`、`GET|PUT /api/projects/:projectId/design-system/package`、`GET /api/projects/:projectId/design-system/file`、`GET /api/projects/:projectId/artifacts/:artifactId/design-system`
 - **Artifact 与 EDITMODE 回写**：
   - `GET|PUT|DELETE /api/projects/:projectId/artifacts/:artifactId`
   - `GET /api/projects/:projectId/artifacts/:artifactId/raw`（返回 `text/html` 与严格沙箱 CSP 头）

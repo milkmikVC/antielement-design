@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Icon } from '@iconify/react';
 import type {
   AntigravityIntegrationStatus,
+  ArtifactDesignSystemResponse,
   ArtifactDetail,
   ArtifactKind,
   ArtifactMeta,
@@ -9,6 +10,8 @@ import type {
   CommentItem,
   DaemonInfo,
   DaemonWsEvent,
+  DesignSystemDocEntry,
+  DesignSystemFileEntry,
   DesktopStatusSnapshot,
   ExportFormat,
   ExportProgressEvent,
@@ -29,6 +32,11 @@ import {
   type StudioTheme,
 } from './components/ArtifactViewport';
 import { ChangelogDialog } from './components/ChangelogDialog';
+import {
+  DesignSystemDocViewer,
+  type ActiveDesignSystemDoc,
+} from './components/DesignSystemDocViewer';
+import { DesignSystemSidebar } from './components/DesignSystemSidebar';
 import { ErrorDialog } from './components/ErrorDialog';
 import { FullWindowView, type FullWindowFitMode } from './components/FullWindowView';
 import { HomeView } from './components/HomeView';
@@ -42,7 +50,11 @@ import { HomeSkeleton } from './components/ui/skeleton';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './components/ui/tooltip';
 import { sanitizeErrorForUser, type UserFacingError } from './lib/errorSanitizer';
 import { buildFullWindowHtml, buildFullWindowHtmlBatch } from './lib/singleCanvasRuntime';
-import { STARTER_ARTIFACT_HTML, STARTER_DESIGN_MD } from './lib/starterTemplate';
+import {
+  STARTER_ARTIFACT_HTML,
+  STARTER_DESIGN_MD,
+  STARTER_DESIGN_SYSTEM_HTML,
+} from './lib/starterTemplate';
 import {
   upsertStyleOverrideInArtifactHtml,
   type SelectedElementInfo,
@@ -92,6 +104,11 @@ export const App: React.FC = () => {
   const [saveState, setSaveState] = useState<SaveState>('idle');
   const [saveError, setSaveError] = useState<string | null>(null);
   const [highlightedCommentId, setHighlightedCommentId] = useState<string | null>(null);
+
+  const [dsSidebarOpen, setDsSidebarOpen] = useState(true);
+  const [dsState, setDsState] = useState<ArtifactDesignSystemResponse | null>(null);
+  const [dsLoading, setDsLoading] = useState(false);
+  const [activeDsDoc, setActiveDsDoc] = useState<ActiveDesignSystemDoc | null>(null);
 
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [frameMenuOpen, setFrameMenuOpen] = useState(false);
@@ -315,13 +332,32 @@ export const App: React.FC = () => {
     });
   }, [currentProject]);
 
+  const loadArtifactDesignSystem = useCallback(
+    async (projectId: string, artifactId: string) => {
+      if (!client) return;
+      setDsLoading(true);
+      try {
+        const res = await client.getArtifactDesignSystem(projectId, artifactId);
+        setDsState(res);
+      } catch {
+        setDsState(null);
+      } finally {
+        setDsLoading(false);
+      }
+    },
+    [client],
+  );
+
   const loadArtifact = useCallback(async () => {
     if (!client || !selectedProjectId || !selectedArtifactId) {
       setArtifactDetail(null);
+      setDsState(null);
+      setActiveDsDoc(null);
       return;
     }
     setArtifactLoading(true);
     setDialogError(null);
+    setActiveDsDoc(null);
     try {
       const detail = await client.getArtifact(selectedProjectId, selectedArtifactId);
       if (saveTimerRef.current !== null) {
@@ -342,6 +378,11 @@ export const App: React.FC = () => {
       setFocusedFrameId(null);
       setCanvasViewMode('overview');
       setPlayingFrameId(null);
+      if (detail.meta.kind === 'design-system') {
+        void loadArtifactDesignSystem(selectedProjectId, selectedArtifactId);
+      } else {
+        setDsState(null);
+      }
     } catch (err) {
       console.error('Failed to load artifact:', err);
       setDialogError({
@@ -351,10 +392,11 @@ export const App: React.FC = () => {
         },
       });
       setArtifactDetail(null);
+      setDsState(null);
     } finally {
       setArtifactLoading(false);
     }
-  }, [client, selectedProjectId, selectedArtifactId]);
+  }, [client, selectedProjectId, selectedArtifactId, loadArtifactDesignSystem]);
 
   useEffect(() => {
     void loadArtifact();
@@ -427,6 +469,13 @@ export const App: React.FC = () => {
           }
           void loadArtifact();
         } else if (
+          event.type === 'designSystem.updated' &&
+          event.projectId === selectedProjectId &&
+          selectedArtifactId &&
+          artifactDetail?.meta.kind === 'design-system'
+        ) {
+          void loadArtifactDesignSystem(selectedProjectId, selectedArtifactId);
+        } else if (
           event.type === 'artifact.deleted' &&
           event.projectId === selectedProjectId &&
           event.artifactId === selectedArtifactId
@@ -496,6 +545,8 @@ export const App: React.FC = () => {
     selectedProjectId,
     selectedArtifactId,
     loadArtifact,
+    loadArtifactDesignSystem,
+    artifactDetail?.meta.kind,
     refreshProjects,
     sendCanvasCommand,
   ]);
@@ -606,7 +657,7 @@ export const App: React.FC = () => {
       await client.upsertArtifact(projectId, artId, {
         title: cleanTitle,
         kind,
-        html: STARTER_ARTIFACT_HTML,
+        html: kind === 'design-system' ? STARTER_DESIGN_SYSTEM_HTML : STARTER_ARTIFACT_HTML,
       });
       await refreshProjects(client);
       setSelectedProjectId(projectId);
@@ -1250,6 +1301,105 @@ export const App: React.FC = () => {
     [currentProject, selectedArtifactId],
   );
 
+  const isDesignSystemArtifact =
+    (artifactDetail?.meta.kind ?? currentArtifactMeta?.kind) === 'design-system';
+
+  const handleSelectDsCanvasFrame = useCallback(
+    (frameId: string) => {
+      setActiveDsDoc(null);
+      sendCanvasCommand({ cmd: 'select-frame', frameId });
+    },
+    [sendCanvasCommand],
+  );
+
+  const handleOpenDsOverview = useCallback(() => {
+    setActiveDsDoc(null);
+    sendCanvasCommand({ cmd: 'set-view-mode', viewMode: 'overview' });
+  }, [sendCanvasCommand]);
+
+  const handleOpenDsDoc = useCallback((doc: DesignSystemDocEntry) => {
+    setActiveDsDoc({
+      id: doc.id,
+      title: doc.title,
+      path: doc.path,
+      format: doc.format,
+      content: doc.content,
+      frameId: doc.frameId,
+    });
+  }, []);
+
+  const handleOpenProjectDesignMd = useCallback(() => {
+    setActiveDsDoc({
+      id: 'project-design-md',
+      title: 'DESIGN.md',
+      path: 'DESIGN.md',
+      format: 'markdown',
+      content: dsState?.projectDesignMd ?? '',
+      isProjectDesignMd: true,
+    });
+  }, [dsState?.projectDesignMd]);
+
+  const handleOpenDsFile = useCallback(
+    async (file: DesignSystemFileEntry) => {
+      if (!client || !selectedProjectId || !selectedArtifactId) return;
+      const docId = `file:${file.path}`;
+      const format: ActiveDesignSystemDoc['format'] =
+        file.kind === 'markdown'
+          ? 'markdown'
+          : file.kind === 'svg'
+            ? 'svg'
+            : file.kind === 'font' || file.kind === 'image' || file.kind === 'other'
+              ? 'binary'
+              : 'code';
+      setActiveDsDoc({
+        id: docId,
+        title: file.path.split('/').pop() || file.path,
+        path: file.path,
+        format,
+        content: '',
+        loading: true,
+      });
+      try {
+        const payload = await client.getDesignSystemFile(
+          selectedProjectId,
+          file.path,
+          selectedArtifactId,
+        );
+        setActiveDsDoc({
+          id: docId,
+          title: file.path.split('/').pop() || file.path,
+          path: payload.path,
+          format,
+          content: payload.content,
+          mimeType: payload.mimeType,
+          encoding: payload.encoding,
+        });
+      } catch (err) {
+        setActiveDsDoc({
+          id: docId,
+          title: file.path.split('/').pop() || file.path,
+          path: file.path,
+          format,
+          content: '',
+          error: err instanceof Error ? err.message : 'Failed to load file',
+        });
+      }
+    },
+    [client, selectedProjectId, selectedArtifactId],
+  );
+
+  const handleSaveDesignMd = useCallback(
+    async (nextContent: string) => {
+      if (!client || !selectedProjectId) return;
+      await client.upsertDesignSystem(selectedProjectId, nextContent);
+      setDsState((prev) => (prev ? { ...prev, projectDesignMd: nextContent } : prev));
+      setActiveDsDoc((prev) =>
+        prev?.isProjectDesignMd ? { ...prev, content: nextContent } : prev,
+      );
+    },
+    [client, selectedProjectId],
+  );
+
   const activeFrameLabel = useMemo(() => {
     if (!focusedFrameId) {
       return frames[0]?.title ?? 'Overview';
@@ -1401,6 +1551,25 @@ export const App: React.FC = () => {
               </TooltipTrigger>
               <TooltipContent>Back to Home (⌘⇧H)</TooltipContent>
             </Tooltip>
+
+            {isDesignSystemArtifact ? (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant={dsSidebarOpen ? 'active' : 'default'}
+                    size="icon"
+                    className="h-8.5 w-8.5 rounded-[10px] bg-surface shadow-xs"
+                    onClick={() => setDsSidebarOpen((v) => !v)}
+                    aria-label="Toggle Design System Sidebar"
+                  >
+                    <Icon icon="lucide:panel-left" className="h-4 w-4" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {dsSidebarOpen ? 'Hide Design System Sidebar' : 'Show Design System Sidebar'}
+                </TooltipContent>
+              </Tooltip>
+            ) : null}
 
             <Popover open={switcherOpen} onOpenChange={setSwitcherOpen}>
               <PopoverTrigger asChild>
@@ -1616,7 +1785,7 @@ export const App: React.FC = () => {
                   <Icon icon="lucide:mouse-pointer-2" className="h-4 w-4" />
                 </button>
               </TooltipTrigger>
-              <TooltipContent>Browse Canvas (V)</TooltipContent>
+              <TooltipContent>Select (V)</TooltipContent>
             </Tooltip>
 
             <Tooltip>
@@ -1634,7 +1803,7 @@ export const App: React.FC = () => {
                   <Icon icon="lucide:hand" className="h-4 w-4" />
                 </button>
               </TooltipTrigger>
-              <TooltipContent>Pan Canvas (H or Space)</TooltipContent>
+              <TooltipContent>Pan Canvas (H, Space, or Middle-click)</TooltipContent>
             </Tooltip>
 
             <Tooltip>
@@ -1859,95 +2028,134 @@ export const App: React.FC = () => {
           </div>
         </header>
 
-        {/* Elevated 18px Dot-Grid Canvas Stage (or Edge-to-Edge Prototype Stage in Single View) */}
-        <main
-          className={
-            canvasViewMode === 'single'
-              ? 'relative min-h-0 flex-1 overflow-hidden border-t border-border bg-surface'
-              : 'ae-dot-stage relative mx-2.5 mb-2.5 min-h-0 flex-1 overflow-hidden rounded-[18px] border border-border bg-surface shadow-[0_1px_2px_rgba(17,19,24,0.03),0_18px_44px_rgba(17,19,24,0.055)]'
-          }
-        >
-          {exportNotice ? (
-            <div className="ae-glass ae-toast-in absolute top-3 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-border-strong px-3 py-1.5 text-[12px] font-medium text-foreground shadow-lg">
-              <Icon icon="heroicons:check-circle" className="h-4 w-4 text-success" />
-              <span>{exportNotice}</span>
-            </div>
-          ) : null}
-
-          {!currentProject || !selectedArtifactId ? (
-            <div className="flex h-full w-full items-center justify-center p-6">
-              <div className="ae-glass ae-dialog-in w-full max-w-[400px] rounded-2xl border border-border-strong p-5 text-center shadow-[var(--ae-shadow-float)]">
-                <h2 className="text-[14px] font-semibold text-foreground">No Artifact Selected</h2>
-                <p className="mt-1.5 text-[12.5px] text-muted-foreground">
-                  Return to Home to select, create, or import an artifact.
-                </p>
-                <div className="mt-4 flex justify-center">
-                  <Button variant="primary" onClick={() => setViewMode('home')}>
-                    Back to Home
-                  </Button>
-                </div>
-              </div>
-            </div>
-          ) : artifactLoading && !artifactDetail ? (
-            <div className="ae-dot-stage h-full w-full" aria-label="Loading artifact" />
-          ) : artifactDetail ? (
-            <ArtifactViewport
-              artifactId={`${currentProject.id}/${artifactDetail.meta.id}`}
-              html={artifactDetail.html}
-              toolMode={toolMode}
-              studioTheme={studioTheme}
-              comments={artifactDetail.comments}
-              highlightedCommentId={highlightedCommentId}
-              selectedElement={selectedElement}
-              propertiesOpen={propertiesOpen}
-              totalFrames={Math.max(1, frames.length)}
-              exporting={exporting}
-              exportProgress={exportProgress}
-              registerIframe={registerIframe}
-              onViewportStateChange={handleViewportStateChange}
-              onPinSelect={handlePinSelect}
-              onElementSelect={handleElementSelect}
-              onSelectionRectChange={handleSelectionRectChange}
-              onApplyElementStyle={handleApplyElementStyle}
-              onToggleProperties={handleToggleProperties}
-              onEditModeAvailable={handleEditModeAvailable}
-              onOpenFullWindow={handleOpenFullWindow}
-              onExportArtboard={handleExportArtboard}
-              onCreateComment={handleCreateComment}
-            />
-          ) : null}
-
-          {propertiesOpen && artifactDetail && currentProject ? (
-            <PropertiesDrawer
-              selection={selectedElement}
-              saveState={saveState}
-              saveError={saveError}
-              onApplyStyle={handleApplyElementStyle}
-              onResetElement={handleResetElementStyle}
-              onRetrySave={() => void persistLatestHtml()}
-              onClose={() => setPropertiesOpen(false)}
-            />
-          ) : null}
-
-          {notesOpen && artifactDetail && currentProject ? (
-            <NotesDrawer
+        {/* Elevated 18px Dot-Grid Canvas Stage (with optional left Design System Sidebar) */}
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          {isDesignSystemArtifact && dsSidebarOpen && currentProject && artifactDetail ? (
+            <DesignSystemSidebar
               projectId={currentProject.id}
               artifactId={artifactDetail.meta.id}
               artifactTitle={artifactDetail.meta.title}
-              comments={artifactDetail.comments}
-              highlightedCommentId={highlightedCommentId}
-              onClose={() => setNotesOpen(false)}
-              onSelectComment={(comment) => {
-                setHighlightedCommentId(comment.id);
-                if (comment.anchor.frameId) {
-                  sendCanvasCommand({ cmd: 'focus-frame', frameId: comment.anchor.frameId });
-                }
-              }}
-              onToggleCommentStatus={handleToggleCommentStatus}
-              onDeleteComment={handleDeleteComment}
+              dsState={dsState}
+              loading={dsLoading}
+              frames={frames}
+              focusedFrameId={focusedFrameId}
+              activeDocId={activeDsDoc?.id ?? null}
+              onSelectCanvasFrame={handleSelectDsCanvasFrame}
+              onOpenOverview={handleOpenDsOverview}
+              onOpenDoc={handleOpenDsDoc}
+              onOpenProjectDesignMd={handleOpenProjectDesignMd}
+              onOpenFile={(file) => void handleOpenDsFile(file)}
             />
           ) : null}
-        </main>
+
+          <main
+            className={
+              canvasViewMode === 'single'
+                ? 'relative min-h-0 flex-1 overflow-hidden border-t border-border bg-surface'
+                : 'ae-dot-stage relative mx-2.5 mb-2.5 min-h-0 flex-1 overflow-hidden rounded-[18px] border border-border bg-surface shadow-[0_1px_2px_rgba(17,19,24,0.03),0_18px_44px_rgba(17,19,24,0.055)]'
+            }
+          >
+            {exportNotice ? (
+              <div className="ae-glass ae-toast-in absolute top-3 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-border-strong px-3 py-1.5 text-[12px] font-medium text-foreground shadow-lg">
+                <Icon icon="heroicons:check-circle" className="h-4 w-4 text-success" />
+                <span>{exportNotice}</span>
+              </div>
+            ) : null}
+
+            {!currentProject || !selectedArtifactId ? (
+              <div className="flex h-full w-full items-center justify-center p-6">
+                <div className="ae-glass ae-dialog-in w-full max-w-[400px] rounded-2xl border border-border-strong p-5 text-center shadow-[var(--ae-shadow-float)]">
+                  <h2 className="text-[14px] font-semibold text-foreground">No Artifact Selected</h2>
+                  <p className="mt-1.5 text-[12.5px] text-muted-foreground">
+                    Return to Home to select, create, or import an artifact.
+                  </p>
+                  <div className="mt-4 flex justify-center">
+                    <Button variant="primary" onClick={() => setViewMode('home')}>
+                      Back to Home
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            ) : artifactLoading && !artifactDetail ? (
+              <div className="ae-dot-stage h-full w-full" aria-label="Loading artifact" />
+            ) : artifactDetail ? (
+              <ArtifactViewport
+                artifactId={`${currentProject.id}/${artifactDetail.meta.id}`}
+                html={artifactDetail.html}
+                toolMode={toolMode}
+                studioTheme={studioTheme}
+                comments={artifactDetail.comments}
+                highlightedCommentId={highlightedCommentId}
+                selectedElement={selectedElement}
+                propertiesOpen={propertiesOpen}
+                totalFrames={Math.max(1, frames.length)}
+                exporting={exporting}
+                exportProgress={exportProgress}
+                registerIframe={registerIframe}
+                onViewportStateChange={handleViewportStateChange}
+                onPinSelect={handlePinSelect}
+                onElementSelect={handleElementSelect}
+                onSelectionRectChange={handleSelectionRectChange}
+                onApplyElementStyle={handleApplyElementStyle}
+                onToggleProperties={handleToggleProperties}
+                onEditModeAvailable={handleEditModeAvailable}
+                onOpenFullWindow={handleOpenFullWindow}
+                onExportArtboard={handleExportArtboard}
+                onCreateComment={handleCreateComment}
+              />
+            ) : null}
+
+            {activeDsDoc ? (
+              <DesignSystemDocViewer
+                doc={activeDsDoc}
+                onClose={() => setActiveDsDoc(null)}
+                onJumpToFrame={(fid) => handleSelectDsCanvasFrame(fid)}
+                onSaveDesignMd={activeDsDoc.isProjectDesignMd ? handleSaveDesignMd : undefined}
+                onRetryLoad={
+                  activeDsDoc.id.startsWith('file:') && dsState?.package
+                    ? () => {
+                        const match = dsState.package?.files.find(
+                          (f) => f.path === activeDsDoc.path,
+                        );
+                        if (match) void handleOpenDsFile(match);
+                      }
+                    : undefined
+                }
+              />
+            ) : null}
+
+            {propertiesOpen && artifactDetail && currentProject ? (
+              <PropertiesDrawer
+                selection={selectedElement}
+                saveState={saveState}
+                saveError={saveError}
+                onApplyStyle={handleApplyElementStyle}
+                onResetElement={handleResetElementStyle}
+                onRetrySave={() => void persistLatestHtml()}
+                onClose={() => setPropertiesOpen(false)}
+              />
+            ) : null}
+
+            {notesOpen && artifactDetail && currentProject ? (
+              <NotesDrawer
+                projectId={currentProject.id}
+                artifactId={artifactDetail.meta.id}
+                artifactTitle={artifactDetail.meta.title}
+                comments={artifactDetail.comments}
+                highlightedCommentId={highlightedCommentId}
+                onClose={() => setNotesOpen(false)}
+                onSelectComment={(comment) => {
+                  setHighlightedCommentId(comment.id);
+                  if (comment.anchor.frameId) {
+                    sendCanvasCommand({ cmd: 'focus-frame', frameId: comment.anchor.frameId });
+                  }
+                }}
+                onToggleCommentStatus={handleToggleCommentStatus}
+                onDeleteComment={handleDeleteComment}
+              />
+            ) : null}
+          </main>
+        </div>
         <ErrorDialog
           open={Boolean(dialogError)}
           error={dialogError}

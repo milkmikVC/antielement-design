@@ -15,6 +15,7 @@ import {
   type UpdateCommentInput,
   type UpdateProjectInput,
   type UpsertArtifactInput,
+  type UpsertDesignSystemPackageInput,
 } from '@antielement/shared';
 import { importClaudeArtifact } from './importer.js';
 import {
@@ -26,18 +27,22 @@ import {
   deleteProject,
   ensureGlobalDirs,
   getArtifact,
+  getArtifactDesignSystem,
   getDesignSystem,
+  getProjectDesignSystemPackage,
   getProjectManifest,
   getProjectSnapshot,
   listComments,
   listProjects,
   patchArtifactEditMode,
+  readDesignSystemFile,
   removeDaemonInfo,
   updateArtifactMeta,
   updateComment,
   updateProject,
   upsertArtifact,
   upsertDesignSystem,
+  upsertDesignSystemPackage,
   writeDaemonInfo,
 } from './store.js';
 
@@ -382,6 +387,50 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
       }
     }
 
+    // /api/projects/:projectId/design-system/package
+    if (parts.length === 5 && parts[3] === 'design-system' && parts[4] === 'package') {
+      if (method === 'GET') {
+        const payload = await getProjectDesignSystemPackage(projectId, homeDir);
+        sendJson(res, 200, payload);
+        return;
+      }
+      if (method === 'PUT') {
+        const body = await readJsonBody(req, 32 * 1024 * 1024);
+        const result = await upsertDesignSystemPackage(
+          projectId,
+          body as unknown as UpsertDesignSystemPackageInput,
+          homeDir,
+        );
+        if (result.syncedDesignMd) {
+          broadcast({
+            type: 'designSystem.updated',
+            projectId,
+            updatedAt: result.package.syncedAt ?? new Date().toISOString(),
+          });
+        }
+        if (result.artifact) {
+          broadcast({
+            type: 'artifact.updated',
+            projectId,
+            artifactId: result.artifact.meta.id,
+            updatedAt: result.artifact.meta.updatedAt,
+          });
+          broadcast({ type: 'project.updated', projectId, manifest: result.artifact.manifest });
+        }
+        sendJson(res, 200, result);
+        return;
+      }
+    }
+
+    // /api/projects/:projectId/design-system/file
+    if (parts.length === 5 && parts[3] === 'design-system' && parts[4] === 'file' && method === 'GET') {
+      const relPath = url.searchParams.get('path') ?? '';
+      const artifactIdParam = url.searchParams.get('artifactId') ?? undefined;
+      const payload = await readDesignSystemFile(projectId, relPath, artifactIdParam, homeDir);
+      sendJson(res, 200, payload);
+      return;
+    }
+
     // /api/projects/:projectId/import
     if (parts.length === 4 && parts[3] === 'import' && method === 'POST') {
       const body = await readJsonBody(req, 32 * 1024 * 1024);
@@ -458,6 +507,12 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
           sendJson(res, 200, { deleted: true });
           return;
         }
+      }
+
+      if (parts.length === 6 && parts[5] === 'design-system' && method === 'GET') {
+        const payload = await getArtifactDesignSystem(projectId, artifactId, homeDir);
+        sendJson(res, 200, payload);
+        return;
       }
 
       if (parts.length === 6 && parts[5] === 'raw' && method === 'GET') {

@@ -58,6 +58,10 @@ export function getProjectDesignSystemPath(projectId: string, homeDir?: string):
   return path.join(getProjectDir(projectId, homeDir), 'DESIGN.md');
 }
 
+export function getProjectDesignSystemDir(projectId: string, homeDir?: string): string {
+  return path.join(getProjectDir(projectId, homeDir), 'design-system');
+}
+
 export function getProjectArtifactsDir(projectId: string, homeDir?: string): string {
   return path.join(getProjectDir(projectId, homeDir), 'artifacts');
 }
@@ -85,6 +89,14 @@ export function getArtifactCommentsPath(
   homeDir?: string,
 ): string {
   return path.join(getArtifactDir(projectId, artifactId, homeDir), 'comments.json');
+}
+
+export function getArtifactDesignSystemDir(
+  projectId: string,
+  artifactId: string,
+  homeDir?: string,
+): string {
+  return path.join(getArtifactDir(projectId, artifactId, homeDir), 'design-system');
 }
 
 export function getProjectAssetsDir(projectId: string, homeDir?: string): string {

@@ -637,4 +637,193 @@ describe('local daemon server', () => {
       ws.close();
     }
   });
+
+  it('imports Claude Design v3 design system bundles, resolves /_blob/ & @dsCard, and supports v2 package APIs & legacy detection', async () => {
+    const { baseUrl } = await setupTestDaemon();
+
+    await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'ds-v3-proj', name: 'DS v3 Project' }),
+    });
+
+    // 1. Legacy v1 artifact should return isLegacy: true
+    await fetch(`${baseUrl}/api/projects/ds-v3-proj/artifacts/legacy-sys`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Legacy System',
+        kind: 'design-system',
+        html: '<!doctype html><html><body><section data-ae-frame="foundations" data-title="Foundations" data-width="1440">Old</section></body></html>',
+      }),
+    });
+
+    const legacyRes = await fetch(
+      `${baseUrl}/api/projects/ds-v3-proj/artifacts/legacy-sys/design-system`,
+    );
+    expect(legacyRes.status).toBe(200);
+    expect(await legacyRes.json()).toMatchObject({
+      isLegacy: true,
+      package: null,
+    });
+
+    // 2. Import Claude Design v3 bundle zip (even with a non-DS filename)
+    const iconSvg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 2v12M2 8h12"/></svg>';
+    const dsZip = zipSync({
+      'project/design-system.json': strToU8(
+        JSON.stringify({
+          v: 3,
+          layout: 'files',
+          title: 'Acme Soft UI',
+          namespace: 'AcmeSoftUI',
+          groups: ['Icons'],
+          assetGroups: {
+            Icons: {
+              name: 'Icons',
+              tile: 'xs',
+              order: ['plus.svg'],
+              files: {
+                'plus.svg': {
+                  name: 'plus.svg',
+                  blob: 'abc123blob',
+                  size: iconSvg.length,
+                  type: 'image/svg+xml',
+                },
+              },
+            },
+          },
+        }),
+      ),
+      'project/tokens.json': strToU8(
+        JSON.stringify({
+          name: 'Acme Soft UI',
+          color: {
+            tokens: [
+              { name: 'sg-color-bg-page', value: '#f9fafb', usage: 'Page ground' },
+              { name: 'sg-color-bg-surface', value: '#ffffff', usage: 'Card surface' },
+              { name: 'sg-color-text', value: '#1c2024', usage: 'Primary ink (16.4:1)' },
+              { name: 'sg-color-primary', value: '#339cff', usage: 'Brand blue ⚠ 2.9:1' },
+            ],
+          },
+          type: {
+            families: { sans: 'Inter, sans-serif', mono: 'JetBrains Mono, monospace' },
+            groups: [
+              {
+                name: 'Interface',
+                family: 'sans',
+                styles: [
+                  { name: 'sgTypeBody', fontSize: '14px', lineHeight: '20px', fontWeight: 500, sample: 'Body sample' },
+                  { name: 'text-display', fontSize: '36px', lineHeight: 1.1, fontWeight: 700, sample: 'Display heading' },
+                ],
+              },
+            ],
+          },
+          spacing: { tokens: [{ name: 'space-4', value: '16px', usage: 'Grid gap' }] },
+          radius: { tokens: [{ name: 'soft-radius-control', value: '16px', usage: 'Controls' }] },
+          shadow: { tokens: [{ name: 'sg-shadow-card', value: '0 2px 8px rgba(0,0,0,0.08)', usage: 'Card' }] },
+          layout: { tokens: [{ name: 'sg-layout-modal-width', value: '840px', usage: 'Modal' }] },
+        }),
+      ),
+      'project/README.md': strToU8('# Acme Soft UI\n\n## Content Rules\n\n- Use active verbs.\n'),
+      'project/assets/Icons/README.md': strToU8('# Icons\n\n16px solid icons.\n'),
+      'project/assets/Icons/plus.svg': strToU8(iconSvg),
+      'project/components/bundle.css': strToU8('.soft-btn { background: var(--sg-color-primary); color: #fff; }'),
+      'project/components/index.d.ts': strToU8('export declare function SoftBtn(): any;\n'),
+      'project/components/Cover/preview.html': strToU8(
+        '<!-- @dsCard height=240 -->\n<!doctype html><html><body><h1>Acme Cover</h1></body></html>',
+      ),
+      'project/components/SoftBtn/README.md': strToU8('# SoftBtn\n\nPrimary action button.\n'),
+      'project/components/SoftBtn/preview.html': strToU8(
+        '<!-- @dsCard group="Actions" height=180 subtitle="Primary CTA" -->\n<!doctype html><html><body><button class="soft-btn"><img src="/_blob/abc123blob" />Go</button></body></html>',
+      ),
+    });
+
+    const importRes = await fetch(`${baseUrl}/api/projects/ds-v3-proj/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        format: 'zip',
+        zipBase64: Buffer.from(dsZip).toString('base64'),
+        filename: 'random-archive-name.zip',
+        syncDesignSystem: true,
+      }),
+    });
+    expect(importRes.status).toBe(200);
+    const imported = (await importRes.json()) as {
+      meta: { id: string; kind: string; designSystemVersion: number; title: string };
+      syncedDesignMd: boolean;
+      frameCount: number;
+    };
+    expect(imported.meta).toMatchObject({
+      kind: 'design-system',
+      designSystemVersion: 2,
+      title: 'Acme Soft UI',
+    });
+    expect(imported.syncedDesignMd).toBe(true);
+    expect(imported.frameCount).toBeGreaterThanOrEqual(8);
+
+    const artRes = await fetch(
+      `${baseUrl}/api/projects/ds-v3-proj/artifacts/${encodeURIComponent(imported.meta.id)}`,
+    );
+    const artDetail = (await artRes.json()) as ArtifactDetail;
+    expect(artDetail.html).toContain('--sg-color-primary: #339cff;');
+    expect(artDetail.html).toContain('.soft-btn { background: var(--sg-color-primary);');
+    expect(artDetail.html).not.toContain('/_blob/abc123blob');
+    expect(artDetail.html).toContain('data-ae-frame="ds-components-actions"');
+    expect(artDetail.html).toContain('data-ae-frame="ds-assets"');
+
+    const dsPkgRes = await fetch(
+      `${baseUrl}/api/projects/ds-v3-proj/artifacts/${encodeURIComponent(imported.meta.id)}/design-system`,
+    );
+    expect(dsPkgRes.status).toBe(200);
+    const dsPkgPayload = (await dsPkgRes.json()) as {
+      isLegacy: boolean;
+      package: { title: string; componentCount: number; assetCount: number; docs: Array<{ path: string }>; files: Array<{ path: string }> };
+      projectDesignMd: string;
+    };
+    expect(dsPkgPayload.isLegacy).toBe(false);
+    expect(dsPkgPayload.package.title).toBe('Acme Soft UI');
+    expect(dsPkgPayload.package.componentCount).toBe(1);
+    expect(dsPkgPayload.package.assetCount).toBe(1);
+    expect(dsPkgPayload.package.docs.some((d) => d.path === 'README.md')).toBe(true);
+    expect(dsPkgPayload.package.docs.some((d) => d.path === 'components/SoftBtn/README.md')).toBe(true);
+    expect(dsPkgPayload.projectDesignMd).toContain('schemaVersion: 2');
+
+    // 3. File read + path traversal rejection
+    const fileRes = await fetch(
+      `${baseUrl}/api/projects/ds-v3-proj/design-system/file?path=${encodeURIComponent('components/index.d.ts')}&artifactId=${encodeURIComponent(imported.meta.id)}`,
+    );
+    expect(fileRes.status).toBe(200);
+    expect(await fileRes.json()).toMatchObject({
+      path: 'components/index.d.ts',
+      encoding: 'utf8',
+    });
+
+    const traversalRes = await fetch(
+      `${baseUrl}/api/projects/ds-v3-proj/design-system/file?path=${encodeURIComponent('../manifest.json')}`,
+    );
+    expect(traversalRes.status).toBe(400);
+
+    // 4. Upgrade legacy-sys in place via PUT /design-system/package
+    const upgradeRes = await fetch(`${baseUrl}/api/projects/ds-v3-proj/design-system/package`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        artifactId: 'legacy-sys',
+        title: 'Upgraded System',
+        tokens: {
+          color: { tokens: [{ name: 'ae-accent', value: '#c86446', usage: 'Accent' }] },
+        },
+        readme: '# Upgraded System\n\nNow v2.',
+      }),
+    });
+    expect(upgradeRes.status).toBe(200);
+    const upgradedDsRes = await fetch(
+      `${baseUrl}/api/projects/ds-v3-proj/artifacts/legacy-sys/design-system`,
+    );
+    expect(await upgradedDsRes.json()).toMatchObject({
+      isLegacy: false,
+      package: { schemaVersion: 2, title: 'Upgraded System' },
+    });
+  });
 });

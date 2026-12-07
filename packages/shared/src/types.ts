@@ -13,6 +13,7 @@ export interface ArtifactMeta {
   title: string;
   description?: string;
   kind?: ArtifactKind;
+  designSystemVersion?: 1 | 2;
   pinned?: boolean;
   designSystemId?: string;
   createdAt: string;
@@ -109,6 +110,7 @@ export interface UpsertArtifactInput {
   title?: string;
   description?: string;
   kind?: ArtifactKind;
+  designSystemVersion?: 1 | 2;
   pinned?: boolean;
   designSystemId?: string | null;
   html: string;
@@ -118,8 +120,189 @@ export interface UpdateArtifactMetaInput {
   title?: string;
   description?: string;
   kind?: ArtifactKind;
+  designSystemVersion?: 1 | 2;
   pinned?: boolean;
   designSystemId?: string | null;
+}
+
+export interface DesignSystemColorToken {
+  name: string;
+  value: string;
+  usage?: string;
+  theme?: string;
+}
+
+export interface DesignSystemTypeFont {
+  family: string;
+  file?: string;
+  weight?: string;
+  style?: string;
+}
+
+export interface DesignSystemTypeStyle {
+  name: string;
+  fontSize: string | number;
+  lineHeight?: string | number;
+  fontWeight?: number | string;
+  letterSpacing?: string | number;
+  sample?: string;
+  usage?: string;
+}
+
+export interface DesignSystemTypeGroup {
+  name: string;
+  family?: string;
+  note?: string;
+  styles: DesignSystemTypeStyle[];
+}
+
+export interface DesignSystemSimpleToken {
+  name: string;
+  value: string | number;
+  usage?: string;
+}
+
+export interface DesignSystemTokenCategory {
+  note?: string;
+  tokens: DesignSystemSimpleToken[];
+}
+
+export interface DesignSystemTokens {
+  name?: string;
+  version?: number;
+  meta?: Record<string, unknown>;
+  color?: {
+    themes?: Array<{ id: string; name: string }>;
+    tokens: DesignSystemColorToken[];
+  };
+  type?: {
+    fonts?: DesignSystemTypeFont[];
+    families?: Record<string, string>;
+    groups?: DesignSystemTypeGroup[];
+  };
+  spacing?: DesignSystemTokenCategory;
+  radius?: DesignSystemTokenCategory;
+  shadow?: DesignSystemTokenCategory;
+  squircle?: DesignSystemTokenCategory;
+  layout?: DesignSystemTokenCategory;
+  motion?: DesignSystemTokenCategory;
+}
+
+export interface DesignSystemDocEntry {
+  id: string;
+  title: string;
+  path: string;
+  category: 'overview' | 'component' | 'asset' | 'code';
+  format: 'markdown' | 'code' | 'html';
+  group?: string;
+  content: string;
+  frameId?: string;
+}
+
+export interface DesignSystemNavChild {
+  id: string;
+  label: string;
+  subtitle?: string;
+  frameId: string;
+  docId?: string;
+}
+
+export interface DesignSystemNavItem {
+  id: string;
+  label: string;
+  icon: string;
+  frameId: string;
+  badge?: string | number;
+  children?: DesignSystemNavChild[];
+}
+
+export interface DesignSystemFileEntry {
+  path: string;
+  size: number;
+  kind: 'markdown' | 'json' | 'css' | 'ts' | 'html' | 'svg' | 'font' | 'image' | 'other';
+}
+
+export interface DesignSystemPackage {
+  schemaVersion: 2;
+  source: 'claude-design' | 'antielement';
+  title: string;
+  namespace?: string;
+  tagline?: string;
+  syncedAt?: string;
+  lastChange?: {
+    by?: string;
+    at?: string;
+    via?: string;
+    note?: string;
+  };
+  tokens?: DesignSystemTokens;
+  nav: DesignSystemNavItem[];
+  docs: DesignSystemDocEntry[];
+  files: DesignSystemFileEntry[];
+  hasBundleCss?: boolean;
+  hasTypeDefs?: boolean;
+  componentCount?: number;
+  assetCount?: number;
+}
+
+export interface ArtifactDesignSystemResponse {
+  isLegacy: boolean;
+  package: DesignSystemPackage | null;
+  projectDesignMd: string;
+}
+
+export interface DesignSystemComponentPreviewInput {
+  name: string;
+  group?: string;
+  subtitle?: string;
+  height?: number;
+  html: string;
+  readme?: string;
+}
+
+export interface DesignSystemAssetGroupInput {
+  name: string;
+  tile?: 'xs' | 's' | 'm' | 'l';
+  readme?: string;
+  files: Array<{
+    name: string;
+    content: string;
+    encoding?: 'utf8' | 'base64';
+    mimeType?: string;
+  }>;
+}
+
+export interface UpsertDesignSystemPackageInput {
+  artifactId?: string;
+  title?: string;
+  namespace?: string;
+  tagline?: string;
+  source?: 'claude-design' | 'antielement';
+  tokens: DesignSystemTokens;
+  readme?: string;
+  bundleCss?: string;
+  typeDefs?: string;
+  componentPreviews?: DesignSystemComponentPreviewInput[];
+  assetGroups?: Record<string, DesignSystemAssetGroupInput>;
+  syncToProject?: boolean;
+  generateArtifact?: boolean;
+}
+
+export interface UpsertDesignSystemPackageResult {
+  package: DesignSystemPackage;
+  artifact?: {
+    meta: ArtifactMeta;
+    manifest: ProjectManifest;
+  };
+  syncedDesignMd: boolean;
+}
+
+export interface DesignSystemFilePayload {
+  path: string;
+  content: string;
+  encoding: 'utf8' | 'base64';
+  mimeType: string;
+  size: number;
 }
 
 export type ImportArtifactInput =

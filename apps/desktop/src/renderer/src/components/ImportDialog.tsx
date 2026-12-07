@@ -41,6 +41,7 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
   const [newProjectName, setNewProjectName] = useState('');
   const [titleOverride, setTitleOverride] = useState('');
   const [kind, setKind] = useState<ArtifactKind>('design');
+  const [kindManuallySet, setKindManuallySet] = useState(false);
   const [syncDesignSystem, setSyncDesignSystem] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -65,10 +66,12 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
       const base = initialFile.name.replace(/\.(html?|zip)$/i, '');
       setTitleOverride(base);
       setKind(/design[\s_-]*system|tokens/i.test(base) ? 'design-system' : 'design');
+      setKindManuallySet(false);
     } else {
       setSelectedFile(null);
       setTitleOverride('');
       setKind('design');
+      setKindManuallySet(false);
     }
   }, [open, initialFile, defaultProjectId, projects]);
 
@@ -91,6 +94,7 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
     if (/design[\s_-]*system|tokens/i.test(base)) {
       setKind('design-system');
     }
+    setKindManuallySet(false);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -115,7 +119,7 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
           zipBase64: arrayBufferToBase64(buf),
           filename: selectedFile.name,
           title: titleOverride.trim() || undefined,
-          kind,
+          kind: kindManuallySet ? kind : undefined,
           syncDesignSystem,
         };
       } else {
@@ -242,7 +246,10 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
             <div className="flex items-center gap-0.5 rounded-[9px] border border-border bg-black/[0.045] p-0.5">
               <button
                 type="button"
-                onClick={() => setKind('design')}
+                onClick={() => {
+                  setKind('design');
+                  setKindManuallySet(true);
+                }}
                 className={`cursor-pointer rounded-[7px] px-2.5 py-1 text-[11.5px] font-medium ${
                   kind === 'design'
                     ? 'bg-surface text-foreground shadow-xs'
@@ -253,7 +260,10 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => setKind('design-system')}
+                onClick={() => {
+                  setKind('design-system');
+                  setKindManuallySet(true);
+                }}
                 className={`cursor-pointer rounded-[7px] px-2.5 py-1 text-[11.5px] font-medium ${
                   kind === 'design-system'
                     ? 'bg-surface text-ds-fg shadow-xs'
@@ -269,10 +279,10 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
             <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-surface-elevated px-3 py-2">
               <div>
                 <div className="text-[12px] font-medium text-foreground">
-                  Sync README.md to DESIGN.md
+                  Sync Design System (DESIGN.md + design-system/)
                 </div>
                 <div className="text-[11px] text-muted-foreground">
-                  Append bundle design notes into project DESIGN.md
+                  Sync structured tokens, guidelines, and assets to project
                 </div>
               </div>
               <Switch checked={syncDesignSystem} onCheckedChange={setSyncDesignSystem} />

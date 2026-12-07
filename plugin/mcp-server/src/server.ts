@@ -170,15 +170,31 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     'get_design_system',
     {
       title: 'Get DESIGN.md',
-      description: 'Read the DESIGN.md brand and token contract for a design project.',
+      description:
+        'Read the DESIGN.md brand and token contract for a design project (also reports if a structured v2 design-system package exists).',
       inputSchema: {
         projectId: z.string().min(1),
       },
     },
     ({ projectId }) =>
       runTool(async () => {
-        const content = await proxy.getDesignSystem(projectId);
-        return toolSuccess(content || '(empty DESIGN.md)', { projectId, content });
+        const [content, pkgState] = await Promise.all([
+          proxy.getDesignSystem(projectId),
+          proxy.getDesignSystemPackage(projectId).catch(() => null),
+        ]);
+        const hasV2 = Boolean(pkgState?.package);
+        return toolSuccess(content || '(empty DESIGN.md)', {
+          projectId,
+          content,
+          hasStructuredPackage: hasV2,
+          ...(pkgState?.package
+            ? {
+                packageTitle: pkgState.package.title,
+                componentCount: pkgState.package.componentCount ?? 0,
+                assetCount: pkgState.package.assetCount ?? 0,
+              }
+            : {}),
+        });
       }),
   );
 
@@ -199,6 +215,117 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
           projectId,
           ...result,
         });
+      }),
+  );
+
+  server.registerTool(
+    'get_design_system_package',
+    {
+      title: 'Get Structured Design System Package (v2)',
+      description:
+        'Fetch the full structured Design System v2 package (tokens, component index, asset inventory, nav, and docs) for a project or a specific design-system artifact.',
+      inputSchema: {
+        projectId: z.string().min(1),
+        artifactId: z
+          .string()
+          .optional()
+          .describe('Optional design-system artifactId; omit to read the project-level design-system/ package'),
+      },
+    },
+    ({ projectId, artifactId }) =>
+      runTool(async () => {
+        const res = await proxy.getDesignSystemPackage(projectId, artifactId);
+        const summary = res.package
+          ? `Design System v2 "${res.package.title}" (${res.package.componentCount ?? 0} components, ${res.package.assetCount ?? 0} assets, ${res.package.files.length} files).`
+          : `Legacy Design System (v1) for "${projectId}"${artifactId ? `/${artifactId}` : ''}: no structured v2 package yet.`;
+        return toolSuccess(summary, { projectId, ...res });
+      }),
+  );
+
+  server.registerTool(
+    'get_design_system_file',
+    {
+      title: 'Read File Inside Design System Package',
+      description:
+        'Read a specific file (such as tokens.json, components/bundle.css, components/index.d.ts, component README.md, or SVG asset) from the structured design-system/ directory.',
+      inputSchema: {
+        projectId: z.string().min(1),
+        path: z.string().min(1).describe('Relative path inside design-system/, e.g. "tokens.json" or "components/bundle.css"'),
+        artifactId: z.string().optional(),
+      },
+    },
+    ({ projectId, path: relPath, artifactId }) =>
+      runTool(async () => {
+        const file = await proxy.getDesignSystemFile(projectId, relPath, artifactId);
+        return toolSuccess(`Read "${file.path}" (${file.size} bytes, ${file.mimeType}).`, {
+          projectId,
+          ...file,
+        });
+      }),
+  );
+
+  server.registerTool(
+    'upsert_design_system_package',
+    {
+      title: 'Upsert Structured Design System Package (v2)',
+      description:
+        'Create or upgrade a structured Design System v2 package (tokens, README guidelines, bundle.css, typeDefs, @dsCard component previews, and SVG asset groups), sync DESIGN.md + design-system/, and generate the visual-only Design System canvas artifact.',
+      inputSchema: {
+        projectId: z.string().min(1),
+        artifactId: z
+          .string()
+          .optional()
+          .describe('Optional existing or new design-system artifactId (pass existing ID to upgrade a legacy v1 system in place)'),
+        title: z.string().optional(),
+        namespace: z.string().optional(),
+        tagline: z.string().optional(),
+        tokens: z.record(z.unknown()).describe('Structured DesignSystemTokens object (color, type, spacing, radius, shadow, squircle, layout, motion)'),
+        readme: z.string().optional().describe('Engineering & visual guidelines Markdown (stored in README.md and synced to DESIGN.md, kept off the canvas)'),
+        bundleCss: z.string().optional(),
+        typeDefs: z.string().optional(),
+        componentPreviews: z
+          .array(
+            z.object({
+              name: z.string().min(1),
+              group: z.string().optional(),
+              subtitle: z.string().optional(),
+              height: z.number().optional(),
+              html: z.string().min(1),
+              readme: z.string().optional(),
+            }),
+          )
+          .optional(),
+        assetGroups: z
+          .record(
+            z.object({
+              name: z.string().min(1),
+              tile: z.enum(['xs', 's', 'm', 'l']).optional(),
+              readme: z.string().optional(),
+              files: z.array(
+                z.object({
+                  name: z.string().min(1),
+                  content: z.string(),
+                  encoding: z.enum(['utf8', 'base64']).optional(),
+                  mimeType: z.string().optional(),
+                }),
+              ),
+            }),
+          )
+          .optional(),
+        syncToProject: z.boolean().optional(),
+        generateArtifact: z.boolean().optional(),
+      },
+    },
+    ({ projectId, tokens, ...rest }) =>
+      runTool(async () => {
+        const result = await proxy.upsertDesignSystemPackage(projectId, {
+          ...rest,
+          tokens: tokens as never,
+        });
+        return toolSuccess(
+          `Saved Design System v2 "${result.package.title}" (${result.package.componentCount ?? 0} components, ${result.package.assetCount ?? 0} assets)${result.artifact ? ` as artifact "${result.artifact.meta.id}"` : ''}.`,
+          { projectId, ...result },
+        );
       }),
   );
 

@@ -317,3 +317,115 @@ export const STARTER_ARTIFACT_HTML = `<!doctype html>
   </body>
 </html>
 `;
+
+export const STARTER_DESIGN_SYSTEM_HTML = `<!doctype html>
+<html lang="en" data-dark="false">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Core Design System</title>
+    <style>
+      :root {
+        --bg: #f6f7f9;
+        --surface: #ffffff;
+        --section: #f1f3f5;
+        --ink: #111318;
+        --muted: #5c6268;
+        --border: rgba(17, 19, 24, 0.1);
+        --accent: #d97757;
+        --radius: 10px;
+      }
+      * { box-sizing: border-box; }
+      [data-ae-frame] {
+        width: 100%;
+        min-height: 100%;
+        background: var(--bg);
+        color: var(--ink);
+        font-family: 'Google Sans', Inter, -apple-system, BlinkMacSystemFont, sans-serif;
+        padding: 36px 40px 44px;
+      }
+      html[data-dark="true"] [data-ae-frame] {
+        --bg: #0f1116;
+        --surface: #171920;
+        --section: #1e212a;
+        --ink: #f3f5f8;
+        --muted: #9aa1b0;
+        --border: rgba(255, 255, 255, 0.1);
+      }
+      .ds-head { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 1px solid var(--border); padding-bottom: 16px; margin-bottom: 24px; }
+      .ds-kicker { font-size: 11px; font-weight: 700; letter-spacing: 0.08em; color: var(--accent); margin-bottom: 4px; }
+      .ds-h { margin: 0; font-size: 24px; font-weight: 700; letter-spacing: -0.02em; }
+      .ds-grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+      .ds-card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; padding: 14px; }
+      .ds-swatch { height: 56px; border-radius: 8px; border: 1px solid var(--border); margin-bottom: 10px; }
+      .ds-mono { font-family: 'SF Mono', ui-monospace, monospace; font-size: 12px; font-weight: 600; }
+      .ds-muted { font-size: 12px; color: var(--muted); margin-top: 4px; }
+      .ds-row { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px; border-bottom: 1px solid var(--border); }
+      .ds-row:last-child { border-bottom: 0; }
+      .ds-btn { height: 38px; padding: 0 14px; border-radius: var(--radius); font-weight: 600; font-size: 13.5px; cursor: pointer; border: 1px solid var(--border); background: var(--surface); color: var(--ink); }
+      .ds-btn.primary { background: var(--accent); border-color: transparent; color: #fff; }
+    </style>
+  </head>
+  <body>
+    <section data-ae-frame="ds-overview" data-title="Overview" data-note="Design System Starter · Replace via Antigravity design-system-extract" data-width="1040" data-height="360" data-ae-row="1">
+      <div data-dc-id="ds-cover" style="display:flex;justify-content:space-between;align-items:center;gap:32px;background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:36px;">
+        <div>
+          <div class="ds-kicker">DESIGN SYSTEM STARTER</div>
+          <h1 style="margin:0;font-size:42px;line-height:1.08;letter-spacing:-0.025em;">Core Design System</h1>
+          <p class="ds-muted" style="font-size:15px;margin-top:10px;">Run design-system-extract with Antigravity to populate real tokens, component previews, and assets from your codebase.</p>
+        </div>
+        <div style="width:180px;height:140px;border-radius:16px;background:var(--accent);flex-shrink:0;"></div>
+      </div>
+    </section>
+
+    <section data-ae-frame="ds-colors" data-title="Colors" data-note="Core surface, ink, and accent tokens" data-width="1160" data-height="420" data-ae-row="1">
+      <div class="ds-head"><div><div class="ds-kicker">FOUNDATIONS</div><h2 class="ds-h">Color Tokens</h2></div></div>
+      <div class="ds-grid-4" data-dc-id="ds-colors">
+        <div class="ds-card"><div class="ds-swatch" style="background:#faf9f6;"></div><div class="ds-mono">--surface</div><div class="ds-muted">#faf9f6 · Page background</div></div>
+        <div class="ds-card"><div class="ds-swatch" style="background:#ffffff;"></div><div class="ds-mono">--elevated</div><div class="ds-muted">#ffffff · Card surface</div></div>
+        <div class="ds-card"><div class="ds-swatch" style="background:#151513;"></div><div class="ds-mono">--ink</div><div class="ds-muted">#151513 · Primary ink</div></div>
+        <div class="ds-card"><div class="ds-swatch" style="background:#d97757;"></div><div class="ds-mono">--accent</div><div class="ds-muted">#d97757 · Primary action</div></div>
+      </div>
+    </section>
+
+    <section data-ae-frame="ds-typography" data-title="Typography" data-note="Type scale & specimens" data-width="1160" data-height="420" data-ae-row="2">
+      <div class="ds-head"><div><div class="ds-kicker">FOUNDATIONS</div><h2 class="ds-h">Typography</h2></div></div>
+      <div class="ds-card" style="padding:0;" data-dc-id="ds-typography">
+        <div class="ds-row"><span class="ds-mono">Display · 40/48 · 700</span><span style="font-size:32px;font-weight:700;letter-spacing:-0.02em;">Editorial clarity</span></div>
+        <div class="ds-row"><span class="ds-mono">Heading · 20/28 · 600</span><span style="font-size:20px;font-weight:600;">Section overview</span></div>
+        <div class="ds-row"><span class="ds-mono">Body · 14/20 · 500</span><span style="font-size:14px;font-weight:500;">Calm hierarchy with crisp tabular metrics.</span></div>
+      </div>
+    </section>
+
+    <section data-ae-frame="ds-components" data-title="Components" data-note="Action & surface primitives" data-width="1160" data-height="380" data-ae-row="2">
+      <div class="ds-head"><div><div class="ds-kicker">COMPONENTS</div><h2 class="ds-h">Core Primitives</h2></div></div>
+      <div class="ds-card" style="display:flex;gap:12px;align-items:center;" data-dc-id="ds-components">
+        <button class="ds-btn primary" type="button">Primary Action</button>
+        <button class="ds-btn" type="button">Secondary</button>
+      </div>
+    </section>
+
+    <script>
+      const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{
+        "accentColor": "#d97757",
+        "radius": 10,
+        "dark": false
+      }/*EDITMODE-END*/;
+      const tweakState = Object.assign({}, TWEAK_DEFAULTS);
+      function applyTweaks() {
+        const root = document.documentElement;
+        root.style.setProperty('--accent', String(tweakState.accentColor || '#d97757'));
+        root.style.setProperty('--radius', String(Number(tweakState.radius ?? 10)) + 'px');
+        root.setAttribute('data-dark', tweakState.dark ? 'true' : 'false');
+      }
+      window.addEventListener('message', () => {});
+      window.addEventListener('antielement:tweaks', (event) => {
+        Object.assign(tweakState, event.detail || {});
+        applyTweaks();
+      });
+      window.parent.postMessage({ type: '__edit_mode_available' }, '*');
+      applyTweaks();
+    </script>
+  </body>
+</html>
+`;
