@@ -1,11 +1,39 @@
 import React, { useEffect } from 'react';
 import { Icon } from '@iconify/react';
+import type { AppUpdateState } from '@antielement/shared';
 import { APP_VERSION, CHANGELOG_ENTRIES, type ChangelogEntry } from '@antielement/shared/version';
 import { Button } from './ui/button';
 
 interface ChangelogDialogProps {
   open: boolean;
   onClose: () => void;
+  updateState?: AppUpdateState | null;
+  onCheckUpdates?: () => Promise<void>;
+  onDownloadUpdate?: () => Promise<void>;
+  onCancelDownload?: () => Promise<void>;
+  onInstallUpdate?: () => Promise<void>;
+  onOpenReleasePage?: () => Promise<void>;
+}
+
+function formatMegabytes(bytes: number | null): string {
+  if (!bytes || bytes <= 0) {
+    return '0 MB';
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function summarizeReleaseNotes(notes: string): string {
+  const cleaned = notes
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) => line.replace(/^#{1,6}\s+/, '').trim())
+    .filter((line) => line.length > 0)
+    .slice(0, 4)
+    .join('\n');
+  if (cleaned.length <= 280) {
+    return cleaned;
+  }
+  return `${cleaned.slice(0, 277).trimEnd()}...`;
 }
 
 function getCategoryBadgeClass(category: string): string {
@@ -75,21 +103,283 @@ const ReleaseEntryBlock: React.FC<{ entry: ChangelogEntry }> = ({ entry }) => {
   );
 };
 
-/** Modal displaying versioned release notes parsed from root CHANGELOG.md. */
-export const ChangelogDialog: React.FC<ChangelogDialogProps> = ({ open, onClose }) => {
+interface UpdateStatusBannerProps {
+  updateState: AppUpdateState;
+  onCheckUpdates?: () => Promise<void>;
+  onDownloadUpdate?: () => Promise<void>;
+  onCancelDownload?: () => Promise<void>;
+  onInstallUpdate?: () => Promise<void>;
+  onOpenReleasePage?: () => Promise<void>;
+}
+
+const UpdateStatusBanner: React.FC<UpdateStatusBannerProps> = ({
+  updateState,
+  onCheckUpdates,
+  onDownloadUpdate,
+  onCancelDownload,
+  onInstallUpdate,
+  onOpenReleasePage,
+}) => {
+  const { status, release, capability, capabilityReason, downloadedBytes, totalBytes, progressPercent } =
+    updateState;
+
+  if (status === 'checking') {
+    return (
+      <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-background/60 px-3.5 py-2.5">
+        <div className="flex items-center gap-2 text-[12.5px] text-muted-foreground">
+          <Icon icon="heroicons:arrow-path" className="h-4 w-4 animate-spin text-foreground/70" />
+          <span>Checking for updates...</span>
+        </div>
+        <Button variant="default" size="sm" disabled className="h-7 px-2.5 text-[11.5px]">
+          Checking...
+        </Button>
+      </div>
+    );
+  }
+
+  if (status === 'available' && release) {
+    const summary = summarizeReleaseNotes(release.notes);
+    return (
+      <div className="rounded-xl border border-accent/25 bg-accent/[0.05] p-3.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="h-2 w-2 rounded-full bg-accent" />
+            <span className="text-[13px] font-semibold text-foreground tabular-nums">
+              v{release.version} available
+            </span>
+            {release.zipSize ? (
+              <span className="text-[11px] text-muted-foreground tabular-nums">
+                ({formatMegabytes(release.zipSize)})
+              </span>
+            ) : null}
+          </div>
+          {onOpenReleasePage ? (
+            <button
+              type="button"
+              onClick={() => void onOpenReleasePage()}
+              className="cursor-pointer text-[11.5px] font-medium text-muted-foreground transition-colors hover:text-foreground"
+            >
+              View on GitHub
+            </button>
+          ) : null}
+        </div>
+
+        {summary ? (
+          <p className="mt-2 whitespace-pre-line text-[12px] leading-relaxed text-muted-foreground">
+            {summary}
+          </p>
+        ) : null}
+
+        {capability !== 'auto-replace' && capabilityReason ? (
+          <p className="mt-2 text-[11.5px] text-muted-foreground">{capabilityReason}</p>
+        ) : null}
+
+        <div className="mt-3 flex items-center gap-2">
+          {capability === 'auto-replace' && onDownloadUpdate ? (
+            <Button
+              variant="primary"
+              size="sm"
+              className="h-8 rounded-[9px] bg-[#14161b] px-3 text-[12px] text-white hover:bg-[#232730]"
+              onClick={() => void onDownloadUpdate()}
+            >
+              <Icon icon="heroicons:arrow-down-tray" className="h-3.5 w-3.5" />
+              <span>Download Update</span>
+            </Button>
+          ) : onOpenReleasePage ? (
+            <Button
+              variant="primary"
+              size="sm"
+              className="h-8 rounded-[9px] bg-[#14161b] px-3 text-[12px] text-white hover:bg-[#232730]"
+              onClick={() => void onOpenReleasePage()}
+            >
+              <Icon icon="heroicons:arrow-down-tray" className="h-3.5 w-3.5" />
+              <span>Download on GitHub</span>
+            </Button>
+          ) : null}
+        </div>
+      </div>
+    );
+  }
+
+  if (status === 'downloading' || status === 'verifying') {
+    const isVerifying = status === 'verifying';
+    const pct = progressPercent ?? 0;
+    return (
+      <div className="rounded-xl border border-border-strong bg-surface-elevated p-3.5">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-[12.5px] font-medium text-foreground">
+            <Icon
+              icon="heroicons:arrow-path"
+              className={`h-3.5 w-3.5 ${isVerifying ? 'animate-spin' : ''}`}
+            />
+            <span>
+              {isVerifying
+                ? `Verifying v${release?.version ?? ''}...`
+                : `Downloading v${release?.version ?? ''}...`}
+            </span>
+          </div>
+          <span className="text-[11.5px] font-medium text-muted-foreground tabular-nums">
+            {totalBytes
+              ? `${formatMegabytes(downloadedBytes)} / ${formatMegabytes(totalBytes)}${
+                  progressPercent !== null ? ` · ${pct}%` : ''
+                }`
+              : formatMegabytes(downloadedBytes)}
+          </span>
+        </div>
+
+        <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-black/[0.08]">
+          <div
+            className={`h-full rounded-full bg-[#14161b] transition-all duration-150 ${
+              isVerifying ? 'animate-pulse' : ''
+            }`}
+            style={{ width: `${isVerifying ? 100 : Math.max(4, pct)}%` }}
+          />
+        </div>
+
+        <div className="mt-2.5 flex justify-end">
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={isVerifying}
+            className="h-7 px-2.5 text-[11.5px]"
+            onClick={() => void onCancelDownload?.()}
+          >
+            Cancel
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (status === 'ready-to-install' && release) {
+    return (
+      <div className="flex items-center justify-between gap-3 rounded-xl border border-success/25 bg-success/10 p-3.5">
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5 text-[13px] font-semibold text-foreground">
+            <Icon icon="heroicons:check-circle" className="h-4 w-4 shrink-0 text-success" />
+            <span>v{release.version} is ready to install</span>
+          </div>
+          <p className="mt-0.5 text-[11.5px] text-muted-foreground">
+            Verified with SHA-256. Restart to finish updating.
+          </p>
+        </div>
+        {onInstallUpdate ? (
+          <Button
+            variant="primary"
+            size="sm"
+            className="h-8 shrink-0 rounded-[9px] bg-[#14161b] px-3 text-[12px] text-white hover:bg-[#232730]"
+            onClick={() => void onInstallUpdate()}
+          >
+            Restart &amp; Update
+          </Button>
+        ) : null}
+      </div>
+    );
+  }
+
+  if (status === 'installing') {
+    return (
+      <div className="flex items-center gap-2.5 rounded-xl border border-border-strong bg-surface-elevated px-3.5 py-3 text-[12.5px] font-medium text-foreground">
+        <Icon icon="heroicons:arrow-path" className="h-4 w-4 animate-spin" />
+        <span>Installing update and restarting...</span>
+      </div>
+    );
+  }
+
+  if (status === 'error') {
+    const handleRetry = () => {
+      if (release && capability === 'auto-replace') {
+        if (updateState.downloadedFilePath) {
+          void onInstallUpdate?.();
+        } else {
+          void onDownloadUpdate?.();
+        }
+        return;
+      }
+      void onCheckUpdates?.();
+    };
+
+    return (
+      <div className="rounded-xl border border-danger/25 bg-danger/10 p-3.5">
+        <div className="flex items-start gap-2 text-[12px] text-danger">
+          <Icon icon="heroicons:exclamation-triangle" className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>{updateState.error ?? 'Unable to complete update.'}</span>
+        </div>
+        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+          {updateState.canRetry ? (
+            <Button variant="default" size="sm" className="h-7 px-2.5 text-[11.5px]" onClick={handleRetry}>
+              Retry
+            </Button>
+          ) : null}
+          {onOpenReleasePage ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-7 px-2.5 text-[11.5px] text-foreground"
+              onClick={() => void onOpenReleasePage()}
+            >
+              Open GitHub Releases
+            </Button>
+          ) : null}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-background/60 px-3.5 py-2.5">
+      <div className="flex items-center gap-2 text-[12.5px] text-muted-foreground">
+        {status === 'up-to-date' ? (
+          <>
+            <Icon icon="heroicons:check-circle" className="h-4 w-4 text-success" />
+            <span className="text-foreground font-medium">You&apos;re up to date</span>
+            <span className="tabular-nums text-[11.5px]">(v{APP_VERSION})</span>
+          </>
+        ) : (
+          <span>Version v{APP_VERSION}</span>
+        )}
+      </div>
+      {onCheckUpdates ? (
+        <Button
+          variant="default"
+          size="sm"
+          className="h-7 px-2.5 text-[11.5px]"
+          onClick={() => void onCheckUpdates()}
+        >
+          <Icon icon="heroicons:arrow-path" className="h-3.5 w-3.5" />
+          <span>Check for Updates</span>
+        </Button>
+      ) : null}
+    </div>
+  );
+};
+
+/** Modal displaying in-app update controls and versioned release notes parsed from root CHANGELOG.md. */
+export const ChangelogDialog: React.FC<ChangelogDialogProps> = ({
+  open,
+  onClose,
+  updateState,
+  onCheckUpdates,
+  onDownloadUpdate,
+  onCancelDownload,
+  onInstallUpdate,
+  onOpenReleasePage,
+}) => {
+  const isInstalling = updateState?.status === 'installing';
+
   useEffect(() => {
     if (!open) {
       return;
     }
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !isInstalling) {
         e.preventDefault();
         onClose();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  }, [open, onClose, isInstalling]);
 
   if (!open) {
     return null;
@@ -100,7 +390,11 @@ export const ChangelogDialog: React.FC<ChangelogDialogProps> = ({ open, onClose 
       role="dialog"
       aria-modal="true"
       aria-labelledby="ae-changelog-title"
-      onClick={onClose}
+      onClick={() => {
+        if (!isInstalling) {
+          onClose();
+        }
+      }}
       className="ae-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-xs"
     >
       <div
@@ -118,14 +412,14 @@ export const ChangelogDialog: React.FC<ChangelogDialogProps> = ({ open, onClose 
                   id="ae-changelog-title"
                   className="text-[15px] font-semibold tracking-[-0.02em] text-foreground"
                 >
-                  What&apos;s New
+                  What&apos;s New &amp; Updates
                 </h2>
                 <span className="inline-flex items-center rounded-full border border-border bg-background px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
                   v{APP_VERSION}
                 </span>
               </div>
               <p className="mt-0.5 text-[12.5px] text-muted-foreground">
-                Release notes for Antielement Design
+                Release notes and application updates for Antielement Design
               </p>
             </div>
           </div>
@@ -133,6 +427,7 @@ export const ChangelogDialog: React.FC<ChangelogDialogProps> = ({ open, onClose 
           <Button
             variant="ghost"
             size="icon"
+            disabled={isInstalling}
             className="h-7 w-7 shrink-0 rounded-lg text-muted-foreground"
             onClick={onClose}
             aria-label="Close release notes"
@@ -141,7 +436,20 @@ export const ChangelogDialog: React.FC<ChangelogDialogProps> = ({ open, onClose 
           </Button>
         </div>
 
-        <div className="max-h-[60vh] overflow-y-auto px-5 py-4">
+        {updateState ? (
+          <div className="border-b border-border px-5 py-3.5">
+            <UpdateStatusBanner
+              updateState={updateState}
+              onCheckUpdates={onCheckUpdates}
+              onDownloadUpdate={onDownloadUpdate}
+              onCancelDownload={onCancelDownload}
+              onInstallUpdate={onInstallUpdate}
+              onOpenReleasePage={onOpenReleasePage}
+            />
+          </div>
+        ) : null}
+
+        <div className="max-h-[55vh] overflow-y-auto px-5 py-4">
           {CHANGELOG_ENTRIES.length === 0 ? (
             <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border bg-background/40 px-6 py-10 text-center">
               <Icon icon="heroicons:document-text" className="h-7 w-7 text-subtle-foreground" />
@@ -165,7 +473,7 @@ export const ChangelogDialog: React.FC<ChangelogDialogProps> = ({ open, onClose 
           <span className="text-[12px] font-medium tabular-nums text-muted-foreground">
             Antielement Design v{APP_VERSION}
           </span>
-          <Button variant="primary" onClick={onClose}>
+          <Button variant="primary" disabled={isInstalling} onClick={onClose}>
             Close
           </Button>
         </div>
