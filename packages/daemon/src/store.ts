@@ -8,6 +8,7 @@ import {
   getArtifactDesignSystemDir,
   getArtifactDir,
   getArtifactHtmlPath,
+  getArtifactLocksPath,
   getDaemonInfoPath,
   getGlobalHomeDir,
   getProjectArtifactsDir,
@@ -21,6 +22,7 @@ import {
   patchEditModeDefaults,
   type ArtifactDesignSystemResponse,
   type ArtifactDetail,
+  type ArtifactLocks,
   type ArtifactMeta,
   type CommentItem,
   type CreateCommentInput,
@@ -32,6 +34,8 @@ import {
   type DesignSystemTokenPatch,
   type DesignSystemTokens,
   type DesignSystemTypeFont,
+  type LockedElementEntry,
+  type PatchArtifactFrameInput,
   type ProjectManifest,
   type ProjectSnapshot,
   type UpdateArtifactMetaInput,
@@ -45,11 +49,12 @@ import {
   buildFromPackageInput,
   rebuildDesignSystemFromFiles,
 } from './designSystemBuilder.js';
+import { assertLocksPreserved, replaceOrAppendFrameInHtml } from './lockGuard.js';
 
 export class StoreError extends Error {
-  readonly statusCode: 400 | 404 | 409;
+  readonly statusCode: 400 | 404 | 409 | 423;
 
-  constructor(statusCode: 400 | 404 | 409, message: string) {
+  constructor(statusCode: 400 | 404 | 409 | 423, message: string) {
     super(message);
     this.name = 'StoreError';
     this.statusCode = statusCode;
@@ -273,6 +278,89 @@ async function writeArtifactComments(
   );
 }
 
+function normalizeArtifactLocks(raw: unknown): ArtifactLocks {
+  const input = (raw && typeof raw === 'object' ? raw : {}) as Partial<ArtifactLocks>;
+  const framesSet = new Set<string>();
+  const frames: string[] = [];
+  if (Array.isArray(input.frames)) {
+    for (const f of input.frames) {
+      if (typeof f === 'string') {
+        const trimmed = f.trim();
+        if (trimmed && !framesSet.has(trimmed)) {
+          framesSet.add(trimmed);
+          frames.push(trimmed);
+        }
+      }
+    }
+  }
+
+  const elements: LockedElementEntry[] = [];
+  const seenKeys = new Set<string>();
+  if (Array.isArray(input.elements)) {
+    for (const item of input.elements) {
+      if (!item || typeof item !== 'object') continue;
+      const frameId = typeof item.frameId === 'string' ? item.frameId.trim() : '';
+      const selector = typeof item.selector === 'string' ? item.selector.trim() : '';
+      const dcId =
+        typeof item.dcId === 'string' && item.dcId.trim() ? item.dcId.trim() : undefined;
+      if (!frameId || (!selector && !dcId)) continue;
+      const key = `${frameId}::${dcId ? `dc:${dcId}` : `sel:${selector}`}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      elements.push({
+        frameId,
+        ...(dcId ? { dcId } : {}),
+        selector: selector || (dcId ? `[data-dc-id="${dcId}"]` : 'frame'),
+        ...(typeof item.label === 'string' && item.label.trim()
+          ? { label: item.label.trim() }
+          : {}),
+        lockedAt:
+          typeof item.lockedAt === 'string' && item.lockedAt.trim()
+            ? item.lockedAt.trim()
+            : new Date().toISOString(),
+      });
+    }
+  }
+
+  return { frames, elements };
+}
+
+export async function readArtifactLocks(
+  projectId: string,
+  artifactId: string,
+  homeDir?: string,
+): Promise<ArtifactLocks> {
+  const locksPath = getArtifactLocksPath(projectId, artifactId, homeDir);
+  try {
+    const raw = await fs.readFile(locksPath, 'utf8');
+    return normalizeArtifactLocks(JSON.parse(raw));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { frames: [], elements: [] };
+    }
+    throw error;
+  }
+}
+
+async function writeArtifactLocks(
+  projectId: string,
+  artifactId: string,
+  locks: ArtifactLocks,
+  homeDir?: string,
+): Promise<void> {
+  await writeFileAtomic(
+    getArtifactLocksPath(projectId, artifactId, homeDir),
+    JSON.stringify(locks, null, 2) + '\n',
+  );
+}
+
+export function isProjectDesignSystemLocked(manifest: ProjectManifest): boolean {
+  return Boolean(
+    manifest.designSystemLocked ||
+      manifest.artifacts.some((a) => a.kind === 'design-system' && a.locked),
+  );
+}
+
 export async function ensureGlobalDirs(homeDir?: string): Promise<void> {
   await fs.mkdir(getGlobalHomeDir(homeDir), { recursive: true });
   await fs.mkdir(getProjectsDir(homeDir), { recursive: true });
@@ -404,6 +492,14 @@ export async function updateProject(
       }
     }
 
+    if (input.designSystemLocked !== undefined) {
+      if (input.designSystemLocked) {
+        manifest.designSystemLocked = true;
+      } else {
+        delete manifest.designSystemLocked;
+      }
+    }
+
     manifest.updatedAt = new Date().toISOString();
     await writeManifest(manifest, homeDir);
     return manifest;
@@ -441,6 +537,12 @@ export async function upsertDesignSystem(
 
   return withProjectLock(projectId, homeDir, async () => {
     const manifest = await readManifestOrThrow(projectId, homeDir);
+    if (isProjectDesignSystemLocked(manifest)) {
+      throw new StoreError(
+        423,
+        'Design System is locked by the user. Ask the user to unlock it in Antielement Design before updating DESIGN.md.',
+      );
+    }
     await writeFileAtomic(getProjectDesignSystemPath(projectId, homeDir), content);
     manifest.updatedAt = new Date().toISOString();
     await writeManifest(manifest, homeDir);
@@ -478,8 +580,11 @@ export async function getArtifact(
     editModeDefaults = null;
   }
 
-  const comments = await readArtifactComments(projectId, artifactId, homeDir);
-  return { meta, html, editModeDefaults, comments };
+  const [comments, locks] = await Promise.all([
+    readArtifactComments(projectId, artifactId, homeDir),
+    readArtifactLocks(projectId, artifactId, homeDir),
+  ]);
+  return { meta, html, editModeDefaults, comments, locks };
 }
 
 export async function upsertArtifact(
@@ -501,6 +606,31 @@ export async function upsertArtifact(
     const manifest = await readManifestOrThrow(projectId, homeDir);
     const existingIndex = manifest.artifacts.findIndex((a) => a.id === artifactId);
     const existing = existingIndex >= 0 ? manifest.artifacts[existingIndex] : undefined;
+
+    if (existing?.locked) {
+      throw new StoreError(
+        423,
+        `Artifact "${artifactId}" is locked by the user. Ask the user to unlock it in Antielement Design before editing.`,
+      );
+    }
+
+    if (existing) {
+      const locks = await readArtifactLocks(projectId, artifactId, homeDir);
+      if (locks.frames.length > 0 || locks.elements.length > 0) {
+        const htmlPath = getArtifactHtmlPath(projectId, artifactId, homeDir);
+        const oldHtml = await fs.readFile(htmlPath, 'utf8').catch(() => '');
+        if (oldHtml) {
+          const check = assertLocksPreserved(oldHtml, input.html, locks);
+          if (!check.ok) {
+            throw new StoreError(
+              423,
+              `Cannot update artifact "${artifactId}": ${check.violations.join('; ')}. Ask the user to unlock in Antielement Design or use patch_artifact_frame on an unlocked frame.`,
+            );
+          }
+        }
+      }
+    }
+
     const now = new Date().toISOString();
 
     const nextKind = input.kind ?? existing?.kind ?? 'design';
@@ -509,6 +639,7 @@ export async function upsertArtifact(
         ? input.designSystemVersion
         : existing?.designSystemVersion;
     const nextPinned = input.pinned !== undefined ? input.pinned : existing?.pinned;
+    const nextLocked = existing?.locked;
     const nextDesignSystemId =
       input.designSystemId === null
         ? undefined
@@ -524,6 +655,7 @@ export async function upsertArtifact(
         ? { designSystemVersion: nextDesignSystemVersion }
         : {}),
       ...(nextPinned ? { pinned: true } : {}),
+      ...(nextLocked ? { locked: true } : {}),
       ...(nextDesignSystemId ? { designSystemId: nextDesignSystemId } : {}),
       ...(input.description !== undefined
         ? input.description.trim()
@@ -586,8 +718,30 @@ export async function updateArtifactMeta(
     if (!existing) {
       throw new StoreError(404, `Artifact "${artifactId}" not found in project "${projectId}".`);
     }
+
+    const isUnlocking = input.locked === false;
+    if (existing.locked && !isUnlocking) {
+      const touchesProtectedMeta =
+        (input.title !== undefined && input.title.trim() !== existing.title) ||
+        (input.description !== undefined &&
+          (input.description.trim() || undefined) !== existing.description) ||
+        (input.kind !== undefined && input.kind !== (existing.kind ?? 'design')) ||
+        (input.designSystemVersion !== undefined &&
+          input.designSystemVersion !== existing.designSystemVersion) ||
+        (input.designSystemId !== undefined &&
+          (input.designSystemId === null ? undefined : input.designSystemId.trim() || undefined) !==
+            existing.designSystemId);
+      if (touchesProtectedMeta) {
+        throw new StoreError(
+          423,
+          `Artifact "${artifactId}" is locked. Unlock it before modifying metadata.`,
+        );
+      }
+    }
+
     const now = new Date().toISOString();
     const nextPinned = input.pinned !== undefined ? input.pinned : existing.pinned;
+    const nextLocked = input.locked !== undefined ? input.locked : existing.locked;
     const nextDesignSystemVersion =
       input.designSystemVersion !== undefined
         ? input.designSystemVersion
@@ -610,6 +764,7 @@ export async function updateArtifactMeta(
         ? { designSystemVersion: nextDesignSystemVersion }
         : {}),
       ...(nextPinned ? { pinned: true } : { pinned: false }),
+      ...(nextLocked ? { locked: true } : { locked: false }),
       ...(nextDesignSystemId ? { designSystemId: nextDesignSystemId } : {}),
       ...(input.description !== undefined
         ? input.description.trim()
@@ -624,6 +779,9 @@ export async function updateArtifactMeta(
     if (!updated.pinned) {
       delete updated.pinned;
     }
+    if (!updated.locked) {
+      delete updated.locked;
+    }
     if (!updated.designSystemId) {
       delete updated.designSystemId;
     }
@@ -632,9 +790,154 @@ export async function updateArtifactMeta(
     }
 
     manifest.artifacts[index] = updated;
+    if ((updated.kind ?? 'design') === 'design-system' && input.locked !== undefined) {
+      if (input.locked) {
+        manifest.designSystemLocked = true;
+      } else {
+        const anotherDsLocked = manifest.artifacts.some(
+          (a) => a.id !== artifactId && a.kind === 'design-system' && a.locked,
+        );
+        if (anotherDsLocked) {
+          manifest.designSystemLocked = true;
+        } else {
+          delete manifest.designSystemLocked;
+        }
+      }
+    }
     manifest.updatedAt = now;
     await writeManifest(manifest, homeDir);
     return { meta: updated, manifest };
+  });
+}
+
+export async function getArtifactLocks(
+  projectId: string,
+  artifactId: string,
+  homeDir?: string,
+): Promise<ArtifactLocks> {
+  assertSafeIdOrThrow(artifactId, 'artifactId');
+  const manifest = await readManifestOrThrow(projectId, homeDir);
+  if (!manifest.artifacts.some((a) => a.id === artifactId)) {
+    throw new StoreError(404, `Artifact "${artifactId}" not found in project "${projectId}".`);
+  }
+  return readArtifactLocks(projectId, artifactId, homeDir);
+}
+
+export async function upsertArtifactLocks(
+  projectId: string,
+  artifactId: string,
+  input: ArtifactLocks,
+  homeDir?: string,
+): Promise<ArtifactLocks> {
+  assertSafeIdOrThrow(artifactId, 'artifactId');
+  return withProjectLock(projectId, homeDir, async () => {
+    const manifest = await readManifestOrThrow(projectId, homeDir);
+    if (!manifest.artifacts.some((a) => a.id === artifactId)) {
+      throw new StoreError(404, `Artifact "${artifactId}" not found in project "${projectId}".`);
+    }
+    const normalized = normalizeArtifactLocks(input);
+    await writeArtifactLocks(projectId, artifactId, normalized, homeDir);
+    return normalized;
+  });
+}
+
+export async function patchArtifactFrame(
+  projectId: string,
+  artifactId: string,
+  frameId: string,
+  input: PatchArtifactFrameInput,
+  homeDir?: string,
+): Promise<{
+  meta: ArtifactMeta;
+  frameId: string;
+  created: boolean;
+  editModeDefaults: Record<string, unknown> | null;
+  manifest: ProjectManifest;
+}> {
+  assertSafeIdOrThrow(artifactId, 'artifactId');
+  const cleanFrameId = typeof frameId === 'string' ? frameId.trim() : '';
+  if (!cleanFrameId) {
+    throw new StoreError(400, 'Frame id is required.');
+  }
+  if (!input || typeof input.html !== 'string') {
+    throw new StoreError(400, 'Frame html must be a string.');
+  }
+
+  return withProjectLock(projectId, homeDir, async () => {
+    const manifest = await readManifestOrThrow(projectId, homeDir);
+    const index = manifest.artifacts.findIndex((a) => a.id === artifactId);
+    if (index < 0) {
+      throw new StoreError(404, `Artifact "${artifactId}" not found in project "${projectId}".`);
+    }
+    const meta = manifest.artifacts[index]!;
+    if (meta.locked) {
+      throw new StoreError(
+        423,
+        `Artifact "${artifactId}" is locked by the user. Ask the user to unlock it in Antielement Design before editing.`,
+      );
+    }
+
+    const locks = await readArtifactLocks(projectId, artifactId, homeDir);
+    if (locks.frames.includes(cleanFrameId)) {
+      throw new StoreError(
+        423,
+        `Frame "${cleanFrameId}" is locked by the user. Ask the user to unlock it in Antielement Design before editing.`,
+      );
+    }
+
+    const htmlPath = getArtifactHtmlPath(projectId, artifactId, homeDir);
+    let oldHtml: string;
+    try {
+      oldHtml = await fs.readFile(htmlPath, 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        throw new StoreError(404, `Artifact HTML file for "${artifactId}" is missing.`);
+      }
+      throw error;
+    }
+
+    const patched = replaceOrAppendFrameInHtml(oldHtml, cleanFrameId, input);
+    if (!patched) {
+      throw new StoreError(
+        404,
+        `Frame "${cleanFrameId}" not found in artifact "${artifactId}". Pass createIfMissing: true to append it.`,
+      );
+    }
+
+    const frameElements = locks.elements.filter((el) => el.frameId === cleanFrameId);
+    if (frameElements.length > 0) {
+      const check = assertLocksPreserved(oldHtml, patched.html, {
+        frames: [],
+        elements: frameElements,
+      });
+      if (!check.ok) {
+        throw new StoreError(
+          423,
+          `Cannot update frame "${cleanFrameId}" in "${artifactId}": ${check.violations.join('; ')}. Ask the user to unlock in Antielement Design.`,
+        );
+      }
+    }
+
+    await writeFileAtomic(htmlPath, patched.html);
+    const now = new Date().toISOString();
+    meta.updatedAt = now;
+    manifest.updatedAt = now;
+    await writeManifest(manifest, homeDir);
+
+    let editModeDefaults: Record<string, unknown> | null = null;
+    try {
+      editModeDefaults = extractEditModeDefaults(patched.html);
+    } catch {
+      editModeDefaults = null;
+    }
+
+    return {
+      meta,
+      frameId: cleanFrameId,
+      created: patched.created,
+      editModeDefaults,
+      manifest,
+    };
   });
 }
 
@@ -651,6 +954,12 @@ export async function patchArtifactEditMode(
     const meta = manifest.artifacts.find((a) => a.id === artifactId);
     if (!meta) {
       throw new StoreError(404, `Artifact "${artifactId}" not found in project "${projectId}".`);
+    }
+    if (meta.locked) {
+      throw new StoreError(
+        423,
+        `Artifact "${artifactId}" is locked by the user. Ask the user to unlock it in Antielement Design before editing.`,
+      );
     }
 
     const htmlPath = getArtifactHtmlPath(projectId, artifactId, homeDir);
@@ -690,10 +999,17 @@ export async function deleteArtifact(
 
   return withProjectLock(projectId, homeDir, async () => {
     const manifest = await readManifestOrThrow(projectId, homeDir);
-    const nextArtifacts = manifest.artifacts.filter((a) => a.id !== artifactId);
-    if (nextArtifacts.length === manifest.artifacts.length) {
+    const target = manifest.artifacts.find((a) => a.id === artifactId);
+    if (!target) {
       throw new StoreError(404, `Artifact "${artifactId}" not found in project "${projectId}".`);
     }
+    if (target.locked) {
+      throw new StoreError(
+        423,
+        `Artifact "${artifactId}" is locked. Unlock it before deleting.`,
+      );
+    }
+    const nextArtifacts = manifest.artifacts.filter((a) => a.id !== artifactId);
 
     manifest.artifacts = nextArtifacts;
     manifest.updatedAt = new Date().toISOString();
@@ -750,8 +1066,34 @@ export async function createComment(
 
   return withProjectLock(projectId, homeDir, async () => {
     const manifest = await readManifestOrThrow(projectId, homeDir);
-    if (!manifest.artifacts.some((a) => a.id === artifactId)) {
+    const meta = manifest.artifacts.find((a) => a.id === artifactId);
+    if (!meta) {
       throw new StoreError(404, `Artifact "${artifactId}" not found in project "${projectId}".`);
+    }
+    if (meta.locked) {
+      throw new StoreError(423, 'Artifact is locked. Unlock it to add comments.');
+    }
+    const locks = await readArtifactLocks(projectId, artifactId, homeDir);
+    const anchorFrame = input.anchor.frameId?.trim();
+    if (anchorFrame && locks.frames.includes(anchorFrame)) {
+      throw new StoreError(
+        423,
+        `Frame "${anchorFrame}" is locked. Unlock it to add comments.`,
+      );
+    }
+    if (anchorFrame) {
+      const matchedLockedEl = locks.elements.find(
+        (le) =>
+          le.frameId === anchorFrame &&
+          ((le.dcId && input.anchor.dcId && le.dcId === input.anchor.dcId) ||
+            (le.selector && input.anchor.selector && le.selector === input.anchor.selector)),
+      );
+      if (matchedLockedEl) {
+        throw new StoreError(
+          423,
+          `Element "${matchedLockedEl.label ?? matchedLockedEl.selector}" is locked. Unlock it to add comments.`,
+        );
+      }
     }
 
     const comments = await readArtifactComments(projectId, artifactId, homeDir);
@@ -855,11 +1197,12 @@ export async function getProjectDesignSystemPackage(
   projectId: string,
   homeDir?: string,
 ): Promise<ArtifactDesignSystemResponse> {
-  await readManifestOrThrow(projectId, homeDir);
+  const manifest = await readManifestOrThrow(projectId, homeDir);
   const projectDesignMd = await getDesignSystem(projectId, homeDir);
   const pkg = await readDesignSystemPackage(getProjectDesignSystemDir(projectId, homeDir));
   return {
     isLegacy: pkg === null,
+    locked: isProjectDesignSystemLocked(manifest),
     package: pkg,
     projectDesignMd,
   };
@@ -877,6 +1220,7 @@ export async function getArtifactDesignSystem(
     throw new StoreError(404, `Artifact "${artifactId}" not found in project "${projectId}".`);
   }
 
+  const locked = Boolean(meta.locked || manifest.designSystemLocked);
   const projectDesignMd = await getDesignSystem(projectId, homeDir);
   const artifactPkg = await readDesignSystemPackage(
     getArtifactDesignSystemDir(projectId, artifactId, homeDir),
@@ -884,6 +1228,7 @@ export async function getArtifactDesignSystem(
   if (artifactPkg) {
     return {
       isLegacy: false,
+      locked,
       package: artifactPkg,
       projectDesignMd,
     };
@@ -894,6 +1239,7 @@ export async function getArtifactDesignSystem(
     if (projPkg) {
       return {
         isLegacy: false,
+        locked,
         package: projPkg,
         projectDesignMd,
       };
@@ -902,6 +1248,7 @@ export async function getArtifactDesignSystem(
 
   return {
     isLegacy: true,
+    locked,
     package: null,
     projectDesignMd,
   };
@@ -1098,6 +1445,29 @@ export async function upsertDesignSystemPackage(
 
   return withProjectLock(projectId, homeDir, async () => {
     const manifest = await readManifestOrThrow(projectId, homeDir);
+    if (syncToProject && isProjectDesignSystemLocked(manifest)) {
+      throw new StoreError(
+        423,
+        'Design System is locked by the user. Ask the user to unlock it in Antielement Design before updating.',
+      );
+    }
+
+    const targetArtifactId = generateArtifact
+      ? input.artifactId?.trim()
+        ? sanitizeDesignSystemSlug(input.artifactId)
+        : sanitizeDesignSystemSlug(`${built.pkg.title}-system`)
+      : '';
+    if (generateArtifact) {
+      assertSafeIdOrThrow(targetArtifactId, 'artifactId');
+      const targetExisting = manifest.artifacts.find((a) => a.id === targetArtifactId);
+      if (targetExisting?.locked) {
+        throw new StoreError(
+          423,
+          `Design System artifact "${targetArtifactId}" is locked by the user. Ask the user to unlock it in Antielement Design before updating.`,
+        );
+      }
+    }
+
     const now = new Date().toISOString();
 
     if (syncToProject) {
@@ -1111,11 +1481,6 @@ export async function upsertDesignSystemPackage(
 
     let artifactResult: { meta: ArtifactMeta; manifest: ProjectManifest } | undefined;
     if (generateArtifact) {
-      const targetArtifactId = input.artifactId?.trim()
-        ? sanitizeDesignSystemSlug(input.artifactId)
-        : sanitizeDesignSystemSlug(`${built.pkg.title}-system`);
-      assertSafeIdOrThrow(targetArtifactId, 'artifactId');
-
       const existingIndex = manifest.artifacts.findIndex((a) => a.id === targetArtifactId);
       const existing = existingIndex >= 0 ? manifest.artifacts[existingIndex] : undefined;
 
@@ -1125,6 +1490,7 @@ export async function upsertDesignSystemPackage(
         kind: 'design-system',
         designSystemVersion: 2,
         ...(existing?.pinned ? { pinned: true } : {}),
+        ...(existing?.locked ? { locked: true } : {}),
         ...(built.pkg.tagline
           ? { description: built.pkg.tagline }
           : existing?.description
@@ -1189,6 +1555,12 @@ export async function patchDesignSystemToken(
       throw new StoreError(404, `Artifact "${artifactId}" not found in project "${projectId}".`);
     }
     const meta = manifest.artifacts[metaIndex]!;
+    if (meta.locked || manifest.designSystemLocked) {
+      throw new StoreError(
+        423,
+        'Design System is locked. Unlock it before modifying tokens.',
+      );
+    }
     const artDsDir = getArtifactDesignSystemDir(projectId, artifactId, homeDir);
     const existingPkg = await readDesignSystemPackage(artDsDir);
     if (!existingPkg) {

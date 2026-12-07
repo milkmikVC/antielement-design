@@ -1,8 +1,8 @@
 # Artifact 载体与通信协议
 
 > Status: Current
-> Last reviewed: 2026-12-06
-> Applies to: File layout, DESIGN.md format, EDITMODE/postMessage protocol, inline comment schema, and Phase 1 MCP/Skill contracts.
+> Last reviewed: 2026-12-07
+> Applies to: File layout, DESIGN.md format, EDITMODE/postMessage protocol, inline comment schema, 4-layer Lock contracts, and Phase 1 MCP/Skill contracts.
 
 > [!NOTE]
 > 本文件规范已在 Phase 1.1–1.4 全部随代码实现与端到端测试验证落地，状态由 `Draft` 转正为 `Current`。
@@ -22,6 +22,7 @@
 │   └── <artifact-id>/
 │       ├── index.html           # 自包含可运行单层画布源码（含 [data-ae-frame]、EDITMODE 与 data-dc-id）
 │       ├── comments.json        # 当前 Artifact 的打点内联批注集合
+│       ├── locks.json           # 当前 Artifact 的页面（frames[]）与元素（elements[]）锁定集合
 │       └── design-system/       # 可选：当前 Design System Artifact 的结构化 v2 包（支持同项目多套 DS 并存）
 ├── versions/                    # 轻量快照目录（Phase 2 深化可视化 Diff）
 └── assets/                      # 本地图片、图标等静态资源
@@ -98,10 +99,10 @@
 ### 4.2 Phase 1 MCP 资源与工具组（已实现并验证）
 
 - **UI 资源**：`ui://antielement/studio-pane.html`（MIME `text/html;profile=mcp-app`，由 `esbuild` 打包为单文件 HTML `dist/studio-pane.html`）
-- **模型可见工具（19 个）**：
+- **模型可见工具（20 个）**：
   - 健康与项目：`get_daemon_status`、`list_projects`、`create_project`、`get_project_state`、`get_active_artifact`
   - 设计系统：`get_design_system`、`upsert_design_system`、`get_design_system_package`、`get_design_system_file`、`upsert_design_system_package`
-  - Artifact 管理：`get_artifact`、`upsert_artifact`、`patch_artifact_editmode`、`delete_artifact`、`open_artifact`（驱动 Electron 桌面端跳转打开目标 Artifact 与可选 `[data-ae-frame]`）
+  - Artifact 管理：`get_artifact`、`upsert_artifact`、`patch_artifact_frame`（局部替换或追加单个 `[data-ae-frame]` 画板，保留未改动画板、`EDITMODE` 与锁定区域）、`patch_artifact_editmode`、`delete_artifact`、`open_artifact`（驱动 Electron 桌面端跳转打开目标 Artifact 与可选 `[data-ae-frame]`）
   - 导入与批注联动：`import_claude_bundle`、`list_comments`、`resolve_comment`
   - 侧边栏入口：`open_studio_pane`（声明 `aux_pane` 与 `global` entrypoints，关联 `ui://antielement/studio-pane.html`）
 - **App 专用工具（3 个，`_meta.ui.visibility: ["app"]`）**：`app_get_studio_state`、`app_get_artifact_preview`、`app_update_comment_status`
@@ -110,12 +111,16 @@
 
 ## 5. Local Daemon HTTP + WebSocket API（已实现并验证）
 
-Daemon 默认绑定 `127.0.0.1` 并在 `~/.antielement-design/daemon.json` 暴露端口与 PID；`/ws` 端点广播 `projects.updated`、`project.updated`、`designSystem.updated`、`artifact.updated`、`artifact.deleted`、`comments.updated` 与 `studio.openArtifact` 事件。
+Daemon 默认绑定 `127.0.0.1` 并在 `~/.antielement-design/daemon.json` 暴露端口与 PID；`/ws` 端点广播 `projects.updated`、`project.updated`、`designSystem.updated`、`artifact.updated`、`artifact.deleted`、`comments.updated`、`locks.updated` 与 `studio.openArtifact` 事件。
 
 - **健康与实时上下文**：`GET /healthz`、`GET|PUT /api/studio/context`、`POST /api/studio/open`、`GET|POST /api/projects`、`GET|PATCH|DELETE /api/projects/:projectId`
 - **设计系统**：`GET|PUT /api/projects/:projectId/design-system`、`GET|PUT /api/projects/:projectId/design-system/package`、`GET /api/projects/:projectId/design-system/file`、`GET /api/projects/:projectId/artifacts/:artifactId/design-system`、`PATCH /api/projects/:projectId/artifacts/:artifactId/design-system/tokens`
-- **Artifact 与 EDITMODE 回写**：
-  - `GET|PUT|DELETE /api/projects/:projectId/artifacts/:artifactId`
+- **Artifact 与 EDITMODE / Frame 局部回写**：
+  - `GET|PUT|PATCH|DELETE /api/projects/:projectId/artifacts/:artifactId`
   - `GET /api/projects/:projectId/artifacts/:artifactId/raw`（返回 `text/html` 与严格沙箱 CSP 头）
+  - `PATCH /api/projects/:projectId/artifacts/:artifactId/frames/:frameId`（受每项目异步互斥锁与 DOM 锁校验保护，支持 `createIfMissing` 追加画板）
   - `PATCH /api/projects/:projectId/artifacts/:artifactId/editmode`（受每项目异步互斥锁与原子写保护）
+- **四层 Lock 治理（Design System / Artifact / Frame / Element）**：
+  - `GET|PUT /api/projects/:projectId/artifacts/:artifactId/locks`（读写 `locks.json` 中的 `frames[]` 与 `elements[]`；`X-Antielement-Client: antigravity-mcp` 修改锁状态及 `manifest.designSystemLocked` / `meta.locked` 会被 `403` 拒绝）
+  - 锁定拦截：被锁定的 Design System（`manifest.designSystemLocked` / DS Artifact `locked`）、Artifact（`meta.locked`）、Frame 或 Element 在所有写接口（含 `PUT /artifacts/:id`、`PATCH /frames/:frameId`、`PATCH /editmode`、`DELETE`、`POST /comments` 及 DS 写接口）均触发 `423 Locked` 硬拦截；元素锁在画布交互层禁止选中内部子元素，但保留元素自身可选中与一键解锁
 - **批注队列**：`GET|POST /api/projects/:projectId/artifacts/:artifactId/comments`、`PATCH|DELETE /api/projects/:projectId/artifacts/:artifactId/comments/:commentId`

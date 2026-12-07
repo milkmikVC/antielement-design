@@ -16,6 +16,7 @@ import {
 import {
   getDesignSystem,
   getProjectManifest,
+  isProjectDesignSystemLocked,
   StoreError,
   upsertArtifact,
   upsertDesignSystem,
@@ -480,7 +481,7 @@ export async function importClaudeArtifact(
       );
 
       let syncedDesignMd = false;
-      if (input.syncDesignSystem !== false) {
+      if (input.syncDesignSystem !== false && !isProjectDesignSystemLocked(saved.manifest)) {
         await writeDesignSystemPackageFiles(
           getProjectDesignSystemDir(projectId, homeDir),
           built.pkg,
@@ -671,7 +672,7 @@ export async function importClaudeArtifact(
   );
 
   let syncedDesignMd = false;
-  if (input.syncDesignSystem && readmeContent) {
+  if (input.syncDesignSystem && readmeContent && !isProjectDesignSystemLocked(saved.manifest)) {
     const existingDs = await getDesignSystem(projectId, homeDir);
     const nextDs = existingDs.trim()
       ? `${existingDs.trim()}\n\n---\n\n<!-- Imported from ${inferredTitle} -->\n\n${readmeContent}\n`

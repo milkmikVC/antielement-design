@@ -11,6 +11,8 @@ description: >-
 
 Create or upgrade a **structured Design System v2** that serves as the single source of truth for every Artifact in the project. Never guess visual tokens when concrete codebase evidence exists.
 
+> **Lock Gate**: Before modifying or upgrading a project's Design System (`upsert_design_system_package` / `upsert_design_system`), check `locked` from `get_design_system` or `get_design_system_package`. If `locked: true`, stop and ask the user to unlock the Design System in **Antielement Design** first—never overwrite a locked Design System. When `locked: false`, only update the Design System on explicit user request or after proposing updates and receiving user confirmation.
+
 ## 1. Evidence Gathering
 
 When a local repository (`workspacePath` or active workspace) is available:

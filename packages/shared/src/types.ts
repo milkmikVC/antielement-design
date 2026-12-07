@@ -15,6 +15,7 @@ export interface ArtifactMeta {
   kind?: ArtifactKind;
   designSystemVersion?: 1 | 2;
   pinned?: boolean;
+  locked?: boolean;
   designSystemId?: string;
   createdAt: string;
   updatedAt: string;
@@ -24,9 +25,32 @@ export interface ProjectManifest {
   id: string;
   name: string;
   workspacePath?: string;
+  designSystemLocked?: boolean;
   createdAt: string;
   updatedAt: string;
   artifacts: ArtifactMeta[];
+}
+
+export interface LockedElementEntry {
+  frameId: string;
+  dcId?: string;
+  selector: string;
+  label?: string;
+  lockedAt: string;
+}
+
+export interface ArtifactLocks {
+  frames: string[];
+  elements: LockedElementEntry[];
+}
+
+export interface PatchArtifactFrameInput {
+  html: string;
+  title?: string;
+  note?: string;
+  width?: number;
+  height?: number;
+  createIfMissing?: boolean;
 }
 
 export interface CommentAnchor {
@@ -84,6 +108,7 @@ export type DaemonWsEvent =
   | { type: 'artifact.updated'; projectId: string; artifactId: string; updatedAt: string }
   | { type: 'artifact.deleted'; projectId: string; artifactId: string }
   | { type: 'comments.updated'; projectId: string; artifactId: string; comments: CommentItem[] }
+  | { type: 'locks.updated'; projectId: string; artifactId: string; locks: ArtifactLocks }
   | { type: 'mcp.connected'; lastSeenAt: string }
   | {
       type: 'studio.openArtifact';
@@ -104,6 +129,7 @@ export interface CreateProjectInput {
 export interface UpdateProjectInput {
   name?: string;
   workspacePath?: string | null;
+  designSystemLocked?: boolean;
 }
 
 export interface UpsertArtifactInput {
@@ -122,6 +148,7 @@ export interface UpdateArtifactMetaInput {
   kind?: ArtifactKind;
   designSystemVersion?: 1 | 2;
   pinned?: boolean;
+  locked?: boolean;
   designSystemId?: string | null;
 }
 
@@ -258,6 +285,7 @@ export interface DesignSystemPackage {
 
 export interface ArtifactDesignSystemResponse {
   isLegacy: boolean;
+  locked: boolean;
   package: DesignSystemPackage | null;
   projectDesignMd: string;
 }
@@ -393,6 +421,7 @@ export interface ArtifactDetail {
   html: string;
   editModeDefaults: Record<string, unknown> | null;
   comments: CommentItem[];
+  locks: ArtifactLocks;
 }
 
 export interface DesktopStatusSnapshot {

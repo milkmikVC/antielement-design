@@ -19,6 +19,8 @@ export interface ActiveDesignSystemDoc {
 
 interface DesignSystemDocViewerProps {
   doc: ActiveDesignSystemDoc;
+  locked?: boolean;
+  onUnlock?: () => void;
   onClose: () => void;
   onJumpToFrame?: (frameId: string) => void;
   onSaveDesignMd?: (nextContent: string) => Promise<void>;
@@ -27,6 +29,8 @@ interface DesignSystemDocViewerProps {
 
 export const DesignSystemDocViewer: React.FC<DesignSystemDocViewerProps> = ({
   doc,
+  locked = false,
+  onUnlock,
   onClose,
   onJumpToFrame,
   onSaveDesignMd,
@@ -49,6 +53,12 @@ export const DesignSystemDocViewer: React.FC<DesignSystemDocViewerProps> = ({
     setSvgSourceMode(false);
     setFrontMatterOpen(false);
   }, [doc.id, doc.path, doc.content]);
+
+  useEffect(() => {
+    if (locked && editMode) {
+      setEditMode(false);
+    }
+  }, [locked, editMode]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -139,7 +149,21 @@ export const DesignSystemDocViewer: React.FC<DesignSystemDocViewerProps> = ({
             </Button>
           ) : null}
 
-          {doc.isProjectDesignMd && onSaveDesignMd && !doc.loading && !doc.error ? (
+          {doc.isProjectDesignMd && locked && !doc.loading && !doc.error ? (
+            <div className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/[0.08] px-2.5 py-1 text-[11.5px] font-medium text-amber-800">
+              <Icon icon="lucide:lock" className="h-3.5 w-3.5 text-amber-600" />
+              <span>Locked</span>
+              {onUnlock ? (
+                <button
+                  type="button"
+                  onClick={onUnlock}
+                  className="ml-1 cursor-pointer rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-500/25"
+                >
+                  Unlock
+                </button>
+              ) : null}
+            </div>
+          ) : doc.isProjectDesignMd && onSaveDesignMd && !doc.loading && !doc.error ? (
             <>
               <div className="inline-flex items-center rounded-[8px] border border-border bg-black/[0.04] p-0.5">
                 <button
@@ -225,7 +249,7 @@ export const DesignSystemDocViewer: React.FC<DesignSystemDocViewerProps> = ({
               </Button>
             ) : null}
           </div>
-        ) : doc.isProjectDesignMd && editMode ? (
+        ) : doc.isProjectDesignMd && editMode && !locked ? (
           <div className="mx-auto flex h-full max-w-[920px] flex-col p-6">
             <textarea
               value={draft}

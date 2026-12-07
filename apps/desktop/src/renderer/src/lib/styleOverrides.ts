@@ -44,6 +44,7 @@ export interface SelectedElementInfo {
   rect: SelectionScreenRect;
   styles: ComputedElementStyles;
   hasOverrides?: boolean;
+  isLocked?: boolean;
 }
 
 export const OVERRIDE_STYLE_MARKER = 'data-ae-overrides="1"';

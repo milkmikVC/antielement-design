@@ -5,6 +5,7 @@ import type {
   ArtifactDesignSystemResponse,
   ArtifactDetail,
   ArtifactKind,
+  ArtifactLocks,
   ArtifactMeta,
   CommentAnchor,
   CommentItem,
@@ -143,6 +144,19 @@ export const App: React.FC = () => {
   const [exporting, setExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState<ExportProgressEvent | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [canvasNotice, setCanvasNotice] = useState<string | null>(null);
+  const canvasNoticeTimerRef = useRef<number | null>(null);
+
+  const showCanvasNotice = useCallback((message: string) => {
+    setCanvasNotice(message);
+    if (canvasNoticeTimerRef.current !== null) {
+      window.clearTimeout(canvasNoticeTimerRef.current);
+    }
+    canvasNoticeTimerRef.current = window.setTimeout(() => {
+      canvasNoticeTimerRef.current = null;
+      setCanvasNotice((prev) => (prev === message ? null : prev));
+    }, 2600);
+  }, []);
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const latestHtmlRef = useRef<{ projectId: string; artifactId: string; html: string } | null>(null);
@@ -441,6 +455,25 @@ export const App: React.FC = () => {
               ? prev.map((p) => (p.id === event.projectId ? event.manifest : p))
               : [event.manifest, ...prev],
           );
+          if (event.projectId === selectedProjectId && selectedArtifactId) {
+            const nextMeta = event.manifest.artifacts.find((a) => a.id === selectedArtifactId);
+            if (nextMeta) {
+              setArtifactDetail((prev) => (prev ? { ...prev, meta: nextMeta } : prev));
+              if (nextMeta.kind === 'design-system') {
+                setDsState((prev) =>
+                  prev
+                    ? { ...prev, locked: Boolean(nextMeta.locked || event.manifest.designSystemLocked) }
+                    : prev,
+                );
+              }
+            }
+          }
+        } else if (
+          event.type === 'locks.updated' &&
+          event.projectId === selectedProjectId &&
+          event.artifactId === selectedArtifactId
+        ) {
+          setArtifactDetail((prev) => (prev ? { ...prev, locks: event.locks } : prev));
         } else if (
           event.type === 'artifact.updated' &&
           event.projectId === selectedProjectId &&
@@ -687,6 +720,147 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleToggleArtifactLock = useCallback(
+    async (projectId: string, artifact: ArtifactMeta) => {
+      if (!client) {
+        return;
+      }
+      const nextLocked = !artifact.locked;
+      try {
+        const res = await client.updateArtifactMeta(projectId, artifact.id, {
+          locked: nextLocked,
+        });
+        setProjects((prev) =>
+          prev.map((p) =>
+            p.id === projectId
+              ? {
+                  ...p,
+                  ...(artifact.kind === 'design-system'
+                    ? nextLocked ||
+                      p.artifacts.some(
+                        (a) => a.id !== artifact.id && a.kind === 'design-system' && a.locked,
+                      )
+                      ? { designSystemLocked: true }
+                      : { designSystemLocked: undefined }
+                    : {}),
+                  artifacts: p.artifacts.map((a) => (a.id === artifact.id ? res.meta : a)),
+                }
+              : p,
+          ),
+        );
+        if (selectedProjectId === projectId && selectedArtifactId === artifact.id) {
+          setArtifactDetail((prev) => (prev ? { ...prev, meta: res.meta } : prev));
+          if (artifact.kind === 'design-system') {
+            setDsState((prev) => (prev ? { ...prev, locked: nextLocked } : prev));
+          }
+          if (nextLocked) {
+            setSelectedElement(null);
+          }
+          showCanvasNotice(
+            nextLocked
+              ? `${artifact.kind === 'design-system' ? 'Design System' : 'Artifact'} locked`
+              : `${artifact.kind === 'design-system' ? 'Design System' : 'Artifact'} unlocked`,
+          );
+        }
+      } catch (err) {
+        console.error('Failed to update lock status:', err);
+        setDialogError(sanitizeErrorForUser(err, 'save'));
+      }
+    },
+    [client, selectedProjectId, selectedArtifactId, showCanvasNotice],
+  );
+
+  const handleToggleFrameLock = useCallback(
+    async (frameId: string) => {
+      if (!client || !selectedProjectId || !selectedArtifactId || !artifactDetail) {
+        return;
+      }
+      if (artifactDetail.meta.locked) {
+        showCanvasNotice('Artifact is locked. Unlock the artifact first.');
+        return;
+      }
+      const currentLocks: ArtifactLocks = artifactDetail.locks ?? { frames: [], elements: [] };
+      const isLocked = currentLocks.frames.includes(frameId);
+      const nextLocks: ArtifactLocks = {
+        ...currentLocks,
+        frames: isLocked
+          ? currentLocks.frames.filter((id) => id !== frameId)
+          : [...currentLocks.frames, frameId],
+      };
+      try {
+        const res = await client.upsertArtifactLocks(
+          selectedProjectId,
+          selectedArtifactId,
+          nextLocks,
+        );
+        setArtifactDetail((prev) => (prev ? { ...prev, locks: res.locks } : prev));
+        if (!isLocked && selectedElement?.frameId === frameId) {
+          setSelectedElement(null);
+        }
+        showCanvasNotice(isLocked ? `Page "${frameId}" unlocked` : `Page "${frameId}" locked`);
+      } catch (err) {
+        console.error('Failed to update frame lock:', err);
+        setDialogError(sanitizeErrorForUser(err, 'save'));
+      }
+    },
+    [client, selectedProjectId, selectedArtifactId, artifactDetail, selectedElement, showCanvasNotice],
+  );
+
+  const handleToggleElementLock = useCallback(
+    async (entry: { frameId: string; selector: string; dcId?: string; label?: string }) => {
+      if (!client || !selectedProjectId || !selectedArtifactId || !artifactDetail) {
+        return;
+      }
+      if (artifactDetail.meta.locked) {
+        showCanvasNotice('Artifact is locked. Unlock the artifact first.');
+        return;
+      }
+      const currentLocks: ArtifactLocks = artifactDetail.locks ?? { frames: [], elements: [] };
+      const matchesEntry = (item: ArtifactLocks['elements'][number]) =>
+        item.frameId === entry.frameId &&
+        ((entry.dcId && item.dcId === entry.dcId) ||
+          (!entry.dcId && !item.dcId && item.selector === entry.selector) ||
+          item.selector === entry.selector);
+      const alreadyLocked = currentLocks.elements.some(matchesEntry);
+      const nextElements = alreadyLocked
+        ? currentLocks.elements.filter((item) => !matchesEntry(item))
+        : [
+            ...currentLocks.elements,
+            {
+              frameId: entry.frameId,
+              ...(entry.dcId ? { dcId: entry.dcId } : {}),
+              selector: entry.selector,
+              ...(entry.label ? { label: entry.label } : {}),
+              lockedAt: new Date().toISOString(),
+            },
+          ];
+      const nextLocks: ArtifactLocks = {
+        ...currentLocks,
+        elements: nextElements,
+      };
+      try {
+        const res = await client.upsertArtifactLocks(
+          selectedProjectId,
+          selectedArtifactId,
+          nextLocks,
+        );
+        setArtifactDetail((prev) => (prev ? { ...prev, locks: res.locks } : prev));
+        setSelectedElement((prev) =>
+          prev &&
+          prev.frameId === entry.frameId &&
+          ((entry.dcId && prev.dcId === entry.dcId) || prev.selector === entry.selector)
+            ? { ...prev, isLocked: !alreadyLocked }
+            : prev,
+        );
+        showCanvasNotice(alreadyLocked ? 'Element unlocked' : 'Element locked');
+      } catch (err) {
+        console.error('Failed to update element lock:', err);
+        setDialogError(sanitizeErrorForUser(err, 'save'));
+      }
+    },
+    [client, selectedProjectId, selectedArtifactId, artifactDetail, showCanvasNotice],
+  );
+
   const handleRenameArtifact = async (
     projectId: string,
     artifact: ArtifactMeta,
@@ -833,6 +1007,27 @@ export const App: React.FC = () => {
       if (!client || !selectedProjectId || !selectedArtifactId) {
         return;
       }
+      if (artifactDetail?.meta.locked) {
+        showCanvasNotice('This artifact is locked. Unlock it first to add comments.');
+        return;
+      }
+      const frameId = anchor.frameId?.trim();
+      if (frameId && artifactDetail?.locks?.frames.includes(frameId)) {
+        showCanvasNotice(`Page "${frameId}" is locked. Unlock it first to add comments.`);
+        return;
+      }
+      if (
+        frameId &&
+        artifactDetail?.locks?.elements.some(
+          (le) =>
+            le.frameId === frameId &&
+            ((le.dcId && anchor.dcId && le.dcId === anchor.dcId) ||
+              (le.selector && anchor.selector && le.selector === anchor.selector)),
+        )
+      ) {
+        showCanvasNotice('This element is locked. Unlock it first to add comments.');
+        return;
+      }
       try {
         const res = await client.createComment(selectedProjectId, selectedArtifactId, { anchor, body });
         setArtifactDetail((prev) => {
@@ -855,7 +1050,7 @@ export const App: React.FC = () => {
         throw err;
       }
     },
-    [client, selectedProjectId, selectedArtifactId],
+    [client, selectedProjectId, selectedArtifactId, artifactDetail, showCanvasNotice],
   );
 
   const handleToggleCommentStatus = async (comment: CommentItem) => {
@@ -956,7 +1151,13 @@ export const App: React.FC = () => {
 
   const handleApplyElementStyle = useCallback(
     (patch: Record<string, string | null>) => {
-      if (!selectedElement || !currentProject || !artifactDetail) {
+      if (
+        !selectedElement ||
+        !currentProject ||
+        !artifactDetail ||
+        artifactDetail.meta.locked ||
+        selectedElement.isLocked
+      ) {
         return;
       }
       iframeRef.current?.contentWindow?.postMessage(
@@ -1000,7 +1201,13 @@ export const App: React.FC = () => {
   );
 
   const handleResetElementStyle = useCallback(() => {
-    if (!selectedElement || !currentProject || !artifactDetail) {
+    if (
+      !selectedElement ||
+      !currentProject ||
+      !artifactDetail ||
+      artifactDetail.meta.locked ||
+      selectedElement.isLocked
+    ) {
       return;
     }
     iframeRef.current?.contentWindow?.postMessage(
@@ -1226,6 +1433,10 @@ export const App: React.FC = () => {
     setSelectedElement(nextSel);
   }, []);
 
+  const handleSelectionLockChange = useCallback((isLocked: boolean) => {
+    setSelectedElement((prev) => (prev ? { ...prev, isLocked } : prev));
+  }, []);
+
   const handleSelectionRectChange = useCallback(
     ({
       rect,
@@ -1304,6 +1515,14 @@ export const App: React.FC = () => {
 
   const isDesignSystemArtifact =
     (artifactDetail?.meta.kind ?? currentArtifactMeta?.kind) === 'design-system';
+
+  const isArtifactLocked = Boolean(
+    artifactDetail?.meta.locked ?? currentArtifactMeta?.locked,
+  );
+
+  const isDesignSystemLocked = Boolean(
+    isArtifactLocked || dsState?.locked || currentProject?.designSystemLocked,
+  );
 
   const handleSelectDsCanvasFrame = useCallback(
     (frameId: string) => {
@@ -1386,24 +1605,32 @@ export const App: React.FC = () => {
         });
       }
     },
-    [client, selectedProjectId, selectedArtifactId],
+    [client, selectedProjectId, selectedArtifactId, artifactDetail, showCanvasNotice],
   );
 
   const handleSaveDesignMd = useCallback(
     async (nextContent: string) => {
       if (!client || !selectedProjectId) return;
+      if (isDesignSystemLocked) {
+        showCanvasNotice('Design System is locked. Unlock it to edit DESIGN.md.');
+        throw new Error('Design System is locked.');
+      }
       await client.upsertDesignSystem(selectedProjectId, nextContent);
       setDsState((prev) => (prev ? { ...prev, projectDesignMd: nextContent } : prev));
       setActiveDsDoc((prev) =>
         prev?.isProjectDesignMd ? { ...prev, content: nextContent } : prev,
       );
     },
-    [client, selectedProjectId],
+    [client, selectedProjectId, isDesignSystemLocked, showCanvasNotice],
   );
 
   const handleCommitDsToken = useCallback(
     async (patch: DesignSystemTokenPatch) => {
       if (!client || !selectedProjectId || !selectedArtifactId) return;
+      if (isDesignSystemLocked) {
+        showCanvasNotice('Design System is locked. Unlock it to edit tokens.');
+        return;
+      }
       try {
         const res = await client.patchDesignSystemToken(selectedProjectId, selectedArtifactId, patch);
         lastSelfSavedRef.current = {
@@ -1420,7 +1647,7 @@ export const App: React.FC = () => {
         setSaveError(err instanceof Error ? err.message : 'Failed to save token');
       }
     },
-    [client, selectedProjectId, selectedArtifactId],
+    [client, selectedProjectId, selectedArtifactId, artifactDetail, showCanvasNotice],
   );
 
   const activeFrameLabel = useMemo(() => {
@@ -1490,6 +1717,7 @@ export const App: React.FC = () => {
           busyAction={busyAction}
           onOpenArtifact={handleOpenArtifactFromHome}
           onTogglePin={handleTogglePin}
+          onToggleLock={handleToggleArtifactLock}
           onRenameArtifact={handleRenameArtifact}
           onDuplicateArtifact={handleDuplicateArtifact}
           onMoveArtifact={handleMoveArtifact}
@@ -1730,23 +1958,29 @@ export const App: React.FC = () => {
                     <span className="text-[12px] tabular-nums opacity-75">{frames.length}</span>
                   </button>
                   <div className="my-1 h-px bg-border" />
-                  {frames.map((frame) => (
-                    <button
-                      key={frame.id}
-                      type="button"
-                      onClick={() => {
-                        sendCanvasCommand({ cmd: 'select-frame', frameId: frame.id });
-                        setFrameMenuOpen(false);
-                      }}
-                      className={`flex w-full cursor-pointer items-center justify-between rounded-lg px-3 py-2 text-left text-[13.5px] ${
-                        focusedFrameId === frame.id
-                          ? 'bg-[#e8f0fe] font-medium text-[#1a73e8]'
-                          : 'hover:bg-surface-hover'
-                      }`}
-                    >
-                      <span className="truncate">{frame.title}</span>
-                    </button>
-                  ))}
+                  {frames.map((frame) => {
+                    const frameLocked = Boolean(artifactDetail?.locks?.frames.includes(frame.id));
+                    return (
+                      <button
+                        key={frame.id}
+                        type="button"
+                        onClick={() => {
+                          sendCanvasCommand({ cmd: 'select-frame', frameId: frame.id });
+                          setFrameMenuOpen(false);
+                        }}
+                        className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-[13.5px] ${
+                          focusedFrameId === frame.id
+                            ? 'bg-[#e8f0fe] font-medium text-[#1a73e8]'
+                            : 'hover:bg-surface-hover'
+                        }`}
+                      >
+                        <span className="truncate">{frame.title}</span>
+                        {frameLocked ? (
+                          <Icon icon="lucide:lock" className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                        ) : null}
+                      </button>
+                    );
+                  })}
                 </PopoverContent>
               </Popover>
             ) : null}
@@ -2013,6 +2247,35 @@ export const App: React.FC = () => {
               }`}
             />
 
+            {artifactDetail && currentProject ? (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="default"
+                    size={isArtifactLocked ? 'sm' : 'icon'}
+                    className={
+                      isArtifactLocked
+                        ? 'h-8.5 gap-1.5 rounded-[10px] border-amber-500/35 bg-amber-500/[0.08] px-2.5 text-[12.5px] font-medium text-amber-800 shadow-xs hover:bg-amber-500/[0.14]'
+                        : 'h-8.5 w-8.5 rounded-[10px] bg-surface shadow-xs'
+                    }
+                    onClick={() => void handleToggleArtifactLock(currentProject.id, artifactDetail.meta)}
+                    aria-label={isArtifactLocked ? 'Unlock artifact' : 'Lock artifact'}
+                  >
+                    <Icon
+                      icon={isArtifactLocked ? 'lucide:lock' : 'lucide:lock-open'}
+                      className={`h-4 w-4 ${isArtifactLocked ? 'text-amber-600' : ''}`}
+                    />
+                    {isArtifactLocked ? <span>Locked</span> : null}
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {isArtifactLocked
+                    ? `Unlock ${isDesignSystemArtifact ? 'Design System' : 'Artifact'}`
+                    : `Lock ${isDesignSystemArtifact ? 'Design System' : 'Artifact'}`}
+                </TooltipContent>
+              </Tooltip>
+            ) : null}
+
             {artifactDetail ? (
               <ArtifactExportPopover
                 artifactTitle={artifactDetail.meta.title}
@@ -2058,6 +2321,7 @@ export const App: React.FC = () => {
               projectId={currentProject.id}
               artifactId={artifactDetail.meta.id}
               artifactTitle={artifactDetail.meta.title}
+              locked={isDesignSystemLocked}
               dsState={dsState}
               loading={dsLoading}
               frames={frames}
@@ -2078,10 +2342,13 @@ export const App: React.FC = () => {
                 : 'ae-dot-stage relative mx-2.5 mb-2.5 min-h-0 flex-1 overflow-hidden rounded-[18px] border border-border bg-surface shadow-[0_1px_2px_rgba(17,19,24,0.03),0_18px_44px_rgba(17,19,24,0.055)]'
             }
           >
-            {exportNotice ? (
+            {exportNotice || canvasNotice ? (
               <div className="ae-glass ae-toast-in absolute top-3 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-border-strong px-3 py-1.5 text-[12px] font-medium text-foreground shadow-lg">
-                <Icon icon="heroicons:check-circle" className="h-4 w-4 text-success" />
-                <span>{exportNotice}</span>
+                <Icon
+                  icon={exportNotice ? 'heroicons:check-circle' : 'lucide:lock'}
+                  className={`h-4 w-4 ${exportNotice ? 'text-success' : 'text-amber-600'}`}
+                />
+                <span>{exportNotice ?? canvasNotice}</span>
               </div>
             ) : null}
 
@@ -2106,6 +2373,8 @@ export const App: React.FC = () => {
                 artifactId={`${currentProject.id}/${artifactDetail.meta.id}`}
                 html={artifactDetail.html}
                 isDesignSystem={isDesignSystemArtifact}
+                artifactLocked={isArtifactLocked}
+                locks={artifactDetail.locks ?? { frames: [], elements: [] }}
                 toolMode={toolMode}
                 studioTheme={studioTheme}
                 comments={artifactDetail.comments}
@@ -2119,10 +2388,17 @@ export const App: React.FC = () => {
                 onViewportStateChange={handleViewportStateChange}
                 onPinSelect={handlePinSelect}
                 onElementSelect={handleElementSelect}
+                onSelectionLockChange={handleSelectionLockChange}
                 onSelectionRectChange={handleSelectionRectChange}
                 onApplyElementStyle={handleApplyElementStyle}
                 onDsTokenCommit={handleCommitDsToken}
                 onToggleProperties={handleToggleProperties}
+                onToggleArtifactLock={() =>
+                  void handleToggleArtifactLock(currentProject.id, artifactDetail.meta)
+                }
+                onToggleFrameLock={(fid) => void handleToggleFrameLock(fid)}
+                onToggleElementLock={(entry) => void handleToggleElementLock(entry)}
+                onLockBlockedNotice={showCanvasNotice}
                 onEditModeAvailable={handleEditModeAvailable}
                 onOpenFullWindow={handleOpenFullWindow}
                 onExportArtboard={handleExportArtboard}
@@ -2133,6 +2409,12 @@ export const App: React.FC = () => {
             {activeDsDoc ? (
               <DesignSystemDocViewer
                 doc={activeDsDoc}
+                locked={isDesignSystemLocked}
+                onUnlock={
+                  artifactDetail && currentProject
+                    ? () => void handleToggleArtifactLock(currentProject.id, artifactDetail.meta)
+                    : undefined
+                }
                 onClose={() => setActiveDsDoc(null)}
                 onJumpToFrame={(fid) => handleSelectDsCanvasFrame(fid)}
                 onSaveDesignMd={activeDsDoc.isProjectDesignMd ? handleSaveDesignMd : undefined}
@@ -2152,10 +2434,22 @@ export const App: React.FC = () => {
             {propertiesOpen && artifactDetail && currentProject ? (
               <PropertiesDrawer
                 selection={selectedElement}
+                artifactLocked={isArtifactLocked}
                 saveState={saveState}
                 saveError={saveError}
                 onApplyStyle={handleApplyElementStyle}
                 onResetElement={handleResetElementStyle}
+                onToggleLock={
+                  selectedElement
+                    ? () =>
+                        void handleToggleElementLock({
+                          frameId: selectedElement.frameId,
+                          selector: selectedElement.selector,
+                          dcId: selectedElement.dcId,
+                          label: selectedElement.label,
+                        })
+                    : undefined
+                }
                 onRetrySave={() => void persistLatestHtml()}
                 onClose={() => setPropertiesOpen(false)}
               />

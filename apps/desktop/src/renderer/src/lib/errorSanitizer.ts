@@ -126,6 +126,14 @@ export function sanitizeErrorForUser(
     };
   }
 
+  if (/\b(423|locked)\b/.test(raw)) {
+    return {
+      title: base.title,
+      message: 'This item is locked. Unlock it first to make changes.',
+      suggestion: 'Use the lock toggle on the canvas or home card to unlock it.',
+    };
+  }
+
   if (/\b(eacces|eperm|permission denied|read-only)\b/.test(raw)) {
     return {
       title: base.title,

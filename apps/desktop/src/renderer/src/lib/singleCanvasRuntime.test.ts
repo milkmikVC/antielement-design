@@ -320,7 +320,7 @@ describe('injectSingleCanvasRuntime', () => {
     expect(runtimeBody).toContain('function isOutermostNativeContainer(');
     expect(runtimeBody).toContain('disallowRootSelect: isFillViewMode()');
     expect(runtimeBody).toContain("data.type === '__ae_child_clear_selection'");
-    expect(runtimeBody).toContain('if (isFillViewMode() && isOutermostNativeContainer(el, frameBody, frameRoot))');
+    expect(runtimeBody).toContain('else if (isFillViewMode() && isOutermostNativeContainer(el, frameBody, frameRoot))');
     expect(runtimeBody).toContain("eff === 'interact' && isFillViewMode() && isOutermostNativeContainer(target, frameBody)");
 
     // Child iframe bridge guards for Fill view outermost container
@@ -328,5 +328,37 @@ describe('injectSingleCanvasRuntime', () => {
     expect(decodedBridgeJs).toContain('function isOutermostChildContainer(el)');
     expect(decodedBridgeJs).toContain("window.parent.postMessage({ type: '__ae_child_clear_selection' }, '*')");
     expect(decodedBridgeJs).toContain("disallowRootSelect && activeMode === 'interact' && isOutermostChildContainer(target)");
+  });
+
+  it('embeds 4-layer lock synchronization, locked-ancestor promotion, and context menu hooks in parent and child runtimes', () => {
+    const canvasHtml = injectSingleCanvasRuntime(
+      '<section data-ae-frame="home" data-title="Home">Hello</section>',
+    );
+    const runtimeMatch = canvasHtml.match(/<script data-ae-runtime="1">([\s\S]*?)<\/script>/);
+    expect(runtimeMatch?.[1]).toBeTruthy();
+    const runtimeBody = runtimeMatch![1]!;
+    expect(() => new Function(runtimeBody)).not.toThrow();
+
+    const bridgeMatch = runtimeBody.match(
+      /var CHILD_BRIDGE_URI = "data:text\/javascript;charset=utf-8;base64,([^"]+)";/,
+    );
+    expect(bridgeMatch?.[1]).toBeTruthy();
+    const decodedBridgeJs = new TextDecoder().decode(
+      Uint8Array.from(atob(bridgeMatch![1]!), (c) => c.charCodeAt(0)),
+    );
+    expect(() => new Function(decodedBridgeJs)).not.toThrow();
+
+    expect(canvasHtml).toContain('.ae-lock-btn[data-locked="1"]');
+    expect(canvasHtml).toContain('#ae-selection-box[data-locked="1"]');
+    expect(runtimeBody).toContain('__studio_sync_locks');
+    expect(runtimeBody).toContain('__studio_toggle_frame_lock');
+    expect(runtimeBody).toContain('__studio_context_menu');
+    expect(runtimeBody).toContain('__studio_lock_blocked');
+    expect(runtimeBody).toContain('findOutermostLockedNativeAncestor');
+
+    expect(decodedBridgeJs).toContain('__ae_child_set_locks');
+    expect(decodedBridgeJs).toContain('__ae_child_context_menu');
+    expect(decodedBridgeJs).toContain('__ae_child_lock_blocked');
+    expect(decodedBridgeJs).toContain('findOutermostLockedChildAncestor');
   });
 });

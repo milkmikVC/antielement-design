@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '@iconify/react';
 import type {
+  ArtifactLocks,
   CommentAnchor,
   CommentItem,
   DesignSystemTokenPatch,
@@ -44,10 +45,26 @@ interface PendingCommentDraft {
   y: number;
 }
 
+interface CanvasContextMenuState {
+  targetKind: 'artifact' | 'frame' | 'element';
+  frameId?: string;
+  frameTitle?: string;
+  selector?: string;
+  dcId?: string;
+  label?: string;
+  isLocked: boolean;
+  frameLocked: boolean;
+  artifactLocked: boolean;
+  x: number;
+  y: number;
+}
+
 interface ArtifactViewportProps {
   artifactId: string;
   html: string;
   isDesignSystem?: boolean;
+  artifactLocked: boolean;
+  locks: ArtifactLocks;
   toolMode: CanvasToolMode;
   studioTheme: StudioTheme;
   comments: CommentItem[];
@@ -68,6 +85,7 @@ interface ArtifactViewportProps {
   }) => void;
   onPinSelect: (commentId: string) => void;
   onElementSelect: (selection: SelectedElementInfo | null) => void;
+  onSelectionLockChange: (isLocked: boolean) => void;
   onSelectionRectChange: (payload: {
     rect: SelectionScreenRect;
     styles?: ComputedElementStyles;
@@ -76,6 +94,15 @@ interface ArtifactViewportProps {
   onApplyElementStyle: (patch: Record<string, string | null>) => void;
   onDsTokenCommit?: (patch: DesignSystemTokenPatch) => Promise<void>;
   onToggleProperties: () => void;
+  onToggleArtifactLock: () => void;
+  onToggleFrameLock: (frameId: string) => void;
+  onToggleElementLock: (entry: {
+    frameId: string;
+    selector: string;
+    dcId?: string;
+    label?: string;
+  }) => void;
+  onLockBlockedNotice: (message: string) => void;
   onEditModeAvailable: () => void;
   onOpenFullWindow: (frame: CanvasFrameInfo) => void;
   onExportArtboard: (format: ExportFormat, frameId: string) => Promise<void>;
@@ -86,6 +113,8 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
   artifactId,
   html,
   isDesignSystem = false,
+  artifactLocked,
+  locks,
   toolMode,
   studioTheme,
   comments,
@@ -99,10 +128,15 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
   onViewportStateChange,
   onPinSelect,
   onElementSelect,
+  onSelectionLockChange,
   onSelectionRectChange,
   onApplyElementStyle,
   onDsTokenCommit,
   onToggleProperties,
+  onToggleArtifactLock,
+  onToggleFrameLock,
+  onToggleElementLock,
+  onLockBlockedNotice,
   onEditModeAvailable,
   onOpenFullWindow,
   onExportArtboard,
@@ -113,6 +147,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
   const [draft, setDraft] = useState<PendingCommentDraft | null>(null);
   const [exportMenuTarget, setExportMenuTarget] = useState<ArtboardExportTarget | null>(null);
   const [dsEditor, setDsEditor] = useState<DsEditorState | null>(null);
+  const [contextMenu, setContextMenu] = useState<CanvasContextMenuState | null>(null);
   const [commentText, setCommentText] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>({
@@ -124,8 +159,11 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
     onViewportStateChange,
     onPinSelect,
     onElementSelect,
+    onSelectionLockChange,
     onSelectionRectChange,
     onDsTokenCommit,
+    onToggleFrameLock,
+    onLockBlockedNotice,
     onEditModeAvailable,
     onOpenFullWindow,
   });
@@ -133,13 +171,20 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
     onViewportStateChange,
     onPinSelect,
     onElementSelect,
+    onSelectionLockChange,
     onSelectionRectChange,
     onDsTokenCommit,
+    onToggleFrameLock,
+    onLockBlockedNotice,
     onEditModeAvailable,
     onOpenFullWindow,
   };
   const stageWidthRef = useRef(stageSize.width);
   stageWidthRef.current = stageSize.width;
+  const stageHeightRef = useRef(stageSize.height);
+  stageHeightRef.current = stageSize.height;
+  const artifactLockedRef = useRef(artifactLocked);
+  artifactLockedRef.current = artifactLocked;
 
   const fontFaceCss = useMemo(() => {
     const base = typeof window !== 'undefined' ? window.location.href : 'http://localhost/';
@@ -173,16 +218,56 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
       },
       '*',
     );
+    win.postMessage(
+      {
+        type: '__studio_sync_locks',
+        artifactLocked,
+        locks,
+      },
+      '*',
+    );
   };
 
   useEffect(() => {
     syncIframeState();
-  }, [toolMode, studioTheme, comments, highlightedCommentId]);
+  }, [toolMode, studioTheme, comments, highlightedCommentId, artifactLocked, locks]);
+
+  useEffect(() => {
+    if (artifactLocked) {
+      setDsEditor(null);
+      setDraft(null);
+    }
+  }, [artifactLocked]);
+
+  useEffect(() => {
+    if (toolMode !== 'interact') {
+      setContextMenu(null);
+    }
+  }, [toolMode]);
+
+  useEffect(() => {
+    if (!contextMenu) {
+      return;
+    }
+    const onDismissPointer = () => setContextMenu(null);
+    const onDismissKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setContextMenu(null);
+      }
+    };
+    window.addEventListener('pointerdown', onDismissPointer);
+    window.addEventListener('keydown', onDismissKey);
+    return () => {
+      window.removeEventListener('pointerdown', onDismissPointer);
+      window.removeEventListener('keydown', onDismissKey);
+    };
+  }, [contextMenu]);
 
   useEffect(() => {
     setDraft(null);
     setExportMenuTarget(null);
     setDsEditor(null);
+    setContextMenu(null);
     setCommentText('');
   }, [artifactId]);
 
@@ -257,7 +342,40 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
           y: cy,
         });
       } else if (data.type === '__studio_element_selected') {
+        setContextMenu(null);
         cbs.onElementSelect((data.selection as SelectedElementInfo | null) ?? null);
+      } else if (data.type === '__studio_selection_lock_state') {
+        cbs.onSelectionLockChange(Boolean(data.isLocked));
+      } else if (data.type === '__studio_toggle_frame_lock' && typeof data.frameId === 'string') {
+        cbs.onToggleFrameLock(data.frameId);
+      } else if (data.type === '__studio_lock_blocked') {
+        const scope = data.scope === 'artifact' ? 'artifact' : data.scope === 'frame' ? 'page' : 'element';
+        cbs.onLockBlockedNotice(
+          `This ${scope} is locked. Unlock it first to add comments.`,
+        );
+      } else if (data.type === '__studio_context_menu') {
+        const cx = typeof data.clientX === 'number' ? data.clientX : 200;
+        const cy = typeof data.clientY === 'number' ? data.clientY : 160;
+        const maxW = Math.max(240, stageWidthRef.current);
+        const maxH = Math.max(180, stageHeightRef.current);
+        setContextMenu({
+          targetKind:
+            data.targetKind === 'artifact'
+              ? 'artifact'
+              : data.targetKind === 'frame'
+                ? 'frame'
+                : 'element',
+          frameId: typeof data.frameId === 'string' ? data.frameId : undefined,
+          frameTitle: typeof data.frameTitle === 'string' ? data.frameTitle : undefined,
+          selector: typeof data.selector === 'string' ? data.selector : undefined,
+          dcId: typeof data.dcId === 'string' ? data.dcId : undefined,
+          label: typeof data.label === 'string' ? data.label : undefined,
+          isLocked: Boolean(data.isLocked),
+          frameLocked: Boolean(data.frameLocked),
+          artifactLocked: Boolean(data.artifactLocked),
+          x: Math.max(12, Math.min(maxW - 220, cx)),
+          y: Math.max(12, Math.min(maxH - 130, cy)),
+        });
       } else if (data.type === '__studio_selection_rect' && data.rect) {
         cbs.onSelectionRectChange({
           rect: data.rect as SelectionScreenRect,
@@ -283,6 +401,10 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
         });
         setCommentText('');
       } else if (data.type === '__studio_ds_open_editor' && data.rect) {
+        if (artifactLockedRef.current) {
+          cbs.onLockBlockedNotice('Design System is locked. Unlock it to edit tokens.');
+          return;
+        }
         const rect = data.rect as DsEditorState['rect'];
         if (data.editorKind === 'color' && typeof data.tokenName === 'string') {
           setDsEditor({
@@ -314,6 +436,10 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
           });
         }
       } else if (data.type === '__studio_ds_token_commit' && data.patch) {
+        if (artifactLockedRef.current) {
+          cbs.onLockBlockedNotice('Design System is locked. Unlock it to edit tokens.');
+          return;
+        }
         void cbs.onDsTokenCommit?.(data.patch as DesignSystemTokenPatch);
       }
     };
@@ -376,7 +502,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
         onLoad={syncIframeState}
       />
 
-      {!isDesignSystem && toolMode === 'interact' && selectedElement && !draft ? (
+      {!isDesignSystem && !artifactLocked && toolMode === 'interact' && selectedElement && !draft ? (
         <ElementSelectionToolbar
           selection={selectedElement}
           stageWidth={stageSize.width}
@@ -385,7 +511,116 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
           onApplyStyle={onApplyElementStyle}
           onComment={handleOpenCommentFromSelection}
           onToggleProperties={onToggleProperties}
+          onToggleLock={() =>
+            onToggleElementLock({
+              frameId: selectedElement.frameId,
+              selector: selectedElement.selector,
+              dcId: selectedElement.dcId,
+              label: selectedElement.label,
+            })
+          }
         />
+      ) : null}
+
+      {contextMenu ? (
+        <div
+          role="menu"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+          onContextMenu={(e) => e.preventDefault()}
+          style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
+          className="ae-glass ae-pop-in absolute z-40 min-w-[196px] rounded-[14px] border border-border-strong bg-surface/98 p-1.5 text-foreground shadow-[var(--ae-shadow-pop)] backdrop-blur-md"
+        >
+          {contextMenu.targetKind === 'artifact' || contextMenu.artifactLocked ? (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setContextMenu(null);
+                onToggleArtifactLock();
+              }}
+              className="flex w-full cursor-pointer items-center gap-2 rounded-[9px] px-2.5 py-2 text-left text-[13px] text-foreground transition-colors hover:bg-black/[0.055]"
+            >
+              <Icon icon="lucide:lock-open" className="h-3.5 w-3.5 text-amber-600" />
+              <span>Unlock Artifact</span>
+            </button>
+          ) : (
+            <>
+              {contextMenu.targetKind === 'element' && contextMenu.frameId && contextMenu.selector ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const target = contextMenu;
+                    setContextMenu(null);
+                    onToggleElementLock({
+                      frameId: target.frameId!,
+                      selector: target.selector!,
+                      dcId: target.dcId,
+                      label: target.label,
+                    });
+                  }}
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-[9px] px-2.5 py-2 text-left text-[13px] text-foreground transition-colors hover:bg-black/[0.055]"
+                >
+                  <Icon
+                    icon={contextMenu.isLocked ? 'lucide:lock-open' : 'lucide:lock'}
+                    className={`h-3.5 w-3.5 ${contextMenu.isLocked ? 'text-amber-600' : 'text-foreground'}`}
+                  />
+                  <span>{contextMenu.isLocked ? 'Unlock Element' : 'Lock Element'}</span>
+                </button>
+              ) : null}
+
+              {!isDesignSystem && contextMenu.frameId ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const fid = contextMenu.frameId!;
+                    setContextMenu(null);
+                    onToggleFrameLock(fid);
+                  }}
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-[9px] px-2.5 py-2 text-left text-[13px] text-foreground transition-colors hover:bg-black/[0.055]"
+                >
+                  <Icon
+                    icon={
+                      contextMenu.frameLocked ||
+                      (contextMenu.targetKind === 'frame' && contextMenu.isLocked)
+                        ? 'lucide:lock-open'
+                        : 'lucide:lock'
+                    }
+                    className={`h-3.5 w-3.5 ${
+                      contextMenu.frameLocked ||
+                      (contextMenu.targetKind === 'frame' && contextMenu.isLocked)
+                        ? 'text-amber-600'
+                        : 'text-foreground'
+                    }`}
+                  />
+                  <span>
+                    {contextMenu.frameLocked ||
+                    (contextMenu.targetKind === 'frame' && contextMenu.isLocked)
+                      ? 'Unlock Page'
+                      : 'Lock Page'}
+                  </span>
+                </button>
+              ) : null}
+
+              {isDesignSystem ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setContextMenu(null);
+                    onToggleArtifactLock();
+                  }}
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-[9px] px-2.5 py-2 text-left text-[13px] text-foreground transition-colors hover:bg-black/[0.055]"
+                >
+                  <Icon icon="lucide:lock" className="h-3.5 w-3.5 text-foreground" />
+                  <span>Lock Design System</span>
+                </button>
+              ) : null}
+            </>
+          )}
+        </div>
       ) : null}
 
       {isDesignSystem && dsEditor && toolMode === 'interact' ? (

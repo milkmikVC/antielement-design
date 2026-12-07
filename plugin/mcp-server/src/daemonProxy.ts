@@ -13,6 +13,7 @@ import {
   type ImportArtifactResult,
   type OpenArtifactRequest,
   type OpenArtifactResult,
+  type PatchArtifactFrameInput,
   type ProjectManifest,
   type ProjectSnapshot,
   type UpdateArtifactMetaInput,
@@ -167,11 +168,11 @@ export function createDaemonProxy(homeDir?: string) {
       return data;
     },
 
-    async getDesignSystem(projectId: string): Promise<string> {
-      const { data } = await requestJson<{ content: string }>(
+    async getDesignSystem(projectId: string): Promise<{ content: string; locked: boolean }> {
+      const { data } = await requestJson<{ content: string; locked?: boolean }>(
         `/api/projects/${encodeURIComponent(projectId)}/design-system`,
       );
-      return data.content;
+      return { content: data.content, locked: Boolean(data.locked) };
     },
 
     async upsertDesignSystem(
@@ -297,6 +298,32 @@ export function createDaemonProxy(homeDir?: string) {
         {
           method: 'PATCH',
           body: JSON.stringify({ edits }),
+        },
+      );
+      return data;
+    },
+
+    async patchArtifactFrame(
+      projectId: string,
+      artifactId: string,
+      frameId: string,
+      input: PatchArtifactFrameInput,
+    ): Promise<{
+      meta: ArtifactMeta;
+      frameId: string;
+      created: boolean;
+      editModeDefaults: Record<string, unknown> | null;
+    }> {
+      const { data } = await requestJson<{
+        meta: ArtifactMeta;
+        frameId: string;
+        created: boolean;
+        editModeDefaults: Record<string, unknown> | null;
+      }>(
+        `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/frames/${encodeURIComponent(frameId)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(input),
         },
       );
       return data;
