@@ -11,6 +11,7 @@ interface DesignSystemSidebarProps {
   projectId: string;
   artifactId: string;
   artifactTitle: string;
+  locked?: boolean;
   dsState: ArtifactDesignSystemResponse | null;
   loading: boolean;
   frames: CanvasFrameInfo[];
@@ -45,6 +46,7 @@ export const DesignSystemSidebar: React.FC<DesignSystemSidebarProps> = ({
   projectId,
   artifactId,
   artifactTitle,
+  locked = false,
   dsState,
   loading,
   frames,
@@ -336,9 +338,16 @@ export const DesignSystemSidebar: React.FC<DesignSystemSidebarProps> = ({
                 <Icon icon="lucide:file-pen-line" className="h-3.5 w-3.5 shrink-0 opacity-75" />
                 <span className="truncate">DESIGN.md</span>
               </span>
-              <span className="rounded bg-black/[0.05] px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                Edit
-              </span>
+              {locked ? (
+                <span className="inline-flex items-center gap-1 rounded bg-amber-500/12 px-1.5 py-0.5 text-[10px] font-medium text-amber-700">
+                  <Icon icon="lucide:lock" className="h-2.5 w-2.5" />
+                  <span>Locked</span>
+                </span>
+              ) : (
+                <span className="rounded bg-black/[0.05] px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                  Edit
+                </span>
+              )}
             </button>
 
             {componentDocs.length > 0 ? (

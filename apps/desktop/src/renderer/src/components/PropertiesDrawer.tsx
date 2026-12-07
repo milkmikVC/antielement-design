@@ -8,10 +8,12 @@ export type SaveState = 'idle' | 'saving' | 'saved' | 'error';
 
 interface PropertiesDrawerProps {
   selection: SelectedElementInfo | null;
+  artifactLocked?: boolean;
   saveState: SaveState;
   saveError: string | null;
   onApplyStyle: (patch: Record<string, string | null>) => void;
   onResetElement: () => void;
+  onToggleLock?: () => void;
   onRetrySave: () => void;
   onClose: () => void;
 }
@@ -76,10 +78,12 @@ const DraftInput: React.FC<{
 
 export const PropertiesDrawer: React.FC<PropertiesDrawerProps> = ({
   selection,
+  artifactLocked = false,
   saveState,
   saveError,
   onApplyStyle,
   onResetElement,
+  onToggleLock,
   onRetrySave,
   onClose,
 }) => {
@@ -128,6 +132,8 @@ export const PropertiesDrawer: React.FC<PropertiesDrawerProps> = ({
         ? `${tagName} #${selection.dcId}`
         : `${tagName} · ${selection.frameId}`;
 
+  const isElementLocked = Boolean(selection.isLocked || artifactLocked);
+
   return (
     <aside
       aria-label="Element Properties"
@@ -149,7 +155,7 @@ export const PropertiesDrawer: React.FC<PropertiesDrawerProps> = ({
           </div>
         </div>
         <div className="flex items-center gap-1">
-          {selection.hasOverrides ? (
+          {!isElementLocked && selection.hasOverrides ? (
             <Button
               variant="ghost"
               size="xs"
@@ -159,13 +165,50 @@ export const PropertiesDrawer: React.FC<PropertiesDrawerProps> = ({
               Reset
             </Button>
           ) : null}
+          {onToggleLock && !artifactLocked ? (
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={onToggleLock}
+              title={isElementLocked ? 'Unlock element' : 'Lock element'}
+              aria-label={isElementLocked ? 'Unlock element' : 'Lock element'}
+              className={isElementLocked ? 'text-amber-600' : undefined}
+            >
+              <Icon
+                icon={isElementLocked ? 'lucide:lock' : 'lucide:lock-open'}
+                className="h-3.5 w-3.5"
+              />
+            </Button>
+          ) : null}
           <Button variant="ghost" size="icon" onClick={onClose} aria-label="Close Properties">
             <Icon icon="heroicons:x-mark" className="h-4 w-4" />
           </Button>
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3.5">
+      {isElementLocked ? (
+        <div className="flex items-center justify-between gap-2 border-b border-amber-500/25 bg-amber-500/[0.08] px-4 py-2 text-[12px]">
+          <span className="flex items-center gap-1.5 font-medium text-amber-800">
+            <Icon icon="lucide:lock" className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+            <span>{artifactLocked ? 'Artifact is locked' : 'Element is locked'}</span>
+          </span>
+          {onToggleLock && !artifactLocked ? (
+            <button
+              type="button"
+              onClick={onToggleLock}
+              className="cursor-pointer rounded-md bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-800 hover:bg-amber-500/25"
+            >
+              Unlock
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      <div
+        className={`min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3.5 ${
+          isElementLocked ? 'pointer-events-none opacity-50 select-none' : ''
+        }`}
+      >
         {/* Text Section */}
         {showTextFirst ? (
           <section className="space-y-2.5">

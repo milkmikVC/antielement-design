@@ -2,6 +2,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
+  type ArtifactLocks,
   APP_VERSION,
   type ActiveStudioContext,
   type CreateCommentInput,
@@ -11,6 +12,7 @@ import {
   type DesignSystemTokenPatch,
   type ImportArtifactInput,
   type OpenArtifactResult,
+  type PatchArtifactFrameInput,
   type StudioActiveView,
   type UpdateArtifactMetaInput,
   type UpdateCommentInput,
@@ -29,13 +31,16 @@ import {
   ensureGlobalDirs,
   getArtifact,
   getArtifactDesignSystem,
+  getArtifactLocks,
   getDesignSystem,
   getProjectDesignSystemPackage,
   getProjectManifest,
   getProjectSnapshot,
+  isProjectDesignSystemLocked,
   listComments,
   listProjects,
   patchArtifactEditMode,
+  patchArtifactFrame,
   patchDesignSystemToken,
   readDesignSystemFile,
   removeDaemonInfo,
@@ -43,6 +48,7 @@ import {
   updateComment,
   updateProject,
   upsertArtifact,
+  upsertArtifactLocks,
   upsertDesignSystem,
   upsertDesignSystemPackage,
   writeDaemonInfo,
@@ -67,9 +73,9 @@ export interface DaemonInstance {
 }
 
 class HttpRequestError extends Error {
-  readonly statusCode: 400 | 413;
+  readonly statusCode: 400 | 403 | 413;
 
-  constructor(statusCode: 400 | 413, message: string) {
+  constructor(statusCode: 400 | 403 | 413, message: string) {
     super(message);
     this.name = 'HttpRequestError';
     this.statusCode = statusCode;
@@ -349,6 +355,15 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
       }
       if (method === 'PATCH') {
         const body = await readJsonBody(req);
+        if (
+          req.headers['x-antielement-client'] === 'antigravity-mcp' &&
+          body.designSystemLocked !== undefined
+        ) {
+          throw new HttpRequestError(
+            403,
+            'Lock state can only be changed by the user in Antielement Design.',
+          );
+        }
         const project = await updateProject(
           projectId,
           body as unknown as UpdateProjectInput,
@@ -372,8 +387,11 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
     // /api/projects/:projectId/design-system
     if (parts.length === 4 && parts[3] === 'design-system') {
       if (method === 'GET') {
-        const content = await getDesignSystem(projectId, homeDir);
-        sendJson(res, 200, { content });
+        const [content, manifest] = await Promise.all([
+          getDesignSystem(projectId, homeDir),
+          getProjectManifest(projectId, homeDir),
+        ]);
+        sendJson(res, 200, { content, locked: isProjectDesignSystemLocked(manifest) });
         return;
       }
       if (method === 'PUT') {
@@ -492,6 +510,15 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
         }
         if (method === 'PATCH') {
           const body = await readJsonBody(req);
+          if (
+            req.headers['x-antielement-client'] === 'antigravity-mcp' &&
+            body.locked !== undefined
+          ) {
+            throw new HttpRequestError(
+              403,
+              'Lock state can only be changed by the user in Antielement Design.',
+            );
+          }
           const result = await updateArtifactMeta(
             projectId,
             artifactId,
@@ -509,6 +536,58 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
           sendJson(res, 200, { deleted: true });
           return;
         }
+      }
+
+      if (parts.length === 6 && parts[5] === 'locks') {
+        if (method === 'GET') {
+          const locks = await getArtifactLocks(projectId, artifactId, homeDir);
+          sendJson(res, 200, { locks });
+          return;
+        }
+        if (method === 'PUT') {
+          if (req.headers['x-antielement-client'] === 'antigravity-mcp') {
+            throw new HttpRequestError(
+              403,
+              'Lock state can only be changed by the user in Antielement Design.',
+            );
+          }
+          const body = await readJsonBody(req);
+          const locks = await upsertArtifactLocks(
+            projectId,
+            artifactId,
+            body as unknown as ArtifactLocks,
+            homeDir,
+          );
+          broadcast({ type: 'locks.updated', projectId, artifactId, locks });
+          sendJson(res, 200, { locks });
+          return;
+        }
+      }
+
+      if (parts.length === 7 && parts[5] === 'frames' && parts[6] && method === 'PATCH') {
+        const frameId = decodeSegment(parts[6]);
+        const body = await readJsonBody(req);
+        const result = await patchArtifactFrame(
+          projectId,
+          artifactId,
+          frameId,
+          body as unknown as PatchArtifactFrameInput,
+          homeDir,
+        );
+        broadcast({
+          type: 'artifact.updated',
+          projectId,
+          artifactId,
+          updatedAt: result.manifest.updatedAt,
+        });
+        broadcast({ type: 'project.updated', projectId, manifest: result.manifest });
+        sendJson(res, 200, {
+          meta: result.meta,
+          frameId: result.frameId,
+          created: result.created,
+          editModeDefaults: result.editModeDefaults,
+        });
+        return;
       }
 
       if (parts.length === 6 && parts[5] === 'design-system' && method === 'GET') {

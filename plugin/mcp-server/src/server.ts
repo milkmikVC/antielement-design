@@ -159,9 +159,15 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     ({ projectId }) =>
       runTool(async () => {
         const snapshot = await proxy.getProjectSnapshot(projectId);
+        const dsLocked = Boolean(
+          snapshot.project.designSystemLocked ||
+            snapshot.project.artifacts.some((a) => a.kind === 'design-system' && a.locked),
+        );
+        const lockedArtifacts = snapshot.project.artifacts.filter((a) => a.locked).length;
+        const lockNote = `Design System: ${dsLocked ? 'LOCKED' : 'UNLOCKED (evolving)'}${lockedArtifacts > 0 ? `, ${lockedArtifacts} locked artifact(s)` : ''}`;
         return toolSuccess(
-          `Project "${snapshot.project.id}" has ${snapshot.project.artifacts.length} artifact(s).`,
-          { ...snapshot },
+          `Project "${snapshot.project.id}" has ${snapshot.project.artifacts.length} artifact(s) (${lockNote}).`,
+          { ...snapshot, designSystemLocked: dsLocked },
         );
       }),
   );
@@ -171,21 +177,25 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     {
       title: 'Get DESIGN.md',
       description:
-        'Read the DESIGN.md brand and token contract for a design project (also reports if a structured v2 design-system package exists).',
+        'Read the DESIGN.md brand, token contract, and lock status for a design project (also reports if a structured v2 design-system package exists).',
       inputSchema: {
         projectId: z.string().min(1),
       },
     },
     ({ projectId }) =>
       runTool(async () => {
-        const [content, pkgState] = await Promise.all([
+        const [dsState, pkgState] = await Promise.all([
           proxy.getDesignSystem(projectId),
           proxy.getDesignSystemPackage(projectId).catch(() => null),
         ]);
         const hasV2 = Boolean(pkgState?.package);
-        return toolSuccess(content || '(empty DESIGN.md)', {
+        const lockBanner = dsState.locked
+          ? '[Design System Status: LOCKED — frozen baseline, do not modify]'
+          : '[Design System Status: UNLOCKED — evolving, ask user before syncing major updates]';
+        return toolSuccess(`${lockBanner}\n\n${dsState.content || '(empty DESIGN.md)'}`, {
           projectId,
-          content,
+          content: dsState.content,
+          locked: dsState.locked,
           hasStructuredPackage: hasV2,
           ...(pkgState?.package
             ? {
@@ -235,9 +245,10 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     ({ projectId, artifactId }) =>
       runTool(async () => {
         const res = await proxy.getDesignSystemPackage(projectId, artifactId);
+        const lockLabel = res.locked ? ' [LOCKED]' : ' [UNLOCKED]';
         const summary = res.package
-          ? `Design System v2 "${res.package.title}" (${res.package.componentCount ?? 0} components, ${res.package.assetCount ?? 0} assets, ${res.package.files.length} files).`
-          : `Legacy Design System (v1) for "${projectId}"${artifactId ? `/${artifactId}` : ''}: no structured v2 package yet.`;
+          ? `Design System v2 "${res.package.title}"${lockLabel} (${res.package.componentCount ?? 0} components, ${res.package.assetCount ?? 0} assets, ${res.package.files.length} files).`
+          : `Legacy Design System (v1)${lockLabel} for "${projectId}"${artifactId ? `/${artifactId}` : ''}: no structured v2 package yet.`;
         return toolSuccess(summary, { projectId, ...res });
       }),
   );
@@ -346,9 +357,9 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
   server.registerTool(
     'get_artifact',
     {
-      title: 'Get Artifact HTML, Defaults & Comments',
+      title: 'Get Artifact HTML, Defaults, Comments & Locks',
       description:
-        'Fetch an artifact metadata, full single-layer canvas HTML source, /*EDITMODE-BEGIN*/ defaults, and comments.',
+        'Fetch an artifact metadata (including locked state), full single-layer canvas HTML source, /*EDITMODE-BEGIN*/ defaults, comments, and frame/element locks.',
       inputSchema: {
         projectId: z.string().min(1),
         artifactId: z.string().min(1),
@@ -357,8 +368,22 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     ({ projectId, artifactId }) =>
       runTool(async () => {
         const detail = await proxy.getArtifact(projectId, artifactId);
+        const lockParts: string[] = [];
+        if (detail.meta.locked) {
+          lockParts.push('LOCKED ARTIFACT (do not modify)');
+        }
+        if (detail.locks.frames.length > 0) {
+          lockParts.push(`Locked frames: [${detail.locks.frames.join(', ')}]`);
+        }
+        if (detail.locks.elements.length > 0) {
+          const elDesc = detail.locks.elements
+            .map((e) => `${e.frameId}:${e.dcId ? `#${e.dcId}` : e.selector}${e.label ? ` (${e.label})` : ''}`)
+            .join(', ');
+          lockParts.push(`Locked elements: [${elDesc}]`);
+        }
+        const lockSummary = lockParts.length > 0 ? ` — ${lockParts.join('; ')}` : '';
         return toolSuccess(
-          `Artifact "${artifactId}" (${detail.html.length} chars, ${detail.comments.length} comments).`,
+          `Artifact "${artifactId}" (${detail.html.length} chars, ${detail.comments.length} comments${lockSummary}).`,
           { ...detail },
         );
       }),
@@ -387,6 +412,34 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
         return toolSuccess(`Saved artifact "${artifactId}" ("${result.meta.title}").`, {
           ...result,
         });
+      }),
+  );
+
+  server.registerTool(
+    'patch_artifact_frame',
+    {
+      title: 'Patch or Append Single Frame in Artifact',
+      description:
+        'Surgically replace a single [data-ae-frame] block (or append a new frame with createIfMissing: true) inside an existing Artifact without touching untouched/locked sibling frames, /*EDITMODE-BEGIN*/ defaults, or bundle assets. Prefer this over upsert_artifact when revising one frame or adding a page to an Artifact with locked frames/elements.',
+      inputSchema: {
+        projectId: z.string().min(1),
+        artifactId: z.string().min(1),
+        frameId: z.string().min(1),
+        html: z.string().min(1).describe('Replacement HTML for the target frame (either full <section data-ae-frame="..."> wrapper or inner HTML)'),
+        title: z.string().optional(),
+        note: z.string().optional(),
+        width: z.number().optional(),
+        height: z.number().optional(),
+        createIfMissing: z.boolean().optional().describe('Set true to append a new frame if frameId does not exist yet'),
+      },
+    },
+    ({ projectId, artifactId, frameId, ...input }) =>
+      runTool(async () => {
+        const result = await proxy.patchArtifactFrame(projectId, artifactId, frameId, input);
+        return toolSuccess(
+          `${result.created ? 'Appended' : 'Patched'} frame "${result.frameId}" in artifact "${artifactId}".`,
+          { projectId, artifactId, ...result },
+        );
       }),
   );
 
@@ -489,8 +542,9 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
           resolved.otherArtifactsWithOpenComments.length > 0
             ? ` (${resolved.otherArtifactsWithOpenComments.length} other artifact(s) also have open comments)`
             : '';
+        const lockedNote = resolved.artifact.locked ? ' [LOCKED ARTIFACT]' : '';
         return toolSuccess(
-          `Resolved "${resolved.projectId}/${resolved.artifact.id}" ("${resolved.artifact.title}", ${sourceLabel}): ${resolved.openComments.length} open comment(s)${extraNote}.`,
+          `Resolved "${resolved.projectId}/${resolved.artifact.id}" ("${resolved.artifact.title}", ${sourceLabel}${lockedNote}): ${resolved.openComments.length} open comment(s)${extraNote}.`,
           { ...resolved },
         );
       }),

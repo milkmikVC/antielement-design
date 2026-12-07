@@ -42,6 +42,7 @@ interface HomeViewProps {
   busyAction: boolean;
   onOpenArtifact: (projectId: string, artifactId: string) => void;
   onTogglePin: (projectId: string, artifact: ArtifactMeta) => Promise<void>;
+  onToggleLock: (projectId: string, artifact: ArtifactMeta) => Promise<void>;
   onRenameArtifact: (projectId: string, artifact: ArtifactMeta, nextTitle: string) => Promise<void>;
   onDuplicateArtifact: (projectId: string, artifact: ArtifactMeta) => Promise<void>;
   onMoveArtifact: (
@@ -514,6 +515,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   busyAction,
   onOpenArtifact,
   onTogglePin,
+  onToggleLock,
   onRenameArtifact,
   onDuplicateArtifact,
   onMoveArtifact,
@@ -1095,6 +1097,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                             projects={projects}
                             busy={busyAction}
                             onTogglePin={() => onTogglePin(project.id, artifact)}
+                            onToggleLock={() => onToggleLock(project.id, artifact)}
                             onOpenRename={() => setRenameTarget({ project, artifact })}
                             onDuplicate={async () => {
                               await onDuplicateArtifact(project.id, artifact);
@@ -1119,6 +1122,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
                             <span className="truncate text-[15px] font-semibold tracking-[-0.02em] text-foreground">
                               {artifact.title}
                             </span>
+                            {artifact.locked ? (
+                              <span title="Locked">
+                                <Icon
+                                  icon="lucide:lock"
+                                  className="h-3.5 w-3.5 shrink-0 text-amber-600"
+                                />
+                              </span>
+                            ) : null}
                             {artifact.pinned ? (
                               <Icon
                                 icon="lucide:pin"
@@ -1175,6 +1186,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
                         <span className="truncate text-[14.5px] font-semibold tracking-[-0.02em] text-foreground">
                           {artifact.title}
                         </span>
+                        {artifact.locked ? (
+                          <span title="Locked">
+                            <Icon icon="lucide:lock" className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                          </span>
+                        ) : null}
                         {artifact.pinned ? (
                           <Icon icon="lucide:pin" className="h-3.5 w-3.5 shrink-0 text-accent" />
                         ) : null}
@@ -1210,6 +1226,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                           projects={projects}
                           busy={busyAction}
                           onTogglePin={() => onTogglePin(project.id, artifact)}
+                          onToggleLock={() => onToggleLock(project.id, artifact)}
                           onOpenRename={() => setRenameTarget({ project, artifact })}
                           onDuplicate={async () => {
                             await onDuplicateArtifact(project.id, artifact);
