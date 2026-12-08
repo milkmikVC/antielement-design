@@ -34,6 +34,16 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const execFileAsync = promisify(execFile);
 const DEFAULT_DAEMON_PORT = 47821;
 
+type WindowCornerStyle = 'macos-tahoe' | 'macos-legacy' | 'default';
+
+function getWindowCornerStyle(): WindowCornerStyle {
+  if (process.platform !== 'darwin') {
+    return 'default';
+  }
+  const darwinMajor = Number.parseInt(os.release().split('.')[0] ?? '0', 10);
+  return darwinMajor >= 25 ? 'macos-tahoe' : 'macos-legacy';
+}
+
 let ownedDaemon: DaemonInstance | null = null;
 let ensureInFlight: Promise<DesktopStatusSnapshot> | null = null;
 let autoSyncedPluginVersion: string | null = null;
@@ -494,7 +504,7 @@ function createMainWindow(iconPath?: string | null): BrowserWindow {
     minWidth: 1024,
     minHeight: 680,
     show: false,
-    backgroundColor: '#f4f4f6',
+    backgroundColor: '#f1f2f4',
     title: 'Antielement Design Studio',
     icon: iconPath ?? undefined,
     titleBarStyle: 'hiddenInset',
@@ -524,6 +534,17 @@ function createMainWindow(iconPath?: string | null): BrowserWindow {
       mainWindow.show();
     }
   });
+
+  const emitWindowState = () => {
+    if (!mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send('antielement:window-state', {
+        isFullScreen: mainWindow.isFullScreen(),
+        cornerStyle: getWindowCornerStyle(),
+      });
+    }
+  };
+  mainWindow.on('enter-full-screen', emitWindowState);
+  mainWindow.on('leave-full-screen', emitWindowState);
 
   mainWindow.once('closed', () => {
     if (fallbackTimer) {
@@ -719,6 +740,13 @@ void app.whenReady().then(async () => {
     } else if (!win.isVisible()) {
       win.showInactive();
     }
+  });
+  ipcMain.handle('antielement:get-window-state', (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender) ?? BrowserWindow.getAllWindows()[0];
+    return {
+      isFullScreen: Boolean(win && !win.isDestroyed() && win.isFullScreen()),
+      cornerStyle: getWindowCornerStyle(),
+    };
   });
 
   void maybeAutoSyncOutdatedPlugin();

@@ -36,6 +36,16 @@ declare global {
       renderThumbnail?: (req: ThumbnailRenderRequest) => Promise<ThumbnailResult>;
       listSystemFonts?: () => Promise<string[]>;
       revealWindow?: (focus?: boolean) => Promise<void>;
+      getWindowState?: () => Promise<{
+        isFullScreen: boolean;
+        cornerStyle: 'macos-tahoe' | 'macos-legacy' | 'default';
+      }>;
+      onWindowState?: (
+        cb: (state: {
+          isFullScreen: boolean;
+          cornerStyle: 'macos-tahoe' | 'macos-legacy' | 'default';
+        }) => void,
+      ) => () => void;
     };
   }
 }
