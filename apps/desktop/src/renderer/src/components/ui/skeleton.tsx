@@ -87,7 +87,7 @@ export const HomeSkeleton: React.FC = () => (
       </div>
     </header>
 
-    <main className="mx-2.5 mb-2.5 flex min-h-0 flex-1 flex-col overflow-hidden rounded-[18px] border border-border bg-surface shadow-[0_1px_2px_rgba(17,19,24,0.03),0_18px_44px_rgba(17,19,24,0.055)]">
+    <main className="ae-window-stage flex min-h-0 flex-1 flex-col overflow-hidden bg-surface">
       <div className="min-h-0 flex-1 overflow-hidden px-8 py-6">
         <div className="mx-auto max-w-[1320px]">
           <div className="mb-6 flex items-center justify-between gap-3">

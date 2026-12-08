@@ -34,6 +34,16 @@ export interface AntielementBridge {
   getCachedThumbnail: (req: ThumbnailLookupRequest) => Promise<ThumbnailResult>;
   renderThumbnail: (req: ThumbnailRenderRequest) => Promise<ThumbnailResult>;
   revealWindow: (focus?: boolean) => Promise<void>;
+  getWindowState: () => Promise<{
+    isFullScreen: boolean;
+    cornerStyle: 'macos-tahoe' | 'macos-legacy' | 'default';
+  }>;
+  onWindowState: (
+    cb: (state: {
+      isFullScreen: boolean;
+      cornerStyle: 'macos-tahoe' | 'macos-legacy' | 'default';
+    }) => void,
+  ) => () => void;
 }
 
 const bridge: AntielementBridge = {
@@ -97,6 +107,21 @@ const bridge: AntielementBridge = {
     ipcRenderer.invoke('antielement:render-thumbnail', req) as Promise<ThumbnailResult>,
   revealWindow: (focus = false) =>
     ipcRenderer.invoke('antielement:reveal-window', focus) as Promise<void>,
+  getWindowState: () =>
+    ipcRenderer.invoke('antielement:get-window-state') as Promise<{
+      isFullScreen: boolean;
+      cornerStyle: 'macos-tahoe' | 'macos-legacy' | 'default';
+    }>,
+  onWindowState: (cb) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      state: { isFullScreen: boolean; cornerStyle: 'macos-tahoe' | 'macos-legacy' | 'default' },
+    ) => {
+      cb(state);
+    };
+    ipcRenderer.on('antielement:window-state', listener);
+    return () => ipcRenderer.removeListener('antielement:window-state', listener);
+  },
 };
 
 contextBridge.exposeInMainWorld('antielement', bridge);

@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { BrowserWindow, app, clipboard, dialog, nativeImage, screen } from 'electron';
+import { BrowserWindow, ClipboardItem, app, clipboard, dialog, nativeImage, screen } from 'electron';
 import { strToU8, zip, type AsyncZipOptions } from 'fflate';
 import { PDFDocument } from 'pdf-lib';
 import {
@@ -639,7 +639,9 @@ export async function copyFramePngToClipboard(
     if (img.isEmpty()) {
       return { ok: false, error: 'Captured PNG image was empty.' };
     }
-    clipboard.writeImage(img);
+    await clipboard.write([
+      new ClipboardItem({ 'image/png': new Blob([new Uint8Array(pngBuf)], { type: 'image/png' }) }),
+    ]);
     return { ok: true };
   } catch (err) {
     return {

@@ -261,6 +261,36 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    let mounted = true;
+    const applyWindowState = (state?: {
+      isFullScreen?: boolean;
+      cornerStyle?: 'macos-tahoe' | 'macos-legacy' | 'default';
+    }) => {
+      if (state?.cornerStyle) {
+        document.documentElement.setAttribute('data-corner-style', state.cornerStyle);
+      }
+      if (state?.isFullScreen) {
+        document.documentElement.setAttribute('data-fullscreen', 'true');
+      } else {
+        document.documentElement.removeAttribute('data-fullscreen');
+      }
+    };
+    void window.antielement
+      ?.getWindowState?.()
+      .then((state) => {
+        if (mounted) applyWindowState(state);
+      })
+      .catch(() => {});
+    const unsub = window.antielement?.onWindowState?.((state) => {
+      if (mounted) applyWindowState(state);
+    });
+    return () => {
+      mounted = false;
+      unsub?.();
+    };
+  }, []);
+
+  useEffect(() => {
     viewModeRef.current = viewMode;
   }, [viewMode]);
 
@@ -3316,7 +3346,7 @@ export const App: React.FC = () => {
           </div>
         </header>
 
-        {/* Elevated 18px Dot-Grid Canvas Stage (with optional left Design System Sidebar) */}
+        {/* Elevated Concentric Dot-Grid Canvas Stage (with optional left Design System Sidebar) */}
         <div className="flex min-h-0 flex-1 overflow-hidden">
           {isDesignSystemArtifact && dsSidebarOpen && currentProject && artifactDetail ? (
             <DesignSystemSidebar
@@ -3341,7 +3371,7 @@ export const App: React.FC = () => {
             className={
               canvasViewMode === 'single'
                 ? 'relative min-h-0 flex-1 overflow-hidden border-t border-border bg-surface'
-                : 'ae-dot-stage relative mx-2.5 mb-2.5 min-h-0 flex-1 overflow-hidden rounded-[18px] border border-border bg-surface shadow-[0_1px_2px_rgba(17,19,24,0.03),0_18px_44px_rgba(17,19,24,0.055)]'
+                : 'ae-dot-stage ae-window-stage relative min-h-0 flex-1 overflow-hidden bg-surface'
             }
           >
             {exportNotice || canvasNotice ? (

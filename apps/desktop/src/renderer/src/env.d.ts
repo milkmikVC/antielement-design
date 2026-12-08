@@ -35,6 +35,16 @@ declare global {
       getCachedThumbnail?: (req: ThumbnailLookupRequest) => Promise<ThumbnailResult>;
       renderThumbnail?: (req: ThumbnailRenderRequest) => Promise<ThumbnailResult>;
       revealWindow?: (focus?: boolean) => Promise<void>;
+      getWindowState?: () => Promise<{
+        isFullScreen: boolean;
+        cornerStyle: 'macos-tahoe' | 'macos-legacy' | 'default';
+      }>;
+      onWindowState?: (
+        cb: (state: {
+          isFullScreen: boolean;
+          cornerStyle: 'macos-tahoe' | 'macos-legacy' | 'default';
+        }) => void,
+      ) => () => void;
     };
   }
 }
