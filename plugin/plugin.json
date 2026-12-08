@@ -2,7 +2,7 @@
   "name": "antielement-design",
   "displayName": "Antielement Design",
   "description": "Local-first visual design studio for Antigravity: multi-artboard Electron canvas, live EDITMODE tweaks, inline pin comments, and DESIGN.md workflows.",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "/design-comments Inspect and resolve open comments on the active Artifact",

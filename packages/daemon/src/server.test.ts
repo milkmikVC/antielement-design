@@ -1299,4 +1299,304 @@ describe('local daemon server', () => {
       ).status,
     ).toBe(423);
   });
+
+  it('echoes X-Antielement-Mutation-Id in artifact.updated WS broadcasts for PUT artifact and PATCH design-system tokens', async () => {
+    const { baseUrl } = await setupTestDaemon();
+
+    await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'mut-proj', name: 'Mutation Proj' }),
+    });
+
+    await fetch(`${baseUrl}/api/projects/mut-proj/design-system/package`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        artifactId: 'mut-ds',
+        title: 'Mut DS',
+        tokens: {
+          color: { tokens: [{ name: 'ae-accent', value: '#c86446', usage: 'Accent' }] },
+        },
+        readme: '# Mut DS\n',
+      }),
+    });
+
+    const { ws, events } = await connectWs(baseUrl);
+    try {
+      const putArtRes = await fetch(`${baseUrl}/api/projects/mut-proj/artifacts/page-1`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Antielement-Mutation-Id': 'mut-art-123',
+        },
+        body: JSON.stringify({
+          title: 'Page 1',
+          html: '<section data-ae-frame="main"><h1>Hi</h1></section>',
+        }),
+      });
+      expect(putArtRes.status).toBe(200);
+
+      const artEv = await waitForEvent(
+        events,
+        (e) => e.type === 'artifact.updated' && e.artifactId === 'page-1',
+      );
+      expect(artEv).toMatchObject({
+        type: 'artifact.updated',
+        projectId: 'mut-proj',
+        artifactId: 'page-1',
+        mutationId: 'mut-art-123',
+      });
+
+      const patchTokenRes = await fetch(
+        `${baseUrl}/api/projects/mut-proj/artifacts/mut-ds/design-system/tokens`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Antielement-Mutation-Id': 'mut-ds-456',
+          },
+          body: JSON.stringify({ kind: 'color', name: 'ae-accent', value: '#1a73e8' }),
+        },
+      );
+      expect(patchTokenRes.status).toBe(200);
+
+      const dsArtEv = await waitForEvent(
+        events,
+        (e) => e.type === 'artifact.updated' && e.artifactId === 'mut-ds',
+      );
+      expect(dsArtEv).toMatchObject({
+        type: 'artifact.updated',
+        artifactId: 'mut-ds',
+        mutationId: 'mut-ds-456',
+      });
+    } finally {
+      ws.close();
+    }
+  });
+
+  it('injects, lists, serves with CORS, auto-discovers DS fonts, and removes workspace fonts', async () => {
+    const { baseUrl, homeDir } = await setupTestDaemon();
+
+    await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'ws-font-proj', name: 'Workspace Font Project' }),
+    });
+
+    await fetch(`${baseUrl}/api/projects/ws-font-proj/artifacts/landing`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Landing',
+        html: '<section data-ae-frame="main"><h1>Font Test</h1></section>',
+      }),
+    });
+
+    const dsFontPath = path.join(homeDir, 'ds-brand.woff2');
+    await fs.writeFile(dsFontPath, Buffer.from('wOF2-ds-brand'));
+    await fetch(`${baseUrl}/api/projects/ws-font-proj/design-system/package`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        artifactId: 'ws-ds',
+        title: 'WS DS',
+        tokens: {
+          color: { tokens: [{ name: 'ae-accent', value: '#1a73e8', usage: 'Accent' }] },
+          type: { families: { sans: "'DS Brand', sans-serif" }, groups: [] },
+        },
+        fonts: [{ family: 'DS Brand', sourcePath: dsFontPath, weight: '400' }],
+        readme: '# DS\n',
+      }),
+    });
+
+    const localFontPath = path.join(homeDir, 'editorial-display.woff2');
+    await fs.writeFile(localFontPath, Buffer.from('wOF2-editorial-display'));
+
+    const { ws, events } = await connectWs(baseUrl);
+    try {
+      // Inject project-scoped fonts (sourcePath + googleFont)
+      const projInjectRes = await fetch(`${baseUrl}/api/projects/ws-font-proj/fonts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          scope: 'project',
+          fonts: [
+            {
+              family: 'Editorial Display',
+              label: 'Title Candidate',
+              fallback: 'serif',
+              sourcePath: localFontPath,
+              weight: '400 700',
+            },
+            {
+              googleFont: 'Noto Serif SC',
+              weights: '400;600;700',
+              fallback: 'serif',
+              note: 'Chinese editorial serif',
+            },
+          ],
+        }),
+      });
+      expect(projInjectRes.status).toBe(200);
+      const projInjectJson = (await projInjectRes.json()) as {
+        injected: Array<{ id: string; family: string; kind: string; fileUrl?: string; cssUrl?: string }>;
+      };
+      expect(projInjectJson.injected).toHaveLength(2);
+      expect(projInjectJson.injected[0]?.fileUrl).toContain('/api/projects/ws-font-proj/fonts/files/');
+      expect(projInjectJson.injected[1]?.cssUrl).toContain('fonts.googleapis.com/css2?family=Noto+Serif+SC');
+
+      const wsEv1 = await waitForEvent(
+        events,
+        (e) => e.type === 'fonts.updated' && e.projectId === 'ws-font-proj' && e.scope === 'project',
+      );
+      expect(wsEv1).toMatchObject({ type: 'fonts.updated', scope: 'project' });
+
+      // Inject artifact-scoped font via contentBase64
+      const artInjectRes = await fetch(`${baseUrl}/api/projects/ws-font-proj/fonts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          scope: 'artifact',
+          artifactId: 'landing',
+          fonts: [
+            {
+              id: 'art-mono',
+              family: 'Art Mono',
+              fallback: 'monospace',
+              contentBase64: Buffer.from('wOF2-art-mono').toString('base64'),
+              file: 'art-mono.woff2',
+            },
+          ],
+        }),
+      });
+      expect(artInjectRes.status).toBe(200);
+      const artInjectJson = (await artInjectRes.json()) as {
+        injected: Array<{ id: string; scope: string; fileUrl?: string }>;
+      };
+      expect(artInjectJson.injected[0]?.fileUrl).toContain(
+        '/api/projects/ws-font-proj/artifacts/landing/fonts/files/art-mono.woff2',
+      );
+
+      // List fonts with artifactId includes artifact + project + design-system fonts
+      const listRes = await fetch(
+        `${baseUrl}/api/projects/ws-font-proj/fonts?artifactId=landing`,
+      );
+      expect(listRes.status).toBe(200);
+      const listJson = (await listRes.json()) as {
+        fonts: Array<{ id: string; family: string; scope: string; fileUrl?: string }>;
+      };
+      expect(listJson.fonts.some((f) => f.scope === 'artifact' && f.family === 'Art Mono')).toBe(true);
+      expect(listJson.fonts.some((f) => f.scope === 'project' && f.family === 'Editorial Display')).toBe(true);
+      expect(listJson.fonts.some((f) => f.scope === 'project' && f.family === 'Noto Serif SC')).toBe(true);
+      const dsEntry = listJson.fonts.find((f) => f.scope === 'design-system' && f.family === 'DS Brand');
+      expect(dsEntry?.fileUrl).toContain('/api/projects/ws-font-proj/design-system/fonts/files/');
+
+      // Binary serving includes CORS header
+      const binRes = await fetch(artInjectJson.injected[0]!.fileUrl!);
+      expect(binRes.status).toBe(200);
+      expect(binRes.headers.get('access-control-allow-origin')).toBe('*');
+      expect(binRes.headers.get('content-type')).toBe('font/woff2');
+      expect(Buffer.from(await binRes.arrayBuffer()).toString()).toBe('wOF2-art-mono');
+
+      // Delete artifact font
+      const delRes = await fetch(
+        `${baseUrl}/api/projects/ws-font-proj/fonts/art-mono?scope=artifact&artifactId=landing`,
+        { method: 'DELETE' },
+      );
+      expect(delRes.status).toBe(200);
+      expect(await delRes.json()).toMatchObject({ deleted: true, scope: 'artifact' });
+
+      // Binary should now be 404
+      const binAfterDel = await fetch(artInjectJson.injected[0]!.fileUrl!);
+      expect(binAfterDel.status).toBe(404);
+    } finally {
+      ws.close();
+    }
+  });
+
+  it('persists CSS font stack and copies matched workspace binary font into design-system/fonts/ when patching DS type token', async () => {
+    const { baseUrl, homeDir } = await setupTestDaemon();
+    await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'ds-font-sync', name: 'DS Font Sync' }),
+    });
+
+    await fetch(`${baseUrl}/api/projects/ds-font-sync/design-system/package`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        artifactId: 'core-ds',
+        title: 'Core DS',
+        tokens: {
+          color: { tokens: [{ name: 'ae-accent', value: '#c86446', usage: 'Accent' }] },
+          type: {
+            families: { sans: "'Inter', sans-serif" },
+            groups: [
+              {
+                name: 'Editorial',
+                family: 'sans',
+                styles: [{ name: 'headline', fontSize: '32px', lineHeight: '40px', fontWeight: 600 }],
+              },
+            ],
+          },
+        },
+        readme: '# Core DS\n',
+      }),
+    });
+
+    const fontFile = path.join(homeDir, 'editorial-display.woff2');
+    await fs.writeFile(fontFile, Buffer.from('wOF2-editorial-ds'));
+    await fetch(`${baseUrl}/api/projects/ds-font-sync/fonts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        scope: 'project',
+        fonts: [{ family: 'Editorial Display', sourcePath: fontFile, fallback: 'serif' }],
+      }),
+    });
+
+    const patchRes = await fetch(
+      `${baseUrl}/api/projects/ds-font-sync/artifacts/core-ds/design-system/tokens`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'type',
+          groupName: 'Editorial',
+          styleName: 'headline',
+          family: '"Editorial Display", serif',
+        }),
+      },
+    );
+    expect(patchRes.status).toBe(200);
+    const patchJson = (await patchRes.json()) as {
+      package: {
+        files: Array<{ path: string; kind: string }>;
+        tokens?: {
+          type?: {
+            families?: Record<string, string>;
+            fonts?: Array<{ family: string; file?: string }>;
+          };
+        };
+      };
+    };
+    expect(patchJson.package.tokens?.type?.families?.['editorial-display']).toBe(
+      '"Editorial Display", serif',
+    );
+    expect(
+      patchJson.package.tokens?.type?.fonts?.some(
+        (f) => f.family === 'Editorial Display' && f.file === 'fonts/editorial-display.woff2',
+      ),
+    ).toBe(true);
+    expect(
+      patchJson.package.files.some((f) => f.path === 'fonts/editorial-display.woff2' && f.kind === 'font'),
+    ).toBe(true);
+
+    const dsArtRes = await fetch(`${baseUrl}/api/projects/ds-font-sync/artifacts/core-ds`);
+    const dsArt = (await dsArtRes.json()) as ArtifactDetail;
+    expect(dsArt.html).toContain('font-family: "Editorial Display"');
+    expect(dsArt.html).toContain('--font-editorial-display: "Editorial Display", serif;');
+  });
 });

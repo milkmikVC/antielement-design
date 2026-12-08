@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-08
+
+### 中文
+
+新增工作区字体注入与实时选字器，优化设计系统侧栏视觉，并修复修改字体与样式后画布刷新、属性栏清空的问题。
+
+#### 新增
+- 支持通过 MCP 向项目或单个画稿工作区注入候选字体（本地字体文件、在线字体链接或 Google Fonts），并实时同步至桌面端供快速对比。
+- 属性面板与设计系统排版编辑器升级为可搜索的实时选字器，聚合「项目字体」与本机已安装「本机字体」，支持字形预览与悬停即时试看。
+
+#### 变更
+- 重做设计系统左侧导航栏视觉，融入窗口浅灰外壳与圆角画布语言，统一选中态配色并默认折叠组件分组。
+
+#### 修复
+- 修复修改元素字体、样式或设计系统排版后画布整页闪烁刷新、当前选中元素丢失、属性栏被清空及撤销历史重置的问题。
+- 修复字体选择器此前列出大量未加载的无效字体导致切换后字形无变化的问题。
+
+### English
+
+Added workspace font injection and a live searchable font picker, refined the Design System sidebar styling, and fixed canvas reloads after font or style edits.
+
+#### Added
+- Added MCP workspace font injection for projects and individual artifacts (local font files, remote font URLs, or Google Fonts) with instant live sync to the desktop app for side-by-side comparison.
+- Upgraded both the element Properties Drawer and Design System typography editor to a searchable font picker with real typeface previews and instant hover preview across Project Fonts and installed System Fonts.
+
+#### Changed
+- Refined the Design System left sidebar to blend seamlessly with the window chrome and elevated rounded canvas, removing hardcoded blue highlights and collapsing component groups by default.
+
+#### Fixed
+- Fixed full-canvas reloads, lost element selection, cleared properties drawer, and wiped undo history after editing element fonts, inline styles, or Design System tokens.
+- Fixed broken hardcoded font options that had no loaded font faces and fell back to the same default typeface.
+
 ## [0.1.3] - 2026-12-08
 
 ### 中文

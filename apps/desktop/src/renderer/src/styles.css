@@ -165,6 +165,14 @@
   box-shadow: none;
 }
 
+.ae-window-stage--with-sidebar {
+  margin-left: 6px;
+}
+
+:root[data-fullscreen="true"] .ae-window-stage--with-sidebar {
+  margin-left: 0;
+}
+
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;

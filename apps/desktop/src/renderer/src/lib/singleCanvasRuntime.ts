@@ -347,6 +347,107 @@ const CHILD_CANVAS_BRIDGE_JS = `(function () {
     return Boolean(rules[cssSel]);
   }
 
+  function applyPreviewStyleOverride(selector, patch) {
+    var prevEl = document.querySelector('style[data-ae-preview-overrides="1"]');
+    if (!patch || typeof patch !== 'object') {
+      if (prevEl && prevEl.parentNode) prevEl.parentNode.removeChild(prevEl);
+      return;
+    }
+    var cssSel = selector === 'frame' ? 'body' : selector;
+    var decls = {};
+    Object.keys(patch).forEach(function (rawK) {
+      var k = camelToKebab(rawK).toLowerCase();
+      var v = patch[rawK];
+      if (v !== null && v !== undefined && String(v).trim() !== '') {
+        decls[k] = String(v).trim();
+      }
+    });
+    var rules = {};
+    if (Object.keys(decls).length > 0) {
+      rules[cssSel] = decls;
+    }
+    var css = serializeOverrideRules(rules);
+    if (!css) {
+      if (prevEl && prevEl.parentNode) prevEl.parentNode.removeChild(prevEl);
+      return;
+    }
+    if (!prevEl) {
+      prevEl = document.createElement('style');
+      prevEl.id = 'ae-style-preview-overrides';
+      prevEl.setAttribute('data-ae-preview-overrides', '1');
+    }
+    prevEl.textContent = css;
+    var head = document.head || document.documentElement;
+    var baseOverride = document.querySelector('style[data-ae-overrides="1"]');
+    if (baseOverride && baseOverride.parentNode === head) {
+      if (baseOverride.nextSibling !== prevEl) {
+        head.insertBefore(prevEl, baseOverride.nextSibling);
+      }
+    } else if (prevEl.parentNode !== head) {
+      head.appendChild(prevEl);
+    }
+  }
+
+  function reportChildLoadedFonts() {
+    if (!document.fonts || !document.fonts.forEach) return;
+    var seen = {};
+    var out = [];
+    document.fonts.forEach(function (f) {
+      if (f.status !== 'loaded') return;
+      var fam = String(f.family || '').replace(/['"]/g, '').trim();
+      if (!fam || fam === 'Google Sans' || seen[fam]) return;
+      seen[fam] = true;
+      out.push(fam);
+    });
+    window.parent.postMessage({ type: '__ae_child_fonts', families: out }, '*');
+  }
+
+  function syncChildWorkspaceFonts(fontFaceCss, stylesheetUrls) {
+    var head = document.head || document.documentElement;
+    if (!head) return;
+    var styleEl = document.querySelector('style[data-ae-workspace-fonts="1"]');
+    var cssText = String(fontFaceCss || '');
+    if (cssText.trim()) {
+      if (!styleEl) {
+        styleEl = document.createElement('style');
+        styleEl.setAttribute('data-ae-workspace-fonts', '1');
+        head.appendChild(styleEl);
+      }
+      if (styleEl.textContent !== cssText) styleEl.textContent = cssText;
+    } else if (styleEl && styleEl.parentNode) {
+      styleEl.parentNode.removeChild(styleEl);
+    }
+    var urls = Array.isArray(stylesheetUrls) ? stylesheetUrls : [];
+    var desired = {};
+    for (var i = 0; i < urls.length; i++) {
+      if (typeof urls[i] === 'string' && /^https:\\/\\//i.test(urls[i])) desired[urls[i]] = true;
+    }
+    var existingLinks = document.querySelectorAll('link[data-ae-workspace-font-link="1"]');
+    var present = {};
+    for (var j = 0; j < existingLinks.length; j++) {
+      var ln = existingLinks[j];
+      var href = ln.getAttribute('href') || '';
+      if (!desired[href]) {
+        if (ln.parentNode) ln.parentNode.removeChild(ln);
+      } else {
+        present[href] = true;
+      }
+    }
+    for (var k = 0; k < urls.length; k++) {
+      var u = urls[k];
+      if (!desired[u] || present[u]) continue;
+      var linkEl = document.createElement('link');
+      linkEl.rel = 'stylesheet';
+      linkEl.href = u;
+      linkEl.setAttribute('data-ae-workspace-font-link', '1');
+      head.appendChild(linkEl);
+    }
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(reportChildLoadedFonts).catch(function () {});
+    }
+    reportChildLoadedFonts();
+  }
+
   function buildPickPayload(type, target, clientX, clientY, hasOverrides, isLocked) {
     var viewW = window.innerWidth || document.documentElement.clientWidth || 1440;
     var viewH = window.innerHeight || document.documentElement.clientHeight || 900;
@@ -662,6 +763,10 @@ const CHILD_CANVAS_BRIDGE_JS = `(function () {
           hasOverrides: hasOv
         }, '*');
       }
+    } else if (data.type === '__ae_child_preview_style') {
+      applyPreviewStyleOverride(data.selector || 'frame', data.patch || null);
+    } else if (data.type === '__ae_child_sync_fonts') {
+      syncChildWorkspaceFonts(data.fontFaceCss || '', data.stylesheetUrls || []);
     }
   });
 
@@ -1068,6 +1173,9 @@ const CHILD_CANVAS_BRIDGE_JS = `(function () {
     }
   });
   window.parent.postMessage({ type: '__ae_child_ready' }, '*');
+  if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(reportChildLoadedFonts).catch(function () {});
+  }
 
   (function notifyRendered() {
     var done = false;
@@ -1769,6 +1877,8 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
   var currentLocks = { frames: [], elements: [] };
   var childIframes = [];
   var bundleAssetsMap = null;
+  var currentWorkspaceFonts = { fontFaceCss: '', stylesheetUrls: [] };
+  var childFontFamiliesMap = {};
   var cachedFramesSummary = null;
   var i18nStrings = Object.assign(${JSON.stringify(DEFAULT_CANVAS_RUNTIME_I18N)}, window.__AE_I18N__ || {});
   var transformRafId = 0;
@@ -1993,6 +2103,13 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
             frameLocked: isFrameLocked(entry.frameId),
             lockedElements: getLockedElementsForFrame(entry.frameId)
           }, '*');
+          if (currentWorkspaceFonts.fontFaceCss || currentWorkspaceFonts.stylesheetUrls.length > 0) {
+            entry.iframe.contentWindow.postMessage({
+              type: '__ae_child_sync_fonts',
+              fontFaceCss: currentWorkspaceFonts.fontFaceCss,
+              stylesheetUrls: currentWorkspaceFonts.stylesheetUrls
+            }, '*');
+          }
         }
       } catch (_e) {
         // Ignore cross-frame timing errors.
@@ -3230,6 +3347,137 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
       styleEl.textContent = css;
     }
     return Boolean(rules[scoped]);
+  }
+
+  function applyNativePreviewOverride(frameId, selector, patch) {
+    var prevEl = document.querySelector('style[data-ae-preview-overrides="1"]');
+    if (!patch || typeof patch !== 'object') {
+      if (prevEl && prevEl.parentNode) prevEl.parentNode.removeChild(prevEl);
+      return;
+    }
+    var safeFid = String(frameId || '').replace(/\\\\/g, '\\\\\\\\').replace(/"/g, '\\\\"');
+    var scoped = selector === 'frame'
+      ? '[data-ae-frame="' + safeFid + '"]'
+      : '[data-ae-frame="' + safeFid + '"] ' + selector;
+    var decls = {};
+    Object.keys(patch).forEach(function (rawK) {
+      var k = camelToKebab(rawK).toLowerCase();
+      var v = patch[rawK];
+      if (v !== null && v !== undefined && String(v).trim() !== '') {
+        decls[k] = String(v).trim();
+      }
+    });
+    var rules = {};
+    if (Object.keys(decls).length > 0) {
+      rules[scoped] = decls;
+    }
+    var css = serializeOverrideRules(rules);
+    if (!css) {
+      if (prevEl && prevEl.parentNode) prevEl.parentNode.removeChild(prevEl);
+      return;
+    }
+    if (!prevEl) {
+      prevEl = document.createElement('style');
+      prevEl.id = 'ae-style-preview-overrides';
+      prevEl.setAttribute('data-ae-preview-overrides', '1');
+    }
+    prevEl.textContent = css;
+    var container = document.head || document.body;
+    var baseOverride = document.querySelector('style[data-ae-overrides="1"]');
+    if (baseOverride && baseOverride.parentNode === container) {
+      if (baseOverride.nextSibling !== prevEl) {
+        container.insertBefore(prevEl, baseOverride.nextSibling);
+      }
+    } else if (prevEl.parentNode !== container) {
+      container.appendChild(prevEl);
+    }
+  }
+
+  function reportPageFonts() {
+    var seen = {};
+    var out = [];
+    var addFam = function (raw) {
+      var fam = String(raw || '').replace(/['"]/g, '').trim();
+      if (!fam || fam === 'Google Sans' || seen[fam]) return;
+      seen[fam] = true;
+      out.push(fam);
+    };
+    if (document.fonts && document.fonts.forEach) {
+      document.fonts.forEach(function (f) {
+        if (f.status === 'loaded') addFam(f.family);
+      });
+    }
+    Object.keys(childFontFamiliesMap).forEach(function (fid) {
+      var list = childFontFamiliesMap[fid];
+      if (Array.isArray(list)) {
+        for (var i = 0; i < list.length; i++) addFam(list[i]);
+      }
+    });
+    window.parent.postMessage({ type: '__studio_page_fonts', families: out }, '*');
+  }
+
+  function syncOuterWorkspaceFonts(fontFaceCss, stylesheetUrls) {
+    currentWorkspaceFonts = {
+      fontFaceCss: String(fontFaceCss || ''),
+      stylesheetUrls: Array.isArray(stylesheetUrls) ? stylesheetUrls : []
+    };
+    var head = document.head || document.body;
+    if (head) {
+      var styleEl = document.querySelector('style[data-ae-workspace-fonts="1"]');
+      if (currentWorkspaceFonts.fontFaceCss.trim()) {
+        if (!styleEl) {
+          styleEl = document.createElement('style');
+          styleEl.setAttribute('data-ae-workspace-fonts', '1');
+          head.appendChild(styleEl);
+        }
+        if (styleEl.textContent !== currentWorkspaceFonts.fontFaceCss) {
+          styleEl.textContent = currentWorkspaceFonts.fontFaceCss;
+        }
+      } else if (styleEl && styleEl.parentNode) {
+        styleEl.parentNode.removeChild(styleEl);
+      }
+      var desired = {};
+      for (var i = 0; i < currentWorkspaceFonts.stylesheetUrls.length; i++) {
+        var u = currentWorkspaceFonts.stylesheetUrls[i];
+        if (typeof u === 'string' && /^https:\\/\\//i.test(u)) desired[u] = true;
+      }
+      var existingLinks = document.querySelectorAll('link[data-ae-workspace-font-link="1"]');
+      var present = {};
+      for (var j = 0; j < existingLinks.length; j++) {
+        var ln = existingLinks[j];
+        var href = ln.getAttribute('href') || '';
+        if (!desired[href]) {
+          if (ln.parentNode) ln.parentNode.removeChild(ln);
+        } else {
+          present[href] = true;
+        }
+      }
+      for (var k = 0; k < currentWorkspaceFonts.stylesheetUrls.length; k++) {
+        var nextU = currentWorkspaceFonts.stylesheetUrls[k];
+        if (!desired[nextU] || present[nextU]) continue;
+        var linkEl = document.createElement('link');
+        linkEl.rel = 'stylesheet';
+        linkEl.href = nextU;
+        linkEl.setAttribute('data-ae-workspace-font-link', '1');
+        head.appendChild(linkEl);
+      }
+    }
+    for (var c = 0; c < childIframes.length; c++) {
+      var entry = childIframes[c];
+      if (entry && entry.hydrated && entry.iframe && entry.iframe.contentWindow) {
+        try {
+          entry.iframe.contentWindow.postMessage({
+            type: '__ae_child_sync_fonts',
+            fontFaceCss: currentWorkspaceFonts.fontFaceCss,
+            stylesheetUrls: currentWorkspaceFonts.stylesheetUrls
+          }, '*');
+        } catch (_e) {}
+      }
+    }
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(reportPageFonts).catch(function () {});
+    }
+    reportPageFonts();
   }
 
   function clearMultiSelection() {
@@ -4681,8 +4929,18 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
               frameLocked: isFrameLocked(childEntry.frameId),
               lockedElements: getLockedElementsForFrame(childEntry.frameId)
             }, '*');
+            if (currentWorkspaceFonts.fontFaceCss || currentWorkspaceFonts.stylesheetUrls.length > 0) {
+              childEntry.iframe.contentWindow.postMessage({
+                type: '__ae_child_sync_fonts',
+                fontFaceCss: currentWorkspaceFonts.fontFaceCss,
+                stylesheetUrls: currentWorkspaceFonts.stylesheetUrls
+              }, '*');
+            }
           }
         } catch (_e) {}
+      } else if (data.type === '__ae_child_fonts') {
+        childFontFamiliesMap[childEntry.frameId] = Array.isArray(data.families) ? data.families : [];
+        reportPageFonts();
       } else if (data.type === '__ae_child_rendered') {
         markFrameLoaded(childEntry.body);
       }
@@ -4737,6 +4995,19 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
           }, '*');
         }
       }
+    } else if (data.type === '__studio_preview_element_style') {
+      var pEntry = findChildEntryByFrameId(data.frameId);
+      if (pEntry && pEntry.iframe.contentWindow) {
+        pEntry.iframe.contentWindow.postMessage({
+          type: '__ae_child_preview_style',
+          selector: data.selector || 'frame',
+          patch: data.patch || null
+        }, '*');
+      } else {
+        applyNativePreviewOverride(data.frameId, data.selector || 'frame', data.patch || null);
+      }
+    } else if (data.type === '__studio_sync_fonts') {
+      syncOuterWorkspaceFonts(data.fontFaceCss || '', data.stylesheetUrls || []);
     } else if (data.type === '__studio_apply_tweaks' && data.edits) {
       var rootStyle = document.documentElement.style;
       Object.keys(data.edits).forEach(function (k) {
@@ -4878,8 +5149,39 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     fitAll();
     requestAnimationFrame(startProgressiveHydration);
   });
+  if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(reportPageFonts).catch(function () {});
+  }
 })();
 </script>`;
+
+function buildInjectedFontBlock(
+  fontFaceCss?: string,
+  workspaceFontCss?: string,
+  stylesheetUrls?: string[],
+): string {
+  const parts: string[] = [];
+  if (fontFaceCss) {
+    parts.push(`<style data-ae-font-style="1">${fontFaceCss}</style>\n`);
+  }
+  if (workspaceFontCss) {
+    parts.push(`<style data-ae-workspace-fonts="1">${workspaceFontCss}</style>\n`);
+  }
+  if (Array.isArray(stylesheetUrls)) {
+    const seen = new Set<string>();
+    for (const url of stylesheetUrls) {
+      if (typeof url !== 'string' || !/^https:\/\//i.test(url) || seen.has(url)) continue;
+      seen.add(url);
+      const safeHref = url
+        .replace(/&/g, '&amp;')
+        .replace(/"/g, '&quot;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+      parts.push(`<link rel="stylesheet" data-ae-workspace-font-link="1" href="${safeHref}">\n`);
+    }
+  }
+  return parts.join('');
+}
 
 /**
  * Injects the single-layer Artifact Canvas runtime in-memory into iframe srcDoc
@@ -4889,6 +5191,8 @@ export function injectSingleCanvasRuntime(
   html: string,
   options?: {
     fontFaceCss?: string;
+    workspaceFontCss?: string;
+    stylesheetUrls?: string[];
     isDesignSystem?: boolean;
     i18n?: Partial<CanvasRuntimeI18nStrings>;
   },
@@ -4896,9 +5200,11 @@ export function injectSingleCanvasRuntime(
   if (html.includes('data-ae-runtime="1"')) {
     return html;
   }
-  const fontBlock = options?.fontFaceCss
-    ? `<style data-ae-font-style="1">${options.fontFaceCss}</style>\n`
-    : '';
+  const fontBlock = buildInjectedFontBlock(
+    options?.fontFaceCss,
+    options?.workspaceFontCss,
+    options?.stylesheetUrls,
+  );
   const dsFlagBlock = options?.isDesignSystem
     ? `<script data-ae-ds-flag="1">window.__AE_IS_DESIGN_SYSTEM__=true;</script>\n`
     : '';
@@ -5168,8 +5474,13 @@ export function buildFullWindowHtml(
   html: string,
   frameId: string | null,
   fontFaceCss?: string,
+  options?: { workspaceFontCss?: string; stylesheetUrls?: string[] },
 ): string {
-  const fontBlock = fontFaceCss ? `<style data-ae-font-style="1">${fontFaceCss}</style>\n` : '';
+  const fontBlock = buildInjectedFontBlock(
+    fontFaceCss,
+    options?.workspaceFontCss,
+    options?.stylesheetUrls,
+  );
   const parsedBundle = parseBundleData(html);
   return buildFullWindowFromParsed(html, frameId, fontBlock, parsedBundle);
 }
@@ -5182,8 +5493,13 @@ export function buildFullWindowHtmlBatch(
   html: string,
   frameIds: string[],
   fontFaceCss?: string,
+  options?: { workspaceFontCss?: string; stylesheetUrls?: string[] },
 ): Map<string, string> {
-  const fontBlock = fontFaceCss ? `<style data-ae-font-style="1">${fontFaceCss}</style>\n` : '';
+  const fontBlock = buildInjectedFontBlock(
+    fontFaceCss,
+    options?.workspaceFontCss,
+    options?.stylesheetUrls,
+  );
   const parsedBundle = parseBundleData(html);
   const results = new Map<string, string>();
   for (const frameId of frameIds) {

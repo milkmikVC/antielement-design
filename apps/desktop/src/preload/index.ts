@@ -33,6 +33,7 @@ export interface AntielementBridge {
   onExportProgress: (cb: (ev: ExportProgressEvent) => void) => () => void;
   getCachedThumbnail: (req: ThumbnailLookupRequest) => Promise<ThumbnailResult>;
   renderThumbnail: (req: ThumbnailRenderRequest) => Promise<ThumbnailResult>;
+  listSystemFonts: () => Promise<string[]>;
   revealWindow: (focus?: boolean) => Promise<void>;
   getWindowState: () => Promise<{
     isFullScreen: boolean;
@@ -105,6 +106,7 @@ const bridge: AntielementBridge = {
     ipcRenderer.invoke('antielement:get-cached-thumbnail', req) as Promise<ThumbnailResult>,
   renderThumbnail: (req) =>
     ipcRenderer.invoke('antielement:render-thumbnail', req) as Promise<ThumbnailResult>,
+  listSystemFonts: () => ipcRenderer.invoke('antielement:list-system-fonts') as Promise<string[]>,
   revealWindow: (focus = false) =>
     ipcRenderer.invoke('antielement:reveal-window', focus) as Promise<void>,
   getWindowState: () =>

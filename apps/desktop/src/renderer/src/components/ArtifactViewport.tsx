@@ -7,6 +7,7 @@ import type {
   DesignSystemTokenPatch,
   ExportFormat,
   ExportProgressEvent,
+  WorkspaceFontEntry,
 } from '@antielement/shared';
 import { useI18n } from '../i18n';
 import {
@@ -69,6 +70,13 @@ interface ArtifactViewportProps {
   highlightedCommentId: string | null;
   selectedElement: SelectedElementInfo | null;
   propertiesOpen: boolean;
+  workspaceFontCss?: string;
+  workspaceStylesheetUrls?: string[];
+  workspaceFonts?: WorkspaceFontEntry[];
+  pageFonts?: string[];
+  systemFonts?: string[];
+  fontsLoading?: boolean;
+  onRemoveWorkspaceFont?: (font: WorkspaceFontEntry) => Promise<void> | void;
   totalFrames: number;
   exporting: boolean;
   exportProgress: ExportProgressEvent | null;
@@ -117,6 +125,7 @@ interface ArtifactViewportProps {
   }) => void;
   onLockBlockedNotice: (message: string) => void;
   onEditModeAvailable: () => void;
+  onPageFontsChange?: (families: string[]) => void;
   onOpenFullWindow: (frame: CanvasFrameInfo) => void;
   onExportArtboard: (format: ExportFormat, frameId: string) => Promise<void>;
   onCreateComment: (anchor: CommentAnchor, body: string) => Promise<void>;
@@ -134,6 +143,13 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
   highlightedCommentId,
   selectedElement,
   propertiesOpen,
+  workspaceFontCss = '',
+  workspaceStylesheetUrls = [],
+  workspaceFonts = [],
+  pageFonts = [],
+  systemFonts = [],
+  fontsLoading = false,
+  onRemoveWorkspaceFont,
   totalFrames,
   exporting,
   exportProgress,
@@ -159,6 +175,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
   onToggleElementLock,
   onLockBlockedNotice,
   onEditModeAvailable,
+  onPageFontsChange,
   onOpenFullWindow,
   onExportArtboard,
   onCreateComment,
@@ -193,6 +210,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
     onToggleFrameLock,
     onLockBlockedNotice,
     onEditModeAvailable,
+    onPageFontsChange,
     onOpenFullWindow,
   });
   callbacksRef.current = {
@@ -208,8 +226,13 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
     onToggleFrameLock,
     onLockBlockedNotice,
     onEditModeAvailable,
+    onPageFontsChange,
     onOpenFullWindow,
   };
+  const workspaceFontCssRef = useRef(workspaceFontCss);
+  workspaceFontCssRef.current = workspaceFontCss;
+  const workspaceStylesheetUrlsRef = useRef(workspaceStylesheetUrls);
+  workspaceStylesheetUrlsRef.current = workspaceStylesheetUrls;
   const stageWidthRef = useRef(stageSize.width);
   stageWidthRef.current = stageSize.width;
   const stageHeightRef = useRef(stageSize.height);
@@ -251,6 +274,8 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
     }
     return injectSingleCanvasRuntime(html, {
       fontFaceCss,
+      workspaceFontCss: workspaceFontCssRef.current,
+      stylesheetUrls: workspaceStylesheetUrlsRef.current,
       isDesignSystem,
       i18n: runtimeI18nRef.current,
     });
@@ -264,6 +289,14 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
     win.postMessage({ type: '__studio_set_mode', mode: toolMode }, '*');
     win.postMessage({ type: '__studio_set_theme', theme: studioTheme }, '*');
     win.postMessage({ type: '__studio_set_i18n', strings: runtimeI18n }, '*');
+    win.postMessage(
+      {
+        type: '__studio_sync_fonts',
+        fontFaceCss: workspaceFontCss,
+        stylesheetUrls: workspaceStylesheetUrls,
+      },
+      '*',
+    );
     win.postMessage(
       {
         type: '__studio_sync_comments',
@@ -284,7 +317,17 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
 
   useEffect(() => {
     syncIframeState();
-  }, [toolMode, studioTheme, comments, highlightedCommentId, runtimeI18n, artifactLocked, locks]);
+  }, [
+    toolMode,
+    studioTheme,
+    comments,
+    highlightedCommentId,
+    runtimeI18n,
+    artifactLocked,
+    locks,
+    workspaceFontCss,
+    workspaceStylesheetUrls,
+  ]);
 
   const dsEditorRef = useRef(dsEditor);
   dsEditorRef.current = dsEditor;
@@ -399,6 +442,9 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
         cbs.onPinSelect(data.commentId);
       } else if (data.type === '__edit_mode_available') {
         cbs.onEditModeAvailable();
+      } else if (data.type === '__studio_page_fonts' && Array.isArray(data.families)) {
+        const list = data.families.filter((f): f is string => typeof f === 'string' && f.trim().length > 0);
+        cbs.onPageFontsChange?.(list);
       } else if (data.type === '__studio_open_full_window' && typeof data.frameId === 'string') {
         const w = typeof data.width === 'number' ? data.width : 1440;
         const h =
@@ -687,6 +733,11 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
           editor={dsEditor}
           stageWidth={stageSize.width}
           stageHeight={stageSize.height}
+          workspaceFonts={workspaceFonts}
+          pageFonts={pageFonts}
+          systemFonts={systemFonts}
+          fontsLoading={fontsLoading}
+          onRemoveWorkspaceFont={onRemoveWorkspaceFont}
           onLiveUpdate={(patch: DesignSystemTokenPatch, typeView?: DsTypeLiveView) => {
             iframeRef.current?.contentWindow?.postMessage(
               {

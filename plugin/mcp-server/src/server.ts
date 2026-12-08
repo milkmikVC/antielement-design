@@ -662,6 +662,137 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
   );
 
   server.registerTool(
+    'list_fonts',
+    {
+      title: 'List Workspace Fonts',
+      description:
+        'List all fonts available in the project and optional artifact workspace (MCP-injected project/artifact fonts plus Design System fonts).',
+      inputSchema: {
+        projectId: z.string().min(1),
+        artifactId: z.string().optional().describe('Optional artifactId to include artifact-scoped fonts'),
+      },
+    },
+    ({ projectId, artifactId }) =>
+      runTool(async () => {
+        const result = await proxy.listFonts(projectId, artifactId);
+        return toolSuccess(
+          result.fonts.length === 0
+            ? `No workspace fonts found in project "${projectId}". Use inject_fonts to add candidate fonts.`
+            : `Found ${result.fonts.length} workspace font(s) in "${projectId}": ${result.fonts.map((f) => `${f.family} (${f.scope})`).join(', ')}.`,
+          { ...result },
+        );
+      }),
+  );
+
+  server.registerTool(
+    'inject_fonts',
+    {
+      title: 'Inject Fonts into Project or Artifact Workspace',
+      description:
+        'Inject 1..N candidate fonts (local .woff2/.woff/.ttf/.otf via sourcePath, base64, https fontUrl, Google Fonts name, or https cssUrl) into the project or artifact workspace. Desktop hot-loads them immediately into the canvas and font picker for live visual comparison.',
+      inputSchema: {
+        projectId: z.string().min(1),
+        scope: z
+          .enum(['project', 'artifact'])
+          .optional()
+          .describe('Where to store the fonts: "project" (shared across all artifacts, default) or "artifact" (scoped to artifactId)'),
+        artifactId: z
+          .string()
+          .optional()
+          .describe('Required when scope is "artifact"'),
+        fonts: z
+          .array(
+            z.object({
+              id: z.string().optional().describe('Optional stable font ID for upsert/removal'),
+              family: z
+                .string()
+                .optional()
+                .describe('CSS font-family name (defaults to googleFont if omitted)'),
+              label: z
+                .string()
+                .optional()
+                .describe('Optional short comparison label, e.g. "Editorial Serif" or "Option B"'),
+              fallback: z
+                .enum(['sans-serif', 'serif', 'monospace', 'cursive', 'fantasy', 'system-ui'])
+                .optional()
+                .describe('Generic CSS fallback family appended when applying this font'),
+              note: z.string().optional().describe('Optional designer note shown in the font picker'),
+              sourcePath: z
+                .string()
+                .optional()
+                .describe('Absolute local path to a .woff2/.woff/.ttf/.otf file'),
+              contentBase64: z
+                .string()
+                .optional()
+                .describe('Base64-encoded font binary payload'),
+              file: z
+                .string()
+                .optional()
+                .describe('Optional target filename inside fonts/ (e.g. "inter.woff2")'),
+              fontUrl: z
+                .string()
+                .optional()
+                .describe('HTTPS URL to download and persist the font binary locally'),
+              cssUrl: z
+                .string()
+                .optional()
+                .describe('HTTPS CSS stylesheet URL (e.g. Google Fonts css2 URL)'),
+              googleFont: z
+                .string()
+                .optional()
+                .describe('Google Fonts family name (e.g. "Noto Serif SC", "Playfair Display")'),
+              weights: z
+                .string()
+                .optional()
+                .describe('Optional Google Fonts weight list, e.g. "400;500;700"'),
+              weight: z.string().optional().describe('Optional @font-face font-weight descriptor'),
+              style: z.string().optional().describe('Optional @font-face font-style descriptor'),
+              unicodeRange: z
+                .string()
+                .optional()
+                .describe('Optional @font-face unicode-range descriptor'),
+            }),
+          )
+          .min(1),
+      },
+    },
+    ({ projectId, scope, artifactId, fonts }) =>
+      runTool(async () => {
+        const result = await proxy.injectFonts(projectId, {
+          scope,
+          artifactId,
+          fonts,
+        });
+        return toolSuccess(
+          `Injected ${result.injected.length} font(s) into ${result.scope}${result.artifactId ? ` "${result.artifactId}"` : ''} of "${projectId}": ${result.injected.map((f) => f.family).join(', ')}.`,
+          { ...result },
+        );
+      }),
+  );
+
+  server.registerTool(
+    'remove_font',
+    {
+      title: 'Remove Workspace Font',
+      description: 'Remove an injected candidate font from the project or artifact workspace.',
+      inputSchema: {
+        projectId: z.string().min(1),
+        fontId: z.string().min(1).describe('Font entry ID returned by list_fonts / inject_fonts'),
+        scope: z.enum(['project', 'artifact']).optional(),
+        artifactId: z.string().optional(),
+      },
+    },
+    ({ projectId, fontId, scope, artifactId }) =>
+      runTool(async () => {
+        const result = await proxy.removeFont(projectId, fontId, { scope, artifactId });
+        return toolSuccess(
+          `Removed font "${fontId}" from ${result.scope}${result.artifactId ? ` "${result.artifactId}"` : ''} of "${projectId}".`,
+          { projectId, fontId, ...result },
+        );
+      }),
+  );
+
+  server.registerTool(
     'open_studio_pane',
     {
       title: 'Antielement Studio',
