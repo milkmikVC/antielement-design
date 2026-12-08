@@ -17,10 +17,13 @@ vi.mock('electron', () => ({
 
 import {
   buildMacReplaceScript,
+  buildWindowsUpdateScript,
   createAppUpdater,
+  detectInstallCapability,
   parseExpandedAssetsHtml,
   resolveAppBundlePath,
   selectMacReleaseAssets,
+  selectReleaseAssets,
 } from './updater.js';
 
 const tempDirs: string[] = [];
@@ -475,5 +478,194 @@ describe('createAppUpdater state machine', () => {
     expect(res.ok).toBe(false);
     expect(res.state.status).toBe('error');
     expect(res.state.error).toContain('GitHub API rate limit exceeded');
+  });
+});
+
+describe('Windows updater support', () => {
+  it('selects x64 NSIS .exe installer and prioritizes checksums-win.sha256', () => {
+    const exeSha = 'e'.repeat(64);
+    const selected = selectReleaseAssets(
+      {
+        tag_name: 'v0.2.0',
+        html_url: 'https://github.com/milkmikVC/antielement-design/releases/tag/v0.2.0',
+        published_at: '2026-12-08T10:00:00Z',
+        body: 'Windows release',
+        assets: [
+          {
+            name: 'Antielement-Design-0.2.0-arm64-mac.zip',
+            browser_download_url:
+              'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/Antielement-Design-0.2.0-arm64-mac.zip',
+            size: 1000,
+          },
+          {
+            name: 'Antielement-Design-Setup-0.2.0-x64.exe',
+            browser_download_url:
+              'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/Antielement-Design-Setup-0.2.0-x64.exe',
+            size: 4000,
+            digest: `sha256:${exeSha}`,
+          },
+          {
+            name: 'checksums.sha256',
+            browser_download_url:
+              'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/checksums.sha256',
+            size: 128,
+          },
+          {
+            name: 'checksums-win.sha256',
+            browser_download_url:
+              'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/checksums-win.sha256',
+            size: 128,
+          },
+        ],
+      },
+      'win32',
+      'x64',
+    );
+
+    expect(selected?.packageName).toBe('Antielement-Design-Setup-0.2.0-x64.exe');
+    expect(selected?.packageSize).toBe(4000);
+    expect(selected?.packageSha256).toBe(exeSha);
+    expect(selected?.checksumUrl).toBe(
+      'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/checksums-win.sha256',
+    );
+    expect(selected?.checksumUrls).toEqual([
+      'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/checksums-win.sha256',
+      'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/checksums.sha256',
+    ]);
+  });
+
+  it('detects Windows install capability for writable, non-writable, and dev environments', async () => {
+    const writable = await detectInstallCapability({
+      platform: 'win32',
+      isPackaged: true,
+      execPath: 'C:\\Users\\kirei\\AppData\\Local\\Programs\\antielement-design\\Antielement Design.exe',
+      accessFn: async () => {},
+    });
+    expect(writable.capability).toBe('auto-replace');
+    expect(writable.appBundlePath).toBe(
+      'C:\\Users\\kirei\\AppData\\Local\\Programs\\antielement-design\\Antielement Design.exe',
+    );
+
+    const readOnly = await detectInstallCapability({
+      platform: 'win32',
+      isPackaged: true,
+      execPath: 'C:\\Program Files\\Antielement Design\\Antielement Design.exe',
+      accessFn: async () => {
+        throw new Error('EACCES');
+      },
+    });
+    expect(readOnly.capability).toBe('manual-download');
+    expect(readOnly.reason).toContain('not writable');
+
+    const devBuild = await detectInstallCapability({
+      platform: 'win32',
+      isPackaged: false,
+      execPath: 'C:\\repo\\node_modules\\electron\\dist\\electron.exe',
+    });
+    expect(devBuild.capability).toBe('manual-download');
+  });
+
+  it('generates safe positional-arg PowerShell script for Windows silent NSIS update', () => {
+    const script = buildWindowsUpdateScript();
+    expect(script).toContain('[int]$ParentPid');
+    expect(script).toContain('[string]$InstallerPath');
+    expect(script).toContain('[string]$AppExecPath');
+    expect(script).toContain('Wait-Process -Id $ParentPid');
+    expect(script).toContain('-ArgumentList "/S" -Wait -PassThru');
+    expect(script).toContain('Start-Process -FilePath $AppExecPath');
+  });
+
+  it('checks checksums-win.sha256, downloads .exe, verifies SHA-256, and spawns PowerShell installer', async () => {
+    const userDataDir = await makeTempDir('ae-win-updater-test-');
+    const exeBytes = Buffer.from('mock-windows-nsis-installer-payload');
+    const validSha = crypto.createHash('sha256').update(exeBytes).digest('hex');
+
+    const exeUrl =
+      'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/Antielement-Design-Setup-0.2.0-x64.exe';
+    const winSumUrl =
+      'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/checksums-win.sha256';
+
+    const spawned: Array<{ command: string; args: string[] }> = [];
+    let quitRequested = false;
+
+    const updater = createAppUpdater({
+      currentVersion: '0.1.3',
+      platform: 'win32',
+      arch: 'x64',
+      isPackaged: true,
+      execPath: 'C:\\Users\\kirei\\AppData\\Local\\Programs\\antielement-design\\Antielement Design.exe',
+      userDataDir,
+      accessFn: async () => {},
+      onStateChange: () => {},
+      requestQuit: () => {
+        quitRequested = true;
+      },
+      spawnFn: ((command: string, args: readonly string[]) => {
+        spawned.push({ command, args: [...args] });
+        return { unref: () => {} } as ReturnType<typeof import('node:child_process').spawn>;
+      }) as unknown as typeof import('node:child_process').spawn,
+      fetchFn: async (input) => {
+        const url = String(input);
+        if (url.includes('/releases/latest')) {
+          return new Response(
+            JSON.stringify({
+              tag_name: 'v0.2.0',
+              html_url: 'https://github.com/milkmikVC/antielement-design/releases/tag/v0.2.0',
+              assets: [
+                {
+                  name: 'Antielement-Design-Setup-0.2.0-x64.exe',
+                  browser_download_url: exeUrl,
+                  size: exeBytes.byteLength,
+                },
+                {
+                  name: 'checksums-win.sha256',
+                  browser_download_url: winSumUrl,
+                  size: 120,
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url === winSumUrl) {
+          return new Response(`${validSha}  Antielement-Design-Setup-0.2.0-x64.exe\n`, {
+            status: 200,
+          });
+        }
+        if (url === exeUrl) {
+          return new Response(exeBytes, {
+            status: 200,
+            headers: { 'content-length': String(exeBytes.byteLength) },
+          });
+        }
+        return new Response('not found', { status: 404 });
+      },
+    });
+
+    const checkRes = await updater.checkForUpdates();
+    expect(checkRes.ok).toBe(true);
+    expect(checkRes.state.capability).toBe('auto-replace');
+    expect(checkRes.state.release?.packageName).toBe('Antielement-Design-Setup-0.2.0-x64.exe');
+    expect(checkRes.state.release?.packageSha256).toBe(validSha);
+
+    const dlRes = await updater.downloadUpdate();
+    expect(dlRes.ok).toBe(true);
+    expect(dlRes.state.status).toBe('ready-to-install');
+    expect(dlRes.state.downloadedFilePath).toBe(
+      path.join(userDataDir, 'updates', '0.2.0', 'Antielement-Design-Setup-0.2.0-x64.exe'),
+    );
+
+    const installRes = await updater.installUpdate();
+    expect(installRes.ok).toBe(true);
+    expect(quitRequested).toBe(true);
+    expect(spawned).toHaveLength(1);
+    expect(spawned[0]!.command).toBe('powershell.exe');
+    expect(spawned[0]!.args).toContain('-File');
+    expect(spawned[0]!.args).toContain(
+      path.join(userDataDir, 'updates', '0.2.0', 'apply-update.ps1'),
+    );
+    expect(spawned[0]!.args).toContain(
+      'C:\\Users\\kirei\\AppData\\Local\\Programs\\antielement-design\\Antielement Design.exe',
+    );
   });
 });

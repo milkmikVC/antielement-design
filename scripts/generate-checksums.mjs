@@ -19,19 +19,22 @@ async function computeFileSha256(filePath) {
 }
 
 /**
- * Compute SHA-256 checksums for `.dmg` and `.zip` release artifacts in `releaseDir`
- * and write `checksums.sha256`. Filters to `version` when matching artifacts exist.
+ * Compute SHA-256 checksums for `.dmg`, `.zip`, and `.exe` release artifacts in `releaseDir`
+ * and write the checksum manifest (`checksums.sha256` by default). Filters to `version` when
+ * matching artifacts exist.
  */
 export async function generateChecksumsForDir(releaseDir, options = {}) {
   const version = options.version ? String(options.version).trim() : '';
+  const outputFileRaw = options.outputFile ? String(options.outputFile).trim() : '';
+  const outputFile = path.basename(outputFileRaw || 'checksums.sha256');
   const entries = fs.readdirSync(releaseDir, { withFileTypes: true });
   const allArtifacts = entries
-    .filter((entry) => entry.isFile() && /\.(dmg|zip)$/i.test(entry.name))
+    .filter((entry) => entry.isFile() && /\.(dmg|zip|exe)$/i.test(entry.name))
     .map((entry) => entry.name)
     .sort((a, b) => a.localeCompare(b));
 
   if (allArtifacts.length === 0) {
-    throw new Error(`No .dmg or .zip release artifacts found in ${releaseDir}`);
+    throw new Error(`No .dmg, .zip, or .exe release artifacts found in ${releaseDir}`);
   }
 
   const versionMatched = version
@@ -48,7 +51,7 @@ export async function generateChecksumsForDir(releaseDir, options = {}) {
     artifacts.push({ name, sha256 });
   }
 
-  const outPath = path.join(releaseDir, 'checksums.sha256');
+  const outPath = path.join(releaseDir, outputFile);
   fs.writeFileSync(outPath, `${lines.join('\n')}\n`, 'utf8');
   return { outPath, artifacts };
 }
@@ -59,17 +62,32 @@ function readRootVersion(rootDir) {
   return typeof pkg.version === 'string' ? pkg.version.trim() : '';
 }
 
+function parseCliArgs(argv) {
+  let releaseDir = DEFAULT_RELEASE_DIR;
+  let outputFile = process.env.ANTIELEMENT_CHECKSUMS_FILE?.trim() || 'checksums.sha256';
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--out' && argv[i + 1]) {
+      outputFile = argv[i + 1];
+      i += 1;
+    } else if (arg.startsWith('--out=')) {
+      outputFile = arg.slice('--out='.length);
+    } else if (!arg.startsWith('-')) {
+      releaseDir = path.resolve(arg);
+    }
+  }
+  return { releaseDir, outputFile };
+}
+
 const isDirectExecution =
   typeof process.argv[1] === 'string' &&
   import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
 
 if (isDirectExecution) {
-  const releaseDir = process.argv[2]
-    ? path.resolve(process.argv[2])
-    : DEFAULT_RELEASE_DIR;
+  const { releaseDir, outputFile } = parseCliArgs(process.argv.slice(2));
   const version = readRootVersion(DEFAULT_ROOT_DIR);
 
-  generateChecksumsForDir(releaseDir, { version })
+  generateChecksumsForDir(releaseDir, { version, outputFile })
     .then(({ outPath, artifacts }) => {
       console.log(`[generate-checksums] Wrote ${path.relative(DEFAULT_ROOT_DIR, outPath)}:`);
       for (const item of artifacts) {

@@ -11,6 +11,8 @@
     "build": "pnpm run icons:extract && electron-vite build",
     "dist:mac:dir": "pnpm run build && electron-builder --mac --dir",
     "dist:mac": "pnpm run build && electron-builder --mac dmg zip && node ../../scripts/generate-checksums.mjs",
+    "dist:win:dir": "pnpm run build && electron-builder --win --dir",
+    "dist:win": "pnpm run build && electron-builder --win nsis --x64 && node ../../scripts/generate-checksums.mjs",
     "preview": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json"
   },

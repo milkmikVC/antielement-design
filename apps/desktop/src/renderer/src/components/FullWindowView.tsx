@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '@iconify/react';
 import { useI18n } from '../i18n';
+import { getTitlebarPaddingClass } from '../lib/platform';
 import { buildFullWindowHtml } from '../lib/singleCanvasRuntime';
 import { Button } from './ui/button';
 import googleSansLatinExtUrl from '../assets/fonts/google-sans-latin-ext.woff2?url';
@@ -97,7 +98,9 @@ export const FullWindowView: React.FC<FullWindowViewProps> = ({
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-surface text-foreground">
-      <header className="ae-drag-region flex h-[54px] shrink-0 items-center justify-between gap-3 border-b border-border bg-surface pl-[84px] pr-4">
+      <header
+        className={`ae-drag-region flex h-[54px] shrink-0 items-center justify-between gap-3 border-b border-border bg-surface ${getTitlebarPaddingClass('pr-4')}`}
+      >
         <div className="flex min-w-0 items-center gap-2.5">
           <Button
             variant="ghost"

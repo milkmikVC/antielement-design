@@ -109,7 +109,7 @@ export const zhCNMessages: DesktopMessages = {
   'home.timeDaysAgo': '{count} 天前',
 
   'canvas.backToHome': '返回首页',
-  'canvas.backToHomeShortcut': '返回首页 (⌘⇧H)',
+  'canvas.backToHomeShortcut': '返回首页 ({shortcut})',
   'canvas.toggleDsSidebarAria': '切换设计系统侧边栏',
   'canvas.hideDsSidebar': '隐藏设计系统侧边栏',
   'canvas.showDsSidebar': '显示设计系统侧边栏',
@@ -180,8 +180,8 @@ export const zhCNMessages: DesktopMessages = {
   'canvas.noticeDsLockedEditTokens': '设计系统已锁定，请先解锁后再编辑 Token。',
   'canvas.undoAria': '撤销',
   'canvas.redoAria': '重做',
-  'canvas.undoTooltip': '撤销 (⌘Z)',
-  'canvas.redoTooltip': '重做 (⇧⌘Z)',
+  'canvas.undoTooltip': '撤销 ({shortcut})',
+  'canvas.redoTooltip': '重做 ({shortcut})',
   'canvas.undone': '已撤销',
   'canvas.redone': '已重做',
 
@@ -248,6 +248,8 @@ export const zhCNMessages: DesktopMessages = {
     '请帮我检查并在 Antigravity 中重新启用 Antielement Design 插件：\n1. 验证 {pluginDir}/plugin.json 和 {pluginDir}/mcp-server/dist/index.mjs 是否存在。\n2. 给我可点击的管理链接 [Antielement Design](customization://antielement-design)，让我可以在 Customizations 中启用它（不要直接修改 ~/.gemini/config/config.json）。\n3. 启用后，提醒我重启 Antigravity（或新建一个对话）以加载 studio MCP 服务，然后调用 get_daemon_status 确认桌面端连接正常。',
   'setup.installPrompt':
     '请帮我检查并连接适用于 Antigravity（macOS）的 Antielement Design 插件：\n1. 检查 {pluginDir} 是否已安装（包含 plugin.json、mcp_config.json、bin/start-mcp.sh 与 mcp-server/dist/index.mjs）。若缺失，请从 "/Applications/Antielement Design.app/Contents/Resources/plugin"（或 "~/Applications/Antielement Design.app/Contents/Resources/plugin"）复制内置插件目录到 "{pluginDir}"，切勿手动修改 ~/.gemini/config/config.json。\n2. 验证 "bash {pluginDir}/bin/start-mcp.sh" 可通过 stdio 正常启动。\n3. 安装完成后，明确提示我重启 Antigravity 以加载新插件与 studio MCP 工具。\n4. 重启后调用 get_daemon_status 确认桌面端已连接。',
+  'setup.installPromptWin':
+    '请帮我检查并连接适用于 Antigravity（Windows）的 Antielement Design 插件：\n1. 检查 {pluginDir} 是否已安装（包含 plugin.json、mcp_config.json、bin\\start-mcp.cmd 与 mcp-server\\dist\\index.mjs）。若缺失，请从 "%LOCALAPPDATA%\\Programs\\antielement-design\\resources\\plugin"（或 "%ProgramFiles%\\Antielement Design\\resources\\plugin"）复制内置插件目录到 "{pluginDir}"，并确保 mcp_config.json 使用 cmd.exe 与 ["/d", "/c", "${PLUGIN_ROOT}\\bin\\start-mcp.cmd"] 启动，切勿手动修改 %USERPROFILE%\\.gemini\\config\\config.json。\n2. 验证 cmd /d /c "{pluginDir}\\bin\\start-mcp.cmd" 可通过 stdio 正常启动。\n3. 安装完成后，明确提示我重启 Antigravity 以加载新插件与 studio MCP 工具。\n4. 重启后调用 get_daemon_status 确认桌面端已连接。',
 
   'import.title': '从 Claude Design 导入',
   'import.subtitlePrefix': '支持导出的独立 ',
@@ -358,7 +360,7 @@ export const zhCNMessages: DesktopMessages = {
 
   'viewport.cancelCommentAria': '取消批注',
   'viewport.commentPlaceholder': '输入给 Antigravity 的批注内容...',
-  'viewport.pinHint': 'Cmd+Enter 固定批注',
+  'viewport.pinHint': '{shortcut} 固定批注',
   'viewport.pinning': '固定中...',
   'viewport.addComment': '添加批注',
   'viewport.unlockArtifact': '解锁设计稿',

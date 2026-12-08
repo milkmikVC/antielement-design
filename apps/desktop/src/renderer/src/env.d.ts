@@ -16,6 +16,7 @@ import type {
 declare global {
   interface Window {
     antielement?: {
+      platform?: NodeJS.Platform;
       getStatus: () => Promise<DesktopStatusSnapshot>;
       ensureDaemon: () => Promise<DesktopStatusSnapshot>;
       installPlugin?: () => Promise<PluginInstallResult>;

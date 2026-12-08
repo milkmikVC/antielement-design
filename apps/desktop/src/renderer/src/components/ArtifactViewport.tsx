@@ -10,6 +10,7 @@ import type {
   WorkspaceFontEntry,
 } from '@antielement/shared';
 import { useI18n } from '../i18n';
+import { getShortcutLabel } from '../lib/platform';
 import {
   injectSingleCanvasRuntime,
   type CanvasRuntimeI18nStrings,
@@ -816,7 +817,9 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
               }}
             />
             <div className="mt-2 flex items-center justify-between gap-2">
-              <span className="text-[11px] text-subtle-foreground">{t('viewport.pinHint')}</span>
+              <span className="text-[11px] text-subtle-foreground">
+                {t('viewport.pinHint', { shortcut: getShortcutLabel('pinComment') })}
+              </span>
               <div className="flex items-center gap-1.5">
                 <Button variant="ghost" size="xs" onClick={() => setDraft(null)}>
                   {t('common.cancel')}

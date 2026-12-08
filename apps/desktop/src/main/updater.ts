@@ -58,6 +58,14 @@ export interface SelectedMacReleaseAssets {
   checksumUrl: string | null;
 }
 
+export interface SelectedReleaseAssets extends SelectedMacReleaseAssets {
+  packageUrl: string | null;
+  packageName: string | null;
+  packageSize: number | null;
+  packageSha256: string | null;
+  checksumUrls: string[];
+}
+
 function getRepoSlug(): string {
   const override = process.env.ANTIELEMENT_UPDATE_REPO?.trim();
   if (override && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(override)) {
@@ -186,19 +194,44 @@ function isMacZipAssetName(name: string): boolean {
   return true;
 }
 
-function isChecksumAssetName(name: string, zipName: string | null): boolean {
+function isWinExeAssetName(name: string): boolean {
   const lower = name.toLowerCase();
-  if (
-    lower === 'checksums.sha256' ||
-    lower === 'sha256sums' ||
-    lower === 'sha256sums.txt'
-  ) {
-    return true;
+  return lower.endsWith('.exe') && !lower.includes('uninstall');
+}
+
+function collectChecksumUrls(
+  validAssets: Array<{ name: string; url: string }>,
+  platform: NodeJS.Platform,
+  targetAssetName: string | null,
+): string[] {
+  const lowerTarget = targetAssetName ? `${targetAssetName.toLowerCase()}.sha256` : null;
+  const platformChecksum =
+    platform === 'win32'
+      ? 'checksums-win.sha256'
+      : platform === 'darwin'
+        ? 'checksums-mac.sha256'
+        : null;
+
+  const exactMatches: string[] = [];
+  const platformMatches: string[] = [];
+  const genericMatches: string[] = [];
+
+  for (const asset of validAssets) {
+    const lower = asset.name.toLowerCase();
+    if (lowerTarget && lower === lowerTarget) {
+      exactMatches.push(asset.url);
+    } else if (platformChecksum && lower === platformChecksum) {
+      platformMatches.push(asset.url);
+    } else if (
+      lower === 'checksums.sha256' ||
+      lower === 'sha256sums' ||
+      lower === 'sha256sums.txt'
+    ) {
+      genericMatches.push(asset.url);
+    }
   }
-  if (zipName && lower === `${zipName.toLowerCase()}.sha256`) {
-    return true;
-  }
-  return false;
+
+  return [...new Set([...exactMatches, ...platformMatches, ...genericMatches])];
 }
 
 function sanitizeAssetFilename(name: string): string {
@@ -207,13 +240,14 @@ function sanitizeAssetFilename(name: string): string {
 }
 
 /**
- * Extract normalized release metadata and macOS `.zip` / `.dmg` / checksum assets
+ * Extract normalized release metadata and platform installer/archive/checksum assets
  * from a GitHub Releases API payload.
  */
-export function selectMacReleaseAssets(
+export function selectReleaseAssets(
   releaseJson: GitHubReleasePayload,
+  platform: NodeJS.Platform = process.platform,
   arch: string = process.arch,
-): SelectedMacReleaseAssets | null {
+): SelectedReleaseAssets | null {
   const rawTag = typeof releaseJson.tag_name === 'string' ? releaseJson.tag_name.trim() : '';
   const parsed = parseSemver(rawTag);
   if (!parsed) {
@@ -254,6 +288,38 @@ export function selectMacReleaseAssets(
     })
     .filter((asset) => asset.name.length > 0 && asset.url.length > 0);
 
+  if (platform === 'win32') {
+    const normalizedArch = arch === 'arm64' ? 'arm64' : 'x64';
+    const otherArch = normalizedArch === 'arm64' ? 'x64' : 'arm64';
+    const exeCandidates = validAssets.filter((asset) => isWinExeAssetName(asset.name));
+    const preferredExe =
+      exeCandidates.find((a) => a.name.toLowerCase().includes(normalizedArch)) ??
+      exeCandidates.find((a) => !a.name.toLowerCase().includes(otherArch)) ??
+      exeCandidates[0] ??
+      null;
+    const checksumUrls = collectChecksumUrls(validAssets, 'win32', preferredExe?.name ?? null);
+
+    return {
+      version,
+      tagName: rawTag,
+      publishedAt,
+      releaseUrl,
+      notes,
+      packageUrl: preferredExe?.url ?? null,
+      packageName: preferredExe?.name ?? null,
+      packageSize: preferredExe?.size ?? null,
+      packageSha256: preferredExe?.digest ?? null,
+      zipUrl: null,
+      zipName: null,
+      zipSize: null,
+      zipSha256: null,
+      dmgUrl: null,
+      dmgName: null,
+      checksumUrl: checksumUrls[0] ?? null,
+      checksumUrls,
+    };
+  }
+
   const normalizedArch = arch === 'x64' ? 'x64' : 'arm64';
   const otherArch = normalizedArch === 'arm64' ? 'x64' : 'arm64';
 
@@ -275,8 +341,7 @@ export function selectMacReleaseAssets(
     dmgCandidates[0] ??
     null;
 
-  const checksumAsset =
-    validAssets.find((a) => isChecksumAssetName(a.name, preferredZip?.name ?? null)) ?? null;
+  const checksumUrls = collectChecksumUrls(validAssets, 'darwin', preferredZip?.name ?? null);
 
   return {
     version,
@@ -284,13 +349,46 @@ export function selectMacReleaseAssets(
     publishedAt,
     releaseUrl,
     notes,
+    packageUrl: preferredZip?.url ?? null,
+    packageName: preferredZip?.name ?? null,
+    packageSize: preferredZip?.size ?? null,
+    packageSha256: preferredZip?.digest ?? null,
     zipUrl: preferredZip?.url ?? null,
     zipName: preferredZip?.name ?? null,
     zipSize: preferredZip?.size ?? null,
     zipSha256: preferredZip?.digest ?? null,
     dmgUrl: preferredDmg?.url ?? null,
     dmgName: preferredDmg?.name ?? null,
-    checksumUrl: checksumAsset?.url ?? null,
+    checksumUrl: checksumUrls[0] ?? null,
+    checksumUrls,
+  };
+}
+
+/**
+ * Extract normalized release metadata and macOS `.zip` / `.dmg` / checksum assets
+ * from a GitHub Releases API payload.
+ */
+export function selectMacReleaseAssets(
+  releaseJson: GitHubReleasePayload,
+  arch: string = process.arch,
+): SelectedMacReleaseAssets | null {
+  const selected = selectReleaseAssets(releaseJson, 'darwin', arch);
+  if (!selected) {
+    return null;
+  }
+  return {
+    version: selected.version,
+    tagName: selected.tagName,
+    publishedAt: selected.publishedAt,
+    releaseUrl: selected.releaseUrl,
+    notes: selected.notes,
+    zipUrl: selected.zipUrl,
+    zipName: selected.zipName,
+    zipSize: selected.zipSize,
+    zipSha256: selected.zipSha256,
+    dmgUrl: selected.dmgUrl,
+    dmgName: selected.dmgName,
+    checksumUrl: selected.checksumUrl,
   };
 }
 
@@ -360,6 +458,64 @@ export function buildMacReplaceScript(): string {
   ].join('\n');
 }
 
+/**
+ * Return a PowerShell helper script that waits for the parent Electron PID to exit,
+ * runs the verified NSIS installer silently (`/S`), cleans up staging files, and relaunches
+ * the installed Windows executable.
+ *
+ * All paths are passed via positional parameters, never interpolated.
+ */
+export function buildWindowsUpdateScript(): string {
+  return [
+    'param(',
+    '  [int]$ParentPid,',
+    '  [string]$InstallerPath,',
+    '  [string]$AppExecPath,',
+    '  [string]$CacheDir,',
+    '  [string]$LogFile',
+    ')',
+    '',
+    '$ErrorActionPreference = "Stop"',
+    'Start-Transcript -Path $LogFile -Force | Out-Null',
+    'try {',
+    '  Write-Output "[updater] Waiting for PID $ParentPid to exit"',
+    '  try {',
+    '    Wait-Process -Id $ParentPid -Timeout 30 -ErrorAction SilentlyContinue',
+    '  } catch {',
+    '    # Process already exited.',
+    '  }',
+    '  Start-Sleep -Milliseconds 300',
+    '  Write-Output "[updater] Running silent installer $InstallerPath"',
+    '  $proc = Start-Process -FilePath $InstallerPath -ArgumentList "/S" -Wait -PassThru',
+    '  if ($proc.ExitCode -ne 0) {',
+    '    Write-Output "[updater] Installer exited with code $($proc.ExitCode)"',
+    '    if ($AppExecPath -and (Test-Path $AppExecPath)) {',
+    '      Start-Process -FilePath $AppExecPath',
+    '    }',
+    '    exit $proc.ExitCode',
+    '  }',
+    '  try {',
+    '    if ($CacheDir -and (Test-Path $CacheDir)) {',
+    '      Remove-Item -Path $CacheDir -Recurse -Force -ErrorAction SilentlyContinue',
+    '    }',
+    '  } catch {}',
+    '  Write-Output "[updater] Update applied cleanly; relaunching $AppExecPath"',
+    '  if ($AppExecPath -and (Test-Path $AppExecPath)) {',
+    '    Start-Process -FilePath $AppExecPath',
+    '  }',
+    '} catch {',
+    '  Write-Output "[updater] Error applying update: $($_.Exception.Message)"',
+    '  if ($AppExecPath -and (Test-Path $AppExecPath)) {',
+    '    Start-Process -FilePath $AppExecPath',
+    '  }',
+    '  exit 1',
+    '} finally {',
+    '  try { Stop-Transcript | Out-Null } catch {}',
+    '}',
+    '',
+  ].join('\r\n');
+}
+
 export interface InstallCapabilityResult {
   capability: AppUpdateInstallCapability;
   reason: string | null;
@@ -381,10 +537,10 @@ export async function detectInstallCapability(
   const execPath = options.execPath ?? process.execPath;
   const accessFn = options.accessFn ?? ((p, m) => fs.access(p, m));
 
-  if (platform !== 'darwin') {
+  if (platform !== 'darwin' && platform !== 'win32') {
     return {
       capability: 'unsupported',
-      reason: 'In-app updates are currently supported on macOS only.',
+      reason: 'In-app updates are currently supported on macOS and Windows only.',
       appBundlePath: null,
     };
   }
@@ -394,6 +550,34 @@ export async function detectInstallCapability(
       capability: 'manual-download',
       reason: 'Development build — download releases manually from GitHub.',
       appBundlePath: null,
+    };
+  }
+
+  if (platform === 'win32') {
+    if (!execPath || !execPath.toLowerCase().endsWith('.exe')) {
+      return {
+        capability: 'manual-download',
+        reason: 'Unable to locate the Windows application executable for automatic updates.',
+        appBundlePath: null,
+      };
+    }
+
+    const installDir = path.win32.dirname(execPath);
+    try {
+      await accessFn(installDir, fsConstants.W_OK);
+      await accessFn(execPath, fsConstants.W_OK);
+    } catch {
+      return {
+        capability: 'manual-download',
+        reason: 'Application install directory is not writable by the current user.',
+        appBundlePath: execPath,
+      };
+    }
+
+    return {
+      capability: 'auto-replace',
+      reason: null,
+      appBundlePath: execPath,
     };
   }
 
@@ -501,7 +685,7 @@ export function createAppUpdater(options: AppUpdaterOptions): AppUpdaterControll
 
   let state: AppUpdateState = createInitialState(
     currentVersion,
-    platform === 'darwin' ? 'manual-download' : 'unsupported',
+    platform === 'darwin' || platform === 'win32' ? 'manual-download' : 'unsupported',
     null,
   );
   let activeAbortController: AbortController | null = null;
@@ -703,7 +887,7 @@ export function createAppUpdater(options: AppUpdaterOptions): AppUpdaterControll
         }
       }
 
-      const selected = selectMacReleaseAssets(payload, arch);
+      const selected = selectReleaseAssets(payload, platform, arch);
       const checkedAt = new Date().toISOString();
 
       if (!selected || !isNewerVersion(selected.version, currentVersion)) {
@@ -715,19 +899,25 @@ export function createAppUpdater(options: AppUpdaterOptions): AppUpdaterControll
         return { ok: true, state: next };
       }
 
-      let zipSha256 = selected.zipSha256;
-      if (!zipSha256 && selected.zipName && selected.checksumUrl) {
-        if (!isSafeUpdateUrl(selected.checksumUrl, allowedOverrideOrigin)) {
-          throw new Error('Blocked unsafe checksum asset URL.');
-        }
-        const sumRes = await fetchFn(selected.checksumUrl, {
-          headers: { 'User-Agent': `Antielement-Design/${currentVersion}` },
-          signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
-        });
-        if (sumRes.ok) {
-          const sumText = await sumRes.text();
-          const map = parseSha256Checksums(sumText);
-          zipSha256 = map[selected.zipName] ?? null;
+      let packageSha256 = selected.packageSha256;
+      if (!packageSha256 && selected.packageName && selected.checksumUrls.length > 0) {
+        for (const checksumUrl of selected.checksumUrls) {
+          if (!isSafeUpdateUrl(checksumUrl, allowedOverrideOrigin)) {
+            throw new Error('Blocked unsafe checksum asset URL.');
+          }
+          const sumRes = await fetchFn(checksumUrl, {
+            headers: { 'User-Agent': `Antielement-Design/${currentVersion}` },
+            signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
+          });
+          if (sumRes.ok) {
+            const sumText = await sumRes.text();
+            const map = parseSha256Checksums(sumText);
+            const matched = map[selected.packageName] ?? null;
+            if (matched) {
+              packageSha256 = matched;
+              break;
+            }
+          }
         }
       }
 
@@ -737,20 +927,26 @@ export function createAppUpdater(options: AppUpdaterOptions): AppUpdaterControll
         publishedAt: selected.publishedAt,
         releaseUrl: selected.releaseUrl,
         notes: selected.notes,
+        packageUrl: selected.packageUrl,
+        packageName: selected.packageName,
+        packageSize: selected.packageSize,
+        packageSha256,
         zipUrl: selected.zipUrl,
         zipName: selected.zipName,
         zipSize: selected.zipSize,
-        zipSha256,
+        zipSha256: platform === 'darwin' ? packageSha256 : null,
         dmgUrl: selected.dmgUrl,
         dmgName: selected.dmgName,
       };
 
       let effectiveCapability = cap.capability;
       let effectiveReason = cap.reason;
-      if (effectiveCapability === 'auto-replace' && (!releaseInfo.zipUrl || !releaseInfo.zipSha256)) {
+      if (effectiveCapability === 'auto-replace' && (!releaseInfo.packageUrl || !releaseInfo.packageSha256)) {
         effectiveCapability = 'manual-download';
         effectiveReason =
-          'This release does not include a verified macOS update package. Download it from GitHub.';
+          platform === 'win32'
+            ? 'This release does not include a verified Windows installer. Download it from GitHub.'
+            : 'This release does not include a verified macOS update package. Download it from GitHub.';
       }
 
       const next = emitState({
@@ -761,7 +957,7 @@ export function createAppUpdater(options: AppUpdaterOptions): AppUpdaterControll
         capabilityReason: effectiveReason,
         release: releaseInfo,
         downloadedBytes: 0,
-        totalBytes: releaseInfo.zipSize,
+        totalBytes: releaseInfo.packageSize ?? releaseInfo.zipSize,
         progressPercent: null,
         downloadedFilePath: null,
         error: null,
@@ -792,26 +988,31 @@ export function createAppUpdater(options: AppUpdaterOptions): AppUpdaterControll
 
   const downloadUpdate = async (): Promise<AppUpdateActionResult> => {
     const release = state.release;
+    const pkgUrl = release?.packageUrl ?? release?.zipUrl ?? null;
+    const pkgName = release?.packageName ?? release?.zipName ?? null;
+    const pkgSize = release?.packageSize ?? release?.zipSize ?? null;
+    const pkgSha256 = release?.packageSha256 ?? release?.zipSha256 ?? null;
+
     if (
       (state.status !== 'available' && state.status !== 'error') ||
       !release ||
       state.capability !== 'auto-replace' ||
-      !release.zipUrl ||
-      !release.zipSha256 ||
-      !release.zipName
+      !pkgUrl ||
+      !pkgSha256 ||
+      !pkgName
     ) {
       const msg = 'No verified downloadable update is available.';
       return { ok: false, state, error: msg };
     }
 
-    if (!isSafeUpdateUrl(release.zipUrl, allowedOverrideOrigin)) {
+    if (!isSafeUpdateUrl(pkgUrl, allowedOverrideOrigin)) {
       const msg = 'Blocked update download from an untrusted host.';
       const next = emitState({ ...state, status: 'error', error: msg, canRetry: false });
       return { ok: false, state: next, error: msg };
     }
 
     const versionDir = path.join(getUpdatesRoot(), release.version);
-    const safeName = sanitizeAssetFilename(release.zipName);
+    const safeName = sanitizeAssetFilename(pkgName);
     const partPath = path.join(versionDir, `${safeName}.part`);
     const finalPath = path.join(versionDir, safeName);
 
@@ -827,7 +1028,7 @@ export function createAppUpdater(options: AppUpdaterOptions): AppUpdaterControll
       ...state,
       status: 'downloading',
       downloadedBytes: 0,
-      totalBytes: release.zipSize,
+      totalBytes: pkgSize,
       progressPercent: 0,
       downloadedFilePath: null,
       error: null,
@@ -837,7 +1038,7 @@ export function createAppUpdater(options: AppUpdaterOptions): AppUpdaterControll
     let writeStream: ReturnType<typeof createWriteStream> | null = null;
 
     try {
-      const res = await fetchFn(release.zipUrl, {
+      const res = await fetchFn(pkgUrl, {
         headers: { 'User-Agent': `Antielement-Design/${currentVersion}` },
         signal: controller.signal,
       });
@@ -851,7 +1052,7 @@ export function createAppUpdater(options: AppUpdaterOptions): AppUpdaterControll
       const contentLenHeader = res.headers.get('content-length');
       const parsedLen = contentLenHeader ? Number(contentLenHeader) : NaN;
       const totalBytes =
-        Number.isFinite(parsedLen) && parsedLen > 0 ? parsedLen : release.zipSize;
+        Number.isFinite(parsedLen) && parsedLen > 0 ? parsedLen : pkgSize;
 
       const hash = crypto.createHash('sha256');
       writeStream = createWriteStream(partPath);
@@ -923,7 +1124,7 @@ export function createAppUpdater(options: AppUpdaterOptions): AppUpdaterControll
       });
 
       const actualDigest = hash.digest('hex').toLowerCase();
-      if (actualDigest !== release.zipSha256.toLowerCase()) {
+      if (actualDigest !== pkgSha256.toLowerCase()) {
         throw new Error('Downloaded update failed SHA-256 verification.');
       }
 
@@ -955,7 +1156,7 @@ export function createAppUpdater(options: AppUpdaterOptions): AppUpdaterControll
           ...state,
           status: 'available',
           downloadedBytes: 0,
-          totalBytes: release.zipSize,
+          totalBytes: pkgSize,
           progressPercent: null,
           downloadedFilePath: null,
           error: null,
@@ -1029,6 +1230,43 @@ export function createAppUpdater(options: AppUpdaterOptions): AppUpdaterControll
 
     try {
       await fs.access(zipPath);
+
+      if (platform === 'win32') {
+        if (!zipPath.toLowerCase().endsWith('.exe')) {
+          throw new Error('Downloaded Windows update package is not an .exe installer.');
+        }
+        const scriptPath = path.join(versionDir, 'apply-update.ps1');
+        const logPath = path.join(getUserDataDir(), 'update-install.log');
+        await fs.writeFile(scriptPath, buildWindowsUpdateScript(), 'utf8');
+
+        const child = spawnFn(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-ExecutionPolicy',
+            'Bypass',
+            '-WindowStyle',
+            'Hidden',
+            '-File',
+            scriptPath,
+            String(process.pid),
+            zipPath,
+            cap.appBundlePath,
+            versionDir,
+            logPath,
+          ],
+          {
+            detached: true,
+            stdio: 'ignore',
+            windowsHide: true,
+          },
+        );
+        child.unref();
+
+        options.requestQuit();
+        return { ok: true, state };
+      }
+
       await fs.rm(extractDir, { recursive: true, force: true }).catch(() => {});
       await fs.mkdir(extractDir, { recursive: true });
 

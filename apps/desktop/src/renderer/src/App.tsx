@@ -57,6 +57,7 @@ import { Popover, PopoverContent, PopoverTrigger } from './components/ui/popover
 import { HomeSkeleton } from './components/ui/skeleton';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './components/ui/tooltip';
 import { useI18n } from './i18n';
+import { getShortcutLabel, getTitlebarPaddingClass } from './lib/platform';
 import {
   createEmptyHistory,
   popRedo,
@@ -2969,7 +2970,9 @@ export const App: React.FC = () => {
     <TooltipProvider delayDuration={240}>
       <div className="ae-view-in flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground">
         {/* Redesigned Canvas Topbar: Wordmark + < Artifacts + Breadcrumb | Floating Claude Toolbar | Single Inspector Icon */}
-        <header className="ae-drag-region flex h-[54px] shrink-0 items-center justify-between gap-3 pl-[84px] pr-5">
+        <header
+          className={`ae-drag-region flex h-[54px] shrink-0 items-center justify-between gap-3 ${getTitlebarPaddingClass('pr-5')}`}
+        >
           {/* Left: Wordmark + Return Home + Project/Artifact Breadcrumb */}
           <div className="flex min-w-0 items-center gap-3.5">
             <button
@@ -2994,7 +2997,9 @@ export const App: React.FC = () => {
                   <span>{t('home.artifacts')}</span>
                 </Button>
               </TooltipTrigger>
-              <TooltipContent>{t('canvas.backToHomeShortcut')}</TooltipContent>
+              <TooltipContent>
+                {t('canvas.backToHomeShortcut', { shortcut: getShortcutLabel('backToHome') })}
+              </TooltipContent>
             </Tooltip>
 
             {isDesignSystemArtifact ? (
@@ -3294,7 +3299,9 @@ export const App: React.FC = () => {
                       <Icon icon="lucide:undo-2" className="h-4 w-4" />
                     </button>
                   </TooltipTrigger>
-                  <TooltipContent>{t('canvas.undoTooltip')}</TooltipContent>
+                  <TooltipContent>
+                    {t('canvas.undoTooltip', { shortcut: getShortcutLabel('undo') })}
+                  </TooltipContent>
                 </Tooltip>
                 <Tooltip>
                   <TooltipTrigger asChild>
@@ -3312,7 +3319,9 @@ export const App: React.FC = () => {
                       <Icon icon="lucide:redo-2" className="h-4 w-4" />
                     </button>
                   </TooltipTrigger>
-                  <TooltipContent>{t('canvas.redoTooltip')}</TooltipContent>
+                  <TooltipContent>
+                    {t('canvas.redoTooltip', { shortcut: getShortcutLabel('redo') })}
+                  </TooltipContent>
                 </Tooltip>
               </>
             ) : null}

@@ -1,5 +1,6 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import { useI18n } from '../i18n';
+import { formatShortcut } from '../lib/platform';
 import type { ComputedElementStyles } from '../lib/styleOverrides';
 
 export type CanvasContextAction =
@@ -181,7 +182,7 @@ export const CanvasContextMenu: React.FC<CanvasContextMenuProps> = ({
         <>
           <MenuItemRow
             label={lockLabel}
-            shortcut="⌘ L"
+            shortcut={formatShortcut('⌘ L')}
             onClick={() => onAction('toggle-lock')}
           />
           {menu.frameId ? (
@@ -189,7 +190,7 @@ export const CanvasContextMenu: React.FC<CanvasContextMenuProps> = ({
               <MenuDivider />
               <MenuItemRow
                 label={copyingPng ? t('contextMenu.copyingPng') : t('contextMenu.copyAsPng')}
-                shortcut="⇧ ⌘ C"
+                shortcut={formatShortcut('⇧ ⌘ C')}
                 disabled={copyingPng}
                 onClick={() => onAction('copy-png')}
               />
@@ -204,30 +205,30 @@ export const CanvasContextMenu: React.FC<CanvasContextMenuProps> = ({
         <>
           <MenuItemRow
             label={t('contextMenu.cut')}
-            shortcut="⌘ X"
+            shortcut={formatShortcut('⌘ X')}
             disabled={isLockedTarget || !canDeleteTarget}
             onClick={() => onAction('cut')}
           />
           <MenuItemRow
             label={t('contextMenu.copy')}
-            shortcut="⌘ C"
+            shortcut={formatShortcut('⌘ C')}
             onClick={() => onAction('copy')}
           />
           <MenuItemRow
             label={t('contextMenu.paste')}
-            shortcut="⌘ V"
+            shortcut={formatShortcut('⌘ V')}
             disabled={isLockedTarget || !canPaste}
             onClick={() => onAction('paste')}
           />
           <MenuItemRow
             label={t('contextMenu.duplicate')}
-            shortcut="⌘ D"
+            shortcut={formatShortcut('⌘ D')}
             disabled={isLockedTarget}
             onClick={() => onAction('duplicate')}
           />
           <MenuItemRow
             label={lockLabel}
-            shortcut="⌘ L"
+            shortcut={formatShortcut('⌘ L')}
             onClick={() => onAction('toggle-lock')}
           />
 
@@ -235,7 +236,7 @@ export const CanvasContextMenu: React.FC<CanvasContextMenuProps> = ({
 
           <MenuItemRow
             label={copyingPng ? t('contextMenu.copyingPng') : t('contextMenu.copyAsPng')}
-            shortcut="⇧ ⌘ C"
+            shortcut={formatShortcut('⇧ ⌘ C')}
             disabled={copyingPng}
             onClick={() => onAction('copy-png')}
           />
@@ -245,13 +246,13 @@ export const CanvasContextMenu: React.FC<CanvasContextMenuProps> = ({
           />
           <MenuItemRow
             label={t('contextMenu.copyProperties')}
-            shortcut="⌥ ⌘ C"
+            shortcut={formatShortcut('⌥ ⌘ C')}
             disabled={!menu.styles}
             onClick={() => onAction('copy-properties')}
           />
           <MenuItemRow
             label={t('contextMenu.pasteProperties')}
-            shortcut="⌥ ⌘ V"
+            shortcut={formatShortcut('⌥ ⌘ V')}
             disabled={isLockedTarget || !hasCopiedProperties}
             onClick={() => onAction('paste-properties')}
           />
@@ -272,19 +273,19 @@ export const CanvasContextMenu: React.FC<CanvasContextMenuProps> = ({
           />
           <MenuItemRow
             label={t('contextMenu.flipHorizontal')}
-            shortcut="⇧ H"
+            shortcut={formatShortcut('⇧ H')}
             disabled={isLockedTarget || !menu.styles}
             onClick={() => onAction('flip-h')}
           />
           <MenuItemRow
             label={t('contextMenu.flipVertical')}
-            shortcut="⇧ V"
+            shortcut={formatShortcut('⇧ V')}
             disabled={isLockedTarget || !menu.styles}
             onClick={() => onAction('flip-v')}
           />
           <MenuItemRow
             label={t('contextMenu.swapFillStroke')}
-            shortcut="⇧ X"
+            shortcut={formatShortcut('⇧ X')}
             disabled={isLockedTarget || !menu.styles}
             onClick={() => onAction('swap-fill-stroke')}
           />
@@ -293,7 +294,7 @@ export const CanvasContextMenu: React.FC<CanvasContextMenuProps> = ({
 
           <MenuItemRow
             label={t('contextMenu.wrapInFlex')}
-            shortcut="⇧ A"
+            shortcut={formatShortcut('⇧ A')}
             disabled={isLockedTarget}
             onClick={() => onAction('wrap-flex')}
           />
@@ -307,7 +308,7 @@ export const CanvasContextMenu: React.FC<CanvasContextMenuProps> = ({
 
           <MenuItemRow
             label={t('contextMenu.delete')}
-            shortcut="⌫"
+            shortcut={formatShortcut('⌫')}
             danger
             disabled={isLockedTarget || !canDeleteTarget}
             onClick={() => onAction('delete')}

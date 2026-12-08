@@ -119,6 +119,10 @@ export interface AppUpdateReleaseInfo {
   publishedAt: string | null;
   releaseUrl: string;
   notes: string;
+  packageUrl?: string | null;
+  packageName?: string | null;
+  packageSize?: number | null;
+  packageSha256?: string | null;
   zipUrl: string | null;
   zipName: string | null;
   zipSize: number | null;

@@ -166,6 +166,7 @@ const UpdateStatusBanner: React.FC<UpdateStatusBannerProps> = ({
 
   if (status === 'available' && release) {
     const summary = summarizeReleaseNotes(release.notes);
+    const packageSize = release.packageSize ?? release.zipSize;
     return (
       <div className="rounded-xl border border-accent/25 bg-accent/[0.04] p-3.5">
         <div className="flex items-center justify-between gap-2">
@@ -174,9 +175,9 @@ const UpdateStatusBanner: React.FC<UpdateStatusBannerProps> = ({
             <span className="text-[13px] font-semibold text-foreground tabular-nums">
               {t('changelog.versionAvailable', { version: release.version })}
             </span>
-            {release.zipSize ? (
+            {packageSize ? (
               <span className="text-[11px] text-muted-foreground tabular-nums">
-                ({formatMegabytes(release.zipSize)})
+                ({formatMegabytes(packageSize)})
               </span>
             ) : null}
           </div>
