@@ -1,0 +1,117 @@
+name: Deploy Website (Vercel)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'apps/website/**'
+      - '.github/workflows/deploy-website.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-website-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+  VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+  VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+
+jobs:
+  deploy:
+    name: Verify & Deploy Official Website
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Verify static website files & inline JS syntax
+        run: |
+          node - <<'NODE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const { spawnSync } = require('node:child_process');
+
+          const root = path.resolve('apps/website');
+          for (const required of ['index.html', 'favicon.svg', 'robots.txt', 'vercel.json']) {
+            const full = path.join(root, required);
+            if (!fs.existsSync(full)) {
+              throw new Error(`Missing required website file: ${required}`);
+            }
+          }
+
+          JSON.parse(fs.readFileSync(path.join(root, 'vercel.json'), 'utf8'));
+
+          const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+          const assetRefs = [...html.matchAll(/\.\/assets\/[A-Za-z0-9._/-]+/g)].map((m) => m[0]);
+          const uniqueAssets = [...new Set(assetRefs)];
+          if (uniqueAssets.length === 0) {
+            throw new Error('Expected at least one local ./assets/ reference in apps/website/index.html');
+          }
+          for (const ref of uniqueAssets) {
+            const full = path.join(root, ref);
+            if (!fs.existsSync(full)) {
+              throw new Error(`Referenced static asset missing: ${ref}`);
+            }
+          }
+
+          const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1]);
+          scripts.forEach((code, idx) => {
+            if (!code.trim()) return;
+            const check = spawnSync(process.execPath, ['--check'], {
+              input: code,
+              encoding: 'utf8',
+            });
+            if (check.status !== 0) {
+              throw new Error(`Inline <script>[${idx}] syntax error:\n${check.stderr}`);
+            }
+          });
+
+          console.log(`Verified apps/website: ${uniqueAssets.length} assets, ${scripts.length} script(s) OK.`);
+          NODE
+
+      - name: Check Vercel deployment secrets
+        run: |
+          set -euo pipefail
+          missing=()
+          [ -z "${VERCEL_TOKEN:-}" ] && missing+=("VERCEL_TOKEN")
+          [ -z "${VERCEL_ORG_ID:-}" ] && missing+=("VERCEL_ORG_ID")
+          [ -z "${VERCEL_PROJECT_ID:-}" ] && missing+=("VERCEL_PROJECT_ID")
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Missing required GitHub repository secrets: ${missing[*]}. Configure them under Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+      - name: Install Vercel CLI (pinned)
+        run: npm install -g vercel@54.18.6
+
+      - name: Pull Vercel production settings
+        working-directory: apps/website
+        run: vercel pull --yes --environment=production
+
+      - name: Build production output
+        working-directory: apps/website
+        run: vercel build --prod
+
+      - name: Deploy prebuilt output to Vercel production
+        id: deploy
+        working-directory: apps/website
+        run: |
+          set -euo pipefail
+          URL="$(vercel deploy --prebuilt --prod)"
+          echo "url=${URL}" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Website Production Deploy"
+            echo "- **Deployment URL**: ${URL}"
+            echo "- **Domains**: https://antielement-design.com , https://antielement-design.cn"
+            echo "- **Commit**: \`${GITHUB_SHA}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

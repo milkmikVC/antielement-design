@@ -72,7 +72,7 @@
 - **同主题同 Artifact 演进约定**：针对同一设计主题或功能流程的后续修改、方案微调/衍生变体或新增关联页面，默认复用同一个 `artifactId`——先调用 `get_artifact` 读取磁盘最新源码，在原 `[data-ae-frame]` 上局部更新或追加新的 `<section data-ae-frame>` 画板（同时保留未改动画板与用户已调节的 `/*EDITMODE-BEGIN*/` 默认值），再写回同一 `artifactId`；仅在切换至无关设计主题、单独维护 `kind: "design-system"` 规范，或用户明确要求新建独立 Artifact 时才创建新的 `artifactId`。
 - **响应式 HTML + 名义画板视口 + Full Window（`Fill` / `Fit`）架构**：
   - **产物源码层**：画板内部采用流式响应式网页布局（`width: 100%` / Flex / Grid），不写死外层固定像素盒子。
-  - **画布模式（Canvas）**：外层画板容器按 `data-width` / `data-height` 锁定名义视口尺寸（默认 `1440×900` 或 `390×844`），并注入 `container-type: inline-size` 以隔离多画板容器宽度；画板默认锁定交互，点击 `▶ Play` 后才解锁内部点击与滚动。
+  - **画布模式（Canvas）**：外层画板容器按 `data-width` / `data-height` 锁定名义视口尺寸（默认 `1440×900` 或 `390×844`），并注入 `container-type: inline-size` 以隔离多画板容器宽度；画板默认锁定交互，点击 `▶ Play` 后解锁内部点击，并为单页原生画板锁定视口高度与 `overflow-y: auto` 滚动宿主（`data-ae-scroll-host="1"`），详见 [画布滚动与播放模式规范](../contributing/canvas-scroll-and-play-mode.md)。
   - **全窗口演示模式（`Open full window`）**：隔离渲染目标 `[data-ae-frame]`，并在宿主组件 `FullWindowView` 层直接以真实 `<iframe>` 视口切换两种浏览方式——**`Fill` 模式**让 `<iframe>` 100% 铺满当前窗口触发原生响应式排版；**`Fit` 模式**按名义宽高（`data-width × data-height`）固定 `<iframe>` 视口，再按窗口可用宽高共同等比缩放居中呈现。
 - **元素锚定**：关键交互区域与容器元素建议附带稳定 `data-dc-id` 属性；若缺少 `data-dc-id`，画布运行时自动回退记录相对所属 Frame 的 CSS 选择器路径及归一化坐标。
 - **待处理队列与回传闭环**：Electron 提交的批注先以 `status: "open"` 写入 `artifacts/<id>/comments.json` 队列并经 Daemon WebSocket 推至 AGY `aux_pane` MCP App，同时 Electron 会通过 `PUT /api/studio/context` 实时同步当前打开的 `projectId / artifactId / frameId`；用户既可在 `aux_pane` 一键通过 `app.sendMessage()` 送回当前对话，也可在任意对话直接输入 `/design-comments` 触发 `design-comments` 技能，经 MCP `get_active_artifact` 自动定位当前画布并批处理未解决批注。

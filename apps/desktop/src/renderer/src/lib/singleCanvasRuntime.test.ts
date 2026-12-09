@@ -435,4 +435,36 @@ describe('injectSingleCanvasRuntime', () => {
     expect(runtimeBody).toContain("var padY = singleFitMode === 'fit' ? Math.min(24, Math.floor(sh / 4)) : 0;");
     expect(runtimeBody).toContain('scaledH <= sh - pad ? Math.round((sh - scaledH) / 2) : fitPad');
   });
+
+  it('enables native viewport-height scroll host and playmode events for single-HTML artifacts in Play mode and FullWindowView', () => {
+    const canvasHtml = injectSingleCanvasRuntime(
+      '<section data-ae-frame="site" data-width="1440">Site</section>',
+    );
+    expect(canvasHtml).toContain(
+      '#ae-canvas-stage[data-view="single"] .ae-frame-body[data-playing="1"][data-is-iframe="0"]',
+    );
+    expect(canvasHtml).toContain('overflow-y: auto !important;');
+
+    const runtimeMatch = canvasHtml.match(/<script data-ae-runtime="1">([\s\S]*?)<\/script>/);
+    expect(runtimeMatch?.[1]).toBeTruthy();
+    const runtimeBody = runtimeMatch![1]!;
+    expect(() => new Function(runtimeBody)).not.toThrow();
+
+    expect(runtimeBody).toContain("setAttribute('data-ae-scroll-host', '1')");
+    expect(runtimeBody).toContain("'--ae-viewport-h'");
+    expect(runtimeBody).toContain('antielement:playmode');
+    expect(runtimeBody).toContain("playingBody.getAttribute('data-ae-scroll-host') === '1'");
+
+    const fullHtml = buildFullWindowHtml(
+      '<html><body><section data-ae-frame="site">Site</section></body></html>',
+      'site',
+    );
+    const fullMatch = fullHtml.match(/<script data-ae-fullwindow="1">([\s\S]*?)<\/script>/);
+    expect(fullMatch?.[1]).toBeTruthy();
+    expect(() => new Function(fullMatch![1]!)).not.toThrow();
+    expect(fullHtml).toContain('--ae-viewport-h: 100vh;');
+    expect(fullHtml).toContain("stage.setAttribute('data-ae-scroll-host', '1')");
+    expect(fullHtml).toContain('notifyFullStageReady');
+    expect(fullHtml).toContain('antielement:playmode');
+  });
 });
