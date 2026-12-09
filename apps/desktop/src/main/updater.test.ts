@@ -534,19 +534,8 @@ describe('Windows updater support', () => {
     ]);
   });
 
-  it('detects Windows install capability for writable, non-writable, and dev environments', async () => {
-    const writable = await detectInstallCapability({
-      platform: 'win32',
-      isPackaged: true,
-      execPath: 'C:\\Users\\kirei\\AppData\\Local\\Programs\\antielement-design\\Antielement Design.exe',
-      accessFn: async () => {},
-    });
-    expect(writable.capability).toBe('auto-replace');
-    expect(writable.appBundlePath).toBe(
-      'C:\\Users\\kirei\\AppData\\Local\\Programs\\antielement-design\\Antielement Design.exe',
-    );
-
-    const readOnly = await detectInstallCapability({
+  it('detects Windows install capability for Program Files, per-user, non-.exe, and dev environments', async () => {
+    const programFiles = await detectInstallCapability({
       platform: 'win32',
       isPackaged: true,
       execPath: 'C:\\Program Files\\Antielement Design\\Antielement Design.exe',
@@ -554,8 +543,28 @@ describe('Windows updater support', () => {
         throw new Error('EACCES');
       },
     });
-    expect(readOnly.capability).toBe('manual-download');
-    expect(readOnly.reason).toContain('not writable');
+    expect(programFiles.capability).toBe('auto-replace');
+    expect(programFiles.appBundlePath).toBe(
+      'C:\\Program Files\\Antielement Design\\Antielement Design.exe',
+    );
+
+    const perUser = await detectInstallCapability({
+      platform: 'win32',
+      isPackaged: true,
+      execPath: 'C:\\Users\\kirei\\AppData\\Local\\Programs\\Antielement Design\\Antielement Design.exe',
+    });
+    expect(perUser.capability).toBe('auto-replace');
+    expect(perUser.appBundlePath).toBe(
+      'C:\\Users\\kirei\\AppData\\Local\\Programs\\Antielement Design\\Antielement Design.exe',
+    );
+
+    const nonExe = await detectInstallCapability({
+      platform: 'win32',
+      isPackaged: true,
+      execPath: 'C:\\Program Files\\Antielement Design\\Antielement Design',
+    });
+    expect(nonExe.capability).toBe('manual-download');
+    expect(nonExe.reason).toContain('executable');
 
     const devBuild = await detectInstallCapability({
       platform: 'win32',

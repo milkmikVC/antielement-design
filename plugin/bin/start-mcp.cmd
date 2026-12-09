@@ -57,11 +57,14 @@ if exist "%PLUGIN_ROOT%\bin\desktop-exec-path.txt" (
   )
 )
 
-if not defined APP_BIN if defined LOCALAPPDATA if exist "%LOCALAPPDATA%\Programs\antielement-design\Antielement Design.exe" (
-  set "APP_BIN=%LOCALAPPDATA%\Programs\antielement-design\Antielement Design.exe"
-)
 if not defined APP_BIN if defined ProgramFiles if exist "%ProgramFiles%\Antielement Design\Antielement Design.exe" (
   set "APP_BIN=%ProgramFiles%\Antielement Design\Antielement Design.exe"
+)
+if not defined APP_BIN if defined LOCALAPPDATA if exist "%LOCALAPPDATA%\Programs\Antielement Design\Antielement Design.exe" (
+  set "APP_BIN=%LOCALAPPDATA%\Programs\Antielement Design\Antielement Design.exe"
+)
+if not defined APP_BIN if defined LOCALAPPDATA if exist "%LOCALAPPDATA%\Programs\antielement-design\Antielement Design.exe" (
+  set "APP_BIN=%LOCALAPPDATA%\Programs\antielement-design\Antielement Design.exe"
 )
 
 if defined APP_BIN (

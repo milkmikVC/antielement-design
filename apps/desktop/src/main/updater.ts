@@ -562,18 +562,9 @@ export async function detectInstallCapability(
       };
     }
 
-    const installDir = path.win32.dirname(execPath);
-    try {
-      await accessFn(installDir, fsConstants.W_OK);
-      await accessFn(execPath, fsConstants.W_OK);
-    } catch {
-      return {
-        capability: 'manual-download',
-        reason: 'Application install directory is not writable by the current user.',
-        appBundlePath: execPath,
-      };
-    }
-
+    // NSIS per-machine installers include `RequestExecutionLevel admin` and prompt for UAC
+    // when launched via Start-Process, so updating installations under Program Files works
+    // even when the desktop app itself is running without elevation.
     return {
       capability: 'auto-replace',
       reason: null,
