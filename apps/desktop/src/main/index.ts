@@ -23,6 +23,7 @@ import {
   type ThumbnailRenderRequest,
 } from '@antielement/shared';
 import { copyFramePngToClipboard, exportArtifactNative } from './exporter.js';
+import { replaceDirectorySafely } from './fsSafe.js';
 import {
   disposeThumbnailWorker,
   getCachedThumbnail,
@@ -293,6 +294,25 @@ async function installAntigravityPlugin(): Promise<PluginInstallResult> {
     // Target does not exist yet or dangling symlink — proceed to clean copy.
   }
 
+  // Best-effort cleanup of stale staging directories from interrupted installs.
+  try {
+    const rootEntries = await fs.readdir(pluginsRoot, { withFileTypes: true });
+    for (const entry of rootEntries) {
+      if (entry.isDirectory() && entry.name.startsWith('.antielement-design-staging-')) {
+        await fs
+          .rm(path.join(pluginsRoot, entry.name), {
+            recursive: true,
+            force: true,
+            maxRetries: 3,
+            retryDelay: 80,
+          })
+          .catch(() => {});
+      }
+    }
+  } catch {
+    // Ignore stale staging cleanup failures.
+  }
+
   const stagingPath = path.join(pluginsRoot, `.antielement-design-staging-${Date.now()}`);
   try {
     await fs.mkdir(path.join(stagingPath, 'bin'), { recursive: true });
@@ -372,8 +392,7 @@ async function installAntigravityPlugin(): Promise<PluginInstallResult> {
     if (process.platform !== 'win32') {
       await fs.chmod(path.join(stagingPath, 'bin', 'start-mcp.sh'), 0o755);
     }
-    await fs.rm(installPath, { recursive: true, force: true });
-    await fs.rename(stagingPath, installPath);
+    await replaceDirectorySafely(stagingPath, installPath);
 
     const antigravity = await probeAntigravityStatus(await readCurrentMcpLastSeenAt());
     if (antigravity.pluginInstalled && !antigravity.pluginOutdated) {
@@ -381,7 +400,10 @@ async function installAntigravityPlugin(): Promise<PluginInstallResult> {
     }
     return { ok: true, mode: 'copied', installPath, antigravity };
   } catch (err) {
-    await fs.rm(stagingPath, { recursive: true, force: true }).catch(() => {});
+    console.error('[install-plugin] failed:', err);
+    await fs
+      .rm(stagingPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+      .catch(() => {});
     return {
       ok: false,
       error: err instanceof Error ? err.message : 'Failed to install Antigravity plugin.',
