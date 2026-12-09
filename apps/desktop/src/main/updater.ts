@@ -1,5 +1,5 @@
 import { execFile as execFileCb, spawn as spawnCb } from 'node:child_process';
-import { constants as fsConstants, createWriteStream } from 'node:fs';
+import { constants as fsConstants, createReadStream, createWriteStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -16,6 +16,9 @@ import {
   type AppUpdateReleaseInfo,
   type AppUpdateState,
 } from '@antielement/shared';
+import { resolveWindowsPowerShellPath } from './antigravityProbe.js';
+
+export { resolveWindowsPowerShellPath };
 
 const execFileAsync = promisify(execFileCb);
 
@@ -459,58 +462,226 @@ export function buildMacReplaceScript(): string {
 }
 
 /**
- * Return a PowerShell helper script that waits for the parent Electron PID to exit,
- * runs the verified NSIS installer silently (`/S`), cleans up staging files, and relaunches
- * the installed Windows executable.
+ * Return a small PowerShell bootstrap script executed synchronously while Electron is still
+ * open in the foreground. It requests UAC elevation (`-Verb RunAs`) if not already elevated
+ * and starts the detached elevated update runner (`apply-update.ps1`).
  *
- * All paths are passed via positional parameters, never interpolated.
+ * Exits with code 0 when the elevated updater has started, 1223 when the user cancels UAC,
+ * or 1 on unexpected failure.
+ */
+export function buildWindowsElevateScript(): string {
+  return [
+    'param(',
+    '  [string]$PowerShellPath,',
+    '  [string]$ApplyScriptPath,',
+    '  [string]$JobFile',
+    ')',
+    '',
+    '$ErrorActionPreference = "Stop"',
+    '$argString = \'-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "\' + $ApplyScriptPath + \'" "\' + $JobFile + \'"\'',
+    '$isAdmin = $false',
+    'try {',
+    '  $identity = [Security.Principal.WindowsIdentity]::GetCurrent()',
+    '  $principal = New-Object Security.Principal.WindowsPrincipal($identity)',
+    '  $isAdmin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)',
+    '} catch {',
+    '  $isAdmin = $false',
+    '}',
+    '',
+    'try {',
+    '  if ($isAdmin) {',
+    '    Start-Process -FilePath $PowerShellPath -ArgumentList $argString -WindowStyle Hidden',
+    '  } else {',
+    '    Start-Process -FilePath $PowerShellPath -ArgumentList $argString -Verb RunAs -WindowStyle Hidden',
+    '  }',
+    '  exit 0',
+    '} catch {',
+    '  $ex = $_.Exception',
+    '  while ($null -ne $ex) {',
+    '    if ($ex -is [System.ComponentModel.Win32Exception] -and $ex.NativeErrorCode -eq 1223) {',
+    '      exit 1223',
+    '    }',
+    '    $ex = $ex.InnerException',
+    '  }',
+    '  [Console]::Error.WriteLine($_.Exception.Message)',
+    '  exit 1',
+    '}',
+    '',
+  ].join('\r\n');
+}
+
+/**
+ * Return an elevated PowerShell helper script that reads job metadata from a UTF-8 JSON file,
+ * waits for Electron and its child processes to exit, runs the verified NSIS installer silently
+ * (`/S --updated --force-run`), cleans up staging files only on success, and ensures the updated
+ * Windows executable relaunches in the non-elevated user session.
+ *
+ * Uses direct file logging instead of `Start-Transcript` so it never fails without a console host.
  */
 export function buildWindowsUpdateScript(): string {
   return [
     'param(',
-    '  [int]$ParentPid,',
-    '  [string]$InstallerPath,',
-    '  [string]$AppExecPath,',
-    '  [string]$CacheDir,',
-    '  [string]$LogFile',
+    '  [string]$JobFile',
     ')',
     '',
     '$ErrorActionPreference = "Stop"',
-    'Start-Transcript -Path $LogFile -Force | Out-Null',
-    'try {',
-    '  Write-Output "[updater] Waiting for PID $ParentPid to exit"',
+    '$utf8NoBom = New-Object System.Text.UTF8Encoding($false)',
+    '$logFile = $null',
+    '$appExecPath = $null',
+    '',
+    'function Write-UpdateLog([string]$Message) {',
+    '  if (-not $script:logFile) { return }',
     '  try {',
-    '    Wait-Process -Id $ParentPid -Timeout 30 -ErrorAction SilentlyContinue',
-    '  } catch {',
-    '    # Process already exited.',
-    '  }',
-    '  Start-Sleep -Milliseconds 300',
-    '  Write-Output "[updater] Running silent installer $InstallerPath"',
-    '  $proc = Start-Process -FilePath $InstallerPath -ArgumentList "/S" -Wait -PassThru',
-    '  if ($proc.ExitCode -ne 0) {',
-    '    Write-Output "[updater] Installer exited with code $($proc.ExitCode)"',
-    '    if ($AppExecPath -and (Test-Path $AppExecPath)) {',
-    '      Start-Process -FilePath $AppExecPath',
+    '    $dir = [System.IO.Path]::GetDirectoryName($script:logFile)',
+    '    if ($dir -and -not (Test-Path -LiteralPath $dir)) {',
+    '      New-Item -ItemType Directory -Path $dir -Force | Out-Null',
     '    }',
-    '    exit $proc.ExitCode',
+    '    $line = "[$(Get-Date -Format \'yyyy-MM-dd HH:mm:ss\')] $Message`r`n"',
+    '    [System.IO.File]::AppendAllText($script:logFile, $line, $script:utf8NoBom)',
+    '  } catch {}',
+    '}',
+    '',
+    'function Resolve-InstalledAppExe([string]$FallbackExecPath) {',
+    '  $regRoots = @(',
+    '    \'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*\',',
+    '    \'HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*\',',
+    '    \'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*\'',
+    '  )',
+    '  foreach ($root in $regRoots) {',
+    '    try {',
+    '      $items = Get-ItemProperty -Path $root -ErrorAction SilentlyContinue | Where-Object {',
+    '        $_.DisplayName -like \'Antielement Design*\'',
+    '      }',
+    '      foreach ($item in $items) {',
+    '        if ($item.InstallLocation) {',
+    '          $cand = Join-Path $item.InstallLocation \'Antielement Design.exe\'',
+    '          if (Test-Path -LiteralPath $cand) { return $cand }',
+    '        }',
+    '        if ($item.UninstallString) {',
+    '          $raw = [string]$item.UninstallString',
+    '          if ($raw -match \'"([^"]+)"\') {',
+    '            $uninstDir = [System.IO.Path]::GetDirectoryName($Matches[1])',
+    '            if ($uninstDir) {',
+    '              $cand = Join-Path $uninstDir \'Antielement Design.exe\'',
+    '              if (Test-Path -LiteralPath $cand) { return $cand }',
+    '            }',
+    '          }',
+    '        }',
+    '      }',
+    '    } catch {}',
     '  }',
+    '  $candidates = @(',
+    '    (Join-Path $env:ProgramFiles \'Antielement Design\\Antielement Design.exe\'),',
+    '    $FallbackExecPath,',
+    '    (Join-Path $env:LOCALAPPDATA \'Programs\\Antielement Design\\Antielement Design.exe\')',
+    '  )',
+    '  foreach ($cand in $candidates) {',
+    '    if ($cand -and (Test-Path -LiteralPath $cand)) { return $cand }',
+    '  }',
+    '  return $null',
+    '}',
+    '',
+    'function Launch-AppAsUser([string]$ExePath) {',
+    '  if (-not $ExePath -or -not (Test-Path -LiteralPath $ExePath)) { return }',
     '  try {',
-    '    if ($CacheDir -and (Test-Path $CacheDir)) {',
-    '      Remove-Item -Path $CacheDir -Recurse -Force -ErrorAction SilentlyContinue',
+    '    Start-Process -FilePath \'explorer.exe\' -ArgumentList (\'"\' + $ExePath + \'"\')',
+    '  } catch {',
+    '    try { Start-Process -FilePath $ExePath } catch {}',
+    '  }',
+    '}',
+    '',
+    'function Test-GuiAppRunning {',
+    '  try {',
+    '    $procs = Get-CimInstance -ClassName Win32_Process -Filter "Name = \'Antielement Design.exe\'" -ErrorAction SilentlyContinue',
+    '    foreach ($p in $procs) {',
+    '      $cmd = [string]$p.CommandLine',
+    '      if ($cmd -notmatch \'mcp-server[\\\\/]+dist[\\\\/]+index\\.(mjs|js)\' -and $cmd -notmatch \'--type=\') {',
+    '        return $true',
+    '      }',
     '    }',
     '  } catch {}',
-    '  Write-Output "[updater] Update applied cleanly; relaunching $AppExecPath"',
-    '  if ($AppExecPath -and (Test-Path $AppExecPath)) {',
-    '    Start-Process -FilePath $AppExecPath',
+    '  return $false',
+    '}',
+    '',
+    'try {',
+    '  $rawJob = [System.IO.File]::ReadAllText($JobFile, [System.Text.Encoding]::UTF8)',
+    '  $job = $rawJob | ConvertFrom-Json',
+    '  $parentPid = [int]$job.parentPid',
+    '  $installerPath = [string]$job.installerPath',
+    '  $appExecPath = [string]$job.appExecPath',
+    '  $cacheDir = [string]$job.cacheDir',
+    '  $logFile = [string]$job.logFile',
+    '',
+    '  Write-UpdateLog "Starting elevated Windows update (parentPid=$parentPid, targetVersion=$($job.targetVersion))"',
+    '  Write-UpdateLog "Installer: $installerPath"',
+    '',
+    '  if ($parentPid -gt 0) {',
+    '    Write-UpdateLog "Waiting for PID $parentPid to exit"',
+    '    try {',
+    '      Wait-Process -Id $parentPid -Timeout 30 -ErrorAction SilentlyContinue',
+    '    } catch {}',
     '  }',
+    '',
+    '  $appDir = if ($appExecPath) { [System.IO.Path]::GetDirectoryName($appExecPath) } else { $null }',
+    '  if ($appDir) {',
+    '    for ($i = 0; $i -lt 20; $i++) {',
+    '      $remaining = @()',
+    '      try {',
+    '        $remaining = @(Get-CimInstance -ClassName Win32_Process -Filter "Name = \'Antielement Design.exe\'" -ErrorAction SilentlyContinue | Where-Object {',
+    '          $_.ExecutablePath -and $_.ExecutablePath.StartsWith($appDir, [System.StringComparison]::OrdinalIgnoreCase) -and ([string]$_.CommandLine -notmatch \'mcp-server[\\\\/]+dist[\\\\/]+index\\.(mjs|js)\')',
+    '        })',
+    '      } catch {',
+    '        break',
+    '      }',
+    '      if ($remaining.Count -eq 0) { break }',
+    '      Start-Sleep -Milliseconds 250',
+    '    }',
+    '  }',
+    '  Start-Sleep -Milliseconds 300',
+    '',
+    '  if (-not (Test-Path -LiteralPath $installerPath)) {',
+    '    throw "Installer not found at $installerPath"',
+    '  }',
+    '',
+    '  Write-UpdateLog "Running silent NSIS installer (/S --updated --force-run)"',
+    '  $psi = New-Object System.Diagnostics.ProcessStartInfo',
+    '  $psi.FileName = $installerPath',
+    '  $psi.Arguments = \'/S --updated --force-run\'',
+    '  $psi.UseShellExecute = $false',
+    '  $psi.CreateNoWindow = $true',
+    '  $proc = [System.Diagnostics.Process]::Start($psi)',
+    '  if ($null -eq $proc) {',
+    '    throw \'Failed to start NSIS installer process.\'',
+    '  }',
+    '  $proc.WaitForExit()',
+    '  $exitCode = $proc.ExitCode',
+    '  Write-UpdateLog "Installer exited with code $exitCode"',
+    '',
+    '  if ($exitCode -ne 0) {',
+    '    Write-UpdateLog "Installer failed; preserving cached installer and relaunching previous app"',
+    '    Launch-AppAsUser $appExecPath',
+    '    exit $exitCode',
+    '  }',
+    '',
+    '  try {',
+    '    if ($cacheDir -and (Test-Path -LiteralPath $cacheDir)) {',
+    '      Remove-Item -LiteralPath $cacheDir -Recurse -Force -ErrorAction SilentlyContinue',
+    '    }',
+    '  } catch {}',
+    '',
+    '  Start-Sleep -Milliseconds 1500',
+    '  if (-not (Test-GuiAppRunning)) {',
+    '    $targetExe = Resolve-InstalledAppExe $appExecPath',
+    '    Write-UpdateLog "Update applied cleanly; relaunching $targetExe"',
+    '    Launch-AppAsUser $targetExe',
+    '  } else {',
+    '    Write-UpdateLog "Update applied cleanly; updated app is already running."',
+    '  }',
+    '  exit 0',
     '} catch {',
-    '  Write-Output "[updater] Error applying update: $($_.Exception.Message)"',
-    '  if ($AppExecPath -and (Test-Path $AppExecPath)) {',
-    '    Start-Process -FilePath $AppExecPath',
-    '  }',
+    '  Write-UpdateLog "Error applying update: $($_.Exception.Message)"',
+    '  Launch-AppAsUser $appExecPath',
     '  exit 1',
-    '} finally {',
-    '  try { Stop-Transcript | Out-Null } catch {}',
     '}',
     '',
   ].join('\r\n');
@@ -668,11 +839,48 @@ export function createAppUpdater(options: AppUpdaterOptions): AppUpdaterControll
   const fetchFn = options.fetchFn ?? fetch;
   const openExternalFn = options.openExternalFn ?? ((url: string) => shell.openExternal(url));
   const execFileFn =
-    options.execFileFn ?? ((file: string, args: string[]) => execFileAsync(file, args));
+    options.execFileFn ??
+    ((file: string, args: string[]) => execFileAsync(file, args, { windowsHide: true }));
   const spawnFn = options.spawnFn ?? spawnCb;
 
   const getUserDataDir = () => options.userDataDir ?? app.getPath('userData');
   const getUpdatesRoot = () => path.join(getUserDataDir(), 'updates');
+
+  const verifyCachedPackage = async (
+    version: string,
+    pkgName: string,
+    expectedSha256: string,
+  ): Promise<{ filePath: string; size: number } | null> => {
+    const versionDir = path.join(getUpdatesRoot(), version);
+    const finalPath = path.join(versionDir, sanitizeAssetFilename(pkgName));
+    let stat: Awaited<ReturnType<typeof fs.stat>>;
+    try {
+      stat = await fs.stat(finalPath);
+      if (!stat.isFile() || stat.size <= 0) {
+        return null;
+      }
+    } catch {
+      return null;
+    }
+
+    try {
+      const actualDigest = await new Promise<string>((resolve, reject) => {
+        const hash = crypto.createHash('sha256');
+        const stream = createReadStream(finalPath);
+        stream.on('data', (chunk) => hash.update(chunk));
+        stream.on('error', reject);
+        stream.on('end', () => resolve(hash.digest('hex').toLowerCase()));
+      });
+      if (actualDigest === expectedSha256.toLowerCase()) {
+        return { filePath: finalPath, size: stat.size };
+      }
+      // Remove stale/corrupted cached package so the next download fetches a clean copy.
+      await fs.rm(finalPath, { force: true }).catch(() => {});
+      return null;
+    } catch {
+      return null;
+    }
+  };
 
   let state: AppUpdateState = createInitialState(
     currentVersion,
@@ -940,6 +1148,35 @@ export function createAppUpdater(options: AppUpdaterOptions): AppUpdaterControll
             : 'This release does not include a verified macOS update package. Download it from GitHub.';
       }
 
+      const cachedPackage =
+        effectiveCapability === 'auto-replace' &&
+        releaseInfo.packageName &&
+        releaseInfo.packageSha256
+          ? await verifyCachedPackage(
+              releaseInfo.version,
+              releaseInfo.packageName,
+              releaseInfo.packageSha256,
+            )
+          : null;
+
+      if (cachedPackage) {
+        const next = emitState({
+          status: 'ready-to-install',
+          currentVersion,
+          checkedAt,
+          capability: effectiveCapability,
+          capabilityReason: effectiveReason,
+          release: releaseInfo,
+          downloadedBytes: cachedPackage.size,
+          totalBytes: releaseInfo.packageSize ?? cachedPackage.size,
+          progressPercent: 100,
+          downloadedFilePath: cachedPackage.filePath,
+          error: null,
+          canRetry: false,
+        });
+        return { ok: true, state: next };
+      }
+
       const next = emitState({
         status: 'available',
         currentVersion,
@@ -1006,6 +1243,21 @@ export function createAppUpdater(options: AppUpdaterOptions): AppUpdaterControll
     const safeName = sanitizeAssetFilename(pkgName);
     const partPath = path.join(versionDir, `${safeName}.part`);
     const finalPath = path.join(versionDir, safeName);
+
+    const cachedPackage = await verifyCachedPackage(release.version, pkgName, pkgSha256);
+    if (cachedPackage) {
+      const next = emitState({
+        ...state,
+        status: 'ready-to-install',
+        downloadedBytes: cachedPackage.size,
+        totalBytes: pkgSize ?? cachedPackage.size,
+        progressPercent: 100,
+        downloadedFilePath: cachedPackage.filePath,
+        error: null,
+        canRetry: false,
+      });
+      return { ok: true, state: next };
+    }
 
     await cleanupOldUpdateDirs(release.version);
     await fs.mkdir(versionDir, { recursive: true });
@@ -1186,7 +1438,7 @@ export function createAppUpdater(options: AppUpdaterOptions): AppUpdaterControll
     const release = state.release;
     const zipPath = state.downloadedFilePath;
     if (
-      state.status !== 'ready-to-install' ||
+      (state.status !== 'ready-to-install' && state.status !== 'error') ||
       state.capability !== 'auto-replace' ||
       !release ||
       !zipPath
@@ -1226,33 +1478,72 @@ export function createAppUpdater(options: AppUpdaterOptions): AppUpdaterControll
         if (!zipPath.toLowerCase().endsWith('.exe')) {
           throw new Error('Downloaded Windows update package is not an .exe installer.');
         }
-        const scriptPath = path.join(versionDir, 'apply-update.ps1');
+        const applyScriptPath = path.join(versionDir, 'apply-update.ps1');
+        const launchScriptPath = path.join(versionDir, 'launch-update.ps1');
+        const jobPath = path.join(versionDir, 'update-job.json');
         const logPath = path.join(getUserDataDir(), 'update-install.log');
-        await fs.writeFile(scriptPath, buildWindowsUpdateScript(), 'utf8');
 
-        const child = spawnFn(
-          'powershell.exe',
-          [
+        // Prefix PowerShell scripts with UTF-8 BOM so Windows PowerShell 5.1 parses UTF-8 reliably.
+        await fs.writeFile(applyScriptPath, `\uFEFF${buildWindowsUpdateScript()}`, 'utf8');
+        await fs.writeFile(launchScriptPath, `\uFEFF${buildWindowsElevateScript()}`, 'utf8');
+        await fs.writeFile(
+          jobPath,
+          `${JSON.stringify(
+            {
+              parentPid: process.pid,
+              installerPath: zipPath,
+              appExecPath: cap.appBundlePath,
+              cacheDir: versionDir,
+              logFile: logPath,
+              targetVersion: release.version,
+            },
+            null,
+            2,
+          )}\n`,
+          'utf8',
+        );
+
+        const resolvedPs = resolveWindowsPowerShellPath();
+        let psExe = resolvedPs;
+        if (psExe !== 'powershell.exe' && process.platform === 'win32') {
+          try {
+            await fs.access(psExe);
+          } catch {
+            psExe = 'powershell.exe';
+          }
+        }
+
+        try {
+          // Run elevation bootstrap synchronously while Electron is still open in the foreground
+          // so Windows displays the UAC prompt immediately and cancels cleanly without quitting.
+          await execFileFn(psExe, [
             '-NoProfile',
             '-ExecutionPolicy',
             'Bypass',
             '-WindowStyle',
             'Hidden',
             '-File',
-            scriptPath,
-            String(process.pid),
-            zipPath,
-            cap.appBundlePath,
-            versionDir,
-            logPath,
-          ],
-          {
-            detached: true,
-            stdio: 'ignore',
-            windowsHide: true,
-          },
-        );
-        child.unref();
+            launchScriptPath,
+            psExe,
+            applyScriptPath,
+            jobPath,
+          ]);
+        } catch (elevateErr) {
+          const exitCode =
+            elevateErr && typeof elevateErr === 'object' && 'code' in elevateErr
+              ? (elevateErr as { code?: unknown }).code
+              : undefined;
+          if (exitCode === 1223 || exitCode === '1223') {
+            const next = emitState({
+              ...state,
+              status: 'ready-to-install',
+              error: null,
+              canRetry: false,
+            });
+            return { ok: false, state: next, error: 'Update installation was canceled.' };
+          }
+          throw elevateErr;
+        }
 
         options.requestQuit();
         return { ok: true, state };

@@ -4,6 +4,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import {
   type ArtifactLocks,
   APP_VERSION,
+  DEFAULT_DAEMON_PORT_FALLBACK_COUNT,
   SUPPORTED_LOCALES,
   type ActiveStudioContext,
   type CreateCommentInput,
@@ -65,8 +66,11 @@ import {
 } from './store.js';
 
 export const DAEMON_VERSION = APP_VERSION;
+export const DAEMON_SERVICE_NAME = 'antielement-daemon';
 
 const MAX_JSON_BODY_BYTES = 10 * 1024 * 1024;
+const MAX_TCP_PORT = 65535;
+const MCP_PRUNE_INTERVAL_MS = 15_000;
 const ARTIFACT_RAW_CSP =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:;";
 
@@ -74,6 +78,79 @@ export interface StartDaemonOptions {
   port?: number;
   host?: string;
   homeDir?: string;
+  /**
+   * When `port > 0` and the preferred port cannot be bound (`EADDRINUSE` or Windows `EACCES`
+   * excluded-port error), try sequential subsequent ports (`port + 1`, `port + 2`, ...) up to
+   * this many times before falling back to an OS-assigned ephemeral port (`0`).
+   * Defaults to `DEFAULT_DAEMON_PORT_FALLBACK_COUNT` (20). Set to `0` to require the exact port.
+   */
+  portFallbackCount?: number;
+}
+
+export function isPortConflictError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') {
+    return false;
+  }
+  const code = (error as NodeJS.ErrnoException).code;
+  return code === 'EADDRINUSE' || code === 'EACCES';
+}
+
+export function buildPortCandidates(
+  requestedPort: number,
+  fallbackCount = DEFAULT_DAEMON_PORT_FALLBACK_COUNT,
+): number[] {
+  const normalizedPort =
+    Number.isInteger(requestedPort) && requestedPort >= 0 && requestedPort <= MAX_TCP_PORT
+      ? requestedPort
+      : 0;
+  if (normalizedPort === 0 || fallbackCount <= 0) {
+    return [normalizedPort];
+  }
+
+  const candidates: number[] = [];
+  const maxPort = Math.min(MAX_TCP_PORT, normalizedPort + fallbackCount);
+  for (let p = normalizedPort; p <= maxPort; p += 1) {
+    candidates.push(p);
+  }
+  // Ultimate fallback: let the OS choose any free ephemeral port if the sequential range is full.
+  candidates.push(0);
+  return candidates;
+}
+
+export function isAntielementDaemonHealthPayload(payload: unknown): boolean {
+  if (!payload || typeof payload !== 'object') {
+    return false;
+  }
+  const obj = payload as Record<string, unknown>;
+  if (obj.ok !== true) {
+    return false;
+  }
+  if (obj.service === DAEMON_SERVICE_NAME) {
+    return true;
+  }
+  // Backward compatibility with daemons started before `service` was added to /healthz.
+  return typeof obj.pid === 'number' && typeof obj.uptimeMs === 'number';
+}
+
+function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return false;
+  }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code === 'EPERM';
+  }
+}
+
+function parseOptionalPidHeader(raw: string | string[] | undefined): number | null {
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  if (!value) {
+    return null;
+  }
+  const parsed = Number.parseInt(value.trim(), 10);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
 export interface DaemonInstance {
@@ -97,7 +174,7 @@ function setCorsHeaders(res: http.ServerResponse): void {
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
   res.setHeader(
     'Access-Control-Allow-Headers',
-    'Content-Type, X-Antielement-Mutation-Id, X-Antielement-Client',
+    'Content-Type, X-Antielement-Mutation-Id, X-Antielement-Client, X-Antielement-Mcp-Pid, X-Antielement-Mcp-Version',
   );
 }
 
@@ -224,15 +301,22 @@ function decodeSegment(segment: string): string {
 export async function startDaemon(options: StartDaemonOptions = {}): Promise<DaemonInstance> {
   const host = options.host ?? '127.0.0.1';
   const requestedPort = options.port ?? 0;
+  const portFallbackCount =
+    options.portFallbackCount ??
+    (requestedPort > 0 ? DEFAULT_DAEMON_PORT_FALLBACK_COUNT : 0);
   const homeDir = options.homeDir;
   const startedAtMs = Date.now();
 
   await ensureGlobalDirs(homeDir);
 
   let info: DaemonInfo | null = null;
-  let wss!: WebSocketServer;
+  let wss: WebSocketServer | null = null;
   let activeContext: ActiveStudioContext | null = null;
   let persistedLocale: SupportedLocale | undefined = (await readStudioSettings(homeDir))?.locale;
+  const mcpClients = new Map<
+    string,
+    { pid: number | null; version: string | null; lastSeenAt: string; lastSeenAtMs: number }
+  >();
   let lastMcpSeenAt: string | null = null;
   let lastMcpBroadcastMs = 0;
 
@@ -244,6 +328,36 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
     for (const client of wss.clients) {
       if (client.readyState === WebSocket.OPEN) {
         client.send(encoded);
+      }
+    }
+  };
+
+  const recomputeMcpLastSeen = (): string | null => {
+    let latest: string | null = null;
+    let latestMs = -1;
+    for (const entry of mcpClients.values()) {
+      if (entry.lastSeenAtMs > latestMs) {
+        latestMs = entry.lastSeenAtMs;
+        latest = entry.lastSeenAt;
+      }
+    }
+    lastMcpSeenAt = latest;
+    return latest;
+  };
+
+  const pruneDeadMcpClients = (): void => {
+    const hadClients = mcpClients.size > 0;
+    let removedAny = false;
+    for (const [key, entry] of mcpClients.entries()) {
+      if (entry.pid !== null && !isProcessAlive(entry.pid)) {
+        mcpClients.delete(key);
+        removedAny = true;
+      }
+    }
+    if (removedAny) {
+      recomputeMcpLastSeen();
+      if (hadClients && mcpClients.size === 0) {
+        broadcast({ type: 'mcp.disconnected' });
       }
     }
   };
@@ -267,24 +381,62 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
       typeof rawMutationId === 'string' && rawMutationId.trim() ? rawMutationId.trim() : undefined;
     const baseUrl = `http://${info?.host ?? host}:${info?.port ?? requestedPort}`;
 
+    if (method === 'POST' && pathname === '/api/mcp/disconnect') {
+      const body = await readJsonBody(req).catch((): Record<string, unknown> => ({}));
+      const headerPid = parseOptionalPidHeader(req.headers['x-antielement-mcp-pid']);
+      const bodyPid =
+        typeof body.pid === 'number' && Number.isInteger(body.pid) && body.pid > 0
+          ? body.pid
+          : null;
+      const targetPid = headerPid ?? bodyPid;
+      const hadClients = mcpClients.size > 0;
+      if (targetPid !== null) {
+        mcpClients.delete(`pid:${targetPid}`);
+      } else {
+        mcpClients.delete('legacy');
+      }
+      pruneDeadMcpClients();
+      recomputeMcpLastSeen();
+      if (hadClients && mcpClients.size === 0) {
+        broadcast({ type: 'mcp.disconnected' });
+      }
+      sendJson(res, 200, { ok: true, activeClients: mcpClients.size });
+      return;
+    }
+
     if (req.headers['x-antielement-client'] === 'antigravity-mcp') {
       const nowMs = Date.now();
-      const firstConnect = lastMcpSeenAt === null;
-      lastMcpSeenAt = new Date(nowMs).toISOString();
-      if (firstConnect || nowMs - lastMcpBroadcastMs >= 5000) {
+      const nowIso = new Date(nowMs).toISOString();
+      const mcpPid = parseOptionalPidHeader(req.headers['x-antielement-mcp-pid']);
+      const rawVer = req.headers['x-antielement-mcp-version'];
+      const mcpVersion =
+        typeof rawVer === 'string' && rawVer.trim() ? rawVer.trim() : null;
+      const clientKey = mcpPid !== null ? `pid:${mcpPid}` : 'legacy';
+      const wasDisconnected = lastMcpSeenAt === null;
+      mcpClients.set(clientKey, {
+        pid: mcpPid,
+        version: mcpVersion,
+        lastSeenAt: nowIso,
+        lastSeenAtMs: nowMs,
+      });
+      lastMcpSeenAt = nowIso;
+      if (wasDisconnected || nowMs - lastMcpBroadcastMs >= 5000) {
         lastMcpBroadcastMs = nowMs;
         broadcast({ type: 'mcp.connected', lastSeenAt: lastMcpSeenAt });
       }
     }
 
     if (method === 'GET' && pathname === '/healthz') {
+      pruneDeadMcpClients();
       sendJson(res, 200, {
         ok: true,
+        service: DAEMON_SERVICE_NAME,
         pid: process.pid,
         port: info?.port ?? requestedPort,
         version: DAEMON_VERSION,
         uptimeMs: Date.now() - startedAtMs,
         mcpLastSeenAt: lastMcpSeenAt,
+        mcpActiveCount: mcpClients.size,
       });
       return;
     }
@@ -953,18 +1105,59 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
     });
   });
 
-  wss = new WebSocketServer({ server, path: '/ws' });
+  const candidates = buildPortCandidates(requestedPort, portFallbackCount);
+  let bound = false;
+  let lastListenError: unknown = null;
 
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(requestedPort, host, () => {
-      server.off('error', reject);
-      resolve();
-    });
+  for (const candidatePort of candidates) {
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const onError = (err: Error) => {
+          server.off('listening', onListening);
+          reject(err);
+        };
+        const onListening = () => {
+          server.off('error', onError);
+          resolve();
+        };
+        server.once('error', onError);
+        server.once('listening', onListening);
+        server.listen(candidatePort, host);
+      });
+      bound = true;
+      break;
+    } catch (error) {
+      lastListenError = error;
+      if (!isPortConflictError(error)) {
+        throw error;
+      }
+    }
+  }
+
+  if (!bound) {
+    throw lastListenError instanceof Error
+      ? lastListenError
+      : new Error('Failed to bind Daemon HTTP server to any available port.');
+  }
+
+  // Attach WebSocketServer ONLY after the HTTP server has successfully bound a port,
+  // preventing ws from re-emitting listen errors (`EADDRINUSE`/`EACCES`) as uncaught exceptions.
+  server.on('error', (err) => {
+    console.error('[antielement-daemon] HTTP server error:', err);
   });
+  wss = new WebSocketServer({ server, path: '/ws' });
+  wss.on('error', (err) => {
+    console.error('[antielement-daemon] WebSocket server error:', err);
+  });
+
+  const pruneTimer = setInterval(() => {
+    pruneDeadMcpClients();
+  }, MCP_PRUNE_INTERVAL_MS);
+  pruneTimer.unref?.();
 
   const address = server.address() as AddressInfo | null;
   if (!address) {
+    clearInterval(pruneTimer);
     await new Promise<void>((resolve) => server.close(() => resolve()));
     throw new Error('Failed to bind Daemon HTTP server address.');
   }
@@ -985,14 +1178,18 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
       return;
     }
     closed = true;
+    clearInterval(pruneTimer);
 
-    for (const client of wss.clients) {
-      client.terminate();
+    if (wss) {
+      for (const client of wss.clients) {
+        client.terminate();
+      }
+      await new Promise<void>((resolve) => {
+        wss?.close(() => resolve());
+      });
     }
 
-    await new Promise<void>((resolve) => {
-      wss.close(() => resolve());
-    });
+    server.closeAllConnections?.();
 
     await new Promise<void>((resolve, reject) => {
       server.close((err) => (err ? reject(err) : resolve()));

@@ -5,9 +5,15 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { app, BrowserWindow, ipcMain, Menu, nativeImage, nativeTheme, type MenuItemConstructorOptions } from 'electron';
-import { listProjects, startDaemon, type DaemonInstance } from '@antielement/daemon';
+import {
+  isAntielementDaemonHealthPayload,
+  listProjects,
+  startDaemon,
+  type DaemonInstance,
+} from '@antielement/daemon';
 import {
   APP_VERSION,
+  DEFAULT_DAEMON_PORT,
   getDaemonInfoPath,
   isNewerVersion,
   type AntigravityConnectionState,
@@ -22,6 +28,7 @@ import {
   type ThumbnailLookupRequest,
   type ThumbnailRenderRequest,
 } from '@antielement/shared';
+import { probeRunningMcpProcess } from './antigravityProbe.js';
 import { copyFramePngToClipboard, exportArtifactNative } from './exporter.js';
 import { replaceDirectorySafely } from './fsSafe.js';
 import {
@@ -33,7 +40,6 @@ import { createAppUpdater } from './updater.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const execFileAsync = promisify(execFile);
-const DEFAULT_DAEMON_PORT = 47821;
 
 type WindowCornerStyle = 'macos-tahoe' | 'macos-legacy' | 'default';
 
@@ -182,6 +188,7 @@ async function readPluginManifestVersion(dir: string): Promise<string | null> {
 
 async function probeAntigravityStatus(
   mcpLastSeenAt: string | null,
+  opts?: { forceProcessProbe?: boolean },
 ): Promise<AntigravityIntegrationStatus> {
   const home = os.homedir();
   const pluginInstallPath = path.join(home, '.gemini', 'config', 'plugins', 'antielement-design');
@@ -197,9 +204,10 @@ async function probeAntigravityStatus(
   const pluginInstalled = hasManifest && hasMcpConfig && (hasMjsEntry || hasJsEntry);
   const pluginIsSymlink = Boolean(installLstat?.isSymbolicLink());
 
-  const [pluginInstalledVersion, pluginBundledVersionRaw] = await Promise.all([
+  const [pluginInstalledVersion, pluginBundledVersionRaw, resolvedInstallPath] = await Promise.all([
     pluginInstalled ? readPluginManifestVersion(pluginInstallPath) : Promise.resolve(null),
     pluginSourcePath ? readPluginManifestVersion(pluginSourcePath) : Promise.resolve(null),
+    pluginIsSymlink ? fs.realpath(pluginInstallPath).catch(() => null) : Promise.resolve(null),
   ]);
   const pluginBundledVersion = pluginBundledVersionRaw ?? APP_VERSION;
   const pluginOutdated = Boolean(
@@ -223,7 +231,27 @@ async function probeAntigravityStatus(
     // Missing or unreadable config.json means default enabled state when installed.
   }
 
-  const mcpConnected = Boolean(mcpLastSeenAt);
+  let mcpConnected = Boolean(mcpLastSeenAt);
+  let mcpVerificationSource: 'heartbeat' | 'process-probe' | 'none' = mcpConnected
+    ? 'heartbeat'
+    : 'none';
+  let mcpProcessPid: number | null = null;
+
+  if (pluginInstalled && !pluginDisabled && !mcpConnected) {
+    const candidateDirs = [pluginInstallPath, resolvedInstallPath, pluginSourcePath].filter(
+      (dir): dir is string => Boolean(dir),
+    );
+    const procProbe = await probeRunningMcpProcess({
+      candidateDirs,
+      force: opts?.forceProcessProbe,
+    });
+    if (procProbe.running) {
+      mcpConnected = true;
+      mcpVerificationSource = 'process-probe';
+      mcpProcessPid = procProbe.pid;
+    }
+  }
+
   let state: AntigravityConnectionState = 'needs-restart';
   if (!pluginInstalled) {
     state = 'not-installed';
@@ -246,6 +274,8 @@ async function probeAntigravityStatus(
     pluginAutoSyncedVersion: autoSyncedPluginVersion,
     mcpConnected,
     mcpLastSeenAt,
+    mcpVerificationSource,
+    mcpProcessPid,
   };
 }
 
@@ -260,6 +290,9 @@ async function readCurrentMcpLastSeenAt(): Promise<string | null> {
       return null;
     }
     const json = (await res.json()) as { mcpLastSeenAt?: string | null };
+    if (!isAntielementDaemonHealthPayload(json)) {
+      return null;
+    }
     return json.mcpLastSeenAt ?? null;
   } catch {
     return null;
@@ -411,7 +444,9 @@ async function installAntigravityPlugin(): Promise<PluginInstallResult> {
   }
 }
 
-async function probeDaemonStatus(): Promise<DesktopStatusSnapshot> {
+async function probeDaemonStatus(opts?: {
+  forceProcessProbe?: boolean;
+}): Promise<DesktopStatusSnapshot> {
   const daemonInfoPath = getDaemonInfoPath();
   let info: DaemonInfo;
 
@@ -419,7 +454,7 @@ async function probeDaemonStatus(): Promise<DesktopStatusSnapshot> {
     const raw = await fs.readFile(daemonInfoPath, 'utf8');
     info = JSON.parse(raw) as DaemonInfo;
   } catch (error) {
-    const antigravity = await probeAntigravityStatus(null);
+    const antigravity = await probeAntigravityStatus(null, opts);
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       return {
         state: 'disconnected',
@@ -444,17 +479,27 @@ async function probeDaemonStatus(): Promise<DesktopStatusSnapshot> {
     });
     if (!healthRes.ok) {
       return {
-        state: 'error',
+        state: 'disconnected',
         daemonInfo: info,
         projects: [],
-        antigravity: await probeAntigravityStatus(null),
+        antigravity: await probeAntigravityStatus(null, opts),
         error: `Daemon healthz returned HTTP ${healthRes.status}`,
       };
     }
 
     const healthJson = (await healthRes.json()) as { mcpLastSeenAt?: string | null };
+    if (!isAntielementDaemonHealthPayload(healthJson)) {
+      return {
+        state: 'disconnected',
+        daemonInfo: info,
+        projects: [],
+        antigravity: await probeAntigravityStatus(null, opts),
+        error: `Port ${info.port} is occupied by a non-Antielement service`,
+      };
+    }
+
     const [antigravity, projectsRes] = await Promise.all([
-      probeAntigravityStatus(healthJson.mcpLastSeenAt ?? null),
+      probeAntigravityStatus(healthJson.mcpLastSeenAt ?? null, opts),
       fetch(`${baseUrl}/api/projects`, {
         signal: AbortSignal.timeout(600),
       }),
@@ -481,7 +526,7 @@ async function probeDaemonStatus(): Promise<DesktopStatusSnapshot> {
       state: 'disconnected',
       daemonInfo: info,
       projects: [],
-      antigravity: await probeAntigravityStatus(null),
+      antigravity: await probeAntigravityStatus(null, opts),
       error: error instanceof Error ? error.message : 'Daemon unreachable',
     };
   }
@@ -489,16 +534,15 @@ async function probeDaemonStatus(): Promise<DesktopStatusSnapshot> {
 
 async function startEmbeddedDaemon(): Promise<DaemonInstance> {
   const envPort = process.env.ANTIELEMENT_DAEMON_PORT;
-  const preferredPort = envPort ? Number(envPort) : DEFAULT_DAEMON_PORT;
+  const parsedPort = envPort ? Number.parseInt(envPort, 10) : NaN;
+  const preferredPort =
+    Number.isInteger(parsedPort) && parsedPort >= 0 && parsedPort <= 65535
+      ? parsedPort
+      : DEFAULT_DAEMON_PORT;
 
-  try {
-    return await startDaemon({ port: preferredPort });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'EADDRINUSE') {
-      return await startDaemon({ port: 0 });
-    }
-    throw error;
-  }
+  // startDaemon handles sequential port fallback (preferredPort, +1, ..., +20, then ephemeral 0)
+  // for both EADDRINUSE and Windows excluded-port EACCES errors.
+  return await startDaemon({ port: preferredPort });
 }
 
 async function ensureDaemonRunning(): Promise<DesktopStatusSnapshot> {
@@ -507,34 +551,37 @@ async function ensureDaemonRunning(): Promise<DesktopStatusSnapshot> {
   }
 
   ensureInFlight = (async () => {
-    const existing = await probeDaemonStatus();
+    const existing = await probeDaemonStatus({ forceProcessProbe: true });
     if (existing.state === 'connected') {
       return existing;
     }
 
-    if (!ownedDaemon) {
-      try {
-        ownedDaemon = await startEmbeddedDaemon();
-      } catch (error) {
-        return {
-          state: 'error',
-          projects: [],
-          error: error instanceof Error ? error.message : 'Failed to start embedded Daemon',
-        };
-      }
-      const [projects, antigravity] = await Promise.all([
-        listProjects(),
-        probeAntigravityStatus(null),
-      ]);
-      return {
-        state: 'connected',
-        daemonInfo: ownedDaemon.info,
-        projects,
-        antigravity,
-      };
+    if (ownedDaemon) {
+      const stale = ownedDaemon;
+      ownedDaemon = null;
+      await stale.close().catch(() => {});
     }
 
-    return probeDaemonStatus();
+    try {
+      ownedDaemon = await startEmbeddedDaemon();
+    } catch (error) {
+      return {
+        state: 'error',
+        projects: [],
+        antigravity: await probeAntigravityStatus(null, { forceProcessProbe: true }),
+        error: error instanceof Error ? error.message : 'Failed to start embedded Daemon',
+      };
+    }
+    const [projects, antigravity] = await Promise.all([
+      listProjects(),
+      probeAntigravityStatus(null, { forceProcessProbe: true }),
+    ]);
+    return {
+      state: 'connected',
+      daemonInfo: ownedDaemon.info,
+      projects,
+      antigravity,
+    };
   })();
 
   try {
@@ -777,7 +824,9 @@ void app.whenReady().then(async () => {
 
   setupApplicationMenu(devIconPath);
 
-  ipcMain.handle('antielement:get-status', async () => probeDaemonStatus());
+  ipcMain.handle('antielement:get-status', async () =>
+    probeDaemonStatus({ forceProcessProbe: true }),
+  );
   ipcMain.handle('antielement:ensure-daemon', async () => ensureDaemonRunning());
   ipcMain.handle('antielement:install-plugin', async () => installAntigravityPlugin());
   ipcMain.handle('antielement:get-update-state', async () => appUpdater!.getState());

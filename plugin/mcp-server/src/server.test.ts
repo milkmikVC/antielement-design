@@ -7,6 +7,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { APP_VERSION } from '@antielement/shared';
 import { startDaemon, type DaemonInstance } from '@antielement/daemon';
+import { startDaemonPresenceHeartbeat } from './daemonProxy.js';
 import { createStudioMcpServer, STUDIO_PANE_MIME, STUDIO_PANE_URI } from './server.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -668,5 +669,53 @@ describe('studio MCP server end-to-end', () => {
     const afterStruct = afterRemove.structuredContent as { fonts: Array<{ id: string }> };
     expect(afterStruct.fonts.some((f) => f.id === 'hero-sans')).toBe(false);
     expect(afterStruct.fonts.some((f) => f.id === 'noto-serif-sc')).toBe(true);
+  });
+
+  it('proactively heartbeats the Daemon when Daemon starts after MCP and notifies on stop', async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'antielement-mcp-presence-'));
+    tempDirs.push(homeDir);
+
+    // Start presence heartbeat BEFORE Daemon exists (simulating Antigravity opened before Desktop).
+    const presence = startDaemonPresenceHeartbeat({
+      homeDir,
+      disconnectedIntervalMs: 200,
+      connectedIntervalMs: 1000,
+    });
+    cleanups.push(() => presence.stop());
+
+    expect(await presence.pingNow()).toBe(false);
+
+    const daemon = await startDaemon({ port: 0, homeDir });
+    cleanups.push(() => daemon.close());
+    const baseUrl = `http://${daemon.info.host}:${daemon.info.port}`;
+
+    // Wait for watcher / heartbeat to automatically register MCP presence without any tool call.
+    let mcpSeenAt: string | null = null;
+    let activeCount = 0;
+    const deadline = Date.now() + 2500;
+    while (Date.now() < deadline) {
+      const res = await fetch(`${baseUrl}/healthz`);
+      const json = (await res.json()) as {
+        mcpLastSeenAt: string | null;
+        mcpActiveCount?: number;
+      };
+      if (json.mcpLastSeenAt) {
+        mcpSeenAt = json.mcpLastSeenAt;
+        activeCount = json.mcpActiveCount ?? 0;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 80));
+    }
+
+    expect(typeof mcpSeenAt).toBe('string');
+    expect(activeCount).toBe(1);
+
+    await presence.stop();
+    const afterStop = (await (await fetch(`${baseUrl}/healthz`)).json()) as {
+      mcpLastSeenAt: string | null;
+      mcpActiveCount?: number;
+    };
+    expect(afterStop.mcpLastSeenAt).toBeNull();
+    expect(afterStop.mcpActiveCount).toBe(0);
   });
 });

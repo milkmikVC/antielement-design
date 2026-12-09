@@ -114,9 +114,9 @@
 
 ## 5. Local Daemon HTTP + WebSocket API（已实现并验证）
 
-Daemon 默认绑定 `127.0.0.1` 并在 `~/.antielement-design/daemon.json` 暴露端口与 PID；`/ws` 端点广播 `projects.updated`、`project.updated`、`designSystem.updated`、`artifact.updated`、`artifact.deleted`、`comments.updated`、`locks.updated`、`fonts.updated` 与 `studio.openArtifact` 事件。其中写请求可携带 `X-Antielement-Mutation-Id` 请求头，Daemon 在 `artifact.updated` 与 `designSystem.updated` 事件中原样透传 `mutationId`，供桌面端准确忽略自身发起的保存回响（避免刷新画布与丢失当前选中状态）。
+Daemon 默认绑定 `127.0.0.1:47821`（端口冲突或被系统保留触发 `EADDRINUSE` / `EACCES` 时自动顺延尝试 `47822..47841`，最终兜底使用 OS 随机空闲端口），并将实际端口、PID 与服务标识写入 `~/.antielement-design/daemon.json`；`/ws` 端点广播 `projects.updated`、`project.updated`、`designSystem.updated`、`artifact.updated`、`artifact.deleted`、`comments.updated`、`locks.updated`、`fonts.updated`、`mcp.connected`、`mcp.disconnected` 与 `studio.openArtifact` 事件。其中写请求可携带 `X-Antielement-Mutation-Id` 请求头，Daemon 在 `artifact.updated` 与 `designSystem.updated` 事件中原样透传 `mutationId`，供桌面端准确忽略自身发起的保存回响（避免刷新画布与丢失当前选中状态）。
 
-- **健康与实时上下文**：`GET /healthz`、`GET|PUT /api/studio/context`、`POST /api/studio/open`、`GET|POST /api/projects`、`GET|PATCH|DELETE /api/projects/:projectId`
+- **健康、MCP 在线状态与实时上下文**：`GET /healthz`（返回 `service: "antielement-daemon"`、`mcpLastSeenAt` 与 `mcpActiveCount`，并按上报 PID 自动清理已退出 MCP 客户端）、`POST /api/mcp/disconnect`（MCP 进程退出时主动注销在线状态并广播 `mcp.disconnected`）、`GET|PUT /api/studio/context`、`POST /api/studio/open`、`GET|POST /api/projects`、`GET|PATCH|DELETE /api/projects/:projectId`
 - **工作区字体与二进制字体服务**：
   - `GET /api/projects/:projectId/fonts`（可选 `?artifactId=...`，聚合项目级、画稿级与 Design System 字体并附带 `fileUrl`）
   - `POST /api/projects/:projectId/fonts`（支持 `sourcePath`、`contentBase64`、`fontUrl`、`cssUrl`、`googleFont`，落盘后广播 `fonts.updated`）
