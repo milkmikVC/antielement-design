@@ -1,0 +1,4039 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-dark="false">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Antielement Design — 源于 Claude Design，不止于 Claude Design</title>
+  <meta name="description" content="Antielement Design — 源于 Claude Design，不止于 Claude Design。全开源、纯本地的 Antigravity 独立设计画布，支持 Apple Silicon macOS 与 Windows。" />
+  <meta name="theme-color" content="#f1f2f4" />
+  <link rel="canonical" href="https://antielement-design.com/" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="preload" as="image" type="image/webp" href="./assets/canvas-zh.webp" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Antielement Design" />
+  <meta property="og:title" content="Antielement Design — 源于 Claude Design，不止于 Claude Design" />
+  <meta property="og:description" content="为 Antigravity 打造的独立可视化设计画布。全开源、纯本地、无需登录、无需 BYOK，支持 macOS 与 Windows。" />
+  <meta property="og:url" content="https://antielement-design.com/" />
+  <meta property="og:image" content="https://antielement-design.com/assets/canvas-zh.webp" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Antielement Design — 源于 Claude Design，不止于 Claude Design" />
+  <meta name="twitter:description" content="为 Antigravity 打造的独立可视化设计画布。全开源、纯本地、无需登录、无需 BYOK。" />
+  <meta name="twitter:image" content="https://antielement-design.com/assets/canvas-zh.webp" />
+  <style>
+    @font-face {
+      font-family: 'Google Sans';
+      font-style: normal;
+      font-weight: 400 700;
+      font-display: swap;
+      src: url('./assets/fonts/google-sans-latin-ext.woff2') format('woff2');
+      unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+    }
+    @font-face {
+      font-family: 'Google Sans';
+      font-style: normal;
+      font-weight: 400 700;
+      font-display: swap;
+      src: url('./assets/fonts/google-sans-latin.woff2') format('woff2');
+      unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+    }
+    :root {
+      --ae-bg: #f1f2f4;
+      --ae-surface: #ffffff;
+      --ae-surface-elevated: #f6f7f9;
+      --ae-surface-hover: #ecedf0;
+      --ae-fg: #111318;
+      --ae-fg-muted: #5c6268;
+      --ae-fg-subtle: #8b919d;
+      --ae-border: rgba(17, 19, 24, 0.085);
+      --ae-border-strong: rgba(17, 19, 24, 0.14);
+      --ae-cta-obsidian: #14161b;
+      --ae-cta-obsidian-hover: #232730;
+      --ae-cta-fg: #ffffff;
+      --ae-accent: #c86446;
+      --ae-accent-soft: rgba(200, 100, 70, 0.11);
+      --ae-tool: #2563eb;
+      --ae-tool-bg: rgba(37, 99, 235, 0.08);
+      --ae-success: #16804d;
+      --ae-success-soft: rgba(22, 128, 77, 0.11);
+      --ae-dot: rgba(17, 19, 24, 0.115);
+      --ae-glass: rgba(255, 255, 255, 0.88);
+      --ae-glass-scrolled: rgba(255, 255, 255, 0.58);
+      --ae-shadow-sm: 0 2px 10px rgba(17, 19, 24, 0.04);
+      --ae-shadow-md: 0 14px 36px rgba(17, 19, 24, 0.08);
+      --ae-shadow-lg: 0 28px 72px rgba(17, 19, 24, 0.13);
+      --ae-shadow-sheet: 0 24px 56px -14px rgba(17, 19, 24, 0.11), 0 6px 18px -4px rgba(17, 19, 24, 0.045);
+      --ae-shadow-sheet-hover: 0 36px 76px -16px rgba(17, 19, 24, 0.16), 0 12px 28px -6px rgba(17, 19, 24, 0.07);
+      --ae-radius: 14px;
+      --ae-density: 1;
+      --font-sans: 'Google Sans', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Segoe UI', sans-serif;
+      --font-mono: 'SF Mono', ui-monospace, Menlo, Monaco, Consolas, monospace;
+      --font-editorial: 'Iowan Old Style', 'Georgia', 'Songti SC', 'Noto Serif SC', serif;
+      --anth-paper: #faf6f0;
+      --anth-sand: #f2ebe0;
+      --anth-clay: #ead9c7;
+      --anth-ink: #1a1815;
+    }
+
+    html[data-dark="true"] {
+      --ae-bg: #0b0c0f;
+      --ae-surface: #12141a;
+      --ae-surface-elevated: #171a21;
+      --ae-surface-hover: #1d212b;
+      --ae-fg: #f3f5f8;
+      --ae-fg-muted: #9aa1b0;
+      --ae-fg-subtle: #666d7c;
+      --ae-border: rgba(255, 255, 255, 0.09);
+      --ae-border-strong: rgba(255, 255, 255, 0.17);
+      --ae-cta-obsidian: #f3f5f8;
+      --ae-cta-obsidian-hover: #ffffff;
+      --ae-cta-fg: #111318;
+      --ae-accent: #d97757;
+      --ae-accent-soft: rgba(217, 119, 87, 0.16);
+      --ae-tool: #60a5fa;
+      --ae-tool-bg: rgba(96, 165, 250, 0.14);
+      --ae-success: #52c48a;
+      --ae-success-soft: rgba(82, 196, 138, 0.14);
+      --ae-dot: rgba(255, 255, 255, 0.09);
+      --ae-glass: rgba(18, 20, 26, 0.86);
+      --ae-glass-scrolled: rgba(18, 20, 26, 0.58);
+      --ae-shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.3);
+      --ae-shadow-md: 0 14px 36px rgba(0, 0, 0, 0.45);
+      --ae-shadow-lg: 0 28px 72px rgba(0, 0, 0, 0.62);
+      --ae-shadow-sheet: 0 28px 64px -14px rgba(0, 0, 0, 0.6), 0 6px 20px -4px rgba(0, 0, 0, 0.36);
+      --ae-shadow-sheet-hover: 0 40px 84px -16px rgba(0, 0, 0, 0.72), 0 12px 30px -6px rgba(0, 0, 0, 0.45);
+    }
+
+    html {
+      scroll-behavior: smooth;
+      -webkit-text-size-adjust: 100%;
+    }
+
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      min-height: 100%;
+      background-color: var(--ae-bg);
+      overflow-x: clip;
+    }
+
+    [data-ae-frame] *,
+    [data-ae-frame] *::before,
+    [data-ae-frame] *::after {
+      box-sizing: border-box;
+    }
+
+    [data-ae-frame="official-website-v2"] {
+      width: 100%;
+      min-height: 100%;
+      background-color: var(--ae-bg);
+      background-image: radial-gradient(var(--ae-dot) 1px, transparent 1px);
+      background-size: 22px 22px;
+      color: var(--ae-fg);
+      font-family: var(--font-sans);
+      font-size: 15px;
+      line-height: 1.65;
+      -webkit-font-smoothing: antialiased;
+      position: relative;
+      overflow: visible;
+    }
+
+    .page-ambient-glow {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      z-index: 0;
+      overflow: hidden;
+      background: radial-gradient(620px circle at var(--mx, 50%) var(--my, 320px), rgba(200, 100, 70, 0.085), transparent 68%);
+      transition: opacity 200ms ease;
+    }
+
+    [data-ae-frame="official-website-v2"] > section,
+    [data-ae-frame="official-website-v2"] > footer {
+      position: relative;
+      z-index: 1;
+    }
+
+    .ae-floating-sheet {
+      background: var(--ae-surface);
+      border: none;
+      border-radius: calc(var(--ae-radius) + 10px);
+      box-shadow: var(--ae-shadow-sheet);
+      padding: 52px 56px;
+      transition: transform 360ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 360ms cubic-bezier(0.22, 1, 0.36, 1);
+      will-change: transform;
+    }
+
+    .ae-floating-sheet:hover {
+      transform: translateY(-6px);
+      box-shadow: var(--ae-shadow-sheet-hover);
+    }
+
+    html[data-dark="true"] .ae-floating-sheet {
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    :where([data-ae-frame]) button {
+      font: inherit;
+      cursor: pointer;
+      border: none;
+      background: transparent;
+      color: inherit;
+    }
+
+    :where([data-ae-frame]) a {
+      color: inherit;
+      text-decoration: none;
+    }
+
+    .ae-mono { font-family: var(--font-mono); }
+    .ae-num { font-variant-numeric: tabular-nums; }
+
+    .ae-container {
+      width: 100%;
+      max-width: 1220px;
+      margin: 0 auto;
+      padding: 0 40px;
+    }
+
+    .ae-dot-bg {
+      background-color: var(--ae-bg);
+      background-image: radial-gradient(var(--ae-dot) 1px, transparent 1px);
+      background-size: 22px 22px;
+    }
+
+    /* Buttons & Controls */
+    [data-ae-frame] a.ae-btn-obsidian,
+    .ae-btn-obsidian {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      height: 40px;
+      padding: 0 20px;
+      border-radius: 24px;
+      background: var(--ae-cta-obsidian);
+      color: var(--ae-cta-fg);
+      font-size: 14px;
+      font-weight: 500;
+      letter-spacing: -0.01em;
+      transition: background 150ms ease, transform 150ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 150ms ease;
+    }
+
+    .ae-btn-obsidian:hover {
+      background: var(--ae-cta-obsidian-hover);
+      transform: translateY(-1px);
+      box-shadow: var(--ae-shadow-md);
+    }
+
+    .ae-btn-obsidian.lg {
+      height: 48px;
+      padding: 0 26px;
+      border-radius: 24px;
+      font-size: 15px;
+    }
+
+    .ae-btn-hairline {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      height: 40px;
+      padding: 0 18px;
+      border-radius: 24px;
+      background: var(--ae-surface);
+      border: 1px solid var(--ae-border-strong);
+      color: var(--ae-fg);
+      font-size: 14px;
+      font-weight: 500;
+      transition: background 140ms ease, transform 140ms ease;
+    }
+
+    .ae-btn-hairline:hover {
+      background: var(--ae-surface-elevated);
+      transform: translateY(-1px);
+    }
+
+    .ae-btn-hairline.lg {
+      height: 48px;
+      padding: 0 24px;
+      border-radius: 24px;
+      font-size: 15px;
+    }
+
+    .ae-icon-ghost {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 34px;
+      height: 34px;
+      border-radius: 24px;
+      color: var(--ae-fg);
+      background: transparent;
+      transition: background 140ms ease, transform 140ms ease;
+    }
+
+    .ae-icon-ghost:hover {
+      background: var(--ae-surface-hover);
+    }
+
+    .ae-btn-obsidian.sm {
+      height: 34px;
+      padding: 0 16px;
+      border-radius: 24px;
+      font-size: 13.5px;
+    }
+
+    /* Sticky Floating Navbar (Shell fades cleanly, Logo & actions remain subtle) */
+    .site-nav {
+      position: sticky;
+      top: 0;
+      z-index: 100;
+      padding: 14px 20px 0;
+      pointer-events: none;
+      will-change: transform;
+    }
+
+    .site-nav-inner {
+      position: relative;
+      width: 100%;
+      max-width: none;
+      height: 58px;
+      margin: 0 auto;
+      padding: 0 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 24px;
+      border-radius: calc(var(--ae-radius) + 4px);
+      pointer-events: none;
+    }
+
+    .site-nav-inner::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      background: var(--ae-surface);
+      border: none;
+      box-shadow: 0 12px 32px -12px rgba(17, 19, 24, 0.1), 0 2px 8px -2px rgba(17, 19, 24, 0.04);
+      opacity: var(--nav-shell-opacity, 1);
+      transform: translateY(var(--nav-shell-shift, 0px)) scale(var(--nav-shell-scale, 1));
+      transition: opacity 240ms ease, transform 300ms cubic-bezier(0.22, 1, 0.36, 1);
+      pointer-events: none;
+      z-index: 0;
+      will-change: opacity, transform;
+    }
+
+    html[data-dark="true"] .site-nav-inner::before {
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      box-shadow: 0 14px 36px -12px rgba(0, 0, 0, 0.52), 0 4px 12px -2px rgba(0, 0, 0, 0.28);
+    }
+
+    .site-brand,
+    .site-nav-actions {
+      position: relative;
+      z-index: 1;
+      pointer-events: auto;
+      opacity: var(--nav-content-opacity, 1);
+      transition: opacity 220ms ease;
+    }
+
+    .site-nav-inner:hover .site-brand,
+    .site-nav-inner:hover .site-nav-actions,
+    .site-nav-inner:focus-within .site-brand,
+    .site-nav-inner:focus-within .site-nav-actions {
+      opacity: 1;
+    }
+
+    .site-brand {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      color: var(--ae-fg);
+    }
+
+    .site-wordmark {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 5px;
+      font-size: 16px;
+      line-height: 1;
+    }
+
+    .wm-bold {
+      font-weight: 600;
+      letter-spacing: -0.025em;
+      color: var(--ae-fg);
+    }
+
+    .wm-light {
+      font-weight: 400;
+      letter-spacing: -0.015em;
+      color: var(--ae-fg-muted);
+    }
+
+    .site-nav-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    /* =====================================================================
+       ACT 1 · KINETIC STUDIO HERO
+       ===================================================================== */
+    .site-hero {
+      position: relative;
+      padding: calc(36px * var(--ae-density)) 0 calc(40px * var(--ae-density));
+      background: transparent;
+      border-bottom: none;
+      overflow-x: clip;
+      overflow-y: visible;
+    }
+
+    .hero-coord {
+      position: absolute;
+      top: 16px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--ae-fg-subtle);
+      letter-spacing: 0.02em;
+      pointer-events: none;
+    }
+
+    .hero-coord-left { left: 28px; }
+    .hero-coord-right { right: 28px; }
+
+    .hero-header {
+      position: relative;
+      z-index: 10;
+      isolation: isolate;
+      max-width: 920px;
+      margin: 0 auto 8px;
+      text-align: center;
+      transform: translate3d(0, 0, 0);
+      -webkit-backface-visibility: hidden;
+      backface-visibility: hidden;
+    }
+
+    .hero-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: var(--ae-surface);
+      border: 1px solid var(--ae-border-strong);
+      box-shadow: var(--ae-shadow-sm);
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--ae-fg-muted);
+    }
+
+    .hero-pulse {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      background: var(--ae-accent);
+      box-shadow: 0 0 0 0 rgba(200, 100, 70, 0.55);
+      animation: aePulse 2.4s infinite;
+    }
+
+    @keyframes aePulse {
+      0% { box-shadow: 0 0 0 0 rgba(200, 100, 70, 0.5); }
+      70% { box-shadow: 0 0 0 8px rgba(200, 100, 70, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(200, 100, 70, 0); }
+    }
+
+    .hero-h1 {
+      margin: 4px 0 18px;
+      font-size: 58px;
+      line-height: 1.09;
+      font-weight: 600;
+      letter-spacing: -0.035em;
+      text-wrap: balance;
+    }
+
+    .hero-line-muted {
+      display: block;
+      color: var(--ae-fg-muted);
+      font-weight: 500;
+      margin-bottom: 6px;
+    }
+
+    .hero-line-focus {
+      display: inline-block;
+      position: relative;
+      color: var(--ae-fg);
+    }
+
+    .hero-select-box {
+      position: relative;
+      display: inline-block;
+      padding: 2px 14px 4px;
+      border: 1.5px solid var(--ae-tool);
+      border-radius: 8px;
+      background: var(--ae-tool-bg);
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.05);
+    }
+
+    @keyframes selectBreath {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(37, 99, 235, 0); }
+      50% { box-shadow: 0 0 0 6px rgba(37, 99, 235, 0.08); }
+    }
+
+    .hero-handle {
+      position: absolute;
+      width: 7px;
+      height: 7px;
+      background: #ffffff;
+      border: 1.5px solid var(--ae-tool);
+      border-radius: 1.5px;
+    }
+    .hero-handle.tl { top: -4px; left: -4px; }
+    .hero-handle.tr { top: -4px; right: -4px; }
+    .hero-handle.bl { bottom: -4px; left: -4px; }
+    .hero-handle.br { bottom: -4px; right: -4px; }
+
+    .hero-floating-pin {
+      position: absolute;
+      top: -28px;
+      right: -12px;
+      display: inline-flex;
+      align-items: center;
+      padding: 4px 11px;
+      border-radius: 999px 999px 999px 4px;
+      background: var(--ae-accent);
+      color: #ffffff;
+      font-size: 11.5px;
+      font-weight: 600;
+      letter-spacing: 0;
+      box-shadow: 0 8px 20px rgba(200, 100, 70, 0.35);
+      animation: floatPin 4.2s ease-in-out infinite;
+      white-space: nowrap;
+      -webkit-backface-visibility: hidden;
+      backface-visibility: hidden;
+    }
+
+    @keyframes floatPin {
+      0%, 100% { transform: translate3d(0, 0px, 0) rotate(-1deg); }
+      50% { transform: translate3d(0, -6px, 0) rotate(1deg); }
+    }
+
+    .hero-cursor-glide {
+      position: absolute;
+      right: -34px;
+      bottom: -22px;
+      pointer-events: none;
+      animation: cursorGlide 6.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+      filter: drop-shadow(0 4px 8px rgba(17, 19, 24, 0.16));
+      -webkit-backface-visibility: hidden;
+      backface-visibility: hidden;
+    }
+
+    @keyframes cursorGlide {
+      0%, 100% { transform: translate3d(0px, 0px, 0); }
+      35% { transform: translate3d(-22px, -10px, 0); }
+      70% { transform: translate3d(8px, -16px, 0); }
+    }
+
+    .hero-sub {
+      margin: 0 auto 30px;
+      max-width: 560px;
+      font-size: 17px;
+      line-height: 1.65;
+      color: var(--ae-fg-muted);
+      text-wrap: balance;
+    }
+
+    .hero-cta-row {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    /* =====================================================================
+       21-PIECE 11-TIER KRAFT-PAPER EDITORIAL + REAL ANTIELEMENT 3D STAGE
+       ===================================================================== */
+    .hero-stage {
+      position: relative;
+      z-index: 1;
+      isolation: isolate;
+      transform: translate3d(0, 0, 0);
+      max-width: 1140px;
+      margin: 0 auto;
+      padding-top: 2px;
+    }
+
+    .iso-viewport {
+      position: relative;
+      width: 100%;
+      height: 625px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      perspective: 2300px;
+      perspective-origin: 50% 45%;
+      overflow: visible;
+    }
+
+    .iso-rig {
+      position: relative;
+      width: 1040px;
+      height: 620px;
+      flex-shrink: 0;
+      transform-style: preserve-3d;
+      transform: scale(0.91) rotateX(var(--iso-rx, 46deg)) rotateZ(var(--iso-rz, 22deg)) translateY(22px);
+      will-change: transform;
+      cursor: pointer;
+    }
+
+    .iso-ground-shadow {
+      position: absolute;
+      inset: 34px;
+      border-radius: 36px;
+      background: radial-gradient(ellipse at center, rgba(25, 22, 18, 0.2) 0%, rgba(25, 22, 18, 0.07) 54%, transparent 76%);
+      filter: blur(28px);
+      transform: translateZ(-26px);
+      pointer-events: none;
+      transition: opacity 900ms ease, transform 1050ms cubic-bezier(0.22, 1, 0.36, 1);
+      opacity: 0.72;
+    }
+
+    .iso-rig.is-exploded .iso-ground-shadow {
+      opacity: 1;
+      transform: translateZ(-26px) scale(1.04);
+    }
+
+    .iso-layer {
+      position: absolute;
+      transform-style: preserve-3d;
+      transform: translateZ(0px);
+      transition: transform 1050ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 1050ms cubic-bezier(0.22, 1, 0.36, 1), opacity 650ms ease;
+    }
+
+    .iso-layer-inner {
+      width: 100%;
+      height: 100%;
+      border-radius: inherit;
+      transform-style: preserve-3d;
+      will-change: transform;
+    }
+
+    @keyframes isoBreath {
+      0%, 100% { transform: translateZ(0px); }
+      50% { transform: translateZ(3px); }
+    }
+
+    .iso-rig.is-exploded .iso-b1 { animation: isoBreath 6.1s ease-in-out 0.6s infinite; }
+    .iso-rig.is-exploded .iso-b2 { animation: isoBreath 6.4s ease-in-out 0.8s infinite; }
+    .iso-rig.is-exploded .iso-b3 { animation: isoBreath 6.7s ease-in-out 1.0s infinite; }
+    .iso-rig.is-exploded .iso-b4 { animation: isoBreath 5.9s ease-in-out 1.2s infinite; }
+    .iso-rig.is-exploded .iso-b5 { animation: isoBreath 6.3s ease-in-out 1.4s infinite; }
+    .iso-rig.is-exploded .iso-b6 { animation: isoBreath 5.6s ease-in-out 1.6s infinite; }
+    .iso-rig.is-exploded .iso-b7 { animation: isoBreath 6.5s ease-in-out 1.8s infinite; }
+    .iso-rig.is-exploded .iso-b8 { animation: isoBreath 5.8s ease-in-out 2.0s infinite; }
+
+    /* Tier 0 (Z=0) · Antielement Studio Window Dot-Grid Floor */
+    .iso-chassis {
+      inset: 0;
+      border-radius: 18px;
+      background-color: #f3f4f6;
+      background-image: radial-gradient(rgba(17, 19, 24, 0.1) 1px, transparent 1px);
+      background-size: 16px 16px;
+      border: 1px solid rgba(17, 19, 24, 0.12);
+      box-shadow:
+        -1px 1px 0 #e3e6ec,
+        -2px 2px 0 #d8dce4,
+        -3px 3px 0 #cdd2dc,
+        -14px 20px 46px rgba(17, 19, 24, 0.14);
+      transform: translateZ(0px);
+    }
+
+    html[data-dark="true"] .iso-chassis {
+      background-color: #16181f;
+      border-color: rgba(255, 255, 255, 0.12);
+      box-shadow:
+        -1px 1px 0 #232732,
+        -2px 2px 0 #1d202a,
+        -3px 3px 0 #181b23,
+        -18px 24px 52px rgba(0, 0, 0, 0.56);
+    }
+
+    .iso-slot {
+      position: absolute;
+      border-radius: 12px;
+      border: 1px dashed rgba(17, 19, 24, 0.14);
+      background: rgba(17, 19, 24, 0.014);
+      transition: opacity 650ms ease, border-color 650ms ease;
+      opacity: 0.35;
+    }
+
+    .iso-rig.is-exploded .iso-slot {
+      opacity: 1;
+      border-color: rgba(200, 100, 70, 0.28);
+    }
+
+    .iso-slot-canvas { left: 22px; top: 64px; width: 754px; height: 536px; }
+    .iso-slot-inspector { left: 792px; top: 64px; width: 234px; height: 536px; border-radius: 14px; }
+
+    .iso-beam {
+      position: absolute;
+      width: 1px;
+      height: 0px;
+      background: linear-gradient(to top, rgba(200, 100, 70, 0.42), rgba(200, 100, 70, 0.03));
+      transform-origin: bottom center;
+      transform: rotateX(-90deg);
+      opacity: 0;
+      transition: height 950ms cubic-bezier(0.22, 1, 0.36, 1) 140ms, opacity 650ms ease 140ms;
+      pointer-events: none;
+    }
+
+    .iso-rig.is-exploded .iso-beam { opacity: 1; }
+    .iso-rig.is-exploded .iso-beam-tall { height: 150px; }
+
+    /* Shared physical 3D plate surfaces: Studio Light & Warm Kraft Paper */
+    .iso-plate-light {
+      background: #ffffff;
+      border: 1px solid rgba(17, 19, 24, 0.1);
+      color: #111318;
+      box-shadow:
+        -1px 1px 0 #e6e8ee,
+        -2px 2px 0 #dbdfe6,
+        -6px 10px 22px rgba(17, 19, 24, 0.09);
+    }
+
+    .iso-rig.is-exploded .iso-plate-light {
+      box-shadow:
+        -1px 1px 0 #e6e8ee,
+        -2px 2px 0 #d9dde5,
+        -3px 3px 0 #cdd2dc,
+        -12px 18px 34px rgba(17, 19, 24, 0.13);
+    }
+
+    .iso-plate-kraft {
+      background: #f2ebe0;
+      border: 1px solid rgba(45, 36, 26, 0.13);
+      color: #1c1916;
+      box-shadow:
+        -1px 1px 0 #e6dccb,
+        -2px 2px 0 #d9ccb6,
+        -5px 8px 18px rgba(45, 34, 22, 0.1);
+    }
+
+    .iso-rig.is-exploded .iso-plate-kraft {
+      box-shadow:
+        -1px 1px 0 #e6dccb,
+        -2px 2px 0 #d8cab3,
+        -3px 3px 0 #cbb99e,
+        -11px 16px 30px rgba(45, 34, 22, 0.14);
+    }
+
+    /* Tier 1 (Z=14) · Warm Kraft-Paper Page Sheet with Faint Blueprint Ghosts */
+    .iso-t1-sheet {
+      left: 22px;
+      top: 64px;
+      width: 754px;
+      height: 536px;
+      border-radius: 12px;
+      transition-delay: 40ms;
+    }
+
+    .iso-rig.is-exploded .iso-t1-sheet { transform: translateZ(14px); }
+
+    .kf-page-sheet {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      border-radius: inherit;
+      background-color: #f3ece0;
+      background-image:
+        linear-gradient(to right, rgba(45, 36, 26, 0.04) 1px, transparent 1px),
+        radial-gradient(rgba(45, 36, 26, 0.035) 1px, transparent 1px);
+      background-size: 184px 100%, 10px 10px;
+      overflow: hidden;
+    }
+
+    .kf-nav-rule {
+      position: absolute;
+      left: 24px;
+      right: 24px;
+      top: 48px;
+      height: 1px;
+      background: rgba(45, 36, 26, 0.1);
+    }
+
+    .kf-ghost {
+      position: absolute;
+      border-radius: 9px;
+      border: 1px dashed rgba(45, 36, 26, 0.16);
+      background: rgba(45, 36, 26, 0.025);
+      opacity: 0;
+      transition: opacity 700ms ease 140ms;
+    }
+
+    .iso-rig.is-exploded .kf-ghost { opacity: 1; }
+
+    .kf-footer-line {
+      position: absolute;
+      left: 24px;
+      right: 24px;
+      bottom: 12px;
+      padding-top: 8px;
+      border-top: 1px solid rgba(45, 36, 26, 0.1);
+      display: flex;
+      justify-content: space-between;
+      font-size: 8.5px;
+      color: #7c7163;
+    }
+
+    /* Tier 2 (Z=28) · Website Nav Split Into 3 Independent Floating Pieces */
+    .iso-t2-brand {
+      left: 46px;
+      top: 76px;
+      transition-delay: 95ms;
+    }
+    .iso-t2-links {
+      left: 274px;
+      top: 78px;
+      transition-delay: 115ms;
+    }
+    .iso-t2-navbtn {
+      left: 656px;
+      top: 74px;
+      transition-delay: 135ms;
+    }
+
+    .iso-rig.is-exploded .iso-t2-brand,
+    .iso-rig.is-exploded .iso-t2-links,
+    .iso-rig.is-exploded .iso-t2-navbtn {
+      transform: translateZ(28px);
+    }
+
+    .kf-brand-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 4px 10px 4px 7px;
+      border-radius: 8px;
+      background: rgba(243, 236, 224, 0.94);
+      border: 1px solid rgba(45, 36, 26, 0.1);
+      box-shadow: -5px 8px 16px rgba(45, 34, 22, 0.11);
+      font-family: var(--font-editorial);
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      color: #1c1916;
+    }
+
+    .kf-links-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 16px;
+      padding: 4px 12px;
+      border-radius: 8px;
+      background: rgba(243, 236, 224, 0.9);
+      border: 1px solid rgba(45, 36, 26, 0.08);
+      box-shadow: -5px 8px 16px rgba(45, 34, 22, 0.09);
+      font-size: 9.5px;
+      color: #5c5247;
+    }
+
+    .kf-nav-cta {
+      display: inline-flex;
+      align-items: center;
+      height: 26px;
+      padding: 0 12px;
+      border-radius: 7px;
+      background: #1c1916;
+      color: #f6efe4;
+      font-size: 9.5px;
+      font-weight: 500;
+      box-shadow: -1px 1px 0 #35302a, -2px 2px 0 #0f0d0b, -6px 10px 18px rgba(28, 25, 22, 0.24);
+    }
+
+    /* Tier 3 (Z=44) · Editorial Artwork Card + 3 Independent Lower Kraft Cards */
+    .iso-t3-art {
+      left: 422px;
+      top: 138px;
+      width: 330px;
+      height: 218px;
+      border-radius: 13px;
+      transition-delay: 165ms;
+    }
+
+    .iso-t3-card1 {
+      left: 46px;
+      top: 380px;
+      width: 224px;
+      height: 184px;
+      border-radius: 12px;
+      transition-delay: 195ms;
+    }
+
+    .iso-t3-card2 {
+      left: 286px;
+      top: 380px;
+      width: 224px;
+      height: 184px;
+      border-radius: 12px;
+      transition-delay: 220ms;
+    }
+
+    .iso-t3-card3 {
+      left: 526px;
+      top: 380px;
+      width: 226px;
+      height: 184px;
+      border-radius: 12px;
+      transition-delay: 245ms;
+    }
+
+    .iso-rig.is-exploded .iso-t3-art { transform: translateZ(46px); }
+    .iso-rig.is-exploded .iso-t3-card1 { transform: translateZ(42px); }
+    .iso-rig.is-exploded .iso-t3-card2 { transform: translateZ(50px); }
+    .iso-rig.is-exploded .iso-t3-card3 { transform: translateZ(58px); }
+
+    .kf-art-surface {
+      width: 100%;
+      height: 100%;
+      border-radius: inherit;
+      background: linear-gradient(145deg, #e7cbb8 0%, #d8b59f 100%);
+      border: 1px solid rgba(45, 36, 26, 0.14);
+      position: relative;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .kf-card-body {
+      width: 100%;
+      height: 100%;
+      border-radius: inherit;
+      padding: 16px 16px 14px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+
+    .kf-card-kicker {
+      font-family: var(--font-mono);
+      font-size: 8.5px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      color: #a65238;
+    }
+
+    .kf-card-h3 {
+      font-family: var(--font-editorial);
+      font-size: 16px;
+      line-height: 1.24;
+      font-weight: 500;
+      color: #1c1916;
+      margin-top: 6px;
+    }
+
+    .kf-card-desc {
+      font-size: 9.5px;
+      line-height: 1.48;
+      color: #5b5247;
+    }
+
+    .kf-card-meta {
+      padding-top: 8px;
+      border-top: 1px solid rgba(45, 36, 26, 0.11);
+      display: flex;
+      justify-content: space-between;
+      font-family: var(--font-mono);
+      font-size: 8px;
+      color: #6f6558;
+    }
+
+    /* Tier 4 (Z=60) · Hero Eyebrow Pill & Subtitle Paragraph (Independent Text Pieces) */
+    .iso-t4-eyebrow {
+      left: 46px;
+      top: 122px;
+      transition-delay: 270ms;
+    }
+
+    .iso-t4-sub {
+      left: 46px;
+      top: 268px;
+      width: 342px;
+      transition-delay: 295ms;
+    }
+
+    .iso-rig.is-exploded .iso-t4-eyebrow,
+    .iso-rig.is-exploded .iso-t4-sub {
+      transform: translateZ(62px);
+    }
+
+    .kf-eyebrow-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: #ebe2d3;
+      border: 1px solid rgba(45, 36, 26, 0.13);
+      box-shadow: -5px 8px 16px rgba(45, 34, 22, 0.12);
+      font-family: var(--font-mono);
+      font-size: 8.5px;
+      font-weight: 600;
+      letter-spacing: 0.07em;
+      color: #9f4d34;
+    }
+
+    .kf-sub-float {
+      padding: 8px 10px;
+      border-radius: 9px;
+      background: rgba(243, 236, 224, 0.92);
+      border: 1px solid rgba(45, 36, 26, 0.08);
+      box-shadow: -7px 11px 22px rgba(45, 34, 22, 0.11);
+      font-size: 10.5px;
+      line-height: 1.52;
+      color: #554c41;
+    }
+
+    /* Tier 5 (Z=78) · Giant Editorial Serif Headline — FLOATING COMPLETELY FREE! */
+    .iso-t5-headline {
+      left: 46px;
+      top: 183px;
+      width: 356px;
+      transition-delay: 335ms;
+    }
+
+    .iso-rig.is-exploded .iso-t5-headline {
+      transform: translateZ(80px);
+    }
+
+    .kf-giant-h1 {
+      font-family: var(--font-editorial);
+      font-size: 32px;
+      line-height: 1.12;
+      font-weight: 500;
+      letter-spacing: -0.025em;
+      color: #191613;
+      white-space: pre-line;
+      text-shadow: -8px 14px 20px rgba(45, 34, 22, 0.22);
+    }
+
+    /* Tier 6 (Z=94) · Independent Primary Button, Secondary Button & Artwork Tag Chip */
+    .iso-t6-btn1 {
+      left: 46px;
+      top: 328px;
+      transition-delay: 380ms;
+    }
+
+    .iso-t6-btn2 {
+      left: 164px;
+      top: 328px;
+      transition-delay: 405ms;
+    }
+
+    .iso-t6-arttag {
+      left: 444px;
+      top: 316px;
+      transition-delay: 425ms;
+    }
+
+    .iso-rig.is-exploded .iso-t6-btn1,
+    .iso-rig.is-exploded .iso-t6-btn2,
+    .iso-rig.is-exploded .iso-t6-arttag {
+      transform: translateZ(94px);
+    }
+
+    .kf-btn-primary {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 30px;
+      padding: 0 15px;
+      border-radius: 8px;
+      background: #d97757;
+      color: #ffffff;
+      font-size: 10px;
+      font-weight: 600;
+      box-shadow: -1px 1px 0 #c16446, -2px 2px 0 #a85237, -10px 15px 26px rgba(173, 82, 52, 0.34);
+    }
+
+    .kf-btn-secondary {
+      display: inline-flex;
+      align-items: center;
+      height: 30px;
+      padding: 0 14px;
+      border-radius: 8px;
+      background: #faf5ec;
+      border: 1px solid rgba(45, 36, 26, 0.22);
+      color: #1c1916;
+      font-size: 10px;
+      font-weight: 500;
+      box-shadow: -1px 1px 0 #e6dccb, -2px 2px 0 #d5c7b1, -10px 15px 24px rgba(45, 34, 22, 0.16);
+    }
+
+    .kf-art-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      background: rgba(250, 245, 236, 0.95);
+      border: 1px solid rgba(45, 36, 26, 0.14);
+      box-shadow: -8px 12px 24px rgba(45, 34, 22, 0.18);
+      font-size: 9px;
+      font-weight: 600;
+      color: #1c1916;
+    }
+
+    /* Tier 7 (Z=106) · Pixel-Faithful Antielement Design Full-Width Top Titlebar */
+    .iso-t7-topbar {
+      left: 0;
+      top: 0;
+      width: 1040px;
+      height: 48px;
+      border-radius: 16px 16px 0 0;
+      transition-delay: 465ms;
+    }
+
+    .iso-rig.is-exploded .iso-t7-topbar { transform: translateZ(106px); }
+
+    .ae-mock-topbar {
+      padding: 0 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: rgba(248, 248, 249, 0.97);
+    }
+
+    .iso-traffic-dots {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      margin-right: 4px;
+    }
+
+    .iso-traffic-dots span {
+      width: 9px;
+      height: 9px;
+      border-radius: 999px;
+      display: inline-block;
+    }
+
+    .ae-mock-back-pill {
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: #ffffff;
+      border: 1px solid rgba(17, 19, 24, 0.1);
+      font-size: 9.5px;
+      font-weight: 500;
+      color: #111318;
+    }
+
+    .ae-ico {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: #525866;
+      flex-shrink: 0;
+    }
+
+    .ae-ico svg {
+      display: block;
+    }
+
+    /* Tier 8 (Z=120) · Antielement Center Floating Pill Toolbar (Lifted Independently!) */
+    .iso-t8-centerpill {
+      left: 462px;
+      top: 9px;
+      border-radius: 999px;
+      transition-delay: 515ms;
+    }
+
+    .iso-rig.is-exploded .iso-t8-centerpill { transform: translateZ(120px); }
+
+    .ae-mock-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 30px;
+      padding: 0 9px;
+      border-radius: 999px;
+      background: #ffffff;
+      border: 1px solid rgba(17, 19, 24, 0.1);
+      box-shadow: -1px 1px 0 #e5e7eb, -8px 12px 24px rgba(17, 19, 24, 0.13);
+      font-size: 9.5px;
+      color: #4b5563;
+      white-space: nowrap;
+    }
+
+    .ae-mock-sep {
+      width: 1px;
+      height: 13px;
+      background: rgba(17, 19, 24, 0.1);
+    }
+
+    .ae-mock-tool-active {
+      width: 21px;
+      height: 21px;
+      border-radius: 6px;
+      background: rgba(37, 99, 235, 0.12);
+      color: #2563eb;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .ae-mock-seg {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px;
+      border-radius: 6px;
+      background: #f3f4f6;
+      font-size: 8.5px;
+    }
+
+    .ae-mock-seg span {
+      padding: 1px 6px;
+      border-radius: 4px;
+    }
+
+    .ae-mock-seg .active {
+      background: #ffffff;
+      color: #2563eb;
+      border: 1px solid rgba(37, 99, 235, 0.35);
+      font-weight: 600;
+    }
+
+    /* Tier 9 (Z=128) · Pixel-Faithful Real Antielement Right Property Inspector (属性 · 文本框) */
+    .iso-t9-inspector {
+      left: 792px;
+      top: 64px;
+      width: 234px;
+      height: 536px;
+      border-radius: 14px;
+      transition-delay: 555ms;
+    }
+
+    .iso-rig.is-exploded .iso-t9-inspector { transform: translateZ(128px); }
+
+    .ae-mock-inspector {
+      padding: 13px 13px 11px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      background: #ffffff;
+      color: #111318;
+      font-size: 9.5px;
+    }
+
+    .ae-insp-sec {
+      padding-top: 9px;
+      border-top: 1px solid rgba(17, 19, 24, 0.07);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .ae-insp-sec-title {
+      font-size: 9.5px;
+      font-weight: 600;
+      color: #111318;
+      margin-bottom: 1px;
+    }
+
+    .ae-insp-row {
+      display: grid;
+      grid-template-columns: 46px 1fr;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .ae-insp-lbl {
+      font-size: 9px;
+      color: #6b7280;
+    }
+
+    .ae-mock-field {
+      height: 21px;
+      padding: 0 7px;
+      border-radius: 6px;
+      background: #ffffff;
+      border: 1px solid rgba(17, 19, 24, 0.12);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 9px;
+      color: #111318;
+    }
+
+    .ae-mock-field-pair {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 5px;
+    }
+
+    .ae-mock-slider {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .ae-slider-track {
+      flex: 1;
+      height: 3px;
+      border-radius: 999px;
+      background: rgba(17, 19, 24, 0.12);
+      position: relative;
+    }
+
+    .ae-slider-fill {
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      border-radius: 999px;
+      background: #c86446;
+    }
+
+    .ae-slider-thumb {
+      position: absolute;
+      top: 50%;
+      width: 9px;
+      height: 9px;
+      border-radius: 999px;
+      background: #ffffff;
+      border: 1.5px solid #c86446;
+      transform: translate(-50%, -50%);
+    }
+
+    /* Tier 10 (Z=140) · Blue Selection Box + Independent Mini Toolbar (Z=154) + Comment Pins */
+    .iso-t10-select {
+      left: 38px;
+      top: 178px;
+      width: 344px;
+      height: 80px;
+      pointer-events: none;
+      transition-delay: 600ms;
+      opacity: 0.96;
+    }
+
+    .iso-rig.is-exploded .iso-t10-select {
+      transform: translateZ(140px);
+      opacity: 1;
+    }
+
+    .iso-t11-minibar {
+      left: 38px;
+      top: 147px;
+      pointer-events: none;
+      transition-delay: 640ms;
+    }
+
+    .iso-rig.is-exploded .iso-t11-minibar {
+      transform: translateZ(154px);
+    }
+
+    .iso-t11-pins {
+      inset: 0;
+      pointer-events: none;
+      transition-delay: 660ms;
+    }
+
+    .iso-rig.is-exploded .iso-t11-pins {
+      transform: translateZ(148px);
+    }
+
+    /* Reverse collapse stagger so top layers settle gently first without clipping lower layers */
+    .iso-rig:not(.is-exploded) .iso-layer {
+      transition-duration: 780ms, 780ms, 520ms;
+    }
+    .iso-rig:not(.is-exploded) .iso-t11-pins { transition-delay: 0ms; }
+    .iso-rig:not(.is-exploded) .iso-t11-minibar { transition-delay: 15ms; }
+    .iso-rig:not(.is-exploded) .iso-t10-select { transition-delay: 35ms; }
+    .iso-rig:not(.is-exploded) .iso-t9-inspector { transition-delay: 55ms; }
+    .iso-rig:not(.is-exploded) .iso-t8-centerpill { transition-delay: 75ms; }
+    .iso-rig:not(.is-exploded) .iso-t7-topbar { transition-delay: 100ms; }
+    .iso-rig:not(.is-exploded) .iso-t6-arttag,
+    .iso-rig:not(.is-exploded) .iso-t6-btn2,
+    .iso-rig:not(.is-exploded) .iso-t6-btn1 { transition-delay: 125ms; }
+    .iso-rig:not(.is-exploded) .iso-t5-headline { transition-delay: 150ms; }
+    .iso-rig:not(.is-exploded) .iso-t4-sub,
+    .iso-rig:not(.is-exploded) .iso-t4-eyebrow { transition-delay: 175ms; }
+    .iso-rig:not(.is-exploded) .iso-t3-card3,
+    .iso-rig:not(.is-exploded) .iso-t3-card2,
+    .iso-rig:not(.is-exploded) .iso-t3-card1,
+    .iso-rig:not(.is-exploded) .iso-t3-art { transition-delay: 205ms; }
+    .iso-rig:not(.is-exploded) .iso-t2-navbtn,
+    .iso-rig:not(.is-exploded) .iso-t2-links,
+    .iso-rig:not(.is-exploded) .iso-t2-brand { transition-delay: 235ms; }
+    .iso-rig:not(.is-exploded) .iso-t1-sheet { transition-delay: 265ms; }
+
+    .iso-select-box {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      border: 1.5px solid #2563eb;
+      border-radius: 8px;
+      background: rgba(37, 99, 235, 0.035);
+      box-shadow: -10px 16px 28px rgba(37, 99, 235, 0.13);
+    }
+
+    .iso-handle {
+      position: absolute;
+      width: 7px;
+      height: 7px;
+      background: #ffffff;
+      border: 1.5px solid #2563eb;
+      border-radius: 2px;
+    }
+
+    .iso-handle.tl { top: -4px; left: -4px; }
+    .iso-handle.tr { top: -4px; right: -4px; }
+    .iso-handle.bl { bottom: -4px; left: -4px; }
+    .iso-handle.br { bottom: -4px; right: -4px; }
+
+    .ae-mock-mini-bar {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 27px;
+      padding: 0 9px;
+      border-radius: 999px;
+      background: #ffffff;
+      border: 1px solid rgba(17, 19, 24, 0.11);
+      box-shadow: -8px 12px 24px rgba(17, 19, 24, 0.15);
+      color: #111318;
+      font-size: 9px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .ae-mini-dot {
+      width: 11px;
+      height: 11px;
+      border-radius: 3px;
+      border: 1px solid rgba(17, 19, 24, 0.18);
+      display: inline-block;
+    }
+
+    .ae-mock-pin {
+      position: absolute;
+      width: 20px;
+      height: 20px;
+      border-radius: 999px 999px 999px 3px;
+      background: #4b5563;
+      color: #ffffff;
+      border: 1.5px solid #ffffff;
+      box-shadow: -5px 8px 16px rgba(0, 0, 0, 0.24);
+      font-size: 9px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .iso-rig.is-exploded .iso-b1,
+      .iso-rig.is-exploded .iso-b2,
+      .iso-rig.is-exploded .iso-b3,
+      .iso-rig.is-exploded .iso-b4,
+      .iso-rig.is-exploded .iso-b5,
+      .iso-rig.is-exploded .iso-b6,
+      .iso-rig.is-exploded .iso-b7,
+      .iso-rig.is-exploded .iso-b8 {
+        animation: none !important;
+      }
+      .iso-layer,
+      .iso-beam {
+        transition: none !important;
+      }
+    }
+
+    /* =====================================================================
+       ACT 2 · BOLD BENCHMARK (QUALITY & SPEED ONLY)
+       ===================================================================== */
+    .bench-section {
+      padding: calc(56px * var(--ae-density)) 0;
+      border-bottom: none;
+      background: transparent;
+    }
+
+    .bench-grid {
+      display: grid;
+      grid-template-columns: 1.05fr 1fr;
+      gap: 64px;
+      align-items: center;
+    }
+
+    .bench-card {
+      padding: 12px 0;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+    }
+
+    .bench-kicker {
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: var(--ae-accent);
+      margin-bottom: 10px;
+    }
+
+    .bench-big-num {
+      font-size: 84px;
+      line-height: 0.95;
+      font-weight: 600;
+      letter-spacing: -0.04em;
+      color: var(--ae-fg);
+      margin: 0 0 16px;
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+    }
+
+    .bench-big-num span {
+      color: var(--ae-accent);
+      font-size: 46px;
+    }
+
+    .bench-headline {
+      margin: 0 0 12px;
+      max-width: 520px;
+      font-size: 26px;
+      line-height: 1.3;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      text-wrap: balance;
+    }
+
+    .bench-note {
+      margin: 0;
+      max-width: 500px;
+      font-size: 14px;
+      color: var(--ae-fg-muted);
+      text-wrap: pretty;
+    }
+
+    .bench-bars {
+      gap: 28px;
+    }
+
+    .bench-metric-box + .bench-metric-box {
+      padding-top: 28px;
+      border-top: 1px solid var(--ae-border);
+    }
+
+    .bench-metric-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      margin-bottom: 10px;
+      font-size: 13.5px;
+      font-weight: 600;
+    }
+
+    .bench-track {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .bench-row {
+      display: grid;
+      grid-template-columns: 168px 1fr 78px;
+      align-items: center;
+      gap: 12px;
+      font-size: 12px;
+    }
+
+    .bench-bar-wrap {
+      height: 10px;
+      border-radius: 999px;
+      background: var(--ae-surface);
+      border: 1px solid var(--ae-border-strong);
+      overflow: hidden;
+    }
+
+    .bench-bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      transition: width 900ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .bench-bar-fill.primary {
+      background: linear-gradient(90deg, var(--ae-cta-obsidian) 0%, var(--ae-accent) 100%);
+    }
+
+    .bench-bar-fill.muted {
+      background: var(--ae-fg-subtle);
+      opacity: 0.45;
+    }
+
+    /* =====================================================================
+       ACT 3 · FULL-SCREEN PINNED REAL SCREENSHOT SHOWCASE (TOP CAPTION + 1/2/3)
+       ===================================================================== */
+    .story-section {
+      padding: calc(36px * var(--ae-density)) 0;
+      border-bottom: none;
+      background: transparent;
+    }
+
+    .story-scroll-track {
+      position: relative;
+    }
+
+    .story-scroll-track.is-scroll-pinned {
+      height: calc(var(--ae-viewport-h, 100vh) * 4);
+    }
+
+    .story-scroll-track.is-scroll-pinned .story-sticky-stage {
+      position: sticky;
+      top: 0;
+      height: var(--ae-viewport-h, 100vh);
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      padding: 16px 0;
+      will-change: transform;
+    }
+
+    .story-sheet {
+      background: transparent;
+      border: none;
+      box-shadow: none;
+      padding: 20px 0;
+    }
+
+    .story-scroll-track.is-scroll-pinned .story-sheet {
+      padding: 8px 0;
+    }
+
+    .story-head {
+      max-width: 720px;
+      margin-bottom: 24px;
+    }
+
+    .story-head.centered {
+      max-width: 760px;
+      margin: 0 auto 22px;
+      text-align: center;
+    }
+
+    .story-scroll-track.is-scroll-pinned .story-head.centered {
+      margin-bottom: 14px;
+    }
+
+    .story-h2 {
+      margin: 0 0 8px;
+      font-size: 34px;
+      line-height: 1.18;
+      font-weight: 600;
+      letter-spacing: -0.028em;
+      text-wrap: balance;
+    }
+
+    .story-scroll-track.is-scroll-pinned .story-h2 {
+      font-size: 28px;
+      margin-bottom: 0;
+    }
+
+    .story-showcase-wrap {
+      max-width: 1080px;
+      width: 100%;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .story-scroll-track.is-scroll-pinned .story-showcase-wrap {
+      gap: 12px;
+    }
+
+    .story-caption-line {
+      margin: 0 auto 4px;
+      max-width: 780px;
+      text-align: center;
+      font-size: 15px;
+      line-height: 1.55;
+      color: var(--ae-fg-muted);
+      transition: opacity 220ms ease;
+      text-wrap: balance;
+    }
+
+    .story-viewport {
+      width: 100%;
+      border-radius: calc(var(--ae-radius) + 4px);
+      border: 1px solid var(--ae-border-strong);
+      background: var(--ae-bg);
+      box-shadow: var(--ae-shadow-lg);
+      overflow: hidden;
+    }
+
+    .story-scroll-track.is-scroll-pinned .story-viewport {
+      width: min(100%, calc((100vh - 205px) * 1.565));
+      margin: 0 auto;
+    }
+
+    .story-screen-stack {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 2880 / 1840;
+      background: var(--ae-surface-elevated);
+      overflow: hidden;
+    }
+
+    .story-screen-slide {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      opacity: 0;
+      transform: scale(1.028) translateY(8px);
+      transition: opacity 460ms cubic-bezier(0.22, 1, 0.36, 1), transform 560ms cubic-bezier(0.22, 1, 0.36, 1);
+      pointer-events: none;
+    }
+
+    .story-screen-slide.active {
+      opacity: 1;
+      transform: scale(1) translateY(0);
+      pointer-events: auto;
+      z-index: 2;
+    }
+
+    .story-screen-slide img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    /* Slide 4 · Clean 3-Step Visual Workflow Diagram */
+    .flow-diagram-stage {
+      width: 100%;
+      height: 100%;
+      padding: 40px 48px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 32px;
+      background-color: var(--ae-bg);
+      background-image: radial-gradient(var(--ae-dot) 1px, transparent 1px);
+      background-size: 20px 20px;
+      overflow: hidden;
+    }
+
+    .flow-eyebrow {
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--ae-accent);
+      text-align: center;
+    }
+
+    .flow-track {
+      width: 100%;
+      max-width: 920px;
+      display: flex;
+      align-items: stretch;
+      justify-content: center;
+      gap: 16px;
+    }
+
+    .flow-node {
+      flex: 1 1 0;
+      min-width: 0;
+      padding: 28px 22px;
+      border-radius: calc(var(--ae-radius) + 4px);
+      background: var(--ae-surface);
+      border: 1px solid var(--ae-border-strong);
+      box-shadow: var(--ae-shadow-sm);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 12px;
+    }
+
+    .flow-node.highlight {
+      border-color: rgba(200, 100, 70, 0.36);
+      box-shadow: var(--ae-shadow-md);
+      background: linear-gradient(180deg, var(--ae-surface) 0%, var(--ae-accent-soft) 100%);
+    }
+
+    html[data-dark="true"] .flow-node.highlight {
+      border-color: rgba(217, 119, 87, 0.44);
+    }
+
+    .flow-node-icon {
+      width: 46px;
+      height: 46px;
+      border-radius: 13px;
+      background: var(--ae-surface-elevated);
+      border: 1px solid var(--ae-border);
+      color: var(--ae-fg);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .flow-node.highlight .flow-node-icon {
+      background: var(--ae-accent-soft);
+      border-color: rgba(200, 100, 70, 0.28);
+      color: var(--ae-accent);
+    }
+
+    .flow-node-title {
+      font-size: 16px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      color: var(--ae-fg);
+      line-height: 1.3;
+    }
+
+    .flow-node-sub {
+      font-size: 13px;
+      color: var(--ae-fg-muted);
+      line-height: 1.5;
+      text-wrap: balance;
+    }
+
+    .flow-connector {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--ae-fg-subtle);
+      flex-shrink: 0;
+    }
+
+    .flow-loop-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 18px;
+      border-radius: 999px;
+      background: var(--ae-surface);
+      border: 1px solid var(--ae-border-strong);
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--ae-fg-muted);
+      box-shadow: var(--ae-shadow-sm);
+    }
+
+    .story-controls-wrap {
+      display: flex;
+      justify-content: center;
+    }
+
+    .story-controls {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px;
+      border-radius: 999px;
+      background: var(--ae-surface);
+      border: 1px solid var(--ae-border-strong);
+      box-shadow: var(--ae-shadow-md);
+    }
+
+    .story-pill-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 18px;
+      border-radius: 24px;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--ae-fg-muted);
+      transition: all 180ms ease;
+    }
+
+    .story-pill-btn:hover {
+      color: var(--ae-fg);
+    }
+
+    .story-pill-btn.active {
+      background: var(--ae-cta-obsidian);
+      color: var(--ae-cta-fg);
+      box-shadow: var(--ae-shadow-sm);
+      font-weight: 600;
+    }
+
+    .story-pill-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 20px;
+      height: 20px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      background: var(--ae-surface);
+      color: var(--ae-fg);
+      border: 1px solid var(--ae-border);
+    }
+
+    .story-pill-btn.active .story-pill-num {
+      background: rgba(255, 255, 255, 0.16);
+      color: var(--ae-cta-fg);
+      border-color: transparent;
+    }
+
+    html[data-dark="true"] .story-pill-btn.active .story-pill-num {
+      background: rgba(17, 19, 24, 0.14);
+    }
+
+    /* =====================================================================
+       ACT 4 · COST EDGE & OWNERSHIP (OPEN-SOURCE / NO-LOGIN / LOCAL ONCE)
+       ===================================================================== */
+    .cost-section {
+      padding: calc(36px * var(--ae-density)) 0;
+      background: transparent;
+      border-bottom: none;
+    }
+
+    .cost-grid {
+      display: grid;
+      grid-template-columns: 1fr 1.12fr;
+      gap: 28px;
+      align-items: stretch;
+    }
+
+    .cost-card {
+      background: rgba(255, 255, 255, 0.78);
+      border: none;
+      border-radius: calc(var(--ae-radius) + 10px);
+      box-shadow: var(--ae-shadow-sheet);
+      padding: 40px 42px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 20px;
+      transition: transform 360ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 360ms cubic-bezier(0.22, 1, 0.36, 1);
+      will-change: transform;
+    }
+
+    .cost-card:hover {
+      transform: translateY(-6px);
+      box-shadow: var(--ae-shadow-sheet-hover);
+    }
+
+    .cost-card.winner {
+      background: var(--ae-surface);
+    }
+
+    html[data-dark="true"] .cost-card {
+      background: rgba(18, 20, 26, 0.78);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    html[data-dark="true"] .cost-card.winner {
+      background: var(--ae-surface);
+    }
+
+    .cost-list {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 13px;
+      font-size: 14.5px;
+    }
+
+    .cost-list li {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      text-wrap: pretty;
+    }
+
+    .ownership-strip {
+      margin-top: 44px;
+      padding-top: 32px;
+      border-top: 1px solid var(--ae-border);
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 32px;
+    }
+
+    .ownership-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 14px;
+    }
+
+    .ownership-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      background: var(--ae-surface);
+      border: 1px solid var(--ae-border-strong);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      color: var(--ae-fg);
+      margin-top: 2px;
+    }
+
+    .ownership-title {
+      margin: 0 0 4px;
+      font-size: 16px;
+      font-weight: 600;
+      letter-spacing: -0.015em;
+    }
+
+    .ownership-desc {
+      margin: 0;
+      font-size: 13.5px;
+      color: var(--ae-fg-muted);
+      line-height: 1.6;
+      text-wrap: pretty;
+    }
+
+    /* =====================================================================
+       ACT 5 · LIGHT SWISS DOWNLOAD BAND & FOOTER
+       ===================================================================== */
+    .download-band {
+      background: transparent;
+      padding: calc(36px * var(--ae-density)) 0 calc(48px * var(--ae-density));
+    }
+
+    .download-sheet {
+      padding: 52px 56px;
+      text-align: center;
+    }
+
+    .download-title {
+      margin: 0 0 10px;
+      font-size: 34px;
+      line-height: 1.18;
+      font-weight: 600;
+      letter-spacing: -0.025em;
+      text-wrap: balance;
+    }
+
+    .download-sub {
+      margin: 0 auto 28px;
+      max-width: 560px;
+      font-size: 15.5px;
+      color: var(--ae-fg-muted);
+      text-wrap: pretty;
+    }
+
+    .download-actions {
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .gatekeeper-tip {
+      margin: 28px auto 0;
+      max-width: 660px;
+      padding: 16px 18px;
+      border-radius: calc(var(--ae-radius) + 2px);
+      background: var(--ae-surface-elevated);
+      border: 1px solid var(--ae-border);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      text-align: left;
+    }
+
+    .gatekeeper-head {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 12.5px;
+      line-height: 1.45;
+      color: var(--ae-fg-muted);
+    }
+
+    .gatekeeper-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 999px;
+      background: var(--ae-accent);
+      flex-shrink: 0;
+    }
+
+    .gatekeeper-label {
+      font-weight: 600;
+      color: var(--ae-fg);
+    }
+
+    .gatekeeper-cmd-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 6px 8px 6px 14px;
+      border-radius: 10px;
+      background: var(--ae-surface);
+      border: 1px solid var(--ae-border-strong);
+      box-shadow: var(--ae-shadow-sm);
+    }
+
+    .gatekeeper-code-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+
+    .gatekeeper-code-wrap::-webkit-scrollbar {
+      display: none;
+    }
+
+    .gatekeeper-prompt {
+      color: var(--ae-accent);
+      font-weight: 600;
+      font-size: 12px;
+      user-select: none;
+      flex-shrink: 0;
+    }
+
+    .gatekeeper-code {
+      font-size: 12.5px;
+      color: var(--ae-fg);
+      white-space: nowrap;
+      letter-spacing: -0.01em;
+    }
+
+    .ae-copy-light {
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 30px;
+      padding: 0 13px;
+      border-radius: 24px;
+      background: var(--ae-surface-elevated);
+      border: 1px solid var(--ae-border-strong);
+      color: var(--ae-fg);
+      font-size: 12px;
+      font-weight: 500;
+      white-space: nowrap;
+      transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+    }
+
+    .ae-copy-light:hover { background: var(--ae-surface-hover); }
+    .ae-copy-light.copied {
+      background: var(--ae-success-soft);
+      border-color: var(--ae-success);
+      color: var(--ae-success);
+    }
+
+    /* =====================================================================
+       MONUMENTAL ZERO-GRAVITY WORDMARK STAGE
+       ===================================================================== */
+    .wordmark-stage {
+      position: relative;
+      padding: 128px 0 104px;
+      border-top: none;
+      background: transparent;
+      overflow: visible;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .wordmark-inner {
+      position: relative;
+      z-index: 2;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+    }
+
+    .giant-wordmark {
+      display: inline-flex;
+      align-items: baseline;
+      font-size: clamp(68px, 11.4vw, 164px);
+      line-height: 1.04;
+      letter-spacing: -0.045em;
+      perspective: 1200px;
+      transform-style: preserve-3d;
+    }
+
+    .wm-anti {
+      font-weight: 600;
+      color: var(--ae-fg);
+      display: inline-block;
+    }
+
+    .wm-element {
+      font-weight: 400;
+      color: var(--ae-fg-muted);
+      display: inline-flex;
+      align-items: baseline;
+      position: relative;
+    }
+
+    .wm-ele-wrap {
+      position: relative;
+      display: inline-flex;
+      align-items: baseline;
+    }
+
+    .wm-ele-char,
+    .wm-ment-char {
+      display: inline-block;
+      transform-origin: center center;
+      will-change: transform, opacity;
+    }
+
+    .wm-code-wrap {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 1.48em;
+      height: 0.78em;
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+      opacity: 0;
+      will-change: transform, opacity;
+      filter: drop-shadow(0 16px 32px rgba(17, 19, 24, 0.1));
+    }
+
+    .wm-code-wrap svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .site-footer {
+      padding: 28px 0 24px;
+      background: var(--ae-surface);
+      border-top: 1px solid var(--ae-border);
+      font-size: 13px;
+      color: var(--ae-fg-muted);
+    }
+
+    .footer-colophon {
+      margin-top: 16px;
+      padding-top: 14px;
+      border-top: 1px solid var(--ae-border);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      font-size: 12px;
+      color: var(--ae-fg-subtle);
+      text-align: center;
+      text-wrap: balance;
+    }
+
+    .footer-colophon-dot {
+      width: 5px;
+      height: 5px;
+      border-radius: 999px;
+      background: var(--ae-accent);
+      flex-shrink: 0;
+    }
+
+    /* =====================================================================
+       RESPONSIVE MOBILE & TABLET ADAPTATION
+       Desktop (>= 1121px) stays 100% pixel-identical to the approved design.
+       ===================================================================== */
+    @media (hover: none) {
+      .ae-floating-sheet:hover,
+      .cost-card:hover {
+        transform: none;
+        box-shadow: var(--ae-shadow-sheet);
+      }
+      .page-ambient-glow {
+        opacity: 0.45;
+      }
+    }
+
+    @media (max-width: 1120px) {
+      .ae-container { padding: 0 28px; }
+      .iso-viewport { height: 495px; }
+      .iso-rig { transform: scale(0.72) rotateX(var(--iso-rx, 46deg)) rotateZ(var(--iso-rz, 22deg)) translateY(16px); }
+      .bench-grid { gap: 40px; }
+      .bench-row { grid-template-columns: 152px 1fr 72px; }
+      .flow-diagram-stage { padding: 28px 28px; gap: 22px; }
+      .flow-node { padding: 20px 16px; }
+    }
+
+    @media (max-width: 900px) {
+      .ae-container { padding: 0 20px; }
+      .hero-coord { display: none; }
+      .site-hero { padding: 24px 0 24px; }
+      .hero-h1 { font-size: clamp(32px, 6.8vw, 48px); line-height: 1.14; margin: 4px 0 14px; }
+      .hero-sub { font-size: 15.5px; margin-bottom: 24px; }
+      .iso-viewport { height: 405px; }
+      .iso-rig { transform: scale(0.58) rotateX(var(--iso-rx, 46deg)) rotateZ(var(--iso-rz, 22deg)) translateY(12px); }
+      .bench-section,
+      .story-section,
+      .cost-section,
+      .download-band { padding: 28px 0; }
+      .bench-grid { grid-template-columns: 1fr; gap: 28px; }
+      .bench-big-num { font-size: 64px; margin-bottom: 12px; }
+      .bench-big-num span { font-size: 36px; }
+      .bench-headline { font-size: 22px; }
+      .cost-grid { grid-template-columns: 1fr; gap: 18px; }
+      .cost-card { padding: 28px 24px; }
+      .ownership-strip { grid-template-columns: 1fr; gap: 20px; margin-top: 28px; padding-top: 24px; }
+      .download-sheet { padding: 34px 24px; }
+      .wordmark-stage { padding: 84px 0 68px; overflow-x: clip; }
+      .giant-wordmark { font-size: clamp(44px, 11.2vw, 96px); }
+    }
+
+    @media (max-width: 768px) {
+      .story-head { margin-bottom: 16px; }
+      .story-head.centered { margin-bottom: 14px; }
+      .story-h2 { font-size: 25px; line-height: 1.24; }
+      .story-caption-line { font-size: 14px; line-height: 1.55; margin-bottom: 2px; }
+      .story-viewport { border-radius: 14px; touch-action: pan-y; }
+
+      /* Slide 4 Workflow Diagram: clean vertical 3-step cards on narrow screens */
+      .story-viewport[data-active-slide="3"] .story-screen-stack {
+        aspect-ratio: auto;
+        min-height: 0;
+      }
+      .story-viewport[data-active-slide="3"] .story-screen-slide.active {
+        position: relative;
+        height: auto;
+      }
+      .flow-diagram-stage {
+        padding: 20px 14px;
+        gap: 12px;
+        height: auto;
+      }
+      .flow-eyebrow {
+        font-size: 11px;
+        letter-spacing: 0.06em;
+      }
+      .flow-track {
+        flex-direction: column;
+        gap: 8px;
+      }
+      .flow-node {
+        flex: none;
+        display: grid;
+        grid-template-columns: 38px 1fr;
+        grid-template-rows: auto auto;
+        column-gap: 12px;
+        row-gap: 2px;
+        align-items: center;
+        text-align: left;
+        padding: 13px 14px;
+        border-radius: 14px;
+      }
+      .flow-node-icon {
+        grid-row: 1 / 3;
+        width: 38px;
+        height: 38px;
+        border-radius: 10px;
+      }
+      .flow-node-title {
+        font-size: 14.5px;
+      }
+      .flow-node-sub {
+        font-size: 12.5px;
+        line-height: 1.4;
+      }
+      .flow-connector svg {
+        width: 18px;
+        height: 18px;
+        transform: rotate(90deg);
+      }
+      .flow-loop-pill {
+        font-size: 11.5px;
+        padding: 8px 12px;
+        border-radius: 14px;
+        text-align: left;
+        line-height: 1.45;
+      }
+    }
+
+    @media (max-width: 700px) {
+      .iso-viewport { height: 315px; }
+      .iso-rig { transform: scale(0.45) rotateX(var(--iso-rx, 46deg)) rotateZ(var(--iso-rz, 22deg)) translateY(8px); }
+    }
+
+    @media (max-width: 600px) {
+      .ae-container { padding: 0 16px; }
+      .site-nav { padding: 8px 10px 0; }
+      .site-nav-inner { height: 50px; padding: 0 12px; gap: 8px; }
+      .site-brand { gap: 7px; }
+      .site-brand svg { width: 20px; height: 20px; }
+      .site-wordmark { font-size: 14px; }
+      .site-nav-actions { gap: 4px; }
+      .ae-icon-ghost { width: 32px; height: 32px; }
+      .ae-btn-obsidian.sm { height: 32px; padding: 0 12px; font-size: 12.5px; }
+
+      .site-hero { padding: 22px 0 16px; }
+      .hero-h1 { font-size: clamp(27px, 7.6vw, 38px); line-height: 1.2; margin: 2px 0 14px; }
+      .hero-line-muted { margin-bottom: 24px; }
+      .hero-select-box { padding: 2px 10px 4px; max-width: 100%; }
+      .hero-floating-pin { top: -21px; right: 6px; padding: 2px 8px; font-size: 9.5px; }
+      .hero-cursor-glide { right: -10px; bottom: -14px; width: 16px; height: 16px; }
+      .hero-sub { font-size: 14.5px; line-height: 1.6; margin-bottom: 20px; }
+      .hero-cta-row .ae-btn-obsidian.lg { height: 44px; padding: 0 22px; font-size: 14.5px; }
+      .hero-stage { margin-top: 12px; }
+
+      /* Benchmark rows: clean 2-line layout on narrow phones */
+      .bench-big-num { font-size: 56px; }
+      .bench-big-num span { font-size: 32px; }
+      .bench-headline { font-size: 20px; }
+      .bench-note { font-size: 13.5px; }
+      .bench-bars { gap: 20px; }
+      .bench-metric-box + .bench-metric-box { padding-top: 20px; }
+      .bench-track { gap: 12px; }
+      .bench-row {
+        grid-template-columns: 1fr auto;
+        row-gap: 6px;
+        column-gap: 10px;
+        font-size: 12.5px;
+      }
+      .bench-row > :first-child { order: 1; }
+      .bench-row > :last-child { order: 2; }
+      .bench-row > .bench-bar-wrap {
+        order: 3;
+        grid-column: 1 / -1;
+        height: 9px;
+      }
+
+      /* Showcase switcher: crisp 2x2 grid */
+      .story-controls-wrap { width: 100%; }
+      .story-controls {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 6px;
+        width: 100%;
+        padding: 6px;
+        border-radius: 20px;
+      }
+      .story-pill-btn {
+        justify-content: flex-start;
+        padding: 8px 10px;
+        gap: 6px;
+        font-size: 12px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .story-pill-num { width: 18px; height: 18px; font-size: 10.5px; flex-shrink: 0; }
+
+      /* Cost cards & Download sheet */
+      .ae-floating-sheet,
+      .download-sheet { padding: 26px 18px; border-radius: 20px; }
+      .cost-card { padding: 24px 18px; border-radius: 20px; gap: 16px; }
+      .cost-card h3 { font-size: 17.5px !important; line-height: 1.35; margin-bottom: 12px !important; text-wrap: balance; }
+      .cost-list { gap: 11px; font-size: 13.5px; }
+      .ownership-title { font-size: 15px; }
+      .ownership-desc { font-size: 13px; }
+
+      .download-title { font-size: 24px; }
+      .download-sub { font-size: 14px; margin-bottom: 20px; text-wrap: balance; }
+      .download-actions { flex-direction: column; width: 100%; gap: 10px; }
+      .download-actions .ae-btn-obsidian.lg,
+      .download-actions .ae-btn-hairline.lg { width: 100%; height: 46px; font-size: 14.5px; }
+      .gatekeeper-tip { margin-top: 20px; padding: 13px 14px; border-radius: 14px; }
+      .gatekeeper-head { font-size: 12px; }
+      .gatekeeper-cmd-bar { flex-direction: column; align-items: stretch; padding: 10px 12px; gap: 8px; }
+      .gatekeeper-code-wrap { align-items: flex-start; overflow-x: visible; }
+      .gatekeeper-code { font-size: 11.5px; white-space: pre-wrap; word-break: break-word; line-height: 1.5; }
+      .ae-copy-light { align-self: flex-end; height: 28px; padding: 0 12px; font-size: 11.5px; }
+
+      /* Wordmark & Footer */
+      .wordmark-stage { padding: 64px 0 54px; }
+      .giant-wordmark { font-size: clamp(34px, 11.2vw, 56px); }
+      .site-footer { padding: 22px 0 20px; }
+      .footer-top-row { justify-content: center !important; text-align: center; gap: 8px !important; }
+      .footer-colophon { font-size: 11.5px; margin-top: 14px; padding-top: 12px; }
+    }
+
+    @media (max-width: 540px) {
+      .iso-viewport { height: 248px; }
+      .iso-rig { transform: scale(0.345) rotateX(var(--iso-rx, 46deg)) rotateZ(var(--iso-rz, 22deg)) translateY(6px); }
+    }
+
+    @media (max-width: 395px) {
+      .iso-viewport { height: 222px; }
+      .iso-rig { transform: scale(0.305) rotateX(var(--iso-rx, 46deg)) rotateZ(var(--iso-rz, 22deg)) translateY(4px); }
+    }
+
+    @media (max-width: 355px) {
+      .iso-viewport { height: 196px; }
+      .iso-rig { transform: scale(0.268) rotateX(var(--iso-rx, 46deg)) rotateZ(var(--iso-rz, 22deg)) translateY(2px); }
+    }
+  </style>
+</head>
+<body>
+
+  <section
+    data-ae-frame="official-website-v2"
+    data-title="Antielement Design · Official Website"
+    data-note="5-act zero-repetition website: kinetic hero, 87% Neon benchmark, sticky real screenshot showcase, Google subscription & ownership"
+    data-width="1440"
+  >
+    <div class="page-ambient-glow" id="page-ambient-glow" aria-hidden="true"></div>
+    <!-- Sticky Floating Opaque Navbar -->
+    <header class="site-nav" data-dc-id="site-nav">
+      <div class="site-nav-inner">
+        <div class="site-brand">
+          <svg width="22" height="22" viewBox="16 16 68 68" fill="none" aria-hidden="true">
+            <path d="M 32.32 32.32 A 25 25 0 1 1 25 50" fill="none" stroke="currentColor" stroke-width="11.5" stroke-linecap="butt" />
+            <rect x="19.25" y="44.25" width="40.75" height="11.5" fill="var(--ae-accent)" />
+          </svg>
+          <span class="site-wordmark">
+            <span class="wm-bold">Antielement</span>
+            <span class="wm-light">Design</span>
+          </span>
+        </div>
+
+        <div class="site-nav-actions">
+          <button
+            type="button"
+            class="ae-icon-ghost"
+            id="lang-toggle-btn"
+            aria-label="切换语言"
+            title="Switch to English"
+          >
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m5 8 6 6" />
+              <path d="m4 14 6-6 2-3" />
+              <path d="M2 5h12" />
+              <path d="M7 2h1" />
+              <path d="m22 22-5-10-5 10" />
+              <path d="M14 18h6" />
+            </svg>
+          </button>
+          <a
+            class="ae-icon-ghost"
+            href="https://github.com/milkmikVC/antielement-design"
+            target="_blank"
+            rel="noreferrer"
+            aria-label="GitHub"
+            title="GitHub"
+          >
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="var(--ae-fg)" aria-hidden="true">
+              <path fill-rule="evenodd" clip-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
+            </svg>
+          </a>
+          <a class="ae-btn-obsidian sm" href="#sec-download" data-zh="立即下载" data-en="Download">立即下载</a>
+        </div>
+      </div>
+    </header>
+
+    <!-- ACT 1 · Creative Kinetic Hero (Slogan, Positioning & Primary Action ONLY) -->
+    <section class="site-hero" id="hero-canvas" data-dc-id="site-hero">
+      <div class="hero-coord hero-coord-left ae-num" id="hero-coord-xy">X: 720 · Y: 240</div>
+      <div class="hero-coord hero-coord-right">ANTIGRAVITY · MACOS &amp; WINDOWS</div>
+
+      <div class="ae-container">
+        <div class="hero-header">
+          <h1 class="hero-h1">
+            <span class="hero-line-muted" data-zh="源于 Claude Design，" data-en="From Claude Design.">源于 Claude Design，</span>
+            <span class="hero-line-focus">
+              <span class="hero-select-box">
+                <span class="hero-handle tl"></span>
+                <span class="hero-handle tr"></span>
+                <span class="hero-handle bl"></span>
+                <span class="hero-handle br"></span>
+                <span data-zh="不止于 Claude Design。" data-en="More than Claude Design.">不止于 Claude Design。</span>
+                <span class="hero-floating-pin">macOS · Windows</span>
+                <svg class="hero-cursor-glide" width="22" height="22" viewBox="0 0 24 24" fill="#14161b" stroke="#ffffff" stroke-width="1.5">
+                  <path d="M5 3l14 9-6.5 1.8L9.5 20z"/>
+                </svg>
+              </span>
+            </span>
+          </h1>
+
+          <p class="hero-sub" data-zh="为 Antigravity 打造的独立可视化画布，支持 Apple Silicon macOS 与 Windows，让探索、精修与交付一气呵成。" data-en="A dedicated visual canvas for Antigravity on Apple Silicon macOS and Windows—built to explore, refine, and ship effortlessly.">
+            为 Antigravity 打造的独立可视化画布，支持 Apple Silicon macOS 与 Windows，让探索、精修与交付一气呵成。
+          </p>
+
+          <div class="hero-cta-row">
+            <a class="ae-btn-obsidian lg" href="#sec-download" data-dc-id="hero-download-cta">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span data-zh="免费下载桌面端" data-en="Download Desktop App">免费下载桌面端</span>
+            </a>
+          </div>
+          <div style="margin-top:12px; font-size:12.5px; color:var(--ae-fg-subtle);" data-zh="支持苹果芯片 macOS 与 Windows" data-en="Available for Apple Silicon macOS &amp; Windows">
+            支持苹果芯片 macOS 与 Windows
+          </div>
+        </div>
+
+        <div class="hero-stage">
+          <div class="iso-viewport">
+            <div class="iso-rig" id="hero-iso-rig">
+              <div class="iso-ground-shadow" aria-hidden="true"></div>
+
+              <!-- Tier 0 (Z=0): Antielement Desktop Light Dot-Grid Canvas Base -->
+              <div class="iso-layer iso-chassis">
+                <div class="iso-slot iso-slot-canvas">
+                  <div class="iso-beam iso-beam-tall" style="left:0; top:0;"></div>
+                  <div class="iso-beam iso-beam-tall" style="right:0; top:0;"></div>
+                  <div class="iso-beam iso-beam-tall" style="left:0; bottom:0;"></div>
+                  <div class="iso-beam iso-beam-tall" style="right:0; bottom:0;"></div>
+                </div>
+                <div class="iso-slot iso-slot-inspector"></div>
+              </div>
+
+              <!-- Tier 1 (Z=14): Warm Kraft-Paper Website Sheet (#f3ece0) + Recessed Lift-Off Footprints -->
+              <div class="iso-layer iso-t1-sheet">
+                <div class="iso-layer-inner iso-plate-kraft iso-b1">
+                  <div class="kf-page-sheet">
+                    <div class="kf-nav-rule"></div>
+                    <!-- Faint dashed footprints showing where each atomic UI piece lifted off -->
+                    <div class="kf-ghost" style="left:24px; top:119px; width:348px; height:80px;"></div>
+                    <div class="kf-ghost" style="left:24px; top:264px; width:108px; height:30px;"></div>
+                    <div class="kf-ghost" style="left:142px; top:264px; width:88px; height:30px;"></div>
+                    <div class="kf-ghost" style="left:400px; top:74px; width:330px; height:218px;"></div>
+                    <div class="kf-ghost" style="left:24px; top:316px; width:224px; height:184px;"></div>
+                    <div class="kf-ghost" style="left:264px; top:316px; width:224px; height:184px;"></div>
+                    <div class="kf-ghost" style="left:504px; top:316px; width:226px; height:184px;"></div>
+                    <div class="kf-footer-line">
+                      <span style="font-family:var(--font-editorial); font-weight:600; color:#1c1916;">KŌBŌ STUDIO · KYOTO &amp; SHANGHAI</span>
+                      <span class="ae-mono">ISSUE 11 · 2026</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Tier 2 (Z=28): Website Navigation Dissected into 3 Independent Floating Pieces -->
+              <div class="iso-layer iso-t2-brand">
+                <div class="iso-layer-inner iso-b2">
+                  <div class="kf-brand-chip">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#d97757" stroke-width="2" aria-hidden="true">
+                      <path d="M5 20V11a7 7 0 0 1 14 0v9" />
+                      <circle cx="12" cy="11" r="2.5" fill="#d97757" />
+                    </svg>
+                    <span>KŌBŌ</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="iso-layer iso-t2-links">
+                <div class="iso-layer-inner iso-b2">
+                  <div class="kf-links-chip">
+                    <span data-zh="作品" data-en="Works">作品</span>
+                    <span data-zh="展览" data-en="Exhibitions">展览</span>
+                    <span data-zh="期刊" data-en="Journal">期刊</span>
+                    <span data-zh="事务所" data-en="Studio">事务所</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="iso-layer iso-t2-navbtn">
+                <div class="iso-layer-inner iso-b2">
+                  <div class="kf-nav-cta" data-zh="预约展厅" data-en="Visit Gallery">预约展厅</div>
+                </div>
+              </div>
+
+              <!-- Tier 3 (Z=42–58): Hero Architectural Illustration Card + 3 Independent Lower Kraft Cards -->
+              <div class="iso-layer iso-t3-art">
+                <div class="iso-layer-inner iso-plate-kraft iso-b3">
+                  <div class="kf-art-surface">
+                    <svg width="260" height="186" viewBox="0 0 260 186" fill="none" aria-hidden="true">
+                      <rect x="22" y="18" width="216" height="150" rx="12" stroke="rgba(28,25,22,0.16)" stroke-width="1" />
+                      <path d="M58 168V94a44 44 0 0 1 88 0v74" fill="#f3ece0" fill-opacity="0.72" stroke="#1c1916" stroke-width="1.5" />
+                      <path d="M126 168V108a34 34 0 0 1 68 0v60" fill="#ebe2d3" fill-opacity="0.65" stroke="#1c1916" stroke-width="1.3" />
+                      <circle cx="184" cy="54" r="18" fill="#d97757" fill-opacity="0.88" />
+                      <line x1="36" y1="168" x2="224" y2="168" stroke="#1c1916" stroke-width="1.4" />
+                      <path d="M74 168V122a28 28 0 0 1 56 0v46" stroke="rgba(28,25,22,0.22)" stroke-width="1" stroke-dasharray="3 3" />
+                    </svg>
+                  </div>
+                </div>
+              </div>
+
+              <div class="iso-layer iso-t3-card1">
+                <div class="iso-layer-inner iso-plate-kraft iso-b3">
+                  <div class="kf-card-body" style="background:#ebe2d3;">
+                    <div>
+                      <div class="kf-card-kicker">01 · EXHIBITION</div>
+                      <div class="kf-card-h3" data-zh="光影与夯土的静谧尺度" data-en="Light &amp; Rammed Earth">光影与夯土的静谧尺度</div>
+                    </div>
+                    <div>
+                      <div class="kf-card-desc" data-zh="京都秋季空间装置展，探索自然采光下的墙面肌理与回声。" data-en="Autumn architectural study of daylight, plaster grain, and quiet proportion.">京都秋季空间装置展，探索自然采光下的墙面肌理与回声。</div>
+                      <div class="kf-card-meta"><span>KYOTO</span><span>OCT 12 – NOV 30</span></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="iso-layer iso-t3-card2">
+                <div class="iso-layer-inner iso-plate-kraft iso-b4">
+                  <div class="kf-card-body" style="background:#d9e2dc;">
+                    <div>
+                      <div class="kf-card-kicker" style="color:#3c5e50;">02 · OBJECTS</div>
+                      <div class="kf-card-h3" data-zh="手工粗陶与温润木作" data-en="Stoneware &amp; Joinery">手工粗陶与温润木作</div>
+                    </div>
+                    <div>
+                      <div class="kf-card-desc" data-zh="限量 120 件柴烧器皿与白橡木榫卯托盘，随日常使用留痕。" data-en="Small-batch wood-fired stoneware and white oak trays shaped for daily ritual.">限量 120 件柴烧器皿与白橡木榫卯托盘，随日常使用留痕。</div>
+                      <div class="kf-card-meta"><span>EDITION 04</span><span>IN STOCK</span></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="iso-layer iso-t3-card3">
+                <div class="iso-layer-inner iso-plate-kraft iso-b5">
+                  <div class="kf-card-body" style="background:#e0dce5;">
+                    <div>
+                      <div class="kf-card-kicker" style="color:#5c5472;">03 · JOURNAL</div>
+                      <div class="kf-card-h3" data-zh="慢造物与材质档案" data-en="Materiality Archive">慢造物与材质档案</div>
+                    </div>
+                    <div>
+                      <div class="kf-card-desc" data-zh="第 11 期纸本年刊，记录十二位匠人对石材、宣纸与时间的访谈。" data-en="Printed monograph featuring twelve conversations on stone, paper, and patience.">第 11 期纸本年刊，记录十二位匠人对石材、宣纸与时间的访谈。</div>
+                      <div class="kf-card-meta"><span>ISSUE NO. 11</span><span>PRINT</span></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Tier 4 (Z=62): Independent Hero Eyebrow Pill & Subtitle Paragraph -->
+              <div class="iso-layer iso-t4-eyebrow">
+                <div class="iso-layer-inner iso-b4">
+                  <div class="kf-eyebrow-pill">
+                    <span style="width:5px; height:5px; border-radius:999px; background:#d97757;"></span>
+                    <span>ARCHITECTURE &amp; OBJECTS · EST. 2019</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="iso-layer iso-t4-sub">
+                <div class="iso-layer-inner iso-b4">
+                  <div class="kf-sub-float" data-zh="以自然材质、克制比例与手工温度，构筑经得起时间凝视的当代空间与日常器物。" data-en="Crafting calm architectural spaces and tactile objects shaped by light, stone, and quiet restraint.">
+                    以自然材质、克制比例与手工温度，构筑经得起时间凝视的当代空间与日常器物。
+                  </div>
+                </div>
+              </div>
+
+              <!-- Tier 5 (Z=80): Giant Editorial Serif Headline Floating Independently! -->
+              <div class="iso-layer iso-t5-headline">
+                <div class="iso-layer-inner iso-b5">
+                  <div class="kf-giant-h1" data-zh="让材质与光影，&#10;回归日常静谧。" data-en="Spaces shaped&#10;by quiet light.">让材质与光影，
+回归日常静谧。</div>
+                </div>
+              </div>
+
+              <!-- Tier 6 (Z=94): Independent Tactile CTA Buttons + Floating Artwork Tag -->
+              <div class="iso-layer iso-t6-btn1">
+                <div class="iso-layer-inner iso-b6">
+                  <div class="kf-btn-primary" data-zh="探索作品集 →" data-en="Explore Works →">探索作品集 →</div>
+                </div>
+              </div>
+
+              <div class="iso-layer iso-t6-btn2">
+                <div class="iso-layer-inner iso-b6">
+                  <div class="kf-btn-secondary" data-zh="阅读年刊" data-en="Read Journal">阅读年刊</div>
+                </div>
+              </div>
+
+              <div class="iso-layer iso-t6-arttag">
+                <div class="iso-layer-inner iso-b6">
+                  <div class="kf-art-tag">
+                    <span style="width:6px; height:6px; border-radius:999px; background:#d97757;"></span>
+                    <span>Kyoto Pavilion · Autumn 2026</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Tier 7 (Z=106): Pixel-Faithful Real Antielement Design Full-Width Top Titlebar -->
+              <div class="iso-layer iso-t7-topbar">
+                <div class="iso-layer-inner iso-plate-light ae-mock-topbar iso-b7">
+                  <div style="display:flex; align-items:center; gap:8px;">
+                    <div class="iso-traffic-dots" aria-hidden="true">
+                      <span style="background:#ff5f57;"></span>
+                      <span style="background:#febc2e;"></span>
+                      <span style="background:#28c840;"></span>
+                    </div>
+                    <span style="font-size:11px; letter-spacing:-0.02em;"><strong style="font-weight:600; color:#111318;">Antielement</strong> <span style="color:#6b7280;">Design</span></span>
+                    <span class="ae-mock-back-pill" data-zh="&lt; 设计稿" data-en="&lt; Designs">&lt; 设计稿</span>
+                    <span style="font-size:9.5px; color:#6b7280;">Kōbō / <strong style="color:#111318; font-weight:600;">Official Website ▾</strong></span>
+                  </div>
+
+                  <div style="display:flex; align-items:center; gap:11px; color:#525866;">
+                    <span style="width:6px; height:6px; border-radius:999px; background:#16a34a;"></span>
+                    <span class="ae-ico" aria-hidden="true">
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></svg>
+                    </span>
+                    <span class="ae-ico" aria-hidden="true">
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+                    </span>
+                    <span class="ae-ico" aria-hidden="true">
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                    </span>
+                    <span class="ae-ico" style="position:relative;" aria-hidden="true">
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                      <span style="position:absolute; top:-2px; right:-3px; width:5px; height:5px; border-radius:999px; background:#d97757; border:1px solid #f8f8f9;"></span>
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Tier 8 (Z=120): Antielement Center Floating Pill Toolbar (Lifted Independently!) -->
+              <div class="iso-layer iso-t8-centerpill">
+                <div class="iso-layer-inner iso-b7">
+                  <div class="ae-mock-pill">
+                    <span style="font-weight:500; color:#111318;">Kōbō · Desktop ▾</span>
+                    <span class="ae-mock-sep"></span>
+                    <span class="ae-ico" aria-hidden="true">
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+                    </span>
+                    <span class="ae-ico" aria-hidden="true">
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/></svg>
+                    </span>
+                    <span class="ae-mock-sep"></span>
+                    <span class="ae-mock-tool-active">
+                      <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><path d="M5 3l14 9-6.5 1.8L9.5 20z"/></svg>
+                    </span>
+                    <span class="ae-ico" aria-hidden="true">
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 11V6a2 2 0 0 0-4 0"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.9-5.9-2.5L3.3 16a2 2 0 0 1 2.9-2.7L8 15"/></svg>
+                    </span>
+                    <span class="ae-ico" aria-hidden="true">
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg>
+                    </span>
+                    <span class="ae-mock-sep"></span>
+                    <span class="ae-ico" style="opacity:0.42;" aria-hidden="true">
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>
+                    </span>
+                    <span class="ae-ico" style="opacity:0.42;" aria-hidden="true">
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg>
+                    </span>
+                    <span class="ae-mock-sep"></span>
+                    <div class="ae-mock-seg">
+                      <span class="active" data-zh="填充" data-en="Fill">填充</span>
+                      <span data-zh="适应" data-en="Fit">适应</span>
+                    </div>
+                    <span class="ae-ico" aria-hidden="true">
+                      <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+                    </span>
+                    <span class="ae-num" style="color:#111318; font-weight:500;">100% ▾</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Tier 9 (Z=128): Pixel-Faithful Real Antielement Right Property Inspector (属性 · 文本框) -->
+              <div class="iso-layer iso-t9-inspector">
+                <div class="iso-layer-inner iso-plate-light ae-mock-inspector iso-b7">
+                  <div>
+                    <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:2px;">
+                      <div style="display:flex; align-items:center; gap:5px;">
+                        <strong style="font-size:11px; color:#111318;" data-zh="属性" data-en="Properties">属性</strong>
+                        <span style="padding:1px 6px; border-radius:5px; background:#f3f4f6; color:#4b5563; font-size:8.5px;" data-zh="文本框" data-en="Text">文本框</span>
+                      </div>
+                      <span style="color:#9ca3af; font-size:11px;">×</span>
+                    </div>
+                    <div class="ae-mono" style="font-size:8px; color:#8b919d; margin-bottom:8px;">h1 · "让材质与光影，回归日常静谧。"</div>
+
+                    <div class="ae-insp-sec">
+                      <div class="ae-insp-sec-title" data-zh="文本" data-en="Typography">文本</div>
+                      <div class="ae-insp-row">
+                        <span class="ae-insp-lbl" data-zh="字体" data-en="Font">字体</span>
+                        <div class="ae-mock-field"><span>Iowan Serif</span><span style="color:#9ca3af;">▾</span></div>
+                      </div>
+                      <div class="ae-insp-row">
+                        <span class="ae-insp-lbl" data-zh="字重" data-en="Weight">字重</span>
+                        <div class="ae-mock-field"><span data-zh="中等 (500)" data-en="Medium (500)">中等 (500)</span><span style="color:#9ca3af;">▾</span></div>
+                      </div>
+                      <div class="ae-insp-row">
+                        <span class="ae-insp-lbl" data-zh="字号" data-en="Size">字号</span>
+                        <div class="ae-mock-field"><span class="ae-num">52</span><span style="color:#9ca3af;">px</span></div>
+                      </div>
+                      <div class="ae-insp-row">
+                        <span class="ae-insp-lbl" data-zh="行距/字距" data-en="Line/Trk">行距/字距</span>
+                        <div class="ae-mock-field-pair">
+                          <div class="ae-mock-field"><span class="ae-num">1.12</span><span style="color:#9ca3af;">lh</span></div>
+                          <div class="ae-mock-field"><span class="ae-num">-0.02</span><span style="color:#9ca3af;">em</span></div>
+                        </div>
+                      </div>
+                      <div class="ae-insp-row">
+                        <span class="ae-insp-lbl" data-zh="颜色" data-en="Color">颜色</span>
+                        <div class="ae-mock-field" style="justify-content:flex-start; gap:6px;">
+                          <span style="width:10px; height:10px; border-radius:3px; background:#191613; border:1px solid rgba(17,19,24,0.2);"></span>
+                          <span class="ae-mono">#191613</span>
+                        </div>
+                      </div>
+                      <div class="ae-insp-row">
+                        <span class="ae-insp-lbl" data-zh="对齐" data-en="Align">对齐</span>
+                        <div style="display:flex; align-items:center; justify-content:space-between; font-size:9px; color:#4b5563;">
+                          <span class="ae-ico" style="padding:3px 5px; border-radius:4px; background:rgba(37,99,235,0.12); color:#2563eb;" aria-hidden="true">
+                            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="15" y2="12"/><line x1="3" y1="18" x2="18" y2="18"/></svg>
+                          </span>
+                          <span class="ae-ico" aria-hidden="true">
+                            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="6" y1="12" x2="18" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg>
+                          </span>
+                          <span class="ae-ico" aria-hidden="true">
+                            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="9" y1="12" x2="21" y2="12"/><line x1="6" y1="18" x2="21" y2="18"/></svg>
+                          </span>
+                          <span style="width:1px; height:10px; background:#e5e7eb;"></span>
+                          <strong>B</strong>
+                          <em style="font-family:serif;">I</em>
+                          <span style="text-decoration:underline;">U</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="ae-insp-sec" style="margin-top:8px;">
+                      <div class="ae-insp-sec-title" data-zh="尺寸" data-en="Dimensions">尺寸</div>
+                      <div class="ae-insp-row">
+                        <span class="ae-insp-lbl" data-zh="宽/高" data-en="W / H">宽/高</span>
+                        <div class="ae-mock-field-pair">
+                          <div class="ae-mock-field"><span class="ae-num">344</span><span style="color:#9ca3af;">w</span></div>
+                          <div class="ae-mock-field"><span class="ae-num">82</span><span style="color:#9ca3af;">h</span></div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="ae-insp-sec" style="margin-top:8px;">
+                      <div class="ae-insp-sec-title" data-zh="布局" data-en="Layout">布局</div>
+                      <div class="ae-insp-row">
+                        <span class="ae-insp-lbl" data-zh="内边距" data-en="Padding">内边距</span>
+                        <div class="ae-mock-field"><span class="ae-mono" style="font-size:8px;">0px 24px 0px 24px</span></div>
+                      </div>
+                      <div class="ae-insp-row">
+                        <span class="ae-insp-lbl" data-zh="间距" data-en="Gap">间距</span>
+                        <div class="ae-mock-field"><span class="ae-mono">14px</span></div>
+                      </div>
+                    </div>
+
+                    <div class="ae-insp-sec" style="margin-top:8px;">
+                      <div class="ae-insp-sec-title" data-zh="外观" data-en="Appearance">外观</div>
+                      <div class="ae-insp-row">
+                        <span class="ae-insp-lbl" data-zh="填充" data-en="Fill">填充</span>
+                        <div class="ae-mock-field"><span style="display:inline-flex; align-items:center; gap:5px;"><span style="width:9px; height:9px; border-radius:2px; background:#f3ece0; border:1px solid rgba(45,36,26,0.2);"></span><span class="ae-mono">#f3ece0</span></span><span style="color:#9ca3af;" data-zh="无" data-en="None">无</span></div>
+                      </div>
+                      <div class="ae-insp-row">
+                        <span class="ae-insp-lbl" data-zh="圆角" data-en="Radius">圆角</span>
+                        <div class="ae-mock-slider">
+                          <div class="ae-slider-track"><div class="ae-slider-fill" style="width:45%;"></div><div class="ae-slider-thumb" style="left:45%;"></div></div>
+                          <span class="ae-num" style="font-size:8.5px; color:#4b5563;">12 px</span>
+                        </div>
+                      </div>
+                      <div class="ae-insp-row">
+                        <span class="ae-insp-lbl" data-zh="不透明度" data-en="Opacity">不透明度</span>
+                        <div class="ae-mock-slider">
+                          <div class="ae-slider-track"><div class="ae-slider-fill" style="width:100%;"></div><div class="ae-slider-thumb" style="left:100%;"></div></div>
+                          <span class="ae-num" style="font-size:8.5px; color:#4b5563;">100%</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div style="padding-top:8px; border-top:1px solid rgba(17,19,24,0.07); font-size:8px; color:#8b919d;" data-zh="更改将自动保存至设计稿 HTML" data-en="Changes save automatically to artifact HTML">
+                    更改将自动保存至设计稿 HTML
+                  </div>
+                </div>
+              </div>
+
+              <!-- Tier 10 (Z=140): Blue Selection Box around Floating H1 + Cursor -->
+              <div class="iso-layer iso-t10-select">
+                <div class="iso-layer-inner iso-b8">
+                  <div class="iso-select-box">
+                    <span class="iso-handle tl"></span>
+                    <span class="iso-handle tr"></span>
+                    <span class="iso-handle bl"></span>
+                    <span class="iso-handle br"></span>
+                    <svg style="position:absolute; right:-10px; bottom:-12px; filter:drop-shadow(-4px 6px 8px rgba(17,19,24,0.28));" width="18" height="18" viewBox="0 0 24 24" fill="#14161b" stroke="#ffffff" stroke-width="1.6">
+                      <path d="M5 3l14 9-6.5 1.8L9.5 20z"/>
+                    </svg>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Tier 11 (Z=154): Floating Mini Element Toolbar (Independent Layer!) -->
+              <div class="iso-layer iso-t11-minibar">
+                <div class="iso-layer-inner iso-b8">
+                  <div class="ae-mock-mini-bar">
+                    <span>TT <span class="ae-num">52</span> ▾</span>
+                    <span class="ae-mock-sep"></span>
+                    <span class="ae-mini-dot" style="background:#f3ece0;"></span>
+                    <span class="ae-mini-dot" style="background:#191613;"></span>
+                    <span class="ae-mini-dot" style="background:#d97757;"></span>
+                    <span class="ae-mock-sep"></span>
+                    <span class="ae-ico" aria-hidden="true">
+                      <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="15" y2="12"/><line x1="3" y1="18" x2="18" y2="18"/></svg>
+                    </span>
+                    <span class="ae-ico" aria-hidden="true">
+                      <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2" stroke-dasharray="3 2"/></svg>
+                    </span>
+                    <span class="ae-ico" aria-hidden="true">
+                      <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+                    </span>
+                    <span class="ae-ico" aria-hidden="true">
+                      <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="5" cy="12" r="1.2" fill="currentColor"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/><circle cx="19" cy="12" r="1.2" fill="currentColor"/></svg>
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Tier 11 (Z=148): Spatial Numbered Comment Pins (3 Independent Pins) -->
+              <div class="iso-layer iso-t11-pins">
+                <div class="iso-layer-inner iso-b8">
+                  <span class="ae-mock-pin ae-num" style="left:394px; top:176px;">1</span>
+                  <span class="ae-mock-pin ae-num" style="left:732px; top:132px;">2</span>
+                  <span class="ae-mock-pin ae-num" style="left:256px; top:372px;">3</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ACT 2 · Bold Benchmark (Quality & Speed Proof ONLY) -->
+    <section class="bench-section" id="sec-bench" data-dc-id="site-benchmark">
+      <div class="ae-container">
+        <div class="bench-grid">
+          <div class="bench-card">
+            <div class="bench-kicker" data-zh="REAL-WORLD BENCHMARK" data-en="REAL-WORLD BENCHMARK">REAL-WORLD BENCHMARK</div>
+            <div class="bench-big-num ae-num">87<span>%</span></div>
+            <h2 class="bench-headline" data-zh="在 87% 的界面实测中，Gemini 4 Neon + Antielement Design 优于 Opus 5.5 + Claude Design" data-en="In 87% of UI tests, Gemini 4 Neon + Antielement beats Opus 5.5 + Claude Design">
+              在 87% 的界面实测中，Gemini 4 Neon + Antielement Design 优于 Opus 5.5 + Claude Design
+            </h2>
+            <p class="bench-note" data-zh="基于 60+ 真实产品页面盲测与多轮迭代对比，兼顾更高视觉还原度与本地极速响应。" data-en="Blind-tested across 60+ real product pages for visual fidelity and local iteration speed.">
+              基于 60+ 真实产品页面盲测与多轮迭代对比，兼顾更高视觉还原度与本地极速响应。
+            </p>
+          </div>
+
+          <div class="bench-card bench-bars">
+            <div class="bench-metric-box">
+              <div class="bench-metric-head">
+                <span data-zh="视觉完成度与还原评分" data-en="Visual Craft & Fidelity Score">视觉完成度与还原评分</span>
+                <span class="ae-num" style="color:var(--ae-accent);">+16%</span>
+              </div>
+              <div class="bench-track">
+                <div class="bench-row">
+                  <span style="font-weight:600;">Neon + Antielement</span>
+                  <div class="bench-bar-wrap"><div class="bench-bar-fill primary" style="width:94%;"></div></div>
+                  <strong class="ae-num" style="text-align:right;">94 / 100</strong>
+                </div>
+                <div class="bench-row">
+                  <span style="color:var(--ae-fg-muted);">Opus 5.5 + Claude Design</span>
+                  <div class="bench-bar-wrap"><div class="bench-bar-fill muted" style="width:81%;"></div></div>
+                  <span class="ae-num" style="text-align:right; color:var(--ae-fg-muted);">81 / 100</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="bench-metric-box">
+              <div class="bench-metric-head">
+                <span data-zh="单轮原型迭代效率" data-en="Prototype Iteration Speed">单轮原型迭代效率</span>
+                <span class="ae-num" style="color:var(--ae-accent);">2.4×</span>
+              </div>
+              <div class="bench-track">
+                <div class="bench-row">
+                  <span style="font-weight:600;">Neon + Antielement</span>
+                  <div class="bench-bar-wrap"><div class="bench-bar-fill primary" style="width:92%;"></div></div>
+                  <strong class="ae-num" style="text-align:right;" data-zh="极速本地" data-en="Instant">极速本地</strong>
+                </div>
+                <div class="bench-row">
+                  <span style="color:var(--ae-fg-muted);">Opus 5.5 + Claude Design</span>
+                  <div class="bench-bar-wrap"><div class="bench-bar-fill muted" style="width:46%;"></div></div>
+                  <span class="ae-num" style="text-align:right; color:var(--ae-fg-muted);" data-zh="云端等待" data-en="Cloud Wait">云端等待</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ACT 3 · Full-Screen Pinned Real Screenshot Showcase (Top Caption + Bottom 1/2/3 Switcher) -->
+    <section class="story-section" id="sec-story" data-dc-id="site-sticky-story">
+      <div class="story-scroll-track" id="story-scroll-track">
+        <div class="story-sticky-stage">
+          <div class="ae-container">
+            <div class="story-sheet">
+              <div class="story-head centered">
+                <div class="bench-kicker" data-zh="PRODUCT SHOWCASE" data-en="PRODUCT SHOWCASE">PRODUCT SHOWCASE</div>
+                <h2 class="story-h2" data-zh="与你的 Antielement Design 一起探索并改进" data-en="Explore and refine together with your Antielement Design">
+                  与你的 Antielement Design 一起探索并改进
+                </h2>
+              </div>
+
+              <div class="story-showcase-wrap">
+                <p class="story-caption-line" id="story-active-caption">并排对比多方案画板，硬件加速缩放微调，50 步撤销重做与即时交互预览。</p>
+
+                <div class="story-viewport">
+                  <div class="story-screen-stack">
+                    <div class="story-screen-slide active" data-slide="0">
+                      <img id="story-img-0" alt="Antielement Design Multi-Artboard Canvas" />
+                    </div>
+                    <div class="story-screen-slide" data-slide="1">
+                      <img id="story-img-1" alt="Antielement Design System Sidebar" />
+                    </div>
+                    <div class="story-screen-slide" data-slide="2">
+                      <img id="story-img-2" alt="Antielement Design Home Gallery" />
+                    </div>
+                    <div class="story-screen-slide" data-slide="3">
+                      <div class="flow-diagram-stage">
+                        <div class="flow-eyebrow" data-zh="WORKFLOW · 精选设计规范如何驱动 GEMINI" data-en="WORKFLOW · HOW CURATED SPECS DRIVE GEMINI">
+                          WORKFLOW · 精选设计规范如何驱动 GEMINI
+                        </div>
+
+                        <div class="flow-track">
+                          <div class="flow-node">
+                            <div class="flow-node-icon">
+                              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+                            </div>
+                            <div class="flow-node-title" data-zh="精选 Claude Design 规范" data-en="Curated Claude Design Specs">精选 Claude Design 规范</div>
+                            <div class="flow-node-sub" data-zh="审美准则与内置 Skills" data-en="Craft rules &amp; built-in skills">审美准则与内置 Skills</div>
+                          </div>
+
+                          <div class="flow-connector" aria-hidden="true">
+                            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg>
+                          </div>
+
+                          <div class="flow-node highlight">
+                            <div class="flow-node-icon">
+                              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+                            </div>
+                            <div class="flow-node-title">Gemini 4 Neon / Carbon</div>
+                            <div class="flow-node-sub" data-zh="让模型真正懂设计规范" data-en="Native design-system awareness">让模型真正懂设计规范</div>
+                          </div>
+
+                          <div class="flow-connector" aria-hidden="true">
+                            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg>
+                          </div>
+
+                          <div class="flow-node">
+                            <div class="flow-node-icon">
+                              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 20h8"/><path d="M12 18v2"/></svg>
+                            </div>
+                            <div class="flow-node-title" data-zh="Antielement 实时画布" data-en="Antielement Live Canvas">Antielement 实时画布</div>
+                            <div class="flow-node-sub" data-zh="所见即所得，持续精修" data-en="Visual polish &amp; instant iteration">所见即所得，持续精修</div>
+                          </div>
+                        </div>
+
+                        <div class="flow-loop-pill">
+                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--ae-accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+                          <span data-zh="画布批注与设计系统持续回流，越改越贴合品牌风格" data-en="Canvas feedback &amp; design tokens continuously refine every pass">画布批注与设计系统持续回流，越改越贴合品牌风格</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="story-controls-wrap">
+                  <div class="story-controls" role="tablist" aria-label="Product views">
+                    <button type="button" class="story-pill-btn active" data-jump-story="0">
+                      <span class="story-pill-num ae-num">1</span>
+                      <span data-zh="极速画布" data-en="Canvas">极速画布</span>
+                    </button>
+                    <button type="button" class="story-pill-btn" data-jump-story="1">
+                      <span class="story-pill-num ae-num">2</span>
+                      <span data-zh="设计系统与锁定" data-en="Design System">设计系统与锁定</span>
+                    </button>
+                    <button type="button" class="story-pill-btn" data-jump-story="2">
+                      <span class="story-pill-num ae-num">3</span>
+                      <span data-zh="极简首页" data-en="Home Gallery">极简首页</span>
+                    </button>
+                    <button type="button" class="story-pill-btn" data-jump-story="3">
+                      <span class="story-pill-num ae-num">4</span>
+                      <span data-zh="精选设计 Skills" data-en="Design Skills">精选设计 Skills</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ACT 4 · Cost Edge (Google Subscription) + Ownership Strip (Open-Source / Zero-Login / Local) -->
+    <section class="cost-section" id="sec-cost" data-dc-id="site-cost">
+      <div class="ae-container">
+        <div class="story-head" style="max-width:680px;">
+          <div class="bench-kicker" data-zh="COST & OWNERSHIP" data-en="COST & OWNERSHIP">COST &amp; OWNERSHIP</div>
+          <h2 class="story-h2" data-zh="只需你的 Google 订阅，告别昂贵 API 与劣质中转" data-en="Just your Google subscription. Goodbye costly BYOK.">
+            只需你的 Google 订阅，告别昂贵 API 与劣质中转
+          </h2>
+        </div>
+
+        <div class="cost-grid">
+            <div class="cost-card">
+              <div>
+                <div style="font-size:12px; font-weight:600; color:var(--ae-fg-subtle); margin-bottom:6px;" data-zh="其他 AI 设计软件" data-en="OTHER AI DESIGN TOOLS">其他 AI 设计软件</div>
+                <h3 style="margin:0 0 18px; font-size:21px;" data-zh="BYOK 账单与额外会员焦虑" data-en="BYOK Bills & Extra Subscriptions">BYOK 账单与额外会员焦虑</h3>
+                <ul class="cost-list" style="color:var(--ae-fg-muted);">
+                  <li>
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="flex-shrink:0; margin-top:2px;"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                    <span data-zh="需要额外购买高价设计会员，或自己充值昂贵的官方 API Key" data-en="Requires costly software plans or expensive BYOK API keys">需要额外购买高价设计会员，或自己充值昂贵的官方 API Key</span>
+                  </li>
+                  <li>
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="flex-shrink:0; margin-top:2px;"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                    <span data-zh="为了省钱接入第三方中转，常常遇到掉线、限流或输出质量大打折扣" data-en="Cheaper third-party relays suffer from instability and degraded outputs">为了省钱接入第三方中转，常常遇到掉线、限流或输出质量大打折扣</span>
+                  </li>
+                </ul>
+              </div>
+              <div style="font-size:13px; color:var(--ae-fg-subtle);" data-zh="每一次改字、调边距都在烧掉额外费用" data-en="Every small iteration drains paid API credits">每一次改字、调边距都在烧掉额外费用</div>
+            </div>
+
+            <div class="cost-card winner">
+              <div>
+                <div style="font-size:12px; font-weight:600; color:var(--ae-accent); margin-bottom:6px;">ANTIELEMENT DESIGN + ANTIGRAVITY</div>
+                <h3 style="margin:0 0 18px; font-size:21px;" data-zh="直接消耗 Antigravity 额度，零额外成本" data-en="Runs Directly on Your Antigravity Quota">直接消耗 Antigravity 额度，零额外成本</h3>
+                <ul class="cost-list">
+                  <li>
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--ae-success)" stroke-width="2" style="flex-shrink:0; margin-top:2px;"><polyline points="20 6 9 17 4 12"/></svg>
+                    <span data-zh="只需拥有 Google 订阅即可通过 Antigravity 全速出图，不填 API Key、不用中转" data-en="Powered by your existing Google subscription—no BYOK keys or relays needed">只需拥有 Google 订阅即可通过 Antigravity 全速出图，不填 API Key、不用中转</span>
+                  </li>
+                  <li>
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--ae-success)" stroke-width="2" style="flex-shrink:0; margin-top:2px;"><polyline points="20 6 9 17 4 12"/></svg>
+                    <span data-zh="调间距、换字体、改圆角等日常微调完全本地即时完成，不消耗任何额度" data-en="Everyday spacing, font, and radius adjustments run locally with zero quota spent">调间距、换字体、改圆角等日常微调完全本地即时完成，不消耗任何额度</span>
+                  </li>
+                  <li>
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--ae-success)" stroke-width="2" style="flex-shrink:0; margin-top:2px;"><polyline points="20 6 9 17 4 12"/></svg>
+                    <span data-zh="使用最新的 Gemini 4 Neon 以及 Carbon 更强大的模型，产出更令人满意的结果" data-en="Powered by the latest Gemini 4 Neon and Carbon models for superior visual craft and results">使用最新的 Gemini 4 Neon 以及 Carbon 更强大的模型，产出更令人满意的结果</span>
+                  </li>
+                </ul>
+              </div>
+            </div>
+          </div>
+
+          <!-- 3-Column Ownership Strip (Stated ONCE) -->
+          <div class="ownership-strip" data-dc-id="site-ownership">
+            <div class="ownership-item">
+              <div class="ownership-icon">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+              </div>
+              <div>
+                <h3 class="ownership-title" data-zh="GPL-3.0 全开源" data-en="GPL-3.0 Open Source">GPL-3.0 全开源</h3>
+                <p class="ownership-desc" data-zh="全部源码公开透明，软件本身免费使用，没有任何付费解锁墙。" data-en="100% open-source codebase and completely free—no paywalls or locked tiers.">
+                  全部源码公开透明，软件本身免费使用，没有任何付费解锁墙。
+                </p>
+              </div>
+            </div>
+
+            <div class="ownership-item">
+              <div class="ownership-icon">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
+              </div>
+              <div>
+                <h3 class="ownership-title" data-zh="无需登录" data-en="Zero Sign-In">无需登录</h3>
+                <p class="ownership-desc" data-zh="不强制注册账号，也不绑任何云端工作区，安装打开就能用。" data-en="No account sign-up or cloud workspace lock-in—launch and start designing.">
+                  不强制注册账号，也不绑任何云端工作区，安装打开就能用。
+                </p>
+              </div>
+            </div>
+
+            <div class="ownership-item">
+              <div class="ownership-icon">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              </div>
+              <div>
+                <h3 class="ownership-title" data-zh="数据只留在电脑上" data-en="100% Local Privacy">数据只留在电脑上</h3>
+                <p class="ownership-desc" data-zh="每一页设计稿、规范与评论都纯本地存储，绝不上传第三方服务器。" data-en="Every design, guideline, and comment stays strictly on your computer—never uploaded.">
+                  每一页设计稿、规范与评论都纯本地存储，绝不上传第三方服务器。
+                </p>
+              </div>
+            </div>
+          </div>
+      </div>
+    </section>
+
+    <!-- ACT 5 · Light Swiss Download Band & Wordmark & Footer -->
+    <section class="download-band" id="sec-download" data-dc-id="site-download">
+      <div class="ae-container">
+        <div class="ae-floating-sheet download-sheet">
+          <div class="bench-kicker" style="margin-bottom:10px;">APPLE SILICON MACOS &amp; WINDOWS</div>
+          <h2 class="download-title" data-zh="开始使用 Antielement Design" data-en="Start designing with Antielement.">开始使用 Antielement Design</h2>
+          <p class="download-sub" data-zh="开源免费，安装后点击「从 Antigravity 开始 → 安装插件」即可开箱使用。" data-en="Free and open source. Click Start from Antigravity → Install Plugin after launching.">
+            开源免费，安装后点击「从 Antigravity 开始 → 安装插件」即可开箱使用。
+          </p>
+
+          <div class="download-actions">
+            <a class="ae-btn-obsidian lg" href="https://github.com/milkmikVC/antielement-design/releases/latest" target="_blank" rel="noreferrer">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span data-zh="下载 macOS 版 (Apple Silicon)" data-en="Download macOS (Apple Silicon)">下载 macOS 版 (Apple Silicon)</span>
+            </a>
+            <a class="ae-btn-hairline lg" href="https://github.com/milkmikVC/antielement-design/releases/latest" target="_blank" rel="noreferrer">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span data-zh="下载 Windows 版" data-en="Download Windows">下载 Windows 版</span>
+            </a>
+          </div>
+
+          <div class="gatekeeper-tip">
+            <div class="gatekeeper-head">
+              <span class="gatekeeper-dot" aria-hidden="true"></span>
+              <span class="gatekeeper-label" data-zh="macOS 首次打开提示" data-en="macOS First-Launch Tip">macOS 首次打开提示</span>
+              <span data-zh="在「隐私与安全性」点击仍要打开，或在终端运行：" data-en="Click Open Anyway in Privacy &amp; Security, or run in Terminal:">在「隐私与安全性」点击仍要打开，或在终端运行：</span>
+            </div>
+            <div class="gatekeeper-cmd-bar">
+              <div class="gatekeeper-code-wrap">
+                <span class="gatekeeper-prompt ae-mono" aria-hidden="true">$</span>
+                <code class="gatekeeper-code ae-mono">xattr -dr com.apple.quarantine "/Applications/Antielement Design.app"</code>
+              </div>
+              <button type="button" class="ae-copy-light" id="copy-xattr-btn" data-copy='xattr -dr com.apple.quarantine "/Applications/Antielement Design.app"'>
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                <span id="copy-xattr-label">复制命令</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Monumental Zero-Gravity Antielement Wordmark -->
+    <section class="wordmark-stage" id="sec-wordmark" data-dc-id="site-wordmark">
+      <div class="ae-container wordmark-inner">
+        <div class="giant-wordmark" aria-label="Antielement">
+          <span class="wm-anti">Anti</span><span class="wm-element"><span class="wm-ele-wrap"><span class="wm-ele-char" data-wm-ele="0">e</span><span class="wm-ele-char" data-wm-ele="1">l</span><span class="wm-ele-char" data-wm-ele="2">e</span><span class="wm-code-wrap" id="wm-code-mark" aria-hidden="true"><svg viewBox="0 0 220 120" fill="none"><path d="M 68 22 L 24 60 L 68 98" stroke="var(--ae-fg)" stroke-width="15" stroke-linecap="round" stroke-linejoin="round" /><path d="M 124 14 L 96 106" stroke="var(--ae-accent)" stroke-width="15" stroke-linecap="round" /><path d="M 152 22 L 196 60 L 152 98" stroke="var(--ae-fg)" stroke-width="15" stroke-linecap="round" stroke-linejoin="round" /></svg></span></span><span class="wm-ment-char" data-wm-ment="0">m</span><span class="wm-ment-char" data-wm-ment="1">e</span><span class="wm-ment-char" data-wm-ment="2">n</span><span class="wm-ment-char" data-wm-ment="3">t</span></span>
+        </div>
+      </div>
+    </section>
+
+    <footer class="site-footer" data-dc-id="site-footer">
+      <div class="ae-container">
+        <div class="footer-top-row" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:14px;">
+          <div style="display:flex; align-items:center;">
+            <span class="site-wordmark">
+              <span class="wm-bold">Antielement</span>
+              <span class="wm-light">Design</span>
+            </span>
+          </div>
+          <div class="ae-mono" style="font-size:12px;">antielement-design.com · GPL-3.0</div>
+        </div>
+        <div class="footer-colophon">
+          <span class="footer-colophon-dot" aria-hidden="true"></span>
+          <span data-zh="本官网完全由 Gemini 4 Neon + Antielement Design 设计与开发" data-en="This website was designed and built entirely with Gemini 4 Neon + Antielement Design">本官网完全由 Gemini 4 Neon + Antielement Design 设计与开发</span>
+        </div>
+      </div>
+    </footer>
+  </section>
+
+  <script>
+    const REAL_IMAGES = {"canvas_zh": "./assets/canvas-zh.webp", "canvas_en": "./assets/canvas-en.webp", "ds_zh": "./assets/ds-zh.webp", "ds_en": "./assets/ds-en.webp", "home_zh": "./assets/home-zh.webp", "home_en": "./assets/home-en.webp"};
+
+    const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{
+      "accentColor": "#c86446",
+      "radius": 14,
+      "density": 1,
+      "dark": false
+    }/*EDITMODE-END*/;
+
+    const tweakState = Object.assign({}, TWEAK_DEFAULTS);
+
+    function applyTweaks() {
+      const root = document.documentElement;
+      root.style.setProperty('--ae-accent', String(tweakState.accentColor || '#c86446'));
+      root.style.setProperty('--ae-radius', `${Number(tweakState.radius ?? 14)}px`);
+      root.style.setProperty('--ae-density', String(tweakState.density ?? 1));
+      root.setAttribute('data-dark', tweakState.dark ? 'true' : 'false');
+    }
+
+    // 1. Register message & tweaks listeners BEFORE announcing availability
+    window.addEventListener('message', (event) => {
+      const msg = event.data;
+      if (!msg || typeof msg !== 'object') return;
+    });
+
+    window.addEventListener('antielement:tweaks', (event) => {
+      Object.assign(tweakState, event.detail || {});
+      applyTweaks();
+    });
+
+    // 2. Notify host that Tweaks are ready
+    if (window.parent && window.parent !== window) { window.parent.postMessage({ type: '__edit_mode_available' }, '*'); }
+    applyTweaks();
+
+    // 3. Language switcher (updates both text and real app screenshots!)
+    let currentLang = 'zh';
+
+    function updateScreenshots(lang) {
+      const suffix = lang === 'en' ? '_en' : '_zh';
+      const heroImg = document.getElementById('hero-real-img');
+      const s0 = document.getElementById('story-img-0');
+      const s1 = document.getElementById('story-img-1');
+      const s2 = document.getElementById('story-img-2');
+      if (heroImg) heroImg.src = REAL_IMAGES['canvas' + suffix];
+      if (s0) s0.src = REAL_IMAGES['canvas' + suffix];
+      if (s1) s1.src = REAL_IMAGES['ds' + suffix];
+      if (s2) s2.src = REAL_IMAGES['home' + suffix];
+    }
+
+    const STORY_DATA = {
+      zh: [
+        '并排对比多方案画板，硬件加速缩放微调，50 步撤销重做与即时交互预览。',
+        '内置专属设计系统侧栏与四层锁定保护，支持钉选批注与多格式高清导出。',
+        '极简浅色画廊首页，零学习成本开箱即用，支持中英双语切换与自动升级。',
+        '精选来自 Claude Design 的设计规范与 Skills，内置反同质化审美准则，让你的 Gemini 更懂设计规范。'
+      ],
+      en: [
+        'Compare artboards side by side with GPU-smooth canvas tweaks, 50-step Undo, and Play preview.',
+        'Dedicated Design System sidebar, 4-layer locks, pinned comments, and native PNG/PDF/HTML export.',
+        'A calm gallery home with zero learning curve, instant bilingual toggle, and in-app updates.',
+        'Curated Claude Design guidelines and skills built right in—teaching your Gemini models real design craft.'
+      ]
+    };
+
+    let activeStory = 0;
+    const storyViewportEl = document.querySelector('.story-viewport');
+
+    function setActiveStory(idx) {
+      activeStory = Math.max(0, Math.min(3, Number(idx)));
+      const captionText = STORY_DATA[currentLang][activeStory];
+      document.querySelectorAll('.story-screen-slide').forEach((el, i) => {
+        el.classList.toggle('active', i === activeStory);
+      });
+      document.querySelectorAll('[data-jump-story]').forEach((el, i) => {
+        el.classList.toggle('active', i === activeStory);
+      });
+      if (storyViewportEl) {
+        storyViewportEl.setAttribute('data-active-slide', String(activeStory));
+      }
+      const captionEl = document.getElementById('story-active-caption');
+      if (captionEl) captionEl.textContent = captionText;
+    }
+
+    // Touch horizontal swipe support on mobile/tablet Showcase viewport
+    if (storyViewportEl) {
+      let swipeStartX = 0;
+      let swipeStartY = 0;
+      storyViewportEl.addEventListener('touchstart', (e) => {
+        if (!e.touches || e.touches.length !== 1) return;
+        swipeStartX = e.touches[0].clientX;
+        swipeStartY = e.touches[0].clientY;
+      }, { passive: true });
+      storyViewportEl.addEventListener('touchend', (e) => {
+        if (!e.changedTouches || e.changedTouches.length !== 1) return;
+        const dx = e.changedTouches[0].clientX - swipeStartX;
+        const dy = e.changedTouches[0].clientY - swipeStartY;
+        if (Math.abs(dx) >= 42 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+          const next = dx < 0 ? (activeStory + 1) % 4 : (activeStory + 3) % 4;
+          setActiveStory(next);
+        }
+      }, { passive: true });
+    }
+
+    function setLanguage(lang) {
+      currentLang = lang === 'en' ? 'en' : 'zh';
+      document.documentElement.lang = currentLang === 'en' ? 'en' : 'zh-CN';
+      const langBtn = document.getElementById('lang-toggle-btn');
+      if (langBtn) {
+        langBtn.title = currentLang === 'en' ? '切换为简体中文' : 'Switch to English';
+        langBtn.setAttribute('aria-label', langBtn.title);
+      }
+      document.querySelectorAll('[data-zh][data-en]').forEach((el) => {
+        el.textContent = el.getAttribute(currentLang === 'en' ? 'data-en' : 'data-zh');
+      });
+      const copyBtn = document.getElementById('copy-xattr-btn');
+      const copyLabel = document.getElementById('copy-xattr-label');
+      if (copyBtn && copyLabel && !copyBtn.classList.contains('copied')) {
+        copyLabel.textContent = currentLang === 'en' ? 'Copy' : '复制命令';
+      }
+      updateScreenshots(currentLang);
+      setActiveStory(activeStory);
+    }
+
+    const langBtn = document.getElementById('lang-toggle-btn');
+    if (langBtn) {
+      langBtn.addEventListener('click', () => setLanguage(currentLang === 'zh' ? 'en' : 'zh'));
+    }
+
+    // Init screenshots & default state
+    updateScreenshots('zh');
+    setActiveStory(0);
+
+    // 4. Global Interactive Canvas Cursor Glow & Coordinate Readout
+    const frameRoot = document.querySelector('[data-ae-frame="official-website-v2"]');
+    const coordLabel = document.getElementById('hero-coord-xy');
+    if (frameRoot) {
+      frameRoot.addEventListener('mousemove', (e) => {
+        const rect = frameRoot.getBoundingClientRect();
+        const x = Math.round(e.clientX - rect.left);
+        const y = Math.round(e.clientY - rect.top);
+        frameRoot.style.setProperty('--mx', `${x}px`);
+        frameRoot.style.setProperty('--my', `${y}px`);
+        if (coordLabel) coordLabel.textContent = `X: ${x} · Y: ${y}`;
+      });
+    }
+
+    // 5. Sticky Translucent Navbar + Full-Screen Pinned Scroll-Driven 1 / 2 / 3 / 4 Showcase
+    // Supports ALL 4 environments:
+    //   (1) Standalone browser (window scroll + native CSS position: sticky)
+    //   (2) Antielement Design FullWindowView (#ae-full-stage[data-ae-scroll-host="1"])
+    //   (3) Antielement Design In-Canvas Play Mode (.ae-frame-body[data-ae-scroll-host="1"])
+    //   (4) Antielement Design Canvas Fill View (virtual pan on #ae-canvas-world via transform)
+    const siteNav = document.querySelector('.site-nav');
+    const storyTrack = document.getElementById('story-scroll-track');
+    const storyStickyStage = storyTrack ? storyTrack.querySelector('.story-sticky-stage') : null;
+
+    function getNativeScrollHost() {
+      if (frameRoot && frameRoot.closest) {
+        const marked = frameRoot.closest('[data-ae-scroll-host="1"]');
+        if (marked) return marked;
+      }
+      const fullStage = document.getElementById('ae-full-stage');
+      if (fullStage) return fullStage;
+      if (frameRoot && frameRoot.closest) {
+        const playBody = frameRoot.closest('.ae-frame-body[data-playing="1"]');
+        if (playBody && playBody.scrollHeight > playBody.clientHeight + 4) {
+          return playBody;
+        }
+      }
+      return null;
+    }
+
+    function getCanvasStage() {
+      return document.getElementById('ae-canvas-stage');
+    }
+
+    function getCanvasWorld() {
+      return document.getElementById('ae-canvas-world');
+    }
+
+    function readWorldTransform() {
+      const world = getCanvasWorld();
+      const t = world && world.style ? world.style.transform : '';
+      if (!t) return null;
+      const m = t.match(/translate3d\(\s*([-\d.]+)px,\s*([-\d.]+)px[^)]*\)(?:\s*scale\(\s*([-\d.]+)\s*\))?/);
+      if (!m) return null;
+      return {
+        x: parseFloat(m[1]) || 0,
+        y: parseFloat(m[2]) || 0,
+        zoom: m[3] ? (parseFloat(m[3]) || 1) : 1
+      };
+    }
+
+    function isCanvasVirtualFillMode() {
+      if (getNativeScrollHost()) return false;
+      const stage = getCanvasStage();
+      if (!stage || !frameRoot) return false;
+      if (stage.getAttribute('data-view') !== 'single') return false;
+      if (stage.getAttribute('data-fit') !== 'fill') return false;
+      const wt = readWorldTransform();
+      if (wt) {
+        return wt.zoom > 0.92 && wt.zoom < 1.08;
+      }
+      const frameW = frameRoot.offsetWidth || 1;
+      const rectW = frameRoot.getBoundingClientRect().width || frameW;
+      const approxZoom = rectW / frameW;
+      return approxZoom > 0.92 && approxZoom < 1.08;
+    }
+
+    function getScrollTop() {
+      const host = getNativeScrollHost();
+      if (host) return host.scrollTop;
+      if (isCanvasVirtualFillMode()) {
+        const wt = readWorldTransform();
+        if (wt) return Math.max(0, -wt.y);
+        const stage = getCanvasStage();
+        const stageTop = stage ? stage.getBoundingClientRect().top : 0;
+        const frameTop = frameRoot.getBoundingClientRect().top;
+        return Math.max(0, stageTop - frameTop);
+      }
+      return window.scrollY || document.documentElement.scrollTop || 0;
+    }
+
+    let cachedVh = 0;
+    let cachedTrackTop = 0;
+    let cachedTrackScrollable = 0;
+
+    function getViewportHeight() {
+      const host = getNativeScrollHost();
+      if (host) return host.clientHeight || window.innerHeight;
+      if (isCanvasVirtualFillMode()) {
+        const stage = getCanvasStage();
+        return (stage && stage.clientHeight) || window.innerHeight;
+      }
+      return window.innerHeight;
+    }
+
+    function getTotalScrollHeight() {
+      const host = getNativeScrollHost();
+      if (host) return Math.max(host.scrollHeight, frameRoot ? frameRoot.scrollHeight : 0);
+      if (isCanvasVirtualFillMode()) {
+        return frameRoot ? frameRoot.scrollHeight : document.documentElement.scrollHeight;
+      }
+      return document.documentElement.scrollHeight;
+    }
+
+    function getOffsetTopWithin(el, ancestor) {
+      let y = 0;
+      let cur = el;
+      while (cur && cur !== ancestor && cur !== document.body) {
+        y += cur.offsetTop || 0;
+        cur = cur.offsetParent;
+      }
+      return y;
+    }
+
+    function refreshStoryGeometryCache() {
+      if (!storyTrack || !storyTrack.classList.contains('is-scroll-pinned')) {
+        cachedVh = 0;
+        cachedTrackTop = 0;
+        cachedTrackScrollable = 0;
+        return;
+      }
+      const nativeHost = getNativeScrollHost();
+      const virtualFill = isCanvasVirtualFillMode();
+      cachedVh = getViewportHeight();
+      const refRoot = nativeHost || (virtualFill ? frameRoot : null);
+      cachedTrackTop = getOffsetTopWithin(storyTrack, refRoot);
+      cachedTrackScrollable = Math.max(0, storyTrack.offsetHeight - cachedVh);
+    }
+
+    function syncNavScroll() {
+      if (!siteNav) return;
+      const virtualFill = isCanvasVirtualFillMode();
+      const scrollTop = getScrollTop();
+      const progress = Math.max(0, Math.min(1, scrollTop / 200));
+      siteNav.style.setProperty('--nav-shell-opacity', (1 - progress).toFixed(3));
+      siteNav.style.setProperty('--nav-shell-shift', `${(-progress * 8).toFixed(2)}px`);
+      siteNav.style.setProperty('--nav-shell-scale', (1 - progress * 0.08).toFixed(4));
+      siteNav.style.setProperty('--nav-content-opacity', (1 - progress * 0.68).toFixed(3));
+      if (virtualFill) {
+        siteNav.style.transform = `translate3d(0, ${scrollTop}px, 0)`;
+      } else if (siteNav.style.transform) {
+        siteNav.style.transform = '';
+      }
+    }
+
+    function updatePinnedMode() {
+      if (!storyTrack) return;
+      const inCanvasStage = Boolean(getCanvasStage());
+      const nativeHost = getNativeScrollHost();
+      const virtualFill = isCanvasVirtualFillMode();
+      const canScrollMode = !inCanvasStage || Boolean(nativeHost) || virtualFill;
+      const vh = getViewportHeight();
+      const vw = window.innerWidth || 1440;
+      const scrollable = getTotalScrollHeight() > vh + 200;
+      // Disable 400vh scroll-pinning on narrow mobile/tablet viewports where tap + swipe is much smoother
+      const shouldPin = canScrollMode && vw > 860 && vh >= 520 && vh <= 1600 && scrollable;
+      storyTrack.classList.toggle('is-scroll-pinned', shouldPin);
+      if (shouldPin) {
+        storyTrack.style.setProperty('--ae-viewport-h', `${Math.round(vh)}px`);
+      } else {
+        storyTrack.style.removeProperty('--ae-viewport-h');
+        if (storyStickyStage && storyStickyStage.style.transform) {
+          storyStickyStage.style.transform = '';
+        }
+      }
+      refreshStoryGeometryCache();
+    }
+
+    function syncStoryFromScroll() {
+      if (!storyTrack || !storyTrack.classList.contains('is-scroll-pinned')) {
+        if (storyStickyStage && storyStickyStage.style.transform) {
+          storyStickyStage.style.transform = '';
+        }
+        return;
+      }
+      if (cachedTrackScrollable <= 0) {
+        refreshStoryGeometryCache();
+        if (cachedTrackScrollable <= 0) return;
+      }
+      const virtualFill = isCanvasVirtualFillMode();
+      const scrollTop = getScrollTop();
+      const scrolledInto = scrollTop - cachedTrackTop;
+      const clampedOffset = Math.max(0, Math.min(cachedTrackScrollable, scrolledInto));
+      const p = clampedOffset / cachedTrackScrollable;
+
+      if (virtualFill && storyStickyStage) {
+        storyStickyStage.style.transform = `translate3d(0, ${clampedOffset}px, 0)`;
+      } else if (storyStickyStage && storyStickyStage.style.transform) {
+        storyStickyStage.style.transform = '';
+      }
+
+      const nextIdx = p < 0.25 ? 0 : p < 0.50 ? 1 : p < 0.75 ? 2 : 3;
+      if (nextIdx !== activeStory) {
+        setActiveStory(nextIdx);
+      }
+    }
+
+    let onIsoScroll = null;
+
+    function handleAllScroll() {
+      syncNavScroll();
+      syncStoryFromScroll();
+      if (onIsoScroll) onIsoScroll();
+    }
+
+    let hostObserversBound = false;
+    function bindHostObservers() {
+      if (hostObserversBound || typeof MutationObserver === 'undefined') return;
+      const stage = getCanvasStage();
+      const world = getCanvasWorld();
+      const frameBody = frameRoot && frameRoot.closest ? frameRoot.closest('.ae-frame-body') : null;
+      if (!stage && !world && !frameBody) return;
+      hostObserversBound = true;
+
+      if (world) {
+        // Run SYNCHRONOUSLY inside the MutationObserver microtask (same frame, BEFORE paint!)
+        // so counter-transforms composite in exact lockstep with #ae-canvas-world (0-frame lag).
+        const worldObs = new MutationObserver(handleAllScroll);
+        worldObs.observe(world, { attributes: true, attributeFilter: ['style'] });
+      }
+      if (stage) {
+        const stageObs = new MutationObserver(() => {
+          requestAnimationFrame(refreshScrollRig);
+        });
+        stageObs.observe(stage, { attributes: true, attributeFilter: ['data-view', 'data-fit'] });
+      }
+      if (frameBody) {
+        const bodyObs = new MutationObserver(() => {
+          requestAnimationFrame(refreshScrollRig);
+        });
+        bodyObs.observe(frameBody, { attributes: true, attributeFilter: ['data-playing', 'data-ae-scroll-host', 'style'] });
+      }
+    }
+
+    function refreshScrollRig() {
+      bindHostObservers();
+      updatePinnedMode();
+      syncNavScroll();
+      syncStoryFromScroll();
+      if (onIsoScroll) onIsoScroll();
+    }
+
+    refreshScrollRig();
+    requestAnimationFrame(refreshScrollRig);
+    setTimeout(refreshScrollRig, 60);
+    window.addEventListener('load', refreshScrollRig);
+    window.addEventListener('resize', refreshScrollRig, { passive: true });
+    window.addEventListener('antielement:playmode', refreshScrollRig);
+    window.addEventListener('scroll', handleAllScroll, { passive: true });
+    document.addEventListener('scroll', handleAllScroll, { capture: true, passive: true });
+
+    document.querySelectorAll('[data-jump-story]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.getAttribute('data-jump-story') || 0);
+        setActiveStory(idx);
+        if (storyTrack && storyTrack.classList.contains('is-scroll-pinned')) {
+          const nativeHost = getNativeScrollHost();
+          if (nativeHost || !getCanvasStage()) {
+            const trackTop = getOffsetTopWithin(storyTrack, nativeHost);
+            const totalScrollable = storyTrack.offsetHeight - getViewportHeight();
+            const stopFractions = [0.04, 0.35, 0.66, 0.94];
+            (nativeHost || window).scrollTo({
+              top: Math.max(0, trackTop + totalScrollable * stopFractions[idx]),
+              behavior: 'smooth'
+            });
+          }
+        }
+      });
+    });
+
+    // 6. Copy macOS command button
+    const copyBtn = document.getElementById('copy-xattr-btn');
+    const copyLabel = document.getElementById('copy-xattr-label');
+    if (copyBtn) {
+      copyBtn.addEventListener('click', () => {
+        const txt = copyBtn.getAttribute('data-copy');
+        if (navigator.clipboard && txt) {
+          navigator.clipboard.writeText(txt).catch(() => {});
+        }
+        copyBtn.classList.add('copied');
+        if (copyLabel) copyLabel.textContent = currentLang === 'en' ? 'Copied' : '已复制';
+        setTimeout(() => {
+          copyBtn.classList.remove('copied');
+          if (copyLabel) copyLabel.textContent = currentLang === 'en' ? 'Copy' : '复制命令';
+        }, 1500);
+      });
+    }
+
+    // 7. C2-Continuous requestAnimationFrame Zero-Gravity Astronaut Physics Engine
+    const wordmarkStage = document.getElementById('sec-wordmark');
+    const eleNodes = Array.from(document.querySelectorAll('[data-wm-ele]'));
+    const mentNodes = Array.from(document.querySelectorAll('[data-wm-ment]'));
+    const codeNode = document.getElementById('wm-code-mark');
+
+    function clamp01(v) {
+      return v < 0 ? 0 : v > 1 ? 1 : v;
+    }
+
+    function smootherstep(t) {
+      const x = clamp01(t);
+      return x * x * x * (x * (x * 6 - 15) + 10);
+    }
+
+    const ELE_PARAMS = [
+      { delay: 0.00, peak: 122, sway: -22, phase: 0.0, rx: 18, ry: -22 },
+      { delay: 0.09, peak: 136, sway:  18, phase: 1.1, rx: -14, ry: 24 },
+      { delay: 0.18, peak: 118, sway: -16, phase: 2.2, rx: 20, ry: 16 }
+    ];
+
+    const MENT_PARAMS = [
+      { delay: 0.27, peak: 128, sway:  22, phase: 0.4, rx: -18, ry: -20, bPhase: 0.0, bx:  1.6, brot:  1.3 },
+      { delay: 0.36, peak: 116, sway: -20, phase: 1.5, rx:  16, ry:  22, bPhase: 1.3, bx: -1.5, brot: -1.2 },
+      { delay: 0.45, peak: 134, sway:  19, phase: 2.6, rx: -12, ry: -18, bPhase: 2.6, bx:  1.7, brot:  1.1 },
+      { delay: 0.54, peak: 120, sway: -21, phase: 3.7, rx:  22, ry:  14, bPhase: 3.9, bx: -1.4, brot: -1.4 }
+    ];
+
+    const CODE_PARAM = { delay: 0.09, peak: 124, sway: 20, phase: 0.8 };
+    const FLIGHT_DURATION = 4.2;
+
+    let wmStartMs = null;
+    let wmRafId = null;
+
+    function computeFlightArc(p, param) {
+      const ampScale = Math.min(1, Math.max(0.45, (window.innerWidth || 1440) / 960));
+      const ant = 9 * ampScale * Math.pow(Math.sin(Math.PI * p), 2) * (1 - smootherstep(p / 0.22));
+      const leap = -param.peak * ampScale * Math.pow(Math.sin(Math.PI * p), 1.25);
+      const y = ant + leap;
+      const x = param.sway * ampScale * Math.sin(2.5 * Math.PI * p + param.phase) * Math.pow(Math.sin(Math.PI * p), 1.2);
+      const scaleY = 1 - 0.07 * Math.pow(Math.sin(Math.PI * p), 2) * (1 - smootherstep(p / 0.20));
+      return { x, y, scaleY };
+    }
+
+    function applyReducedWordmark() {
+      eleNodes.forEach((el) => {
+        el.style.opacity = '0';
+        el.style.transform = 'none';
+      });
+      if (codeNode) {
+        codeNode.style.opacity = '1';
+        codeNode.style.transform = 'translate(-50%, -50%) translate3d(0px, 0px, 0px)';
+      }
+      mentNodes.forEach((el) => {
+        el.style.transform = 'translate3d(0px, 0px, 0px) rotateZ(540deg)';
+        el.style.color = 'var(--ae-fg)';
+      });
+    }
+
+    function tickWordmark(nowMs) {
+      if (wmStartMs === null) wmStartMs = nowMs;
+      const elapsedSec = (nowMs - wmStartMs) / 1000;
+
+      // 1. ele letters: jump, lateral sway, somersault, smoothly fade out near apex
+      eleNodes.forEach((el, idx) => {
+        const param = ELE_PARAMS[idx];
+        const localT = elapsedSec - param.delay;
+        if (localT <= 0) {
+          el.style.opacity = '1';
+          el.style.transform = 'translate3d(0px, 0px, 0px)';
+          return;
+        }
+        const p = clamp01(localT / FLIGHT_DURATION);
+        const arc = computeFlightArc(p, param);
+        const rotZ = 540 * smootherstep(p);
+        const rotX = param.rx * Math.sin(Math.PI * p) * Math.cos(1.5 * Math.PI * p);
+        const rotY = param.ry * Math.sin(Math.PI * p) * Math.sin(1.8 * Math.PI * p);
+        const fade = 1 - smootherstep((p - 0.38) / 0.20);
+        const scale = (1 - 0.24 * smootherstep((p - 0.38) / 0.20)) * arc.scaleY;
+        el.style.opacity = fade.toFixed(4);
+        el.style.transform = `translate3d(${arc.x.toFixed(2)}px, ${arc.y.toFixed(2)}px, ${(28 * Math.sin(Math.PI * p)).toFixed(2)}px) rotateX(${rotX.toFixed(2)}deg) rotateY(${rotY.toFixed(2)}deg) rotateZ(${rotZ.toFixed(2)}deg) scale(${scale.toFixed(4)})`;
+      });
+
+      // 2. </> code mark: materializes mid-air on the same smooth swaying arc, lands & breathes forever
+      if (codeNode) {
+        const localT = elapsedSec - CODE_PARAM.delay;
+        if (localT <= 0) {
+          codeNode.style.opacity = '0';
+          codeNode.style.transform = 'translate(-50%, -50%) translate3d(0px, 0px, 0px) scale(0.76)';
+        } else if (localT < FLIGHT_DURATION) {
+          const p = clamp01(localT / FLIGHT_DURATION);
+          const arc = computeFlightArc(p, CODE_PARAM);
+          const fadeIn = smootherstep((p - 0.36) / 0.22);
+          const tilt = -18 * (1 - smootherstep((p - 0.36) / 0.56)) * Math.sin(Math.PI * p);
+          const scale = (0.78 + 0.22 * fadeIn) * arc.scaleY;
+          codeNode.style.opacity = fadeIn.toFixed(4);
+          codeNode.style.transform = `translate(-50%, -50%) translate3d(${arc.x.toFixed(2)}px, ${arc.y.toFixed(2)}px, ${(24 * Math.sin(Math.PI * p)).toFixed(2)}px) rotateZ(${tilt.toFixed(2)}deg) scale(${scale.toFixed(4)})`;
+        } else {
+          const post = localT - FLIGHT_DURATION;
+          const env = smootherstep(post / 1.4);
+          const by = -4.0 * env * (0.5 - 0.5 * Math.cos(1.10 * post + 0.4));
+          const bx = 1.2 * env * Math.sin(0.70 * post + 0.4);
+          const brot = 1.1 * env * Math.sin(0.80 * post + 0.4);
+          codeNode.style.opacity = '1';
+          codeNode.style.transform = `translate(-50%, -50%) translate3d(${bx.toFixed(2)}px, ${by.toFixed(2)}px, 0px) rotateZ(${brot.toFixed(2)}deg)`;
+        }
+      }
+
+      // 3. ment letters: jump, lateral sway, unbroken 540deg somersault, land inverted & breathe forever
+      mentNodes.forEach((el, idx) => {
+        const param = MENT_PARAMS[idx];
+        const localT = elapsedSec - param.delay;
+        if (localT <= 0) {
+          el.style.transform = 'translate3d(0px, 0px, 0px)';
+          el.style.color = 'var(--ae-fg-muted)';
+          return;
+        }
+        if (localT < FLIGHT_DURATION) {
+          const p = clamp01(localT / FLIGHT_DURATION);
+          const arc = computeFlightArc(p, param);
+          const rotZ = 540 * smootherstep(p);
+          const rotX = param.rx * Math.sin(Math.PI * p) * Math.cos(1.5 * Math.PI * p);
+          const rotY = param.ry * Math.sin(Math.PI * p) * Math.sin(1.8 * Math.PI * p);
+          el.style.color = p > 0.14 ? 'var(--ae-fg)' : 'var(--ae-fg-muted)';
+          el.style.transform = `translate3d(${arc.x.toFixed(2)}px, ${arc.y.toFixed(2)}px, ${(30 * Math.sin(Math.PI * p)).toFixed(2)}px) rotateX(${rotX.toFixed(2)}deg) rotateY(${rotY.toFixed(2)}deg) rotateZ(${rotZ.toFixed(2)}deg) scaleY(${arc.scaleY.toFixed(4)})`;
+        } else {
+          const post = localT - FLIGHT_DURATION;
+          const env = smootherstep(post / 1.4);
+          const by = -3.8 * env * (0.5 - 0.5 * Math.cos(1.15 * post + param.bPhase));
+          const bx = param.bx * env * Math.sin(0.75 * post + param.bPhase);
+          const brot = 540 + param.brot * env * Math.sin(0.85 * post + param.bPhase);
+          el.style.color = 'var(--ae-fg)';
+          el.style.transform = `translate3d(${bx.toFixed(2)}px, ${by.toFixed(2)}px, 0px) rotateZ(${brot.toFixed(2)}deg)`;
+        }
+      });
+
+      wmRafId = requestAnimationFrame(tickWordmark);
+    }
+
+    function startWordmark() {
+      if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        applyReducedWordmark();
+        return;
+      }
+      if (wmRafId !== null) cancelAnimationFrame(wmRafId);
+      wmStartMs = null;
+      wmRafId = requestAnimationFrame(tickWordmark);
+    }
+
+    if (wordmarkStage) {
+      wordmarkStage.addEventListener('click', startWordmark);
+      if ('IntersectionObserver' in window) {
+        let started = false;
+        const wmObs = new IntersectionObserver((entries) => {
+          for (const entry of entries) {
+            if (entry.isIntersecting && !started) {
+              started = true;
+              startWordmark();
+            }
+          }
+        }, { threshold: 0.18 });
+        wmObs.observe(wordmarkStage);
+      } else {
+        startWordmark();
+      }
+    }
+
+    // 8. 21-Piece 11-Tier 3D Oblique Exploded UI Anatomy Controller, Scroll Collapse & Camera Parallax
+    const isoRig = document.getElementById('hero-iso-rig');
+    const isoHeroZone = document.getElementById('hero-canvas');
+    let isoEntranceReady = false;
+    let isoScrollZone = 'top'; // 'top' | 'scrolled'
+    let isoManualOverride = false;
+    let isoEntranceTimer = null;
+
+    function setIsoExploded(exploded) {
+      if (!isoRig) return;
+      isoRig.classList.toggle('is-exploded', Boolean(exploded));
+    }
+
+    function syncIsoFromScroll() {
+      if (!isoRig) return;
+      const scrollTop = getScrollTop();
+      // Collapse smoothly once the user starts scrolling down while the Hero render is still in full view
+      if (scrollTop >= 85) {
+        if (isoEntranceTimer) {
+          clearTimeout(isoEntranceTimer);
+          isoEntranceTimer = null;
+        }
+        isoEntranceReady = true;
+        if (isoScrollZone !== 'scrolled') {
+          isoScrollZone = 'scrolled';
+          isoManualOverride = false;
+        }
+        if (!isoManualOverride) {
+          setIsoExploded(false);
+        }
+      } else if (scrollTop <= 28) {
+        if (isoScrollZone !== 'top') {
+          isoScrollZone = 'top';
+          isoManualOverride = false;
+        }
+        if (isoEntranceReady && !isoManualOverride) {
+          setIsoExploded(true);
+        }
+      }
+    }
+
+    if (isoRig) {
+      onIsoScroll = syncIsoFromScroll;
+      const reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const startScrollTop = getScrollTop();
+
+      if (startScrollTop >= 85) {
+        isoEntranceReady = true;
+        isoScrollZone = 'scrolled';
+        setIsoExploded(false);
+      } else if (reducedMotion) {
+        isoEntranceReady = true;
+        setIsoExploded(true);
+      } else {
+        // Play crisp load-in explode animation from flat -> 21-piece 3D stack
+        setIsoExploded(false);
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            isoEntranceTimer = setTimeout(() => {
+              isoEntranceTimer = null;
+              isoEntranceReady = true;
+              if (getScrollTop() < 85 && !isoManualOverride) {
+                setIsoExploded(true);
+              }
+            }, 240);
+          });
+        });
+      }
+
+      isoRig.addEventListener('click', () => {
+        if (isoEntranceTimer) {
+          clearTimeout(isoEntranceTimer);
+          isoEntranceTimer = null;
+        }
+        isoEntranceReady = true;
+        isoManualOverride = true;
+        setIsoExploded(!isoRig.classList.contains('is-exploded'));
+      });
+
+      // Smooth damped mouse-driven 3D camera tilt parallax
+      let targetRx = 46;
+      let targetRz = 22;
+      let curRx = 46;
+      let curRz = 22;
+      let isoCamRaf = null;
+
+      function tickIsoCamera() {
+        curRx += (targetRx - curRx) * 0.085;
+        curRz += (targetRz - curRz) * 0.085;
+        isoRig.style.setProperty('--iso-rx', `${curRx.toFixed(2)}deg`);
+        isoRig.style.setProperty('--iso-rz', `${curRz.toFixed(2)}deg`);
+        if (Math.abs(targetRx - curRx) > 0.03 || Math.abs(targetRz - curRz) > 0.03) {
+          isoCamRaf = requestAnimationFrame(tickIsoCamera);
+        } else {
+          isoCamRaf = null;
+        }
+      }
+
+      function scheduleIsoCam() {
+        if (isoCamRaf === null) {
+          isoCamRaf = requestAnimationFrame(tickIsoCamera);
+        }
+      }
+
+      if (isoHeroZone) {
+        isoHeroZone.addEventListener('mousemove', (e) => {
+          const rect = isoHeroZone.getBoundingClientRect();
+          const nx = ((e.clientX - rect.left) / Math.max(1, rect.width) - 0.5) * 2;
+          const ny = ((e.clientY - rect.top) / Math.max(1, rect.height) - 0.5) * 2;
+          targetRx = 46 - ny * 3.2;
+          targetRz = 22 - nx * 4.5;
+          scheduleIsoCam();
+        });
+        isoHeroZone.addEventListener('mouseleave', () => {
+          targetRx = 46;
+          targetRz = 22;
+          scheduleIsoCam();
+        });
+      }
+    }
+  </script>
+</body>
+</html>
