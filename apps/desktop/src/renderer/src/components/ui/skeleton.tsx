@@ -1,4 +1,5 @@
 import React from 'react';
+import { getTitlebarPaddingClass } from '../../lib/platform';
 import { cn } from '../../lib/utils';
 
 interface SkeletonProps extends React.HTMLAttributes<HTMLDivElement> {}
@@ -75,7 +76,9 @@ export const HomeSkeleton: React.FC = () => (
     aria-label="Loading workspace"
     className="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground"
   >
-    <header className="ae-drag-region flex h-[54px] shrink-0 items-center justify-between gap-4 pl-[84px] pr-5">
+    <header
+      className={`ae-drag-region flex h-[54px] shrink-0 items-center justify-between gap-4 ${getTitlebarPaddingClass('pr-5')}`}
+    >
       <div className="flex items-center gap-3">
         <Skeleton className="h-5 w-36 rounded-md" />
         <Skeleton className="h-6 w-20 rounded-full" />

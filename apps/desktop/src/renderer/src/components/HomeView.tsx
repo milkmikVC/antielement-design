@@ -13,6 +13,7 @@ import googleSansLatinExtUrl from '../assets/fonts/google-sans-latin-ext.woff2?u
 import googleSansLatinUrl from '../assets/fonts/google-sans-latin.woff2?url';
 import { useI18n, type DesktopMessages } from '../i18n';
 import type { Translator } from '@antielement/shared/i18n';
+import { getTitlebarPaddingClass } from '../lib/platform';
 import { buildThumbnailHtml, type ThumbnailPreviewPayload } from '../lib/singleCanvasRuntime';
 import {
   ArtifactActionMenu,
@@ -711,7 +712,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
       onDrop={handleDrop}
     >
       {/* Topbar: Wordmark + Artifacts Count | Language + Antigravity + Import + New */}
-      <header className="ae-drag-region flex h-[54px] shrink-0 items-center justify-between gap-4 pl-[84px] pr-5">
+      <header
+        className={`ae-drag-region flex h-[54px] shrink-0 items-center justify-between gap-4 ${getTitlebarPaddingClass('pr-5')}`}
+      >
         <div className="flex min-w-0 items-center gap-3.5">
           <div className="flex shrink-0 items-center gap-2 select-none">
             <div className="flex items-baseline gap-1.5 text-[16px] leading-none">

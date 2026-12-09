@@ -108,7 +108,7 @@ export const enMessages = {
   'home.timeDaysAgo': '{count}d ago',
 
   'canvas.backToHome': 'Back to Home',
-  'canvas.backToHomeShortcut': 'Back to Home (⌘⇧H)',
+  'canvas.backToHomeShortcut': 'Back to Home ({shortcut})',
   'canvas.toggleDsSidebarAria': 'Toggle Design System Sidebar',
   'canvas.hideDsSidebar': 'Hide Design System Sidebar',
   'canvas.showDsSidebar': 'Show Design System Sidebar',
@@ -179,8 +179,8 @@ export const enMessages = {
   'canvas.noticeDsLockedEditTokens': 'Design System is locked. Unlock it to edit tokens.',
   'canvas.undoAria': 'Undo',
   'canvas.redoAria': 'Redo',
-  'canvas.undoTooltip': 'Undo (⌘Z)',
-  'canvas.redoTooltip': 'Redo (⇧⌘Z)',
+  'canvas.undoTooltip': 'Undo ({shortcut})',
+  'canvas.redoTooltip': 'Redo ({shortcut})',
   'canvas.undone': 'Undone',
   'canvas.redone': 'Redone',
 
@@ -249,6 +249,8 @@ export const enMessages = {
     'Help me inspect and re-enable the Antielement Design plugin in Antigravity:\n1. Verify that {pluginDir}/plugin.json and {pluginDir}/mcp-server/dist/index.mjs exist.\n2. Give me the clickable management link [Antielement Design](customization://antielement-design) so I can enable it from Customizations (do not edit ~/.gemini/config/config.json directly).\n3. Once enabled, instruct me to restart Antigravity (or start a new conversation) so the studio MCP server loads, then run get_daemon_status to confirm the desktop connection.',
   'setup.installPrompt':
     'Help me verify and connect the Antielement Design plugin for Antigravity (macOS):\n1. Check if {pluginDir} is installed (containing plugin.json, mcp_config.json, bin/start-mcp.sh, and mcp-server/dist/index.mjs). If missing, copy the bundled plugin directory from "/Applications/Antielement Design.app/Contents/Resources/plugin" to "{pluginDir}" (or "~/Applications/Antielement Design.app/Contents/Resources/plugin"). Never hand-edit ~/.gemini/config/config.json.\n2. Verify "bash {pluginDir}/bin/start-mcp.sh" can start cleanly via stdio.\n3. Once installed, clearly instruct me to restart Antigravity so the new plugin and studio MCP tools load.\n4. After restarting, call get_daemon_status to confirm the desktop app is connected.',
+  'setup.installPromptWin':
+    'Help me verify and connect the Antielement Design plugin for Antigravity (Windows):\n1. Check if {pluginDir} is installed (containing plugin.json, mcp_config.json, bin\\start-mcp.cmd, and mcp-server\\dist\\index.mjs). If missing, copy the bundled plugin directory from "%ProgramFiles%\\Antielement Design\\resources\\plugin" (or "%LOCALAPPDATA%\\Programs\\Antielement Design\\resources\\plugin") to "{pluginDir}", and ensure mcp_config.json runs cmd.exe with ["/d", "/c", "${PLUGIN_ROOT}\\bin\\start-mcp.cmd"]. Never hand-edit %USERPROFILE%\\.gemini\\config\\config.json.\n2. Verify cmd /d /c "{pluginDir}\\bin\\start-mcp.cmd" can start cleanly via stdio.\n3. Once installed, clearly instruct me to restart Antigravity so the new plugin and studio MCP tools load.\n4. After restarting, call get_daemon_status to confirm the desktop app is connected.',
 
   'import.title': 'Import from Claude Design',
   'import.subtitlePrefix': 'Supports exported standalone ',
@@ -361,7 +363,7 @@ export const enMessages = {
 
   'viewport.cancelCommentAria': 'Cancel comment',
   'viewport.commentPlaceholder': 'Write comment for Antigravity...',
-  'viewport.pinHint': 'Cmd+Enter to pin',
+  'viewport.pinHint': '{shortcut} to pin',
   'viewport.pinning': 'Pinning...',
   'viewport.addComment': 'Add Comment',
   'viewport.unlockArtifact': 'Unlock Artifact',

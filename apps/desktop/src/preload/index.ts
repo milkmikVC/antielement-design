@@ -15,6 +15,7 @@ import type {
 } from '@antielement/shared';
 
 export interface AntielementBridge {
+  platform: NodeJS.Platform;
   getStatus: () => Promise<DesktopStatusSnapshot>;
   ensureDaemon: () => Promise<DesktopStatusSnapshot>;
   installPlugin: () => Promise<PluginInstallResult>;
@@ -48,6 +49,7 @@ export interface AntielementBridge {
 }
 
 const bridge: AntielementBridge = {
+  platform: process.platform,
   getStatus: () => ipcRenderer.invoke('antielement:get-status') as Promise<DesktopStatusSnapshot>,
   ensureDaemon: () =>
     ipcRenderer.invoke('antielement:ensure-daemon') as Promise<DesktopStatusSnapshot>,

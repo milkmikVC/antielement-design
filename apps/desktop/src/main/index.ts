@@ -23,6 +23,7 @@ import {
   type ThumbnailRenderRequest,
 } from '@antielement/shared';
 import { copyFramePngToClipboard, exportArtifactNative } from './exporter.js';
+import { replaceDirectorySafely } from './fsSafe.js';
 import {
   disposeThumbnailWorker,
   getCachedThumbnail,
@@ -293,6 +294,25 @@ async function installAntigravityPlugin(): Promise<PluginInstallResult> {
     // Target does not exist yet or dangling symlink — proceed to clean copy.
   }
 
+  // Best-effort cleanup of stale staging directories from interrupted installs.
+  try {
+    const rootEntries = await fs.readdir(pluginsRoot, { withFileTypes: true });
+    for (const entry of rootEntries) {
+      if (entry.isDirectory() && entry.name.startsWith('.antielement-design-staging-')) {
+        await fs
+          .rm(path.join(pluginsRoot, entry.name), {
+            recursive: true,
+            force: true,
+            maxRetries: 3,
+            retryDelay: 80,
+          })
+          .catch(() => {});
+      }
+    }
+  } catch {
+    // Ignore stale staging cleanup failures.
+  }
+
   const stagingPath = path.join(pluginsRoot, `.antielement-design-staging-${Date.now()}`);
   try {
     await fs.mkdir(path.join(stagingPath, 'bin'), { recursive: true });
@@ -300,7 +320,6 @@ async function installAntigravityPlugin(): Promise<PluginInstallResult> {
 
     await Promise.all([
       fs.copyFile(path.join(sourcePath, 'plugin.json'), path.join(stagingPath, 'plugin.json')),
-      fs.copyFile(path.join(sourcePath, 'mcp_config.json'), path.join(stagingPath, 'mcp_config.json')),
       fs.copyFile(
         path.join(sourcePath, 'bin', 'start-mcp.sh'),
         path.join(stagingPath, 'bin', 'start-mcp.sh'),
@@ -309,16 +328,53 @@ async function installAntigravityPlugin(): Promise<PluginInstallResult> {
       fs.cp(path.join(sourcePath, 'skills'), path.join(stagingPath, 'skills'), { recursive: true }),
     ]);
 
+    const cmdLauncherSrc = path.join(sourcePath, 'bin', 'start-mcp.cmd');
+    if (await fileExists(cmdLauncherSrc)) {
+      await fs.copyFile(cmdLauncherSrc, path.join(stagingPath, 'bin', 'start-mcp.cmd'));
+    }
+
+    if (process.platform === 'win32') {
+      const winMcpConfig = {
+        mcpServers: {
+          studio: {
+            command: 'cmd.exe',
+            args: ['/d', '/c', '${PLUGIN_ROOT}\\bin\\start-mcp.cmd'],
+          },
+        },
+      };
+      await fs.writeFile(
+        path.join(stagingPath, 'mcp_config.json'),
+        `${JSON.stringify(winMcpConfig, null, 2)}\n`,
+        'utf8',
+      );
+      if (app.isPackaged) {
+        await fs.writeFile(
+          path.join(stagingPath, 'bin', 'desktop-exec-path.txt'),
+          `${process.execPath}\n`,
+          'utf8',
+        );
+      }
+    } else {
+      await fs.copyFile(
+        path.join(sourcePath, 'mcp_config.json'),
+        path.join(stagingPath, 'mcp_config.json'),
+      );
+    }
+
     const mjsSrc = path.join(sourcePath, 'mcp-server', 'dist', 'index.mjs');
     const jsSrc = path.join(sourcePath, 'mcp-server', 'dist', 'index.js');
     if (await fileExists(mjsSrc)) {
       const destMjs = path.join(stagingPath, 'mcp-server', 'dist', 'index.mjs');
       await fs.copyFile(mjsSrc, destMjs);
-      await fs.chmod(destMjs, 0o755);
+      if (process.platform !== 'win32') {
+        await fs.chmod(destMjs, 0o755);
+      }
     } else if (await fileExists(jsSrc)) {
       const destJs = path.join(stagingPath, 'mcp-server', 'dist', 'index.js');
       await fs.copyFile(jsSrc, destJs);
-      await fs.chmod(destJs, 0o755);
+      if (process.platform !== 'win32') {
+        await fs.chmod(destJs, 0o755);
+      }
     } else {
       throw new Error('Bundled MCP server entrypoint is missing.');
     }
@@ -333,9 +389,10 @@ async function installAntigravityPlugin(): Promise<PluginInstallResult> {
       await fs.cp(assetsSrc, path.join(stagingPath, 'assets'), { recursive: true });
     }
 
-    await fs.chmod(path.join(stagingPath, 'bin', 'start-mcp.sh'), 0o755);
-    await fs.rm(installPath, { recursive: true, force: true });
-    await fs.rename(stagingPath, installPath);
+    if (process.platform !== 'win32') {
+      await fs.chmod(path.join(stagingPath, 'bin', 'start-mcp.sh'), 0o755);
+    }
+    await replaceDirectorySafely(stagingPath, installPath);
 
     const antigravity = await probeAntigravityStatus(await readCurrentMcpLastSeenAt());
     if (antigravity.pluginInstalled && !antigravity.pluginOutdated) {
@@ -343,7 +400,10 @@ async function installAntigravityPlugin(): Promise<PluginInstallResult> {
     }
     return { ok: true, mode: 'copied', installPath, antigravity };
   } catch (err) {
-    await fs.rm(stagingPath, { recursive: true, force: true }).catch(() => {});
+    console.error('[install-plugin] failed:', err);
+    await fs
+      .rm(stagingPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+      .catch(() => {});
     return {
       ok: false,
       error: err instanceof Error ? err.message : 'Failed to install Antigravity plugin.',
@@ -498,6 +558,8 @@ async function resolveDevIconPath(): Promise<string | null> {
 }
 
 function createMainWindow(iconPath?: string | null): BrowserWindow {
+  const isMac = process.platform === 'darwin';
+  const isWin = process.platform === 'win32';
   const mainWindow = new BrowserWindow({
     width: 1440,
     height: 920,
@@ -507,8 +569,24 @@ function createMainWindow(iconPath?: string | null): BrowserWindow {
     backgroundColor: '#f1f2f4',
     title: 'Antielement Design Studio',
     icon: iconPath ?? undefined,
-    titleBarStyle: 'hiddenInset',
-    trafficLightPosition: { x: 18, y: 20 },
+    ...(isMac
+      ? {
+          titleBarStyle: 'hiddenInset' as const,
+          trafficLightPosition: { x: 18, y: 20 },
+        }
+      : isWin
+        ? {
+            titleBarStyle: 'hidden' as const,
+            titleBarOverlay: {
+              color: '#00000000',
+              symbolColor: '#17191f',
+              height: 54,
+            },
+            autoHideMenuBar: true,
+          }
+        : {
+            autoHideMenuBar: true,
+          }),
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.cjs'),
       contextIsolation: true,
@@ -667,6 +745,18 @@ function setupApplicationMenu(devIconPath: string | null): void {
     { role: 'viewMenu' },
     { role: 'windowMenu' },
   );
+
+  if (process.platform !== 'darwin') {
+    template.push({
+      label: 'Help',
+      submenu: [
+        {
+          label: 'Check for Updates…',
+          click: triggerOpenUpdatesDialog,
+        },
+      ],
+    });
+  }
 
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
