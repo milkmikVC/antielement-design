@@ -86,3 +86,14 @@ Windows 安装包（`x64` NSIS）默认由 [`.github/workflows/release.yml`](../
 - **本地联调更新源环境变量**：
   - `ANTIELEMENT_UPDATE_REPO`：覆盖默认 GitHub 仓库（默认 `milkmikVC/antielement-design`）。
   - `ANTIELEMENT_UPDATE_FEED_URL`：覆盖最新 Release JSON 接口地址（用于本地测试服务联调）。
+
+## 6. 官网自动部署（Vercel CI/CD）
+
+官网静态站点位于 `apps/website/`，由 [`.github/workflows/deploy-website.yml`](../../.github/workflows/deploy-website.yml) 自动发布至 Vercel 生产环境（绑定域名 `https://antielement-design.com` 与 `https://antielement-design.cn`）：
+
+- **触发条件**：仅当 `main` 分支产生变更且路径命中 `apps/website/**` 或 `.github/workflows/deploy-website.yml` 时自动运行；也支持在 GitHub Actions 页面通过 `workflow_dispatch` 手动触发。
+- **部署前校验**：自动检查 `index.html`、`favicon.svg`、`robots.txt`、`vercel.json` 及全部 `./assets/*` 静态文件完整性，并对内联 `<script>` 执行 `node --check` 语法校验，通过后再执行 `vercel pull` → `vercel build --prod` → `vercel deploy --prebuilt --prod`。
+- **所需 GitHub Repository Secrets**（`Settings → Secrets and variables → Actions`）：
+  - `VERCEL_ORG_ID`（Vercel Team ID）
+  - `VERCEL_PROJECT_ID`（Vercel Project ID）
+  - `VERCEL_TOKEN`（在 [Vercel Account Tokens](https://vercel.com/account/tokens) 创建的 Personal/Team Access Token）
