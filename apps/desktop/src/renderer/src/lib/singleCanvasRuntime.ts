@@ -1087,7 +1087,57 @@ const CHILD_CANVAS_BRIDGE_JS = `(function () {
     e.stopPropagation();
   }, true);
 
+  function canChildScrollInDirection(startEl, deltaX, deltaY) {
+    var el = startEl && startEl.nodeType === 1 ? startEl : (startEl && startEl.parentElement ? startEl.parentElement : null);
+    var scrollEl = document.scrollingElement || document.documentElement || document.body;
+    while (el) {
+      var isRootScrollEl = el === scrollEl || el === document.documentElement || el === document.body;
+      var cs = window.getComputedStyle ? window.getComputedStyle(el) : null;
+      var oy = cs ? cs.overflowY : '';
+      var ox = cs ? cs.overflowX : '';
+      var allowY = isRootScrollEl
+        ? (oy !== 'hidden' && oy !== 'clip')
+        : (oy === 'auto' || oy === 'scroll' || oy === 'overlay');
+      var allowX = isRootScrollEl
+        ? (ox !== 'hidden' && ox !== 'clip')
+        : (ox === 'auto' || ox === 'scroll' || ox === 'overlay');
+      if (allowY && Math.abs(deltaY) > 0 && el.scrollHeight > el.clientHeight + 1) {
+        if (deltaY > 0 && el.scrollTop + el.clientHeight < el.scrollHeight - 1) return true;
+        if (deltaY < 0 && el.scrollTop > 1) return true;
+      }
+      if (allowX && Math.abs(deltaX) > 0 && el.scrollWidth > el.clientWidth + 1) {
+        if (deltaX > 0 && el.scrollLeft + el.clientWidth < el.scrollWidth - 1) return true;
+        if (deltaX < 0 && el.scrollLeft > 1) return true;
+      }
+      if (el === scrollEl) break;
+      el = el.parentElement;
+    }
+    return false;
+  }
+
   document.addEventListener('wheel', function (e) {
+    var dx = Number(e.deltaX || 0);
+    var dy = Number(e.deltaY || 0);
+    if (isPlaying) {
+      if (!e.ctrlKey && !e.metaKey && canChildScrollInDirection(e.target, dx, dy)) {
+        window.parent.postMessage({ type: '__ae_child_dismiss_context_menu' }, '*');
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      window.parent.postMessage({
+        type: '__ae_child_wheel',
+        deltaX: dx,
+        deltaY: dy,
+        ctrlKey: Boolean(e.ctrlKey),
+        metaKey: Boolean(e.metaKey),
+        innerX: e.clientX,
+        innerY: e.clientY,
+        viewW: window.innerWidth || document.documentElement.clientWidth || 1440,
+        viewH: window.innerHeight || document.documentElement.clientHeight || 900
+      }, '*');
+      return;
+    }
     if (!isInteractiveMode()) return;
     if (allowScroll && !e.ctrlKey && !e.metaKey) {
       lastHoverTarget = null;
@@ -1098,8 +1148,8 @@ const CHILD_CANVAS_BRIDGE_JS = `(function () {
     e.stopPropagation();
     window.parent.postMessage({
       type: '__ae_child_wheel',
-      deltaX: e.deltaX,
-      deltaY: e.deltaY,
+      deltaX: dx,
+      deltaY: dy,
       ctrlKey: Boolean(e.ctrlKey),
       metaKey: Boolean(e.metaKey),
       innerX: e.clientX,
@@ -1389,7 +1439,8 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
   .ae-frame-body {
     position: relative !important;
     border-radius: 10px !important;
-    overflow-x: hidden !important;
+    overflow: hidden !important;
+    isolation: isolate !important;
     container-type: inline-size !important;
     container-name: ae-viewport !important;
     contain: layout style !important;
@@ -1401,6 +1452,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
   }
   #ae-canvas-stage[data-zooming="1"] #ae-canvas-world,
   #ae-canvas-stage[data-panning="1"] #ae-canvas-world,
+  #ae-canvas-stage[data-wheel-panning="1"] #ae-canvas-world,
   #ae-canvas-stage[data-child-panning="1"] #ae-canvas-world {
     will-change: transform !important;
     backface-visibility: hidden !important;
@@ -1416,6 +1468,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
   .ae-frame-body > [data-ae-frame] {
     width: 100% !important;
     flex: 1 0 auto !important;
+    border-radius: inherit;
   }
   #ae-canvas-stage[data-mode="hand"] .ae-frame-body > [data-ae-frame] {
     pointer-events: none !important;
@@ -1435,9 +1488,6 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
   }
   .ae-frame-body[data-playing="1"] iframe.ds-card-frame {
     pointer-events: auto !important;
-  }
-  .ae-frame-body[data-playing="1"] {
-    box-shadow: 0 0 0 2px #c86446, 0 24px 64px rgba(17, 19, 24, 0.16) !important;
   }
   .ae-pin-layer {
     position: absolute !important;
@@ -1528,6 +1578,18 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
   #ae-canvas-stage[data-ae-theme="dark"] .ae-frame-body {
     box-shadow: 0 24px 64px rgba(0, 0, 0, 0.48) !important;
     border-color: rgba(255, 255, 255, 0.1) !important;
+  }
+  #ae-canvas-stage .ae-frame-body[data-playing="1"] {
+    border-color: #c86446 !important;
+    outline: 2px solid #c86446 !important;
+    outline-offset: -1px !important;
+    box-shadow: 0 24px 64px rgba(17, 19, 24, 0.16) !important;
+  }
+  #ae-canvas-stage[data-ae-theme="dark"] .ae-frame-body[data-playing="1"] {
+    border-color: #c86446 !important;
+    outline: 2px solid #c86446 !important;
+    outline-offset: -1px !important;
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.52) !important;
   }
   #ae-canvas-stage[data-ae-theme="dark"] #ae-back-overview-btn {
     border-color: rgba(255, 255, 255, 0.18) !important;
@@ -1633,7 +1695,10 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     box-shadow: none !important;
   }
   #ae-canvas-stage[data-view="single"][data-fit="fill"] .ae-frame-body[data-playing="1"] {
-    box-shadow: inset 0 0 0 2px rgba(26, 115, 232, 0.35) !important;
+    border-color: transparent !important;
+    outline: 2px solid rgba(26, 115, 232, 0.35) !important;
+    outline-offset: -2px !important;
+    box-shadow: none !important;
   }
   #ae-canvas-stage[data-view="single"][data-fit="fit"] {
     background-image: none !important;
@@ -1646,6 +1711,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     width: 100% !important;
     height: 100% !important;
     border: 0 !important;
+    border-radius: inherit !important;
     display: block !important;
     background: #ffffff;
   }
@@ -2559,19 +2625,21 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     if (!info) return;
     var sw = stageEl.clientWidth || window.innerWidth || 1280;
     var sh = stageEl.clientHeight || window.innerHeight || 800;
+    var padX = singleFitMode === 'fit' ? Math.min(24, Math.floor(sw / 4)) : 0;
+    var padY = singleFitMode === 'fit' ? Math.min(24, Math.floor(sh / 4)) : 0;
     var contentW = Math.max(info.col.offsetWidth || info.origW, 1) * viewport.zoom;
     var contentH = Math.max(info.body.offsetHeight || info.col.offsetHeight || info.origH, 1) * viewport.zoom;
     var nx = viewport.x;
     var ny = viewport.y;
-    if (contentW <= sw + 1) {
+    if (contentW <= sw - padX * 2 + 1) {
       nx = Math.round((sw - contentW) / 2);
     } else {
-      nx = Math.min(0, Math.max(sw - contentW, nx));
+      nx = Math.min(padX, Math.max(sw - padX - contentW, nx));
     }
-    if (contentH <= sh + 1) {
+    if (contentH <= sh - padY * 2 + 1) {
       ny = Math.round((sh - contentH) / 2);
     } else {
-      ny = Math.min(0, Math.max(sh - contentH, ny));
+      ny = Math.min(padY, Math.max(sh - padY - contentH, ny));
     }
     viewport.x = nx;
     viewport.y = ny;
@@ -2763,7 +2831,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     cacheSelectedWorldRect();
     if (!isWheelPanning) {
       isWheelPanning = true;
-      stageEl.setAttribute('data-panning', '1');
+      stageEl.setAttribute('data-wheel-panning', '1');
       outerLastHoverTarget = null;
       if (hoverBox) hoverBox.style.display = 'none';
       setTransformActiveFlag(true);
@@ -2774,7 +2842,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     wheelPanSettleTimer = setTimeout(function () {
       wheelPanSettleTimer = 0;
       isWheelPanning = false;
-      stageEl.removeAttribute('data-panning');
+      stageEl.removeAttribute('data-wheel-panning');
       finishTransformGestureIfIdle();
     }, 120);
   }
@@ -2895,7 +2963,8 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
       var actualH = info.isIframe
         ? info.origH
         : Math.max(info.origH, info.body.offsetHeight || info.origH);
-      var pad = 48;
+      var fitPad = Math.min(24, Math.floor(Math.min(sw, sh) / 4));
+      var pad = fitPad * 2;
       var fitZoom = actualH <= 1400
         ? clampZoom(Math.min(1, (sw - pad) / info.origW, (sh - pad) / actualH))
         : clampZoom(Math.min(1, (sw - pad) / info.origW));
@@ -2904,7 +2973,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
         viewport = {
           zoom: fitZoom,
           x: Math.round((sw - info.origW * fitZoom) / 2),
-          y: scaledH <= sh ? Math.round((sh - scaledH) / 2) : 24
+          y: scaledH <= sh - pad ? Math.round((sh - scaledH) / 2) : fitPad
         };
       }
     }
@@ -4232,11 +4301,32 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     }
   }, true);
 
+  function canScrollElementInDirection(startEl, stopEl, deltaX, deltaY) {
+    var el = startEl && startEl.nodeType === 1 ? startEl : (startEl && startEl.parentElement ? startEl.parentElement : null);
+    while (el && el !== stopEl) {
+      var cs = window.getComputedStyle ? window.getComputedStyle(el) : null;
+      var oy = cs ? cs.overflowY : '';
+      var ox = cs ? cs.overflowX : '';
+      if ((oy === 'auto' || oy === 'scroll' || oy === 'overlay') && Math.abs(deltaY) > 0 && el.scrollHeight > el.clientHeight + 1) {
+        if (deltaY > 0 && el.scrollTop + el.clientHeight < el.scrollHeight - 1) return true;
+        if (deltaY < 0 && el.scrollTop > 1) return true;
+      }
+      if ((ox === 'auto' || ox === 'scroll' || ox === 'overlay') && Math.abs(deltaX) > 0 && el.scrollWidth > el.clientWidth + 1) {
+        if (deltaX > 0 && el.scrollLeft + el.clientWidth < el.scrollWidth - 1) return true;
+        if (deltaX < 0 && el.scrollLeft > 1) return true;
+      }
+      el = el.parentElement;
+    }
+    return false;
+  }
+
   stageEl.addEventListener('wheel', function (e) {
     dismissContextMenuIfOpen();
     var playingBody = e.target && e.target.closest ? e.target.closest('.ae-frame-body[data-playing="1"]') : null;
     if (playingFrameId && playingBody && !e.ctrlKey && !e.metaKey) {
-      return;
+      if (canScrollElementInDirection(e.target, playingBody, Number(e.deltaX || 0), Number(e.deltaY || 0))) {
+        return;
+      }
     }
     e.preventDefault();
     outerLastHoverTarget = null;
