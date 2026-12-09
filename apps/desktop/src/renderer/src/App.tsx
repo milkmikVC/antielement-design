@@ -57,6 +57,7 @@ import { Popover, PopoverContent, PopoverTrigger } from './components/ui/popover
 import { HomeSkeleton } from './components/ui/skeleton';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './components/ui/tooltip';
 import { useI18n } from './i18n';
+import { getShortcutLabel, getTitlebarPaddingClass } from './lib/platform';
 import {
   createEmptyHistory,
   popRedo,
@@ -282,6 +283,36 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', 'light');
+  }, []);
+
+  useEffect(() => {
+    let mounted = true;
+    const applyWindowState = (state?: {
+      isFullScreen?: boolean;
+      cornerStyle?: 'macos-tahoe' | 'macos-legacy' | 'default';
+    }) => {
+      if (state?.cornerStyle) {
+        document.documentElement.setAttribute('data-corner-style', state.cornerStyle);
+      }
+      if (state?.isFullScreen) {
+        document.documentElement.setAttribute('data-fullscreen', 'true');
+      } else {
+        document.documentElement.removeAttribute('data-fullscreen');
+      }
+    };
+    void window.antielement
+      ?.getWindowState?.()
+      .then((state) => {
+        if (mounted) applyWindowState(state);
+      })
+      .catch(() => {});
+    const unsub = window.antielement?.onWindowState?.((state) => {
+      if (mounted) applyWindowState(state);
+    });
+    return () => {
+      mounted = false;
+      unsub?.();
+    };
   }, []);
 
   useEffect(() => {
@@ -2939,7 +2970,9 @@ export const App: React.FC = () => {
     <TooltipProvider delayDuration={240}>
       <div className="ae-view-in flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground">
         {/* Redesigned Canvas Topbar: Wordmark + < Artifacts + Breadcrumb | Floating Claude Toolbar | Single Inspector Icon */}
-        <header className="ae-drag-region flex h-[54px] shrink-0 items-center justify-between gap-3 pl-[84px] pr-5">
+        <header
+          className={`ae-drag-region flex h-[54px] shrink-0 items-center justify-between gap-3 ${getTitlebarPaddingClass('pr-5')}`}
+        >
           {/* Left: Wordmark + Return Home + Project/Artifact Breadcrumb */}
           <div className="flex min-w-0 items-center gap-3.5">
             <button
@@ -2964,7 +2997,9 @@ export const App: React.FC = () => {
                   <span>{t('home.artifacts')}</span>
                 </Button>
               </TooltipTrigger>
-              <TooltipContent>{t('canvas.backToHomeShortcut')}</TooltipContent>
+              <TooltipContent>
+                {t('canvas.backToHomeShortcut', { shortcut: getShortcutLabel('backToHome') })}
+              </TooltipContent>
             </Tooltip>
 
             {isDesignSystemArtifact ? (
@@ -3264,7 +3299,9 @@ export const App: React.FC = () => {
                       <Icon icon="lucide:undo-2" className="h-4 w-4" />
                     </button>
                   </TooltipTrigger>
-                  <TooltipContent>{t('canvas.undoTooltip')}</TooltipContent>
+                  <TooltipContent>
+                    {t('canvas.undoTooltip', { shortcut: getShortcutLabel('undo') })}
+                  </TooltipContent>
                 </Tooltip>
                 <Tooltip>
                   <TooltipTrigger asChild>
@@ -3282,7 +3319,9 @@ export const App: React.FC = () => {
                       <Icon icon="lucide:redo-2" className="h-4 w-4" />
                     </button>
                   </TooltipTrigger>
-                  <TooltipContent>{t('canvas.redoTooltip')}</TooltipContent>
+                  <TooltipContent>
+                    {t('canvas.redoTooltip', { shortcut: getShortcutLabel('redo') })}
+                  </TooltipContent>
                 </Tooltip>
               </>
             ) : null}
@@ -3536,7 +3575,7 @@ export const App: React.FC = () => {
           </div>
         </header>
 
-        {/* Elevated 18px Dot-Grid Canvas Stage (with optional left Design System Sidebar) */}
+        {/* Elevated Concentric Dot-Grid Canvas Stage (with optional left Design System Sidebar) */}
         <div className="flex min-h-0 flex-1 overflow-hidden">
           {isDesignSystemArtifact && dsSidebarOpen && currentProject && artifactDetail ? (
             <DesignSystemSidebar
@@ -3562,8 +3601,8 @@ export const App: React.FC = () => {
               canvasViewMode === 'single'
                 ? 'relative min-h-0 flex-1 overflow-hidden border-t border-border bg-surface'
                 : isDesignSystemArtifact && dsSidebarOpen
-                  ? 'ae-dot-stage relative mr-2.5 mb-2.5 ml-1.5 min-h-0 flex-1 overflow-hidden rounded-[18px] border border-border bg-surface shadow-[0_1px_2px_rgba(17,19,24,0.03),0_18px_44px_rgba(17,19,24,0.055)]'
-                  : 'ae-dot-stage relative mx-2.5 mb-2.5 min-h-0 flex-1 overflow-hidden rounded-[18px] border border-border bg-surface shadow-[0_1px_2px_rgba(17,19,24,0.03),0_18px_44px_rgba(17,19,24,0.055)]'
+                  ? 'ae-dot-stage ae-window-stage ae-window-stage--with-sidebar relative min-h-0 flex-1 overflow-hidden bg-surface'
+                  : 'ae-dot-stage ae-window-stage relative min-h-0 flex-1 overflow-hidden bg-surface'
             }
           >
             {exportNotice || canvasNotice ? (

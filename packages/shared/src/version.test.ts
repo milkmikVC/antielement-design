@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_ROOT_DIR,
   checkVersions,
+  extractReleaseNotesMarkdown,
   generateVersionModule,
   parseChangelog,
   promoteChangelogRelease,
@@ -9,8 +10,8 @@ import {
 import { APP_VERSION, CHANGELOG_ENTRIES } from './version.js';
 
 describe('version and changelog SSOT', () => {
-  it('pins APP_VERSION to 0.1.4 and includes a valid current changelog entry', () => {
-    expect(APP_VERSION).toBe('0.1.4');
+  it('pins APP_VERSION to 0.1.5 and includes a valid current changelog entry', () => {
+    expect(APP_VERSION).toBe('0.1.5');
     expect(CHANGELOG_ENTRIES.length).toBeGreaterThan(0);
 
     const currentEntry = CHANGELOG_ENTRIES.find((entry) => entry.version === APP_VERSION);
@@ -101,7 +102,7 @@ describe('version and changelog SSOT', () => {
     const result = checkVersions(DEFAULT_ROOT_DIR);
     expect(result).toEqual({
       ok: true,
-      version: '0.1.4',
+      version: '0.1.5',
       mismatches: [],
     });
   });
@@ -260,5 +261,41 @@ describe('version and changelog SSOT', () => {
     expect(code).not.toContain('node:');
     expect(code).toContain("export const APP_VERSION: string = \"0.1.0\";");
     expect(code).toContain('export const CHANGELOG_ENTRIES: readonly ChangelogEntry[]');
+  });
+
+  it('extracts raw bilingual release notes markdown for a target version', () => {
+    const sample = [
+      '# Changelog',
+      '',
+      '## [Unreleased]',
+      '',
+      '## [0.1.5] - 2026-12-09',
+      '',
+      '### 中文',
+      '',
+      '新增 Windows 打包支持。',
+      '',
+      '#### 新增',
+      '- 支持 Windows 安装包。',
+      '',
+      '### English',
+      '',
+      'Added Windows installer support.',
+      '',
+      '## [0.1.4] - 2026-12-08',
+      '',
+      '### English',
+      '- Older entry.',
+      '',
+    ].join('\n');
+
+    const notes = extractReleaseNotesMarkdown(sample, 'v0.1.5');
+    expect(notes).toContain('### 中文');
+    expect(notes).toContain('- 支持 Windows 安装包。');
+    expect(notes).toContain('### English');
+    expect(notes).toContain('Added Windows installer support.');
+    expect(notes).not.toContain('Older entry.');
+
+    expect(extractReleaseNotesMarkdown(sample, '0.9.9')).toBeNull();
   });
 });

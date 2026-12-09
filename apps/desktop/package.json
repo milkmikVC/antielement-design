@@ -1,6 +1,6 @@
 {
   "name": "@antielement/desktop",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "license": "GPL-3.0-only",
   "private": true,
   "type": "module",
@@ -11,6 +11,8 @@
     "build": "pnpm run icons:extract && electron-vite build",
     "dist:mac:dir": "pnpm run build && electron-builder --mac --dir",
     "dist:mac": "pnpm run build && electron-builder --mac dmg zip && node ../../scripts/generate-checksums.mjs",
+    "dist:win:dir": "pnpm run build && electron-builder --win --dir",
+    "dist:win": "pnpm run build && electron-builder --win nsis --x64 && node ../../scripts/generate-checksums.mjs",
     "preview": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json"
   },
@@ -32,7 +34,7 @@
     "@vitejs/plugin-react": "^4.4.1",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
-    "electron": "^35.2.1",
+    "electron": "^45.6.1",
     "electron-builder": "^26.18.0",
     "electron-vite": "^3.1.0",
     "fflate": "^0.8.3",

@@ -17,6 +17,7 @@ extraResources:
       - mcp_config.json
       - assets/**/*
       - bin/start-mcp.sh
+      - bin/start-mcp.cmd
       - rules/**/*
       - skills/**/*
       - mcp-server/dist/index.mjs
@@ -42,3 +43,19 @@ mac:
 dmg:
   format: ULFO
   title: Antielement Design
+win:
+  icon: build/icon.ico
+  artifactName: "Antielement-Design-Setup-${version}-${arch}.${ext}"
+  target:
+    - target: nsis
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  perMachine: true
+  allowToChangeInstallationDirectory: true
+  include: build/installer.nsh
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Antielement Design
+  deleteAppDataOnUninstall: false

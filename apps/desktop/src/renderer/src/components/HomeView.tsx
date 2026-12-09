@@ -13,6 +13,7 @@ import googleSansLatinExtUrl from '../assets/fonts/google-sans-latin-ext.woff2?u
 import googleSansLatinUrl from '../assets/fonts/google-sans-latin.woff2?url';
 import { useI18n, type DesktopMessages } from '../i18n';
 import type { Translator } from '@antielement/shared/i18n';
+import { getTitlebarPaddingClass } from '../lib/platform';
 import { buildThumbnailHtml, type ThumbnailPreviewPayload } from '../lib/singleCanvasRuntime';
 import {
   ArtifactActionMenu,
@@ -711,7 +712,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
       onDrop={handleDrop}
     >
       {/* Topbar: Wordmark + Artifacts Count | Language + Antigravity + Import + New */}
-      <header className="ae-drag-region flex h-[54px] shrink-0 items-center justify-between gap-4 pl-[84px] pr-5">
+      <header
+        className={`ae-drag-region flex h-[54px] shrink-0 items-center justify-between gap-4 ${getTitlebarPaddingClass('pr-5')}`}
+      >
         <div className="flex min-w-0 items-center gap-3.5">
           <div className="flex shrink-0 items-center gap-2 select-none">
             <div className="flex items-baseline gap-1.5 text-[16px] leading-none">
@@ -867,10 +870,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </div>
       </header>
 
-      {/* Multi-layered Elevated 18px White Stage */}
-      <main className="relative mx-2.5 mb-2.5 flex min-h-0 flex-1 flex-col overflow-hidden rounded-[18px] border border-border bg-surface shadow-[0_1px_2px_rgba(17,19,24,0.03),0_18px_44px_rgba(17,19,24,0.055)]">
+      {/* Multi-layered Elevated Concentric White Stage */}
+      <main className="ae-window-stage relative flex min-h-0 flex-1 flex-col overflow-hidden bg-surface">
         {dragActive ? (
-          <div className="absolute inset-3 z-40 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-accent bg-surface/95 backdrop-blur-sm">
+          <div className="absolute inset-2.5 z-40 flex flex-col items-center justify-center rounded-[8px] border-2 border-dashed border-accent bg-surface/95 backdrop-blur-sm">
             <Icon icon="heroicons:arrow-up-tray" className="mb-2 h-6 w-6 text-accent" />
             <div className="text-[14px] font-semibold">{t('home.dropTitle')}</div>
             <div className="mt-1 text-[12px] text-muted-foreground">

@@ -1,6 +1,6 @@
 {
   "name": "antielement-design",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "license": "GPL-3.0-only",
   "private": true,
   "packageManager": "pnpm@11.0.8",
@@ -13,7 +13,8 @@
     "release:prepare": "node scripts/version-manager.mjs release",
     "dev:daemon": "pnpm --filter @antielement/daemon dev",
     "dev:desktop": "pnpm --filter @antielement/desktop dev",
-    "dist:mac": "pnpm run version:check && pnpm --filter @antielement/shared build && pnpm --filter @antielement/daemon build && pnpm --filter @antielement/mcp-server build && pnpm --filter @antielement/desktop dist:mac"
+    "dist:mac": "pnpm run version:check && pnpm --filter @antielement/shared build && pnpm --filter @antielement/daemon build && pnpm --filter @antielement/mcp-server build && pnpm --filter @antielement/desktop dist:mac",
+    "dist:win": "pnpm run version:check && pnpm --filter @antielement/shared build && pnpm --filter @antielement/daemon build && pnpm --filter @antielement/mcp-server build && pnpm --filter @antielement/desktop dist:win"
   },
   "devDependencies": {
     "@types/node": "^22.15.3",

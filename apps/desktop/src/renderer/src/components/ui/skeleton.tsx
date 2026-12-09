@@ -1,4 +1,5 @@
 import React from 'react';
+import { getTitlebarPaddingClass } from '../../lib/platform';
 import { cn } from '../../lib/utils';
 
 interface SkeletonProps extends React.HTMLAttributes<HTMLDivElement> {}
@@ -75,7 +76,9 @@ export const HomeSkeleton: React.FC = () => (
     aria-label="Loading workspace"
     className="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground"
   >
-    <header className="ae-drag-region flex h-[54px] shrink-0 items-center justify-between gap-4 pl-[84px] pr-5">
+    <header
+      className={`ae-drag-region flex h-[54px] shrink-0 items-center justify-between gap-4 ${getTitlebarPaddingClass('pr-5')}`}
+    >
       <div className="flex items-center gap-3">
         <Skeleton className="h-5 w-36 rounded-md" />
         <Skeleton className="h-6 w-20 rounded-full" />
@@ -87,7 +90,7 @@ export const HomeSkeleton: React.FC = () => (
       </div>
     </header>
 
-    <main className="mx-2.5 mb-2.5 flex min-h-0 flex-1 flex-col overflow-hidden rounded-[18px] border border-border bg-surface shadow-[0_1px_2px_rgba(17,19,24,0.03),0_18px_44px_rgba(17,19,24,0.055)]">
+    <main className="ae-window-stage flex min-h-0 flex-1 flex-col overflow-hidden bg-surface">
       <div className="min-h-0 flex-1 overflow-hidden px-8 py-6">
         <div className="mx-auto max-w-[1320px]">
           <div className="mb-6 flex items-center justify-between gap-3">

@@ -397,4 +397,42 @@ describe('injectSingleCanvasRuntime', () => {
     expect(runtimeBody).toContain('data-zooming');
     expect(runtimeBody).toContain('__studio_viewport_transform_active');
   });
+
+  it('clips play-mode frame corners cleanly, supports wheel scrolling while playing, and keeps Fit view top/bottom gaps', () => {
+    const canvasHtml = injectSingleCanvasRuntime('<section data-ae-frame="a" data-width="1440" data-height="900">Hello</section>');
+    const runtimeMatch = canvasHtml.match(/<script data-ae-runtime="1">([\s\S]*?)<\/script>/);
+    expect(runtimeMatch?.[1]).toBeTruthy();
+    const runtimeBody = runtimeMatch![1]!;
+    expect(() => new Function(runtimeBody)).not.toThrow();
+
+    const bridgeMatch = runtimeBody.match(
+      /var CHILD_BRIDGE_URI = "data:text\/javascript;charset=utf-8;base64,([^"]+)";/,
+    );
+    expect(bridgeMatch?.[1]).toBeTruthy();
+    const decodedBridgeJs = new TextDecoder().decode(
+      Uint8Array.from(atob(bridgeMatch![1]!), (c) => c.charCodeAt(0)),
+    );
+    expect(() => new Function(decodedBridgeJs)).not.toThrow();
+
+    // 1. Corner clipping & outline ring in light/dark/fill modes
+    expect(canvasHtml).toContain('overflow: hidden !important;');
+    expect(canvasHtml).toContain('isolation: isolate !important;');
+    expect(canvasHtml).toContain('border-radius: inherit !important;');
+    expect(canvasHtml).toContain('#ae-canvas-stage .ae-frame-body[data-playing="1"]');
+    expect(canvasHtml).toContain('#ae-canvas-stage[data-ae-theme="dark"] .ae-frame-body[data-playing="1"]');
+    expect(canvasHtml).toContain('outline: 2px solid #c86446 !important;');
+
+    // 2. Wheel scrolling during Play mode (parent + child iframe bridge) without grabbing cursor
+    expect(runtimeBody).toContain('function canScrollElementInDirection(');
+    expect(runtimeBody).toContain('canScrollElementInDirection(e.target, playingBody');
+    expect(runtimeBody).toContain("stageEl.setAttribute('data-wheel-panning', '1')");
+    expect(decodedBridgeJs).toContain('function canChildScrollInDirection(');
+    expect(decodedBridgeJs).toContain('if (isPlaying)');
+    expect(decodedBridgeJs).toContain("type: '__ae_child_wheel'");
+
+    // 3. Fit view breathing gap preserved in both initial layout and viewport clamp
+    expect(runtimeBody).toContain("var padX = singleFitMode === 'fit' ? Math.min(24, Math.floor(sw / 4)) : 0;");
+    expect(runtimeBody).toContain("var padY = singleFitMode === 'fit' ? Math.min(24, Math.floor(sh / 4)) : 0;");
+    expect(runtimeBody).toContain('scaledH <= sh - pad ? Math.round((sh - scaledH) / 2) : fitPad');
+  });
 });

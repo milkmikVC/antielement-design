@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Icon } from '@iconify/react';
 import type { AntigravityIntegrationStatus } from '@antielement/shared';
 import { useI18n } from '../i18n';
+import { isWindowsPlatform } from '../lib/platform';
 import { Button } from './ui/button';
 
 interface AntigravitySetupDialogProps {
@@ -78,11 +79,19 @@ export const AntigravitySetupDialog: React.FC<AntigravitySetupDialogProps> = ({
   }, [open, onClose]);
 
   const manualPrompt = useMemo(() => {
-    const pluginDir = '~/.gemini/config/plugins/antielement-design';
-    return state === 'disabled'
-      ? t('setup.disabledPrompt', { pluginDir })
+    const isWin = isWindowsPlatform();
+    const pluginDir =
+      status?.pluginInstallPath ??
+      (isWin
+        ? '%USERPROFILE%\\.gemini\\config\\plugins\\antielement-design'
+        : '~/.gemini/config/plugins/antielement-design');
+    if (state === 'disabled') {
+      return t('setup.disabledPrompt', { pluginDir });
+    }
+    return isWin
+      ? t('setup.installPromptWin', { pluginDir })
       : t('setup.installPrompt', { pluginDir });
-  }, [state, t]);
+  }, [state, status?.pluginInstallPath, t]);
 
   if (!open) {
     return null;

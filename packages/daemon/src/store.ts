@@ -165,12 +165,50 @@ function normalizeSafeRelPath(rawRelPath: string): string {
   return normalized;
 }
 
+const TRANSIENT_LOCK_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+
+function isTransientLockError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') {
+    return false;
+  }
+  const code = (err as NodeJS.ErrnoException).code;
+  return typeof code === 'string' && TRANSIENT_LOCK_CODES.has(code);
+}
+
+async function renameFileSafely(tempPath: string, filePath: string): Promise<void> {
+  const maxAttempts = 5;
+  let lastErr: unknown = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      await fs.rename(tempPath, filePath);
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (!isTransientLockError(err)) {
+        await fs.rm(tempPath, { force: true }).catch(() => {});
+        throw err;
+      }
+      if (attempt < maxAttempts) {
+        await new Promise((resolve) => setTimeout(resolve, 40 * attempt));
+      }
+    }
+  }
+
+  try {
+    await fs.copyFile(tempPath, filePath);
+    await fs.rm(tempPath, { force: true }).catch(() => {});
+  } catch {
+    await fs.rm(tempPath, { force: true }).catch(() => {});
+    throw lastErr;
+  }
+}
+
 async function writeBufferAtomic(filePath: string, content: Buffer | string): Promise<void> {
   const dir = path.dirname(filePath);
   await fs.mkdir(dir, { recursive: true });
   const tempPath = `${filePath}.${process.pid}.${crypto.randomUUID().slice(0, 8)}.tmp`;
   await fs.writeFile(tempPath, content);
-  await fs.rename(tempPath, filePath);
+  await renameFileSafely(tempPath, filePath);
 }
 
 export async function writeDesignSystemPackageFiles(
@@ -219,7 +257,7 @@ async function writeFileAtomic(filePath: string, content: string | Buffer): Prom
   } else {
     await fs.writeFile(tempPath, content);
   }
-  await fs.rename(tempPath, filePath);
+  await renameFileSafely(tempPath, filePath);
 }
 
 function defaultDesignSystemMarkdown(name: string): string {
