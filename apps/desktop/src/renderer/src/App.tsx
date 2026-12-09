@@ -386,6 +386,42 @@ export const App: React.FC = () => {
     }
   }, [refreshProjects]);
 
+  const antigravityRefreshInFlightRef = useRef(false);
+  const lastAntigravityRefreshAtRef = useRef(0);
+
+  const refreshAntigravityStatusSilent = useCallback(async (opts?: { force?: boolean }) => {
+    if (!window.antielement?.getStatus || antigravityRefreshInFlightRef.current) {
+      return;
+    }
+    const now = Date.now();
+    if (!opts?.force && now - lastAntigravityRefreshAtRef.current < 3000) {
+      return;
+    }
+    antigravityRefreshInFlightRef.current = true;
+    lastAntigravityRefreshAtRef.current = now;
+    try {
+      const snap = await window.antielement.getStatus();
+      if (snap.daemonInfo) {
+        const nextInfo = snap.daemonInfo;
+        setDaemonInfo((prev) =>
+          prev &&
+          prev.host === nextInfo.host &&
+          prev.port === nextInfo.port &&
+          prev.pid === nextInfo.pid
+            ? prev
+            : nextInfo,
+        );
+      }
+      if (snap.antigravity) {
+        setAntigravityStatus(snap.antigravity);
+      }
+    } catch {
+      // Silent background verification — keep current UI state on transient failures.
+    } finally {
+      antigravityRefreshInFlightRef.current = false;
+    }
+  }, []);
+
   const handleRecheckAntigravity = useCallback(async () => {
     if (!window.antielement || setupChecking) {
       return;
@@ -395,7 +431,15 @@ export const App: React.FC = () => {
     try {
       const snap = await window.antielement.getStatus();
       if (snap.daemonInfo) {
-        setDaemonInfo(snap.daemonInfo);
+        const nextInfo = snap.daemonInfo;
+        setDaemonInfo((prev) =>
+          prev &&
+          prev.host === nextInfo.host &&
+          prev.port === nextInfo.port &&
+          prev.pid === nextInfo.pid
+            ? prev
+            : nextInfo,
+        );
       }
       if (snap.antigravity) {
         setAntigravityStatus(snap.antigravity);
@@ -447,6 +491,40 @@ export const App: React.FC = () => {
   useEffect(() => {
     void bootstrapConnection();
   }, [bootstrapConnection]);
+
+  useEffect(() => {
+    const onFocus = () => {
+      void refreshAntigravityStatusSilent();
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshAntigravityStatusSilent();
+      }
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [refreshAntigravityStatusSilent]);
+
+  useEffect(() => {
+    if (!setupOpen || antigravityStatus?.state === 'connected') {
+      return;
+    }
+    void refreshAntigravityStatusSilent({ force: true });
+    const interval = window.setInterval(() => {
+      void refreshAntigravityStatusSilent({ force: true });
+    }, 4000);
+    return () => window.clearInterval(interval);
+  }, [setupOpen, antigravityStatus?.state, refreshAntigravityStatusSilent]);
+
+  useEffect(() => {
+    if (wsConnected) {
+      void refreshAntigravityStatusSilent();
+    }
+  }, [wsConnected, refreshAntigravityStatusSilent]);
 
   useEffect(() => {
     const api = window.antielement;
@@ -810,11 +888,14 @@ export const App: React.FC = () => {
                   ...prev,
                   mcpConnected: true,
                   mcpLastSeenAt: event.lastSeenAt,
+                  mcpVerificationSource: 'heartbeat',
                   state:
                     prev.pluginInstalled && !prev.pluginDisabled ? 'connected' : prev.state,
                 }
               : prev,
           );
+        } else if (event.type === 'mcp.disconnected') {
+          void refreshAntigravityStatusSilent({ force: true });
         } else if (event.type === 'studio.openArtifact') {
           setProjects((prev) =>
             prev.some((p) => p.id === event.projectId)
@@ -866,6 +947,7 @@ export const App: React.FC = () => {
     artifactDetail?.meta.kind,
     refreshProjects,
     sendCanvasCommand,
+    refreshAntigravityStatusSilent,
   ]);
 
   useEffect(() => {
