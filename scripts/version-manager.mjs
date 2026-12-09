@@ -282,6 +282,37 @@ function escapeRegExp(value) {
 }
 
 /**
+ * Extract the raw Markdown section body for `targetVersion` from a Keep a Changelog file.
+ * Strips an optional leading `v` from `targetVersion` and returns `null` if not found.
+ */
+export function extractReleaseNotesMarkdown(markdown, targetVersion) {
+  const cleanVersion = String(targetVersion ?? '')
+    .trim()
+    .replace(/^v/i, '');
+  if (!cleanVersion) {
+    return null;
+  }
+
+  const lines = markdown.replace(/\r\n/g, '\n').split('\n');
+  const targetRe = new RegExp(`^##\\s+\\[${escapeRegExp(cleanVersion)}\\](?:\\s+-.+)?\\s*$`);
+  const startIdx = lines.findIndex((line) => targetRe.test(line));
+  if (startIdx === -1) {
+    return null;
+  }
+
+  let endIdx = lines.length;
+  for (let i = startIdx + 1; i < lines.length; i += 1) {
+    if (/^##\s+\[/.test(lines[i])) {
+      endIdx = i;
+      break;
+    }
+  }
+
+  const body = lines.slice(startIdx + 1, endIdx).join('\n').trim();
+  return body.length > 0 ? `${body}\n` : null;
+}
+
+/**
  * Promote `[Unreleased]` notes, update an existing pre-release heading, or insert external CI notes
  * for `targetVersion` in Keep a Changelog Markdown.
  */
@@ -539,6 +570,32 @@ function parseReleaseArgs(argv) {
   return { targetVersion, date, notes };
 }
 
+function parseNotesArgs(argv) {
+  let targetVersion;
+  let outFile;
+  let allowFallback = false;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--out') {
+      outFile = argv[++i];
+      if (!outFile) {
+        throw new Error('--out requires a file path');
+      }
+    } else if (arg.startsWith('--out=')) {
+      outFile = arg.slice('--out='.length);
+    } else if (arg === '--allow-fallback') {
+      allowFallback = true;
+    } else if (!arg.startsWith('-') && !targetVersion) {
+      targetVersion = arg;
+    } else {
+      throw new Error(`Unknown notes argument: ${arg}`);
+    }
+  }
+
+  return { targetVersion, outFile, allowFallback };
+}
+
 function runCli(argv) {
   const [command, ...rest] = argv;
   switch (command) {
@@ -580,8 +637,29 @@ function runCli(argv) {
       );
       break;
     }
+    case 'notes': {
+      const { targetVersion, outFile, allowFallback } = parseNotesArgs(rest);
+      const { version, changelogRaw } = readRootState(DEFAULT_ROOT_DIR);
+      const resolvedVersion = (targetVersion ?? version).replace(/^v/i, '');
+      const extracted = extractReleaseNotesMarkdown(changelogRaw, resolvedVersion);
+      if (!extracted && !allowFallback) {
+        console.error(`[version-manager] no CHANGELOG.md section found for v${resolvedVersion}`);
+        process.exitCode = 1;
+        return;
+      }
+      const output = extracted ?? `Release v${resolvedVersion}\n`;
+      if (outFile) {
+        const absOut = path.resolve(outFile);
+        fs.mkdirSync(path.dirname(absOut), { recursive: true });
+        fs.writeFileSync(absOut, output, 'utf8');
+        console.log(`[version-manager] wrote release notes for v${resolvedVersion} -> ${outFile}`);
+      } else {
+        process.stdout.write(output);
+      }
+      break;
+    }
     default: {
-      console.error('Usage: node scripts/version-manager.mjs <sync|check|release> [args...]');
+      console.error('Usage: node scripts/version-manager.mjs <sync|check|release|notes> [args...]');
       process.exitCode = 1;
     }
   }
