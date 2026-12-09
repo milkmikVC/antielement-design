@@ -400,7 +400,7 @@ export function resolveAppBundlePath(execPath: string): string | null {
   if (!execPath) {
     return null;
   }
-  const bundlePath = path.resolve(execPath, '../../..');
+  const bundlePath = path.posix.resolve(execPath, '../../..');
   return bundlePath.endsWith('.app') ? bundlePath : null;
 }
 

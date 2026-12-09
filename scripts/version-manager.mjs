@@ -389,7 +389,10 @@ function formatJson(obj) {
 
 function writeIfChanged(filePath, nextContent) {
   const existing = fs.existsSync(filePath) ? fs.readFileSync(filePath, 'utf8') : null;
-  if (existing === nextContent) {
+  if (
+    existing !== null &&
+    existing.replace(/\r\n/g, '\n') === nextContent.replace(/\r\n/g, '\n')
+  ) {
     return false;
   }
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -466,7 +469,9 @@ export function checkVersions(rootDir = DEFAULT_ROOT_DIR) {
 
   const versionModuleAbs = path.join(rootDir, GENERATED_VERSION_MODULE_PATH);
   const expectedModule = generateVersionModule(version, entries);
-  const actualModule = fs.existsSync(versionModuleAbs) ? fs.readFileSync(versionModuleAbs, 'utf8') : null;
+  const actualModule = fs.existsSync(versionModuleAbs)
+    ? fs.readFileSync(versionModuleAbs, 'utf8').replace(/\r\n/g, '\n')
+    : null;
   if (actualModule !== expectedModule) {
     mismatches.push(`${GENERATED_VERSION_MODULE_PATH}: out of sync with root package.json / CHANGELOG.md`);
   }
