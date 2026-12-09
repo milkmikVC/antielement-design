@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-09
+
+### 中文
+
+正式支持 Windows 桌面端安装、插件连接与应用内一键更新，优化 macOS 窗口圆角视觉，并修复原型播放模式的滚轮滚动与圆角裁切问题。
+
+#### 新增
+- 新增 Windows 桌面版安装包，支持自定义安装路径（自动补全应用目录）及应用内检查与一键静默更新。
+- 新增 Windows 端原生标题栏、系统快捷键提示与 Antigravity 插件一键安装连接支持。
+
+#### 变更
+- 优化 macOS 窗口与内容舞台的同心圆角比例，使亮色外壳与画布边缘衔接更自然。
+
+#### 修复
+- 修复原型播放模式下画板圆角裁切异常、滚轮无法正常滚动以及「适应画板」视图顶部留白偏差的问题。
+
+### English
+
+Added full Windows desktop support with installer, Antigravity plugin connection, and one-click in-app updates, refined macOS concentric window corners, and fixed prototype playback scrolling and corner clipping.
+
+#### Added
+- Added the Windows desktop installer with customizable install directory (auto-appending the app folder) and SHA-256 verified one-click in-app updates.
+- Added Windows-native titlebar controls, platform-aware shortcut labels, and one-click Antigravity plugin installation and connection.
+
+#### Changed
+- Refined concentric window and canvas stage corner radii on macOS for cleaner alignment between the window frame and workspace surface.
+
+#### Fixed
+- Fixed artboard corner clipping, mouse wheel scrolling inside prototype playback mode, and top-gap alignment in Fit view.
+
 ## [0.1.4] - 2026-12-08
 
 ### 中文
