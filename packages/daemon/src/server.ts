@@ -4,6 +4,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import {
   type ArtifactLocks,
   APP_VERSION,
+  BUILTIN_CURATED_FONTS,
   DEFAULT_DAEMON_PORT_FALLBACK_COUNT,
   SUPPORTED_LOCALES,
   type ActiveStudioContext,
@@ -627,6 +628,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
         sendJson(res, 200, {
           ...result,
           fonts: attachFontFileUrls(result.fonts, baseUrl, projectId, artifactIdParam),
+          builtinFonts: [...BUILTIN_CURATED_FONTS],
         });
         return;
       }

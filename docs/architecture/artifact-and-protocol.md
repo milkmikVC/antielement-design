@@ -104,7 +104,7 @@
 - **模型可见工具（23 个）**：
   - 健康与项目：`get_daemon_status`、`list_projects`、`create_project`、`get_project_state`、`get_active_artifact`
   - 设计系统：`get_design_system`、`upsert_design_system`、`get_design_system_package`、`get_design_system_file`、`upsert_design_system_package`
-  - 工作区字体：`list_fonts`、`inject_fonts`（支持 `project` / `artifact` 作用域注入本地字体路径 `sourcePath`、Base64、`https://` `fontUrl`、`googleFont` 或 `cssUrl`，实时推送至桌面端选字器与画布）、`remove_font`
+  - 字体系统：`list_fonts`（返回工作区/设计系统字体以及 12 款开箱即用的预置中英精选字体清单，Agent 可直接在 CSS `font-family` 引用预置字体而无需注入）、`inject_fonts`（为额外自定义/品牌字体支持 `project` / `artifact` 作用域注入本地字体路径 `sourcePath`、Base64、`https://` `fontUrl`、`googleFont` 或 `cssUrl`，实时推送至桌面端选字器与画布）、`remove_font`
   - Artifact 管理：`get_artifact`、`upsert_artifact`、`patch_artifact_frame`（局部替换或追加单个 `[data-ae-frame]` 画板，保留未改动画板、`EDITMODE` 与锁定区域）、`patch_artifact_editmode`、`delete_artifact`、`open_artifact`（驱动 Electron 桌面端跳转打开目标 Artifact 与可选 `[data-ae-frame]`）
   - 导入与批注联动：`import_claude_bundle`、`list_comments`、`resolve_comment`
   - 侧边栏入口：`open_studio_pane`（声明 `aux_pane` 与 `global` entrypoints，关联 `ui://antielement/studio-pane.html`）
@@ -118,7 +118,7 @@ Daemon 默认绑定 `127.0.0.1:47821`（端口冲突或被系统保留触发 `EA
 
 - **健康、MCP 在线状态与实时上下文**：`GET /healthz`（返回 `service: "antielement-daemon"`、`mcpLastSeenAt` 与 `mcpActiveCount`，并按上报 PID 自动清理已退出 MCP 客户端）、`POST /api/mcp/disconnect`（MCP 进程退出时主动注销在线状态并广播 `mcp.disconnected`）、`GET|PUT /api/studio/context`、`POST /api/studio/open`、`GET|POST /api/projects`、`GET|PATCH|DELETE /api/projects/:projectId`
 - **工作区字体与二进制字体服务**：
-  - `GET /api/projects/:projectId/fonts`（可选 `?artifactId=...`，聚合项目级、画稿级与 Design System 字体并附带 `fileUrl`）
+  - `GET /api/projects/:projectId/fonts`（可选 `?artifactId=...`，聚合项目级、画稿级与 Design System 字体并附带 `fileUrl`，同时透出 `builtinFonts` 预置中英精选字体目录）
   - `POST /api/projects/:projectId/fonts`（支持 `sourcePath`、`contentBase64`、`fontUrl`、`cssUrl`、`googleFont`，落盘后广播 `fonts.updated`）
   - `DELETE /api/projects/:projectId/fonts/:fontId`（可选 `?scope=&artifactId=`，删除条目与无引用字体文件并广播 `fonts.updated`）
   - `GET /api/projects/:projectId/fonts/files/:fileName`、`GET /api/projects/:projectId/artifacts/:artifactId/fonts/files/:fileName`、`GET /api/projects/:projectId/design-system/fonts/files/:fileName`（返回字体二进制并附带 `Access-Control-Allow-Origin: *` 与长缓存头）

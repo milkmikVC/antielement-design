@@ -1493,10 +1493,13 @@ describe('local daemon server', () => {
       expect(listRes.status).toBe(200);
       const listJson = (await listRes.json()) as {
         fonts: Array<{ id: string; family: string; scope: string; fileUrl?: string }>;
+        builtinFonts?: Array<{ id: string; family: string; language: string; delivery: string }>;
       };
       expect(listJson.fonts.some((f) => f.scope === 'artifact' && f.family === 'Art Mono')).toBe(true);
       expect(listJson.fonts.some((f) => f.scope === 'project' && f.family === 'Editorial Display')).toBe(true);
       expect(listJson.fonts.some((f) => f.scope === 'project' && f.family === 'Noto Serif SC')).toBe(true);
+      expect(listJson.builtinFonts?.some((f) => f.family === 'Inter' && f.delivery === 'bundled')).toBe(true);
+      expect(listJson.builtinFonts?.some((f) => f.family === 'MiSans' && f.delivery === 'cdn')).toBe(true);
       const dsEntry = listJson.fonts.find((f) => f.scope === 'design-system' && f.family === 'DS Brand');
       expect(dsEntry?.fileUrl).toContain('/api/projects/ws-font-proj/design-system/fonts/files/');
 
