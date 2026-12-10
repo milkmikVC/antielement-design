@@ -656,18 +656,156 @@ describe('local daemon server', () => {
         manifest: { id: 'open-proj' },
       });
 
+      const openEventsBeforeSecond = events.filter((e) => e.type === 'studio.openArtifact').length;
       const secondOpenRes = await fetch(`${baseUrl}/api/studio/open`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ projectId: 'open-proj', artifactId: 'main-flow' }),
+        body: JSON.stringify({
+          projectId: 'open-proj',
+          artifactId: 'main-flow',
+          frameId: 'option-a',
+        }),
       });
       expect(secondOpenRes.status).toBe(200);
       expect(await secondOpenRes.json()).toMatchObject({
         opened: true,
         alreadyActive: true,
+        skipped: true,
         projectId: 'open-proj',
         artifactId: 'main-flow',
       });
+      // Give WS a brief tick to verify no duplicate studio.openArtifact navigation event was emitted
+      await new Promise((r) => setTimeout(r, 60));
+      expect(events.filter((e) => e.type === 'studio.openArtifact').length).toBe(
+        openEventsBeforeSecond,
+      );
+
+      // When focusWindow is explicitly true on an already-active artifact, emit focus-only event without frameId reset
+      const focusOnlyRes = await fetch(`${baseUrl}/api/studio/open`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          projectId: 'open-proj',
+          artifactId: 'main-flow',
+          frameId: 'option-a',
+          focusWindow: true,
+        }),
+      });
+      expect(focusOnlyRes.status).toBe(200);
+      const focusEvent = await waitForEvent(
+        events,
+        (e) => e.type === 'studio.openArtifact' && e.alreadyActive === true && e.focusWindow === true,
+      );
+      expect(focusEvent.frameId).toBeUndefined();
+    } finally {
+      ws.close();
+    }
+  });
+
+  it('tracks agent activity via /api/studio/activity, pushes to new WS clients, and transitions to done on MCP writes', async () => {
+    const { baseUrl } = await setupTestDaemon();
+
+    await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'act-proj', name: 'Activity Project' }),
+    });
+    await fetch(`${baseUrl}/api/projects/act-proj/artifacts/landing`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Landing', html: SAMPLE_ARTIFACT_HTML }),
+    });
+
+    const { ws, events } = await connectWs(baseUrl);
+    try {
+      const startRes = await fetch(`${baseUrl}/api/studio/activity`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Antielement-Client': 'antigravity-mcp',
+        },
+        body: JSON.stringify({
+          projectId: 'act-proj',
+          artifactId: 'landing',
+          frameId: 'option-a',
+          phase: 'working',
+          message: '正在优化导航栏布局…',
+        }),
+      });
+      expect(startRes.status).toBe(200);
+      const startedBody = (await startRes.json()) as {
+        activity: { id: string; phase: string; message: string; frameId: string; startedAt: string };
+      };
+      expect(startedBody.activity).toMatchObject({
+        phase: 'working',
+        message: '正在优化导航栏布局…',
+        frameId: 'option-a',
+      });
+
+      await waitForEvent(
+        events,
+        (e) =>
+          e.type === 'agent.activity' &&
+          (e.activity as { phase?: string } | null)?.phase === 'working',
+      );
+
+      // A late-joining WS client should immediately receive the active working state
+      const late = await connectWs(baseUrl);
+      try {
+        const lateEvent = await waitForEvent(
+          late.events,
+          (e) =>
+            e.type === 'agent.activity' &&
+            (e.activity as { id?: string } | null)?.id === startedBody.activity.id,
+        );
+        expect((lateEvent.activity as { phase: string }).phase).toBe('working');
+      } finally {
+        late.ws.close();
+      }
+
+      // MCP write should automatically transition activity to "done" while keeping the same startedAt/id
+      const patchRes = await fetch(
+        `${baseUrl}/api/projects/act-proj/artifacts/landing/frames/option-a`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Antielement-Client': 'antigravity-mcp',
+          },
+          body: JSON.stringify({
+            html: '<section data-ae-frame="option-a" data-title="Option A">Updated</section>',
+          }),
+        },
+      );
+      expect(patchRes.status).toBe(200);
+
+      const doneEvent = await waitForEvent(
+        events,
+        (e) =>
+          e.type === 'agent.activity' &&
+          (e.activity as { phase?: string; operation?: string } | null)?.phase === 'done' &&
+          (e.activity as { operation?: string } | null)?.operation === 'patch_artifact_frame',
+      );
+      expect(doneEvent.activity).toMatchObject({
+        id: startedBody.activity.id,
+        startedAt: startedBody.activity.startedAt,
+        phase: 'done',
+        frameId: 'option-a',
+      });
+
+      // Idle clears activity cleanly
+      const clearRes = await fetch(`${baseUrl}/api/studio/activity`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectId: 'act-proj', artifactId: 'landing', phase: 'idle' }),
+      });
+      expect(clearRes.status).toBe(200);
+      expect(await clearRes.json()).toEqual({ activity: null });
+
+      const getAfterClear = (await (await fetch(`${baseUrl}/api/studio/activity`)).json()) as {
+        activity: unknown;
+      };
+      expect(getAfterClear.activity).toBeNull();
     } finally {
       ws.close();
     }
@@ -1614,6 +1752,87 @@ describe('local daemon server', () => {
     const dsArt = (await dsArtRes.json()) as ArtifactDetail;
     expect(dsArt.html).toContain('font-family: "Editorial Display"');
     expect(dsArt.html).toContain('--font-editorial-display: "Editorial Display", serif;');
+  });
+
+  it('exposes user styleOverrides in GET artifact, auto-preserves them on MCP writes, and allows explicit reset', async () => {
+    const { baseUrl } = await setupTestDaemon();
+
+    await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'override-proj', name: 'Override Project' }),
+    });
+
+    const htmlWithUserEdit = `<!doctype html><html><head>
+<style id="ae-style-overrides" data-ae-overrides="1">
+[data-ae-frame="hero"] [data-dc-id="headline"] {
+  font-size: 48px !important;
+  color: #c86446 !important;
+}
+</style>
+</head><body><section data-ae-frame="hero" data-title="Hero"><h1 data-dc-id="headline">Original</h1></section></body></html>`;
+
+    // Desktop saves user manual style edit
+    await fetch(`${baseUrl}/api/projects/override-proj/artifacts/landing`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Landing', html: htmlWithUserEdit }),
+    });
+
+    // 1. GET returns parsed styleOverrides
+    const detail = (await (
+      await fetch(`${baseUrl}/api/projects/override-proj/artifacts/landing`)
+    ).json()) as ArtifactDetail;
+    expect(detail.styleOverrides).toEqual([
+      {
+        frameId: 'hero',
+        selector: '[data-dc-id="headline"]',
+        cssSelector: '[data-ae-frame="hero"] [data-dc-id="headline"]',
+        properties: { 'font-size': '48px', color: '#c86446' },
+      },
+    ]);
+
+    // 2. MCP upsert omitting <style data-ae-overrides="1"> auto-preserves user manual edits
+    const mcpRewriteHtml = `<!doctype html><html><head></head><body><section data-ae-frame="hero" data-title="Hero"><h1 data-dc-id="headline">Updated Copy</h1><p>New subtitle</p></section></body></html>`;
+    const mcpPutRes = await fetch(`${baseUrl}/api/projects/override-proj/artifacts/landing`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Antielement-Client': 'antigravity-mcp',
+      },
+      body: JSON.stringify({ html: mcpRewriteHtml }),
+    });
+    expect(mcpPutRes.status).toBe(200);
+    expect(await mcpPutRes.json()).toMatchObject({ preservedStyleOverridesCount: 1 });
+
+    const afterMcp = (await (
+      await fetch(`${baseUrl}/api/projects/override-proj/artifacts/landing`)
+    ).json()) as ArtifactDetail;
+    expect(afterMcp.html).toContain('Updated Copy');
+    expect(afterMcp.html).toContain('data-ae-overrides="1"');
+    expect(afterMcp.styleOverrides).toHaveLength(1);
+    expect(afterMcp.styleOverrides?.[0]?.properties).toEqual({
+      'font-size': '48px',
+      color: '#c86446',
+    });
+
+    // 3. Explicit preserveStyleOverrides: false from MCP allows discarding overrides when requested
+    const mcpClearRes = await fetch(`${baseUrl}/api/projects/override-proj/artifacts/landing`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Antielement-Client': 'antigravity-mcp',
+      },
+      body: JSON.stringify({ html: mcpRewriteHtml, preserveStyleOverrides: false }),
+    });
+    expect(mcpClearRes.status).toBe(200);
+    expect(await mcpClearRes.json()).toMatchObject({ preservedStyleOverridesCount: 0 });
+
+    const afterClear = (await (
+      await fetch(`${baseUrl}/api/projects/override-proj/artifacts/landing`)
+    ).json()) as ArtifactDetail;
+    expect(afterClear.styleOverrides).toEqual([]);
+    expect(afterClear.html).not.toContain('data-ae-overrides="1"');
   });
 
   it('compresses artifacts into zip archives, prunes thumbnail caches, enforces 409/423 guards, and restores losslessly', async () => {

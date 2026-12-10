@@ -7,6 +7,7 @@ import {
   getStudioSettingsPath,
   SUPPORTED_LOCALES,
   type ActiveStudioContext,
+  type AgentActivityState,
   type ArtifactDesignSystemResponse,
   type ArtifactDetail,
   type ArtifactMeta,
@@ -23,7 +24,9 @@ import {
   type PatchArtifactFrameInput,
   type ProjectManifest,
   type ProjectSnapshot,
+  type SetAgentActivityRequest,
   type StudioSettings,
+  type StyleOverrideRule,
   type SupportedLocale,
   type UpdateArtifactMetaInput,
   type UpsertArtifactInput,
@@ -96,6 +99,7 @@ export interface ActiveArtifactResolution {
   projectName?: string;
   artifact?: ArtifactMeta;
   openComments: CommentItem[];
+  styleOverrides?: StyleOverrideRule[];
   otherArtifactsWithOpenComments: Array<{
     projectId: string;
     projectName: string;
@@ -286,10 +290,15 @@ export function createDaemonProxy(homeDir?: string) {
       projectId: string,
       artifactId: string,
       input: UpsertArtifactInput,
-    ): Promise<{ meta: ArtifactMeta; editModeDefaults: Record<string, unknown> | null }> {
+    ): Promise<{
+      meta: ArtifactMeta;
+      editModeDefaults: Record<string, unknown> | null;
+      preservedStyleOverridesCount?: number;
+    }> {
       const { data } = await requestJson<{
         meta: ArtifactMeta;
         editModeDefaults: Record<string, unknown> | null;
+        preservedStyleOverridesCount?: number;
       }>(
         `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}`,
         {
@@ -358,12 +367,14 @@ export function createDaemonProxy(homeDir?: string) {
       frameId: string;
       created: boolean;
       editModeDefaults: Record<string, unknown> | null;
+      preservedStyleOverridesCount?: number;
     }> {
       const { data } = await requestJson<{
         meta: ArtifactMeta;
         frameId: string;
         created: boolean;
         editModeDefaults: Record<string, unknown> | null;
+        preservedStyleOverridesCount?: number;
       }>(
         `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/frames/${encodeURIComponent(frameId)}`,
         {
@@ -431,6 +442,19 @@ export function createDaemonProxy(homeDir?: string) {
       return data;
     },
 
+    async setCanvasActivity(
+      input: SetAgentActivityRequest,
+    ): Promise<{ activity: AgentActivityState | null }> {
+      const { data } = await requestJson<{ activity: AgentActivityState | null }>(
+        '/api/studio/activity',
+        {
+          method: 'PUT',
+          body: JSON.stringify(input),
+        },
+      );
+      return data;
+    },
+
     async listComments(
       projectId: string,
       artifactId: string,
@@ -489,9 +513,10 @@ export function createDaemonProxy(homeDir?: string) {
           (a) => a.id === activeContext.artifactId && !a.archived,
         );
         if (matchedProject && matchedArtifact) {
-          const openComments = await this.listComments(matchedProject.id, matchedArtifact.id, {
-            status: 'open',
-          });
+          const [openComments, detail] = await Promise.all([
+            this.listComments(matchedProject.id, matchedArtifact.id, { status: 'open' }),
+            this.getArtifact(matchedProject.id, matchedArtifact.id).catch(() => null),
+          ]);
           return {
             source: 'electron-active',
             activeContext,
@@ -499,6 +524,9 @@ export function createDaemonProxy(homeDir?: string) {
             projectName: matchedProject.name,
             artifact: matchedArtifact,
             openComments,
+            ...(detail?.styleOverrides && detail.styleOverrides.length > 0
+              ? { styleOverrides: detail.styleOverrides }
+              : {}),
             otherArtifactsWithOpenComments: [],
           };
         }

@@ -436,6 +436,44 @@ describe('injectSingleCanvasRuntime', () => {
     expect(runtimeBody).toContain('scaledH <= sh - pad ? Math.round((sh - scaledH) / 2) : fitPad');
   });
 
+  it('injects initialViewport snapshot for same-artifact reload and handles __studio_agent_activity overlays', () => {
+    const htmlWithSnapshot = injectSingleCanvasRuntime(
+      '<section data-ae-frame="hero" data-width="1440" data-height="900">Hero</section>',
+      {
+        initialViewport: {
+          x: -120.5,
+          y: 48,
+          zoom: 1.35,
+          viewMode: 'single',
+          singleFitMode: 'fit',
+          focusedFrameId: 'hero',
+        },
+      },
+    );
+    expect(htmlWithSnapshot).toContain('data-ae-initial-viewport="1"');
+    expect(htmlWithSnapshot).toContain('"zoom":1.35');
+    expect(htmlWithSnapshot).toContain('"focusedFrameId":"hero"');
+    expect(htmlWithSnapshot).toContain('window.__AE_INITIAL_VIEWPORT__');
+    expect(htmlWithSnapshot).toContain('__studio_agent_activity');
+    expect(htmlWithSnapshot).toContain('.ae-frame-agent-veil');
+    expect(htmlWithSnapshot).toContain('.ae-frame-agent-skeleton');
+    expect(htmlWithSnapshot).toContain('.ae-frame-agent-orbit');
+    expect(htmlWithSnapshot).toContain('@keyframes ae-agent-orbit');
+    expect(htmlWithSnapshot).toContain('extractNativeSkeletonBlocks');
+    expect(htmlWithSnapshot).toContain('__ae_child_collect_skeleton');
+    expect(htmlWithSnapshot).toContain('@keyframes ae-agent-sk-breathe');
+
+    const runtimeMatch = htmlWithSnapshot.match(/<script data-ae-runtime="1">([\s\S]*?)<\/script>/);
+    expect(runtimeMatch?.[1]).toBeTruthy();
+    expect(() => new Function(runtimeMatch![1]!)).not.toThrow();
+
+    const htmlWithoutSnapshot = injectSingleCanvasRuntime(
+      '<section data-ae-frame="hero">Hero</section>',
+      { initialViewport: null },
+    );
+    expect(htmlWithoutSnapshot).not.toContain('data-ae-initial-viewport="1"');
+  });
+
   it('enables native viewport-height scroll host and playmode events for single-HTML artifacts in Play mode and FullWindowView', () => {
     const canvasHtml = injectSingleCanvasRuntime(
       '<section data-ae-frame="site" data-width="1440">Site</section>',

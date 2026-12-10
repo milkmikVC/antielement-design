@@ -92,6 +92,7 @@ describe('studio MCP server end-to-end', () => {
     expect(byName.has('upsert_artifact')).toBe(true);
     expect(byName.get('upsert_artifact')?.description).toContain('reuse the existing artifactId');
     expect(byName.has('open_artifact')).toBe(true);
+    expect(byName.has('set_canvas_activity')).toBe(true);
     expect(byName.has('import_claude_bundle')).toBe(true);
     expect(byName.has('patch_artifact_editmode')).toBe(true);
     expect(byName.has('patch_artifact_frame')).toBe(true);
@@ -375,19 +376,71 @@ describe('studio MCP server end-to-end', () => {
       ]),
     );
 
+    const openEventsBeforeSecond = wsEvents.filter((e) => e.type === 'studio.openArtifact').length;
     const openSecond = await client.callTool({
       name: 'open_artifact',
       arguments: {
         projectId: 'mcp-e2e',
         artifactId: 'landing',
+        frameId: 'hero',
       },
     });
     expect(openSecond.structuredContent).toMatchObject({
       opened: true,
       alreadyActive: true,
+      skipped: true,
       projectId: 'mcp-e2e',
       artifactId: 'landing',
     });
+    await new Promise((r) => setTimeout(r, 60));
+    expect(wsEvents.filter((e) => e.type === 'studio.openArtifact').length).toBe(
+      openEventsBeforeSecond,
+    );
+
+    // set_canvas_activity reports live working status and broadcasts agent.activity
+    const actRes = await client.callTool({
+      name: 'set_canvas_activity',
+      arguments: {
+        projectId: 'mcp-e2e',
+        artifactId: 'landing',
+        frameId: 'hero',
+        phase: 'working',
+        message: 'Refining hero layout…',
+      },
+    });
+    expect(actRes.isError).not.toBe(true);
+    expect(actRes.structuredContent).toMatchObject({
+      activity: {
+        projectId: 'mcp-e2e',
+        artifactId: 'landing',
+        frameId: 'hero',
+        phase: 'working',
+        message: 'Refining hero layout…',
+      },
+    });
+    const actDeadline = Date.now() + 1500;
+    while (
+      Date.now() < actDeadline &&
+      !wsEvents.some(
+        (e) =>
+          e.type === 'agent.activity' &&
+          (e.activity as { phase?: string; message?: string } | null)?.phase === 'working',
+      )
+    ) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    expect(wsEvents).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'agent.activity',
+          activity: expect.objectContaining({
+            projectId: 'mcp-e2e',
+            artifactId: 'landing',
+            phase: 'working',
+          }),
+        }),
+      ]),
+    );
 
     // Structured Design System v2 MCP tools
     const upsertDsPkg = await client.callTool({
@@ -674,6 +727,79 @@ describe('studio MCP server end-to-end', () => {
     const afterStruct = afterRemove.structuredContent as { fonts: Array<{ id: string }> };
     expect(afterStruct.fonts.some((f) => f.id === 'hero-sans')).toBe(false);
     expect(afterStruct.fonts.some((f) => f.id === 'noto-serif-sc')).toBe(true);
+  });
+
+  it('surfaces user manual styleOverrides in get_artifact and auto-preserves them on upsert_artifact', async () => {
+    const { client, baseUrl } = await setupMcpAndDaemon();
+
+    await client.callTool({
+      name: 'create_project',
+      arguments: { id: 'mcp-ov', name: 'MCP Override Test' },
+    });
+
+    // Simulate Electron Desktop writing an artifact with manual user element style overrides
+    const desktopHtml = `<!doctype html><html><head>
+<style id="ae-style-overrides" data-ae-overrides="1">
+[data-ae-frame="hero"] [data-dc-id="cta-btn"] {
+  background-color: #c86446 !important;
+  border-radius: 999px !important;
+}
+</style>
+</head><body><section data-ae-frame="hero" data-title="Hero"><button data-dc-id="cta-btn">Start</button></section></body></html>`;
+
+    await fetch(`${baseUrl}/api/projects/mcp-ov/artifacts/home`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Home', html: desktopHtml }),
+    });
+
+    const fetched = await client.callTool({
+      name: 'get_artifact',
+      arguments: { projectId: 'mcp-ov', artifactId: 'home' },
+    });
+    expect(fetched.isError).not.toBe(true);
+    const textContent = (fetched.content as Array<{ type: string; text?: string }>)
+      .map((c) => c.text ?? '')
+      .join('\n');
+    expect(textContent).toContain('USER MANUAL STYLE OVERRIDES');
+    expect(textContent).toContain('[data-dc-id="cta-btn"]');
+    expect(textContent).toContain('background-color: #c86446');
+    expect(fetched.structuredContent).toMatchObject({
+      styleOverrides: [
+        {
+          frameId: 'hero',
+          selector: '[data-dc-id="cta-btn"]',
+          properties: { 'background-color': '#c86446', 'border-radius': '999px' },
+        },
+      ],
+    });
+
+    // Agent calls upsert_artifact without copying <style data-ae-overrides="1">
+    const saved = await client.callTool({
+      name: 'upsert_artifact',
+      arguments: {
+        projectId: 'mcp-ov',
+        artifactId: 'home',
+        html: '<!doctype html><html><head></head><body><section data-ae-frame="hero" data-title="Hero"><button data-dc-id="cta-btn">Get Started</button></section></body></html>',
+      },
+    });
+    expect(saved.isError).not.toBe(true);
+    expect(saved.structuredContent).toMatchObject({ preservedStyleOverridesCount: 1 });
+
+    // Re-read confirms manual overrides survived intact
+    const after = await client.callTool({
+      name: 'get_artifact',
+      arguments: { projectId: 'mcp-ov', artifactId: 'home' },
+    });
+    expect(after.structuredContent).toMatchObject({
+      styleOverrides: [
+        {
+          frameId: 'hero',
+          selector: '[data-dc-id="cta-btn"]',
+          properties: { 'background-color': '#c86446', 'border-radius': '999px' },
+        },
+      ],
+    });
   });
 
   it('proactively heartbeats the Daemon when Daemon starts after MCP and notifies on stop', async () => {
