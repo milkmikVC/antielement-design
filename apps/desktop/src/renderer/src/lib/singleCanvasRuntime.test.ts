@@ -467,4 +467,22 @@ describe('injectSingleCanvasRuntime', () => {
     expect(fullHtml).toContain('notifyFullStageReady');
     expect(fullHtml).toContain('antielement:playmode');
   });
+
+  it('auto-hides resolved comment pins by default and supports visibility filtering with stable numbering', () => {
+    const canvasHtml = injectSingleCanvasRuntime('<section data-ae-frame="a">Hello</section>');
+    const runtimeMatch = canvasHtml.match(/<script data-ae-runtime="1">([\s\S]*?)<\/script>/);
+    expect(runtimeMatch?.[1]).toBeTruthy();
+    const runtimeBody = runtimeMatch![1]!;
+    expect(() => new Function(runtimeBody)).not.toThrow();
+
+    expect(runtimeBody).toContain('var commentVisibility = { showOpen: true, showResolved: false };');
+    expect(runtimeBody).toContain(
+      "var isResolved = comment.status === 'resolved';",
+    );
+    expect(runtimeBody).toContain(
+      'if (isResolved ? !commentVisibility.showResolved : !commentVisibility.showOpen) {',
+    );
+    expect(runtimeBody).toContain("if (data.visibility && typeof data.visibility === 'object')");
+    expect(canvasHtml).toContain('.ae-comment-pin[data-status="resolved"][data-active="1"]');
+  });
 });

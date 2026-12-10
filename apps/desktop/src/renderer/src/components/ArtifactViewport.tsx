@@ -14,6 +14,7 @@ import { getShortcutLabel } from '../lib/platform';
 import {
   injectSingleCanvasRuntime,
   type CanvasRuntimeI18nStrings,
+  type CommentVisibility,
 } from '../lib/singleCanvasRuntime';
 import type {
   ComputedElementStyles,
@@ -57,7 +58,12 @@ interface PendingCommentDraft {
 }
 
 export type CanvasShortcutAction = CanvasContextAction | 'undo' | 'redo';
-export type { CanvasContextAction, CanvasContextMenuState };
+export type { CanvasContextAction, CanvasContextMenuState, CommentVisibility };
+
+const DEFAULT_COMMENT_VISIBILITY: CommentVisibility = {
+  showOpen: true,
+  showResolved: false,
+};
 
 interface ArtifactViewportProps {
   artifactId: string;
@@ -68,6 +74,7 @@ interface ArtifactViewportProps {
   toolMode: CanvasToolMode;
   studioTheme: StudioTheme;
   comments: CommentItem[];
+  commentVisibility?: CommentVisibility;
   highlightedCommentId: string | null;
   selectedElement: SelectedElementInfo | null;
   propertiesOpen: boolean;
@@ -141,6 +148,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
   toolMode,
   studioTheme,
   comments,
+  commentVisibility = DEFAULT_COMMENT_VISIBILITY,
   highlightedCommentId,
   selectedElement,
   propertiesOpen,
@@ -303,6 +311,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
         type: '__studio_sync_comments',
         comments,
         highlightedCommentId,
+        visibility: commentVisibility,
       },
       '*',
     );
@@ -322,6 +331,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
     toolMode,
     studioTheme,
     comments,
+    commentVisibility,
     highlightedCommentId,
     runtimeI18n,
     artifactLocked,

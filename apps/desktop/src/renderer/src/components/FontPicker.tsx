@@ -430,7 +430,7 @@ export const FontPicker: React.FC<FontPickerProps> = ({
             setActiveIndex(-1);
             onPreviewFont?.(null);
           }}
-          className="max-h-[320px] space-y-2 overflow-y-auto p-1.5"
+          className="ae-scroll-y max-h-[320px] space-y-2 py-1.5 pr-0.5 pl-1.5"
         >
           {loading && flatOptions.length === 0 ? (
             <div className="flex items-center justify-center gap-2 py-6 text-[12px] text-muted-foreground">

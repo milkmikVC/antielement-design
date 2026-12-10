@@ -475,7 +475,7 @@ export const ChangelogDialog: React.FC<ChangelogDialogProps> = ({
           </div>
         ) : null}
 
-        <div className="max-h-[55vh] overflow-y-auto px-6 py-2">
+        <div className="ae-scroll-y max-h-[55vh] py-2 pr-[18px] pl-6">
           {CHANGELOG_ENTRIES.length === 0 ? (
             <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border bg-background/40 px-6 py-10 text-center">
               <Icon icon="heroicons:document-text" className="h-7 w-7 text-subtle-foreground" />

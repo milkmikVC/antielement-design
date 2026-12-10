@@ -236,7 +236,7 @@ export const DesignSystemDocViewer: React.FC<DesignSystemDocViewerProps> = ({
       ) : null}
 
       {/* Content Area */}
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="ae-scroll-y-centered min-h-0 flex-1">
         {doc.loading ? (
           <div className="flex h-full items-center justify-center p-10 text-[13px] text-muted-foreground">
             {t('dsViewer.loadingDoc')}

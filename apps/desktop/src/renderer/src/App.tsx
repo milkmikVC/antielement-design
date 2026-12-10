@@ -154,6 +154,8 @@ export const App: React.FC = () => {
   const [playingFrameId, setPlayingFrameId] = useState<string | null>(null);
   const [frames, setFrames] = useState<CanvasFrameInfo[]>([]);
   const [notesOpen, setNotesOpen] = useState(false);
+  const [showOpenComments, setShowOpenComments] = useState(true);
+  const [showResolvedComments, setShowResolvedComments] = useState(false);
   const [propertiesOpen, setPropertiesOpen] = useState(false);
   const [selectedElement, setSelectedElement] = useState<SelectedElementInfo | null>(null);
   const [selectedFrameContainer, setSelectedFrameContainer] =
@@ -1480,6 +1482,7 @@ export const App: React.FC = () => {
               : [...prev.comments, res.comment],
           };
         });
+        setShowOpenComments(true);
         setHighlightedCommentId(res.comment.id);
         setNotesOpen(true);
       } catch (err) {
@@ -1516,6 +1519,13 @@ export const App: React.FC = () => {
             }
           : prev,
       );
+      if (
+        highlightedCommentId === comment.id &&
+        ((nextStatus === 'resolved' && !showResolvedComments) ||
+          (nextStatus === 'open' && !showOpenComments))
+      ) {
+        setHighlightedCommentId(null);
+      }
     } catch (err) {
       console.error('Failed to update comment status:', err);
       setDialogError(sanitizeErrorForUser(err, 'comment', locale));
@@ -2744,6 +2754,10 @@ export const App: React.FC = () => {
     () => (artifactDetail?.comments ?? []).filter((c) => c.status === 'open').length,
     [artifactDetail],
   );
+  const commentVisibility = useMemo(
+    () => ({ showOpen: showOpenComments, showResolved: showResolvedComments }),
+    [showOpenComments, showResolvedComments],
+  );
 
   const currentArtifactMeta = useMemo(
     () => currentProject?.artifacts.find((a) => a.id === selectedArtifactId) ?? null,
@@ -3125,7 +3139,7 @@ export const App: React.FC = () => {
                   <div className="mb-1.5 px-1 text-[10.5px] font-semibold uppercase tracking-wider text-subtle-foreground">
                     {t('canvas.projectsLabel')}
                   </div>
-                  <div className="max-h-32 space-y-1 overflow-y-auto">
+                  <div className="ae-scroll-y max-h-32 space-y-1">
                     {projects.map((proj) => (
                       <button
                         key={proj.id}
@@ -3151,7 +3165,7 @@ export const App: React.FC = () => {
                     <div className="mb-1.5 px-1 text-[10.5px] font-semibold uppercase tracking-wider text-subtle-foreground">
                       {t('canvas.artifactsLabel')}
                     </div>
-                    <div className="max-h-36 space-y-1 overflow-y-auto">
+                    <div className="ae-scroll-y max-h-36 space-y-1">
                       {currentProject.artifacts.map((art) => (
                         <button
                           key={art.id}
@@ -3646,7 +3660,11 @@ export const App: React.FC = () => {
                 >
                   <Icon icon="lucide:message-circle-more" className="h-[18px] w-[18px]" />
                   {openCommentsCount > 0 ? (
-                    <span className="absolute -top-1.5 -right-1.5 inline-grid h-4 min-w-4 place-items-center rounded-full border border-background bg-accent px-1 text-[10px] font-bold text-white">
+                    <span
+                      className={`absolute -top-1.5 -right-1.5 inline-grid h-4 min-w-4 place-items-center rounded-full border border-background px-1 text-[10px] font-bold text-white transition-colors ${
+                        showOpenComments ? 'bg-accent' : 'bg-muted-foreground/75'
+                      }`}
+                    >
                       {openCommentsCount}
                     </span>
                   ) : null}
@@ -3728,6 +3746,7 @@ export const App: React.FC = () => {
                 toolMode={toolMode}
                 studioTheme={studioTheme}
                 comments={artifactDetail.comments}
+                commentVisibility={commentVisibility}
                 highlightedCommentId={highlightedCommentId}
                 selectedElement={selectedElement}
                 propertiesOpen={propertiesOpen}
@@ -3829,10 +3848,12 @@ export const App: React.FC = () => {
 
             {notesOpen && artifactDetail && currentProject ? (
               <NotesDrawer
-                projectId={currentProject.id}
-                artifactId={artifactDetail.meta.id}
                 artifactTitle={artifactDetail.meta.title}
                 comments={artifactDetail.comments}
+                showOpen={showOpenComments}
+                showResolved={showResolvedComments}
+                onToggleShowOpen={() => setShowOpenComments((prev) => !prev)}
+                onToggleShowResolved={() => setShowResolvedComments((prev) => !prev)}
                 highlightedCommentId={highlightedCommentId}
                 onClose={() => setNotesOpen(false)}
                 onSelectComment={(comment) => {
