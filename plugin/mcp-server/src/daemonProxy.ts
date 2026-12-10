@@ -510,7 +510,7 @@ export function createDaemonProxy(homeDir?: string) {
       if (activeContext?.projectId && activeContext?.artifactId) {
         const matchedProject = projects.find((p) => p.id === activeContext.projectId);
         const matchedArtifact = matchedProject?.artifacts.find(
-          (a) => a.id === activeContext.artifactId,
+          (a) => a.id === activeContext.artifactId && !a.archived,
         );
         if (matchedProject && matchedArtifact) {
           const [openComments, detail] = await Promise.all([
@@ -541,6 +541,9 @@ export function createDaemonProxy(homeDir?: string) {
 
       for (const project of projects) {
         for (const artifact of project.artifacts) {
+          if (artifact.archived) {
+            continue;
+          }
           const openComments = await this.listComments(project.id, artifact.id, { status: 'open' });
           if (openComments.length === 0) {
             continue;
@@ -614,11 +617,12 @@ export function createDaemonProxy(homeDir?: string) {
           activeContext?.projectId === activeProjectId
             ? activeContext.artifactId ?? undefined
             : undefined;
+        const activeArtifacts = snapshot.project.artifacts.filter((a) => !a.archived);
         const targetArtifactId = preferredArtifactId ?? contextArtifactId;
         const activeArtifactId =
-          targetArtifactId && snapshot.project.artifacts.some((a) => a.id === targetArtifactId)
+          targetArtifactId && activeArtifacts.some((a) => a.id === targetArtifactId)
             ? targetArtifactId
-            : snapshot.project.artifacts[0]?.id;
+            : activeArtifacts[0]?.id;
 
         const comments = activeArtifactId
           ? await this.listComments(activeProjectId, activeArtifactId)

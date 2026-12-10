@@ -32,6 +32,7 @@ import {
 import { importClaudeArtifact } from './importer.js';
 import {
   StoreError,
+  archiveArtifact,
   createComment,
   createProject,
   deleteArtifact,
@@ -58,6 +59,7 @@ import {
   readWorkspaceFontBinary,
   removeDaemonInfo,
   removeWorkspaceFont,
+  unarchiveArtifact,
   updateArtifactMeta,
   updateComment,
   updateProject,
@@ -665,6 +667,12 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
           `Artifact "${artifactId}" not found in project "${projectId}".`,
         );
       }
+      if (artifact.archived) {
+        throw new StoreError(
+          409,
+          `Artifact "${artifactId}" is archived. Unarchive it before opening.`,
+        );
+      }
 
       const alreadyActive = Boolean(
         activeContext &&
@@ -1093,6 +1101,39 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
           sendJson(res, 200, { deleted: true });
           return;
         }
+      }
+
+      if (parts.length === 6 && parts[5] === 'archive' && method === 'POST') {
+        const result = await archiveArtifact(projectId, artifactId, homeDir);
+        if (
+          activeContext &&
+          activeContext.projectId === projectId &&
+          activeContext.artifactId === artifactId
+        ) {
+          activeContext = {
+            view: 'home',
+            projectId: null,
+            artifactId: null,
+            frameId: null,
+            ...(persistedLocale ? { locale: persistedLocale } : {}),
+            updatedAt: new Date().toISOString(),
+          };
+        }
+        broadcast({ type: 'project.updated', projectId, manifest: result.manifest });
+        sendJson(res, 200, {
+          meta: result.meta,
+          originalBytes: result.originalBytes,
+          compressedBytes: result.compressedBytes,
+          savedBytes: result.savedBytes,
+        });
+        return;
+      }
+
+      if (parts.length === 6 && parts[5] === 'unarchive' && method === 'POST') {
+        const result = await unarchiveArtifact(projectId, artifactId, homeDir);
+        broadcast({ type: 'project.updated', projectId, manifest: result.manifest });
+        sendJson(res, 200, { meta: result.meta });
+        return;
       }
 
       if (parts.length === 6 && parts[5] === 'locks') {

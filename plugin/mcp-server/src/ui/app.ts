@@ -446,7 +446,7 @@ function clearAndRender(): void {
     opt.value = proj.id;
     opt.textContent = t('pane.projectOption', {
       name: proj.name,
-      count: proj.artifacts.length,
+      count: proj.artifacts.filter((a) => !a.archived).length,
     });
     opt.selected = proj.id === state.activeProjectId;
     projSelect.appendChild(opt);
@@ -459,11 +459,14 @@ function clearAndRender(): void {
 
   projCard.append(projLabel, projSelect);
 
-  if (snapshot && snapshot.project.artifacts.length > 0) {
+  const activeSnapshotArtifacts = snapshot
+    ? snapshot.project.artifacts.filter((a) => !a.archived)
+    : [];
+  if (snapshot && activeSnapshotArtifacts.length > 0) {
     const artSelect = document.createElement('select');
     artSelect.className = 'select';
     artSelect.style.marginTop = '8px';
-    for (const art of snapshot.project.artifacts) {
+    for (const art of activeSnapshotArtifacts) {
       const opt = document.createElement('option');
       opt.value = art.id;
       opt.textContent = art.title;

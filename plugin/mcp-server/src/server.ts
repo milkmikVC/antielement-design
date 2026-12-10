@@ -164,9 +164,11 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
             snapshot.project.artifacts.some((a) => a.kind === 'design-system' && a.locked),
         );
         const lockedArtifacts = snapshot.project.artifacts.filter((a) => a.locked).length;
-        const lockNote = `Design System: ${dsLocked ? 'LOCKED' : 'UNLOCKED (evolving)'}${lockedArtifacts > 0 ? `, ${lockedArtifacts} locked artifact(s)` : ''}`;
+        const archivedArtifacts = snapshot.project.artifacts.filter((a) => a.archived).length;
+        const activeCount = snapshot.project.artifacts.length - archivedArtifacts;
+        const lockNote = `Design System: ${dsLocked ? 'LOCKED' : 'UNLOCKED (evolving)'}${lockedArtifacts > 0 ? `, ${lockedArtifacts} locked artifact(s)` : ''}${archivedArtifacts > 0 ? `, ${archivedArtifacts} archived` : ''}`;
         return toolSuccess(
-          `Project "${snapshot.project.id}" has ${snapshot.project.artifacts.length} artifact(s) (${lockNote}).`,
+          `Project "${snapshot.project.id}" has ${activeCount} active artifact(s) (${lockNote}).`,
           { ...snapshot, designSystemLocked: dsLocked },
         );
       }),

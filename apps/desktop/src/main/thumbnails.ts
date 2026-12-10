@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { BrowserWindow } from 'electron';
 import {
+  getThumbnailArtifactPrefix,
   getThumbnailCacheDir,
   type ThumbnailLookupRequest,
   type ThumbnailRenderRequest,
@@ -18,17 +19,9 @@ let workerIdleTimer: NodeJS.Timeout | null = null;
 let workerQueue: Promise<void> = Promise.resolve();
 const inFlightRenders = new Map<string, Promise<ThumbnailResult>>();
 
-function sanitizeSegment(raw: string): string {
-  return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'item';
-}
-
-function getArtifactPrefix(projectId: string, artifactId: string): string {
-  return `${sanitizeSegment(projectId)}__${sanitizeSegment(artifactId)}__`;
-}
-
 function getVersionPrefix(projectId: string, artifactId: string, updatedAt: string): string {
   const hash = crypto.createHash('sha256').update(updatedAt || '').digest('hex').slice(0, 12);
-  return `${getArtifactPrefix(projectId, artifactId)}${hash}`;
+  return `${getThumbnailArtifactPrefix(projectId, artifactId)}${hash}`;
 }
 
 function parseDimensionsFromFilename(filename: string): { width: number; height: number } | null {
@@ -387,7 +380,7 @@ export async function renderArtifactThumbnail(req: ThumbnailRenderRequest): Prom
 
         void pruneOldAndExcessCache(
           cacheDir,
-          getArtifactPrefix(req.projectId, req.artifactId),
+          getThumbnailArtifactPrefix(req.projectId, req.artifactId),
           filename,
         );
 

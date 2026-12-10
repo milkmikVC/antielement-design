@@ -4,6 +4,7 @@ import type {
   AgentActivityState,
   AntigravityIntegrationStatus,
   AppUpdateState,
+  ArchiveArtifactResult,
   ArtifactDesignSystemResponse,
   ArtifactDetail,
   ArtifactKind,
@@ -846,7 +847,11 @@ export const App: React.FC = () => {
           );
           if (event.projectId === selectedProjectId && selectedArtifactId) {
             const nextMeta = event.manifest.artifacts.find((a) => a.id === selectedArtifactId);
-            if (nextMeta) {
+            if (nextMeta?.archived) {
+              setArtifactDetail(null);
+              setSelectedArtifactId(null);
+              setViewMode('home');
+            } else if (nextMeta) {
               setArtifactDetail((prev) => (prev ? { ...prev, meta: nextMeta } : prev));
               if (nextMeta.kind === 'design-system') {
                 setDsState((prev) =>
@@ -1446,6 +1451,58 @@ export const App: React.FC = () => {
     } catch (err) {
       console.error('Failed to move artifact:', err);
       setDialogError(sanitizeErrorForUser(err, 'move-artifact', locale));
+      throw err;
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleArchiveArtifact = async (
+    projectId: string,
+    artifact: ArtifactMeta,
+  ): Promise<ArchiveArtifactResult> => {
+    if (!client) {
+      throw new Error('Daemon not connected');
+    }
+    setBusyAction(true);
+    try {
+      const result = await client.archiveArtifact(projectId, artifact.id);
+      await refreshProjects(client);
+      if (selectedProjectId === projectId && selectedArtifactId === artifact.id) {
+        setArtifactDetail(null);
+        setSelectedArtifactId(null);
+        setViewMode('home');
+      }
+      return result;
+    } catch (err) {
+      console.error('Failed to archive artifact:', err);
+      setDialogError(sanitizeErrorForUser(err, 'archive-artifact', locale));
+      throw err;
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleUnarchiveArtifact = async (
+    projectId: string,
+    artifact: ArtifactMeta,
+    options?: { openAfterRestore?: boolean; suppressErrorDialog?: boolean },
+  ): Promise<void> => {
+    if (!client) {
+      throw new Error('Daemon not connected');
+    }
+    setBusyAction(true);
+    try {
+      await client.unarchiveArtifact(projectId, artifact.id);
+      await refreshProjects(client);
+      if (options?.openAfterRestore) {
+        handleOpenArtifactFromHome(projectId, artifact.id);
+      }
+    } catch (err) {
+      console.error('Failed to unarchive artifact:', err);
+      if (!options?.suppressErrorDialog) {
+        setDialogError(sanitizeErrorForUser(err, 'unarchive-artifact', locale));
+      }
       throw err;
     } finally {
       setBusyAction(false);
@@ -3132,6 +3189,8 @@ export const App: React.FC = () => {
           onOpenArtifact={handleOpenArtifactFromHome}
           onTogglePin={handleTogglePin}
           onToggleLock={handleToggleArtifactLock}
+          onArchiveArtifact={handleArchiveArtifact}
+          onUnarchiveArtifact={handleUnarchiveArtifact}
           onRenameArtifact={handleRenameArtifact}
           onDuplicateArtifact={handleDuplicateArtifact}
           onMoveArtifact={handleMoveArtifact}
@@ -3274,7 +3333,7 @@ export const App: React.FC = () => {
                       >
                         <span className="truncate">{proj.name}</span>
                         <span className="font-mono text-[11px] text-muted-foreground">
-                          {proj.artifacts.length}
+                          {proj.artifacts.filter((a) => !a.archived).length}
                         </span>
                       </button>
                     ))}
@@ -3287,7 +3346,9 @@ export const App: React.FC = () => {
                       {t('canvas.artifactsLabel')}
                     </div>
                     <div className="ae-scroll-y max-h-36 space-y-1">
-                      {currentProject.artifacts.map((art) => (
+                      {currentProject.artifacts
+                        .filter((art) => !art.archived)
+                        .map((art) => (
                         <button
                           key={art.id}
                           type="button"

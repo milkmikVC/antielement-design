@@ -19,9 +19,20 @@ export interface ArtifactMeta {
   designSystemVersion?: 1 | 2;
   pinned?: boolean;
   locked?: boolean;
+  archived?: boolean;
+  archivedAt?: string;
+  archiveOriginalBytes?: number;
+  archiveCompressedBytes?: number;
   designSystemId?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ArchiveArtifactResult {
+  meta: ArtifactMeta;
+  originalBytes: number;
+  compressedBytes: number;
+  savedBytes: number;
 }
 
 export interface ProjectManifest {
