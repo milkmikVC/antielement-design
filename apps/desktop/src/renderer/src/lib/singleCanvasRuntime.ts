@@ -26,6 +26,11 @@ export const DEFAULT_CANVAS_RUNTIME_I18N: CanvasRuntimeI18nStrings = {
   lockedSuffix: ' · Locked',
 };
 
+export interface CommentVisibility {
+  showOpen: boolean;
+  showResolved: boolean;
+}
+
 export interface StudioCommentPickMessage {
   type: '__studio_comment_pick';
   anchor: CommentAnchor;
@@ -1517,6 +1522,9 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     background: #52525b !important;
     opacity: 0.72 !important;
   }
+  .ae-comment-pin[data-status="resolved"][data-active="1"] {
+    opacity: 1 !important;
+  }
   .ae-comment-pin[data-active="1"] {
     transform: translate(-50%, -50%) scale(1.18) !important;
     box-shadow: 0 0 0 4px rgba(217, 119, 87, 0.45) !important;
@@ -1946,6 +1954,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
   var selectedTarget = null;
   var currentComments = [];
   var highlightedCommentId = null;
+  var commentVisibility = { showOpen: true, showResolved: false };
   var artifactLocked = false;
   var currentLocks = { frames: [], elements: [] };
   var childIframes = [];
@@ -3220,6 +3229,10 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
       layer.textContent = '';
     });
     currentComments.forEach(function (comment, idx) {
+      var isResolved = comment.status === 'resolved';
+      if (isResolved ? !commentVisibility.showResolved : !commentVisibility.showOpen) {
+        return;
+      }
       var targetFrameId = (comment.anchor && comment.anchor.frameId) || null;
       var layer = targetFrameId
         ? document.querySelector('.ae-pin-layer[data-pin-layer="' + targetFrameId + '"]')
@@ -5209,6 +5222,12 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     } else if (data.type === '__studio_sync_comments') {
       currentComments = Array.isArray(data.comments) ? data.comments : [];
       highlightedCommentId = data.highlightedCommentId || null;
+      if (data.visibility && typeof data.visibility === 'object') {
+        commentVisibility = {
+          showOpen: data.visibility.showOpen !== false,
+          showResolved: Boolean(data.visibility.showResolved)
+        };
+      }
       renderPins();
     } else if (data.type === '__studio_sync_locks') {
       artifactLocked = Boolean(data.artifactLocked);

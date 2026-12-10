@@ -1,67 +1,53 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Icon } from '@iconify/react';
 import type { CommentItem } from '@antielement/shared';
 import { useI18n } from '../i18n';
 import { Button } from './ui/button';
+import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
 
 interface NotesDrawerProps {
-  projectId: string;
-  artifactId: string;
   artifactTitle: string;
   comments: CommentItem[];
+  showOpen: boolean;
+  showResolved: boolean;
   highlightedCommentId: string | null;
   onClose: () => void;
+  onToggleShowOpen: () => void;
+  onToggleShowResolved: () => void;
   onSelectComment: (comment: CommentItem) => void;
   onToggleCommentStatus: (comment: CommentItem) => Promise<void>;
   onDeleteComment: (commentId: string) => Promise<void>;
 }
 
 export const NotesDrawer: React.FC<NotesDrawerProps> = ({
-  projectId,
-  artifactId,
   artifactTitle,
   comments,
+  showOpen,
+  showResolved,
   highlightedCommentId,
   onClose,
+  onToggleShowOpen,
+  onToggleShowResolved,
   onSelectComment,
   onToggleCommentStatus,
   onDeleteComment,
 }) => {
   const { t } = useI18n();
-  const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [busyCommentId, setBusyCommentId] = useState<string | null>(null);
 
-  const openCount = comments.filter((c) => c.status === 'open').length;
+  const openCount = useMemo(
+    () => comments.filter((c) => c.status === 'open').length,
+    [comments],
+  );
+  const resolvedCount = comments.length - openCount;
 
-  const handleCopyCommentsForAgy = async () => {
-    const targetComments = comments.filter((c) => c.status === 'open');
-    const source = targetComments.length > 0 ? targetComments : comments;
-    if (source.length === 0) {
-      return;
-    }
-    const lines = source.map((c, idx) => {
-      const target = c.anchor.dcId
-        ? `#${c.anchor.dcId}`
-        : c.anchor.selector || `${Math.round(c.anchor.xRatio * 100)}%,${Math.round(c.anchor.yRatio * 100)}%`;
-      const frame = c.anchor.frameId || 'canvas';
-      return `${idx + 1}. [${frame} · ${target}] ${c.body}`;
-    });
-    const promptText = [
-      t('notes.copyPromptHeader', { projectId, artifactId }),
-      '',
-      ...lines,
-      '',
-      t('notes.copyPromptFooter'),
-    ].join('\n');
-
-    try {
-      await navigator.clipboard.writeText(promptText);
-      setCopiedPrompt(true);
-      window.setTimeout(() => setCopiedPrompt(false), 1800);
-    } catch {
-      // Ignore clipboard failure in headless contexts.
-    }
-  };
+  const visibleComments = useMemo(
+    () =>
+      comments
+        .map((comment, idx) => ({ comment, displayIndex: idx + 1 }))
+        .filter(({ comment }) => (comment.status === 'resolved' ? showResolved : showOpen)),
+    [comments, showOpen, showResolved],
+  );
 
   return (
     <aside
@@ -74,7 +60,7 @@ export const NotesDrawer: React.FC<NotesDrawerProps> = ({
             <span className="text-[14.5px] font-semibold tracking-[-0.015em] text-foreground">
               {t('notes.title')}
             </span>
-            <span className="rounded-md bg-surface-elevated px-2 py-0.5 text-[11.5px] font-medium tabular-nums text-muted-foreground">
+            <span className="shrink-0 whitespace-nowrap rounded-md bg-surface-elevated px-2 py-0.5 text-[11.5px] font-medium tabular-nums text-muted-foreground">
               {t('notes.openCount', { count: openCount })}
             </span>
           </div>
@@ -85,7 +71,7 @@ export const NotesDrawer: React.FC<NotesDrawerProps> = ({
         <Button
           variant="ghost"
           size="icon"
-          className="h-8 w-8 rounded-lg"
+          className="h-8 w-8 shrink-0 rounded-lg"
           onClick={onClose}
           aria-label={t('notes.closeAria')}
         >
@@ -93,39 +79,81 @@ export const NotesDrawer: React.FC<NotesDrawerProps> = ({
         </Button>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-4">
-        {comments.length > 0 ? (
-          <div className="mb-3 flex items-center justify-between gap-2 rounded-xl border border-border bg-surface p-3">
-            <span className="text-[12.5px] text-muted-foreground">
-              {t('notes.syncedSummary', {
-                count: comments.length,
-                unit:
-                  comments.length === 1
-                    ? t('notes.commentSingular')
-                    : t('notes.commentPlural'),
-              })}
-            </span>
-            <Button
-              variant="primary"
-              size="xs"
-              disabled={comments.length === 0}
-              onClick={() => void handleCopyCommentsForAgy()}
-            >
-              {copiedPrompt ? (
-                <>
-                  <Icon icon="heroicons:check" className="h-3.5 w-3.5" />
-                  {t('common.copied')}
-                </>
-              ) : (
-                <>
-                  <Icon icon="heroicons:paper-airplane" className="h-3.5 w-3.5" />
-                  {t('notes.copyForAgy')}
-                </>
-              )}
-            </Button>
-          </div>
-        ) : null}
+      {comments.length > 0 ? (
+        <div
+          role="group"
+          aria-label={t('notes.visibilityGroupAria')}
+          className="grid shrink-0 grid-cols-2 gap-2 border-b border-border px-4 py-2.5"
+        >
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                aria-pressed={showOpen}
+                onClick={onToggleShowOpen}
+                className={`flex h-8 min-w-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-[12px] font-medium transition-colors select-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent ${
+                  showOpen
+                    ? 'border-accent/40 bg-accent-soft text-accent'
+                    : 'border-border bg-surface text-muted-foreground hover:border-border-strong hover:text-foreground'
+                }`}
+              >
+                <Icon
+                  icon={showOpen ? 'lucide:eye' : 'lucide:eye-off'}
+                  className="h-3.5 w-3.5 shrink-0"
+                />
+                <span className="truncate whitespace-nowrap">{t('notes.statusOpen')}</span>
+                <span
+                  className={`ml-auto shrink-0 rounded px-1.5 py-0.5 font-mono text-[10.5px] leading-none tabular-nums ${
+                    showOpen
+                      ? 'bg-accent/15 text-accent'
+                      : 'bg-surface-elevated text-muted-foreground'
+                  }`}
+                >
+                  {openCount}
+                </span>
+              </button>
+            </TooltipTrigger>
+            <TooltipContent>
+              {showOpen ? t('notes.hideOpenTooltip') : t('notes.showOpenTooltip')}
+            </TooltipContent>
+          </Tooltip>
 
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                aria-pressed={showResolved}
+                onClick={onToggleShowResolved}
+                className={`flex h-8 min-w-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-[12px] font-medium transition-colors select-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent ${
+                  showResolved
+                    ? 'border-border-strong bg-surface-hover text-foreground'
+                    : 'border-border bg-surface text-muted-foreground hover:border-border-strong hover:text-foreground'
+                }`}
+              >
+                <Icon
+                  icon={showResolved ? 'lucide:eye' : 'lucide:eye-off'}
+                  className="h-3.5 w-3.5 shrink-0"
+                />
+                <span className="truncate whitespace-nowrap">{t('notes.statusResolved')}</span>
+                <span
+                  className={`ml-auto shrink-0 rounded px-1.5 py-0.5 font-mono text-[10.5px] leading-none tabular-nums ${
+                    showResolved
+                      ? 'bg-foreground/10 text-foreground'
+                      : 'bg-surface-elevated text-muted-foreground'
+                  }`}
+                >
+                  {resolvedCount}
+                </span>
+              </button>
+            </TooltipTrigger>
+            <TooltipContent>
+              {showResolved ? t('notes.hideResolvedTooltip') : t('notes.showResolvedTooltip')}
+            </TooltipContent>
+          </Tooltip>
+        </div>
+      ) : null}
+
+      <div className="ae-scroll-y min-h-0 flex-1 py-3.5 pr-2.5 pl-4">
         {comments.length === 0 ? (
           <div className="rounded-xl border border-dashed border-border-strong p-5 text-center">
             <div className="mx-auto mb-2.5 inline-flex h-9 w-9 items-center justify-center rounded-xl border border-border bg-surface text-muted-foreground">
@@ -138,9 +166,75 @@ export const NotesDrawer: React.FC<NotesDrawerProps> = ({
               {t('notes.emptyDescAfter')}
             </p>
           </div>
+        ) : visibleComments.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-border-strong p-5 text-center">
+            {showOpen && !showResolved && openCount === 0 && resolvedCount > 0 ? (
+              <>
+                <div className="mx-auto mb-2.5 inline-flex h-9 w-9 items-center justify-center rounded-xl border border-border bg-surface text-muted-foreground">
+                  <Icon icon="lucide:circle-check-big" className="h-5 w-5" />
+                </div>
+                <p className="text-[13.5px] font-medium text-foreground">
+                  {t('notes.allResolvedTitle')}
+                </p>
+                <p className="mt-1.5 text-[12.5px] leading-relaxed text-muted-foreground">
+                  {t('notes.allResolvedDesc', { count: resolvedCount })}
+                </p>
+                <div className="mt-3 flex justify-center">
+                  <Button variant="outline" size="xs" onClick={onToggleShowResolved}>
+                    <Icon icon="lucide:eye" className="h-3.5 w-3.5" />
+                    {t('notes.showResolvedBtn')}
+                  </Button>
+                </div>
+              </>
+            ) : !showOpen && showResolved && resolvedCount === 0 && openCount > 0 ? (
+              <>
+                <div className="mx-auto mb-2.5 inline-flex h-9 w-9 items-center justify-center rounded-xl border border-border bg-surface text-muted-foreground">
+                  <Icon icon="lucide:eye-off" className="h-4.5 w-4.5" />
+                </div>
+                <p className="text-[13.5px] font-medium text-foreground">
+                  {t('notes.noResolvedTitle')}
+                </p>
+                <p className="mt-1.5 text-[12.5px] leading-relaxed text-muted-foreground">
+                  {t('notes.openHiddenDesc', { count: openCount })}
+                </p>
+                <div className="mt-3 flex justify-center">
+                  <Button variant="outline" size="xs" onClick={onToggleShowOpen}>
+                    <Icon icon="lucide:eye" className="h-3.5 w-3.5" />
+                    {t('notes.showOpenBtn')}
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="mx-auto mb-2.5 inline-flex h-9 w-9 items-center justify-center rounded-xl border border-border bg-surface text-muted-foreground">
+                  <Icon icon="lucide:eye-off" className="h-4.5 w-4.5" />
+                </div>
+                <p className="text-[13.5px] font-medium text-foreground">
+                  {t('notes.allHiddenTitle')}
+                </p>
+                <p className="mt-1.5 text-[12.5px] leading-relaxed text-muted-foreground">
+                  {t('notes.allHiddenDesc', { openCount, resolvedCount })}
+                </p>
+                <div className="mt-3 flex flex-wrap justify-center gap-2">
+                  {openCount > 0 ? (
+                    <Button variant="outline" size="xs" onClick={onToggleShowOpen}>
+                      <Icon icon="lucide:eye" className="h-3.5 w-3.5" />
+                      {t('notes.showOpenBtn')}
+                    </Button>
+                  ) : null}
+                  {resolvedCount > 0 ? (
+                    <Button variant="outline" size="xs" onClick={onToggleShowResolved}>
+                      <Icon icon="lucide:eye" className="h-3.5 w-3.5" />
+                      {t('notes.showResolvedBtn')}
+                    </Button>
+                  ) : null}
+                </div>
+              </>
+            )}
+          </div>
         ) : (
           <div className="space-y-3">
-            {comments.map((comment, idx) => {
+            {visibleComments.map(({ comment, displayIndex }) => {
               const isActive = comment.id === highlightedCommentId;
               const isResolved = comment.status === 'resolved';
               const anchorTag = `${comment.anchor.frameId || 'canvas'}${
@@ -155,26 +249,48 @@ export const NotesDrawer: React.FC<NotesDrawerProps> = ({
                     isActive
                       ? 'border-accent/60 bg-accent-soft'
                       : 'border-border bg-surface hover:border-border-strong'
-                  } ${isResolved ? 'opacity-65' : ''}`}
+                  } ${isResolved ? 'opacity-75' : ''}`}
                 >
                   <div className="mb-2 flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-accent px-1 font-mono text-[11px] font-bold text-white">
-                        {idx + 1}
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                      <span
+                        className={`inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1 font-mono text-[11px] font-bold text-white ${
+                          isResolved ? 'bg-muted-foreground/70' : 'bg-accent'
+                        }`}
+                      >
+                        {displayIndex}
                       </span>
-                      <span className="truncate font-mono text-[12px] text-accent">
+                      <span
+                        className={`truncate font-mono text-[12px] ${
+                          isResolved ? 'text-muted-foreground' : 'text-accent'
+                        }`}
+                        title={anchorTag}
+                      >
                         {anchorTag}
                       </span>
                     </div>
-                    <span
-                      className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                        isResolved
-                          ? 'bg-surface-hover text-muted-foreground'
-                          : 'bg-accent-soft text-accent'
-                      }`}
-                    >
-                      {isResolved ? t('notes.statusResolved') : t('notes.statusOpen')}
-                    </span>
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <span
+                          aria-label={
+                            isResolved ? t('notes.statusResolved') : t('notes.statusOpen')
+                          }
+                          className={`inline-flex h-5 w-5 shrink-0 items-center justify-center ${
+                            isResolved ? 'text-success' : 'text-accent'
+                          }`}
+                        >
+                          <Icon
+                            icon={
+                              isResolved ? 'lucide:circle-check-big' : 'lucide:circle-dashed'
+                            }
+                            className="h-5 w-5 [&_g]:stroke-[2.25] [&_path]:stroke-[2.25]"
+                          />
+                        </span>
+                      </TooltipTrigger>
+                      <TooltipContent>
+                        {isResolved ? t('notes.statusResolved') : t('notes.statusOpen')}
+                      </TooltipContent>
+                    </Tooltip>
                   </div>
 
                   <p className="whitespace-pre-wrap text-[13px] leading-relaxed text-foreground">

@@ -882,7 +882,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </div>
         ) : null}
 
-        <div className="min-h-0 flex-1 overflow-y-auto px-8 py-6">
+        <div className="ae-scroll-y-centered min-h-0 flex-1 px-8 py-6">
           <div className="mx-auto max-w-[1320px]">
             {/* Workspace Sub-bar: Counts left, Search + Filter Popover + Grid|List right */}
             <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
