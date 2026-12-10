@@ -2,21 +2,26 @@
   <img src="apps/desktop/build/icon.svg" alt="Antielement Design" width="84" height="84" />
   <h1>Antielement Design</h1>
   <p>
-    <strong>Claude Design for Antigravity</strong> — a minimalist, local-first visual design studio.
+    <strong>From Claude Design. More than Claude Design.</strong><br />
+    A dedicated, open-source, local-first visual design canvas for <strong>Antigravity</strong> on macOS &amp; Windows.
   </p>
   <p>
-    <img src="https://img.shields.io/badge/version-0.1.2-111318?style=flat-square" alt="Version 0.1.2" />
-    <img src="https://img.shields.io/badge/platform-macOS%20arm64-374151?style=flat-square" alt="Platform macOS arm64" />
-    <img src="https://img.shields.io/badge/license-GPL--3.0-c86446?style=flat-square" alt="License GPL-3.0" />
+    <a href="https://antielement-design.com/"><img src="https://img.shields.io/badge/website-antielement--design.com-c86446?style=flat-square" alt="Website" /></a>
+    <a href="https://github.com/milkmikVC/antielement-design/releases/latest"><img src="https://img.shields.io/github/v/release/milkmikVC/antielement-design?label=release&color=111318&style=flat-square" alt="Latest Release" /></a>
+    <img src="https://img.shields.io/badge/platform-macOS%20arm64%20%7C%20Windows%20x64-374151?style=flat-square" alt="Platform macOS arm64 | Windows x64" />
+    <img src="https://img.shields.io/badge/license-GPL--3.0-16804d?style=flat-square" alt="License GPL-3.0" />
   </p>
   <p>
-    <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
+    <a href="https://antielement-design.com/">Website</a> ·
+    <a href="https://github.com/milkmikVC/antielement-design/releases/latest">Download</a> ·
+    <strong>English</strong> ·
+    <a href="README.zh-CN.md">简体中文</a>
   </p>
 </div>
 
-**Antielement Design** brings the **Claude Design** workflow to **Antigravity** — inspired by Claude Design and open-source local-first studio tools, stripped down to a quiet, distraction-free macOS canvas.
+**Antielement Design** brings the **Claude Design** workflow into a dedicated, local-first desktop canvas built for **Antigravity** — available for **Apple Silicon macOS** and **Windows**.
 
-Instead of trapping UI concepts inside chat code blocks or building a second AI chat window with separate API keys inside your design tool, **Antigravity stays your sole AI brain**. Every layout, design system package, and comment lives as plain local files on your machine, ready to inspect, lock, tweak, and ship.
+No second AI chat box, no extra design subscriptions, no BYOK API keys, and no sketchy third-party relays. **Antigravity stays your sole AI brain**, running directly on your existing Google subscription. Everyday spacing, font, color, and layout tweaks execute locally with **zero quota spent**, while every artboard, design system, and comment stays strictly as plain files on your machine — **GPL-3.0 open source, zero sign-in, and 100% local privacy**.
 
 <p align="center">
   <img src="docs/assets/screenshot-canvas.png" alt="Antielement Design minimalist multi-artboard canvas" width="100%" />
@@ -24,12 +29,13 @@ Instead of trapping UI concepts inside chat code blocks or building a second AI 
 
 ## Why Antielement Design
 
-- **Minimalist Canvas & Bilingual UI**: A calm light-mode studio available in **English** and **Simplified Chinese** with one-click switching — keeping focus on the work with a floating control capsule, 50-step Undo/Redo (`⌘Z` / `⇧⌘Z`), and fluid GPU-accelerated pan & zoom.
-- **Side-by-Side Exploration & Interactive Play**: Compare full-resolution `1440px` desktop or `390px` mobile directions on one dot-grid canvas, switch to distraction-free **Single-Page View** (`Fill` / `Fit`), or launch interactive **Play** mode directly from any artboard header.
-- **Right-Click Context Menu & Direct Style Tweaks**: Right-click any frame or element to **Copy as PNG**, **Copy HTML**, **Copy / Paste properties**, reorder, flip, wrap in flex/grid, or lock — and edit typography, spacing, colors, and layout parameters straight back to HTML with zero AI tokens spent.
-- **Structured Design Systems (`DESIGN.md` + Visual Tokens)**: Inspect extracted color palettes, type scales, spacing/radius tokens, component previews, and markdown specs in a dedicated **Design System Sidebar**, and live-edit foundational tokens when unlocked.
-- **4-Layer Lock Governance**: Protect entire Design Systems, Artifacts, individual Artboards, or specific Elements from unintended edits (enforced both in the desktop UI and by the local daemon / MCP server).
-- **Pin Comments & In-App Updates**: Drop pin comments anywhere on the canvas and run `/design-comments` in Antigravity for surgical updates that preserve manual tweaks, drop in `.html` / `.zip` Claude Design bundles, export `1x`/`2x` PNG, PDF, or HTML, and check or install macOS updates right inside the app.
+- **Runs Directly on Your Antigravity Quota — Goodbye BYOK**: Powered by your existing Google subscription with no API keys or extra software plans. Routine typography, color, spacing, and radius adjustments save straight back to local HTML instantly with zero token cost.
+- **Curated Claude Design Specs & Built-In Skills**: Ships with curated anti-slop design craft guidelines and progressive skills so your Gemini models understand real visual hierarchy, typography, and design-system contracts — continuously refined by your canvas feedback.
+- **Instant Multi-Artboard Canvas & Live Agent Collaboration**: Compare `1440px` desktop or `390px` mobile artboards side by side with GPU-smooth pan & zoom, 50-step Undo/Redo, right-click actions (**Copy as PNG**, **Copy HTML**, copy/paste styles, reorder, wrap), **Single Artboard View** (`Fill` / `Fit`), and interactive **Play** mode. AI iterations display live Agent progress and target artboard skeleton animations while preserving your viewport and manual style tweaks.
+- **12 Curated Built-In Fonts + Workspace Font Injection**: Ready-to-use live searchable font picker with 7 bundled offline English fonts (`Google Sans`, `Inter`, `Plus Jakarta Sans`, `Space Grotesk`, `Playfair Display`, `Instrument Serif`, `JetBrains Mono`) and 5 on-demand Chinese fonts (`MiSans`, `Noto Sans SC`, `Noto Serif SC`, `LXGW WenKai`, `Smiley Sans`), plus project/artifact font injection via MCP with instant hover preview.
+- **Structured Design Systems & 4-Layer Lock Governance**: Browse extracted palettes, type scales, tokens, component previews, and `DESIGN.md` specs in a dedicated **Design System Sidebar** with visual token editing. Lock entire Design Systems, Artifacts, Artboards, or individual Elements — enforced in both the desktop UI and the local daemon / MCP server.
+- **Pinned Comments, Compressed Archiving & Native Export**: Drop pin comments anywhere (resolved comments auto-hide with quick visibility toggles) and run `/design-comments` in Antigravity for surgical updates. Compress inactive artifacts to save disk space, drop in Claude Design `.html` / `.zip` bundles, export `1x`/`2x` PNG, PDF, HTML, or ZIP archives, and update in-app on both macOS and Windows.
+- **Open Source, Zero Sign-In, 100% Local Privacy**: GPL-3.0 open source with no paywalls, no account registration, and no cloud workspace lock-in — your designs never leave your computer.
 
 <p align="center">
   <img src="docs/assets/screenshot-design-system.png" alt="Antielement Design structured Design System sidebar and token canvas" width="100%" />
@@ -41,30 +47,37 @@ Instead of trapping UI concepts inside chat code blocks or building a second AI 
 
 ## How It Flows
 
-1. **Prompt in Antigravity** — Ask Antigravity to extract a structured Design System from your codebase or explore 2–3 contrasting directions. The desktop studio opens automatically to your new canvas.
-2. **Refine & Lock on the Canvas** — Pan across options side by side, adjust styles directly with zero tokens, right-click to copy assets or transform layout, lock finished frames/elements, or pin comments wherever structural rework is needed.
-3. **Iterate & Ship** — Run `/design-comments` in Antigravity to resolve pinned feedback cleanly without touching locked areas, then export assets or bring the finalized HTML/CSS straight into production.
+1. **Prompt in Antigravity** — Ask Antigravity to extract a structured Design System from your codebase or explore 2–3 contrasting artboards. The desktop canvas opens automatically and streams live Agent editing states.
+2. **Refine & Lock on the Canvas** — Compare directions side by side, tweak fonts, spacing, and colors locally with zero quota spent, lock finished artboards or elements, and pin comments wherever structural rework is needed.
+3. **Iterate & Ship** — Run `/design-comments` in Antigravity to resolve pinned feedback cleanly without touching locked areas or overwriting manual style tweaks, then export assets or ship the finalized HTML/CSS directly to production.
 
-## Quick Start (macOS)
+## Quick Start
 
-> [!NOTE]
-> Release `0.1.2` targets **macOS (Apple Silicon / `arm64`)**. Cross-platform builds are planned for future releases.
+### macOS (Apple Silicon / `arm64`)
 
-### Desktop App (`.dmg`)
-
-1. Download and open `Antielement Design-0.1.2-arm64.dmg` from [GitHub Releases](https://github.com/milkmikVC/antielement-design/releases/latest), then drag **Antielement Design.app** into **Applications**.
-2. Launch **Antielement Design**. Future updates can be checked and applied directly inside the app via **Check for Updates**.
-3. Click **Start from Antigravity** in the top bar and choose **Install Plugin** to install the bundled zero-dependency plugin into `~/.gemini/config/plugins/antielement-design`.
+1. Download the `.dmg` installer from [GitHub Releases](https://github.com/milkmikVC/antielement-design/releases/latest) (or [antielement-design.com](https://antielement-design.com/)) and drag **Antielement Design.app** into **Applications**.
+2. Launch **Antielement Design**, click **Start from Antigravity** in the top bar, and choose **Install Plugin** to install the bundled zero-dependency plugin into `~/.gemini/config/plugins/antielement-design`.
 
 > [!NOTE]
-> The macOS `.dmg` is locally ad-hoc signed (not notarized with a paid Apple Developer ID), so on first launch macOS may block it as from an unidentified developer. Open **System Settings → Privacy & Security** and click **Open Anyway**, or run `xattr -dr com.apple.quarantine "/Applications/Antielement Design.app"`.
+> macOS builds are locally ad-hoc signed (not notarized with a paid Apple Developer ID). On first launch, open **System Settings → Privacy & Security** and click **Open Anyway**, or run:
+> ```bash
+> xattr -dr com.apple.quarantine "/Applications/Antielement Design.app"
+> ```
+
+### Windows (`x64`)
+
+1. Download `Antielement-Design-Setup-<version>-x64.exe` from [GitHub Releases](https://github.com/milkmikVC/antielement-design/releases/latest) (or [antielement-design.com](https://antielement-design.com/)) and run the installer.
+2. Launch **Antielement Design**, click **Start from Antigravity** in the top bar, and choose **Install Plugin** to install the bundled plugin into `%USERPROFILE%\.gemini\config\plugins\antielement-design`.
+
+> [!NOTE]
+> Windows builds are currently unsigned, so Windows Defender SmartScreen may warn about an unknown publisher on first run — click **More info → Run anyway** to proceed. Future updates can be checked and applied directly inside the app.
 
 > [!IMPORTANT]
-> **Restart Antigravity** (or open a new window) after installing or updating the plugin so Antigravity loads the `studio` MCP tools and design skills.
+> **Restart Antigravity** (or open a new window) after installing or updating the plugin so Antigravity loads the latest `studio` MCP tools and design skills.
 
 ### Run from Source
 
-Requires macOS (`arm64` recommended), Node.js `22+`, and `pnpm@11`.
+Requires macOS (`arm64` recommended) or Windows (`x64`), Node.js `22+`, and `pnpm@11`.
 
 ```bash
 git clone git@github.com:milkmikVC/antielement-design.git
@@ -80,7 +93,7 @@ pnpm dev:desktop
 > - `/design-comments Inspect and resolve all open comments on the active Artifact.`
 
 <details>
-<summary>For Developers — Skills, Architecture & Workspace Commands</summary>
+<summary>For Developers — Skills, Local Storage &amp; Workspace Commands</summary>
 
 ### Bundled Antigravity Skills
 
@@ -88,7 +101,7 @@ pnpm dev:desktop
 | --- | --- |
 | `design-orchestrator` | Coordinates design system checks, multi-direction exploration, prototyping, comment iteration, lock awareness, and opening the Studio pane |
 | `design-system-extract` | Scans an existing codebase or brief and saves a structured Design System v2 package + `DESIGN.md` contract |
-| `design-options` | Places 2–3 distinct `1440px` / `390px` layout directions side by side on one artifact canvas |
+| `design-options` | Places 2–3 distinct `1440px` / `390px` artboard directions side by side on one artifact canvas |
 | `frontend-prototype` | Authors high-craft single-layer HTML artifacts with `/*EDITMODE-BEGIN*/` defaults and `data-dc-id` anchors |
 | `design-comments` | Inspects open pinned comments on the active artifact, updates unlocked HTML surgically, and resolves addressed comments |
 
@@ -103,9 +116,11 @@ pnpm dev:desktop
     ├── manifest.json                   # Project metadata, locks & artifact index
     ├── DESIGN.md                       # Design system tokens & aesthetic rules
     ├── design-system/                  # Structured Design System v2 package (tokens, specs, assets)
+    ├── fonts/                          # Project-scoped injected workspace fonts
+    ├── archives/                       # Compressed archived artifact bundles
     └── artifacts/<artifact-id>/
         ├── index.html                  # Single-layer canvas (<section data-ae-frame>)
-        ├── locks.json                  # Frame & element lock state
+        ├── locks.json                  # Artboard & element lock state
         └── comments.json               # Pinned inline comments queue
 ```
 
@@ -119,7 +134,8 @@ pnpm dev:desktop
 | `pnpm dev:desktop` | Launch the Electron desktop studio in development mode |
 | `pnpm dev:daemon` | Run the local daemon standalone with `tsx` |
 | `pnpm version:check` | Verify zero version/changelog drift across packages and plugin manifests |
-| `pnpm dist:mac` | Verify version sync, build all packages, and package macOS `arm64` `.dmg`, `.zip`, and `checksums.sha256` |
+| `pnpm dist:mac` | Build and package macOS `arm64` `.dmg`, `.zip`, and `checksums.sha256` |
+| `pnpm dist:win` | Build and package Windows `x64` NSIS `.exe` installer and checksum manifest |
 
 See [docs/architecture/overview.md](docs/architecture/overview.md) and [docs/README.md](docs/README.md) for architecture boundaries, protocol contracts, and ADRs.
 
