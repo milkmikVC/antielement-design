@@ -160,7 +160,7 @@ export const DesignSystemSidebar: React.FC<DesignSystemSidebarProps> = ({
       </div>
 
       {/* Scrollable Nav */}
-      <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto px-0.5 pb-3">
+      <div className="ae-scroll-y min-h-0 flex-1 space-y-3.5 pl-0.5 pb-3">
         {loading ? (
           <div className="px-2 py-3 text-[12px] text-muted-foreground">
             {t('dsSidebar.loadingIndex')}

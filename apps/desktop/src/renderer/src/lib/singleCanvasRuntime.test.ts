@@ -435,4 +435,92 @@ describe('injectSingleCanvasRuntime', () => {
     expect(runtimeBody).toContain("var padY = singleFitMode === 'fit' ? Math.min(24, Math.floor(sh / 4)) : 0;");
     expect(runtimeBody).toContain('scaledH <= sh - pad ? Math.round((sh - scaledH) / 2) : fitPad');
   });
+
+  it('injects initialViewport snapshot for same-artifact reload and handles __studio_agent_activity overlays', () => {
+    const htmlWithSnapshot = injectSingleCanvasRuntime(
+      '<section data-ae-frame="hero" data-width="1440" data-height="900">Hero</section>',
+      {
+        initialViewport: {
+          x: -120.5,
+          y: 48,
+          zoom: 1.35,
+          viewMode: 'single',
+          singleFitMode: 'fit',
+          focusedFrameId: 'hero',
+        },
+      },
+    );
+    expect(htmlWithSnapshot).toContain('data-ae-initial-viewport="1"');
+    expect(htmlWithSnapshot).toContain('"zoom":1.35');
+    expect(htmlWithSnapshot).toContain('"focusedFrameId":"hero"');
+    expect(htmlWithSnapshot).toContain('window.__AE_INITIAL_VIEWPORT__');
+    expect(htmlWithSnapshot).toContain('__studio_agent_activity');
+    expect(htmlWithSnapshot).toContain('.ae-frame-agent-veil');
+    expect(htmlWithSnapshot).toContain('.ae-frame-agent-skeleton');
+    expect(htmlWithSnapshot).toContain('.ae-frame-agent-orbit');
+    expect(htmlWithSnapshot).toContain('@keyframes ae-agent-orbit');
+    expect(htmlWithSnapshot).toContain('extractNativeSkeletonBlocks');
+    expect(htmlWithSnapshot).toContain('__ae_child_collect_skeleton');
+    expect(htmlWithSnapshot).toContain('@keyframes ae-agent-sk-breathe');
+
+    const runtimeMatch = htmlWithSnapshot.match(/<script data-ae-runtime="1">([\s\S]*?)<\/script>/);
+    expect(runtimeMatch?.[1]).toBeTruthy();
+    expect(() => new Function(runtimeMatch![1]!)).not.toThrow();
+
+    const htmlWithoutSnapshot = injectSingleCanvasRuntime(
+      '<section data-ae-frame="hero">Hero</section>',
+      { initialViewport: null },
+    );
+    expect(htmlWithoutSnapshot).not.toContain('data-ae-initial-viewport="1"');
+  });
+
+  it('enables native viewport-height scroll host and playmode events for single-HTML artifacts in Play mode and FullWindowView', () => {
+    const canvasHtml = injectSingleCanvasRuntime(
+      '<section data-ae-frame="site" data-width="1440">Site</section>',
+    );
+    expect(canvasHtml).toContain(
+      '#ae-canvas-stage[data-view="single"] .ae-frame-body[data-playing="1"][data-is-iframe="0"]',
+    );
+    expect(canvasHtml).toContain('overflow-y: auto !important;');
+
+    const runtimeMatch = canvasHtml.match(/<script data-ae-runtime="1">([\s\S]*?)<\/script>/);
+    expect(runtimeMatch?.[1]).toBeTruthy();
+    const runtimeBody = runtimeMatch![1]!;
+    expect(() => new Function(runtimeBody)).not.toThrow();
+
+    expect(runtimeBody).toContain("setAttribute('data-ae-scroll-host', '1')");
+    expect(runtimeBody).toContain("'--ae-viewport-h'");
+    expect(runtimeBody).toContain('antielement:playmode');
+    expect(runtimeBody).toContain("playingBody.getAttribute('data-ae-scroll-host') === '1'");
+
+    const fullHtml = buildFullWindowHtml(
+      '<html><body><section data-ae-frame="site">Site</section></body></html>',
+      'site',
+    );
+    const fullMatch = fullHtml.match(/<script data-ae-fullwindow="1">([\s\S]*?)<\/script>/);
+    expect(fullMatch?.[1]).toBeTruthy();
+    expect(() => new Function(fullMatch![1]!)).not.toThrow();
+    expect(fullHtml).toContain('--ae-viewport-h: 100vh;');
+    expect(fullHtml).toContain("stage.setAttribute('data-ae-scroll-host', '1')");
+    expect(fullHtml).toContain('notifyFullStageReady');
+    expect(fullHtml).toContain('antielement:playmode');
+  });
+
+  it('auto-hides resolved comment pins by default and supports visibility filtering with stable numbering', () => {
+    const canvasHtml = injectSingleCanvasRuntime('<section data-ae-frame="a">Hello</section>');
+    const runtimeMatch = canvasHtml.match(/<script data-ae-runtime="1">([\s\S]*?)<\/script>/);
+    expect(runtimeMatch?.[1]).toBeTruthy();
+    const runtimeBody = runtimeMatch![1]!;
+    expect(() => new Function(runtimeBody)).not.toThrow();
+
+    expect(runtimeBody).toContain('var commentVisibility = { showOpen: true, showResolved: false };');
+    expect(runtimeBody).toContain(
+      "var isResolved = comment.status === 'resolved';",
+    );
+    expect(runtimeBody).toContain(
+      'if (isResolved ? !commentVisibility.showResolved : !commentVisibility.showOpen) {',
+    );
+    expect(runtimeBody).toContain("if (data.visibility && typeof data.visibility === 'object')");
+    expect(canvasHtml).toContain('.ae-comment-pin[data-status="resolved"][data-active="1"]');
+  });
 });

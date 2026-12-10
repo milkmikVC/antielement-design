@@ -215,7 +215,7 @@ export const PropertiesDrawer: React.FC<PropertiesDrawerProps> = ({
       ) : null}
 
       <div
-        className={`min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3.5 ${
+        className={`ae-scroll-y min-h-0 flex-1 space-y-4 py-3.5 pr-2.5 pl-4 ${
           isElementLocked ? 'pointer-events-none opacity-50 select-none' : ''
         }`}
       >

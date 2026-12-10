@@ -1,5 +1,6 @@
 import type {
   ActiveStudioContext,
+  ArchiveArtifactResult,
   ArtifactDesignSystemResponse,
   ArtifactDetail,
   ArtifactLocks,
@@ -68,6 +69,8 @@ export interface DaemonClient {
     artifactId: string,
     input: UpdateArtifactMetaInput,
   ) => Promise<{ meta: ArtifactMeta }>;
+  archiveArtifact: (projectId: string, artifactId: string) => Promise<ArchiveArtifactResult>;
+  unarchiveArtifact: (projectId: string, artifactId: string) => Promise<{ meta: ArtifactMeta }>;
   deleteArtifact: (projectId: string, artifactId: string) => Promise<void>;
   listFonts: (projectId: string, artifactId?: string) => Promise<WorkspaceFontsResponse>;
   injectFonts: (projectId: string, input: InjectFontsRequest) => Promise<InjectFontsResult>;
@@ -229,6 +232,22 @@ export function createDaemonClient(daemonInfo: DaemonInfo): DaemonClient {
         {
           method: 'PATCH',
           body: JSON.stringify(input),
+        },
+      );
+    },
+    archiveArtifact(projectId, artifactId) {
+      return requestJson<ArchiveArtifactResult>(
+        `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/archive`,
+        {
+          method: 'POST',
+        },
+      );
+    },
+    unarchiveArtifact(projectId, artifactId) {
+      return requestJson<{ meta: ArtifactMeta }>(
+        `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/unarchive`,
+        {
+          method: 'POST',
         },
       );
     },

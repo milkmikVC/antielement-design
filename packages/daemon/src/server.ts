@@ -2,8 +2,12 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
+  type AgentActivityPhase,
+  type AgentActivityState,
   type ArtifactLocks,
   APP_VERSION,
+  BUILTIN_CURATED_FONTS,
+  DEFAULT_DAEMON_PORT_FALLBACK_COUNT,
   SUPPORTED_LOCALES,
   type ActiveStudioContext,
   type CreateCommentInput,
@@ -15,6 +19,7 @@ import {
   type ImportArtifactInput,
   type OpenArtifactResult,
   type PatchArtifactFrameInput,
+  type SetAgentActivityRequest,
   type StudioActiveView,
   type SupportedLocale,
   type UpdateArtifactMetaInput,
@@ -27,6 +32,7 @@ import {
 import { importClaudeArtifact } from './importer.js';
 import {
   StoreError,
+  archiveArtifact,
   createComment,
   createProject,
   deleteArtifact,
@@ -53,6 +59,7 @@ import {
   readWorkspaceFontBinary,
   removeDaemonInfo,
   removeWorkspaceFont,
+  unarchiveArtifact,
   updateArtifactMeta,
   updateComment,
   updateProject,
@@ -65,8 +72,11 @@ import {
 } from './store.js';
 
 export const DAEMON_VERSION = APP_VERSION;
+export const DAEMON_SERVICE_NAME = 'antielement-daemon';
 
 const MAX_JSON_BODY_BYTES = 10 * 1024 * 1024;
+const MAX_TCP_PORT = 65535;
+const MCP_PRUNE_INTERVAL_MS = 15_000;
 const ARTIFACT_RAW_CSP =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:;";
 
@@ -74,6 +84,79 @@ export interface StartDaemonOptions {
   port?: number;
   host?: string;
   homeDir?: string;
+  /**
+   * When `port > 0` and the preferred port cannot be bound (`EADDRINUSE` or Windows `EACCES`
+   * excluded-port error), try sequential subsequent ports (`port + 1`, `port + 2`, ...) up to
+   * this many times before falling back to an OS-assigned ephemeral port (`0`).
+   * Defaults to `DEFAULT_DAEMON_PORT_FALLBACK_COUNT` (20). Set to `0` to require the exact port.
+   */
+  portFallbackCount?: number;
+}
+
+export function isPortConflictError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') {
+    return false;
+  }
+  const code = (error as NodeJS.ErrnoException).code;
+  return code === 'EADDRINUSE' || code === 'EACCES';
+}
+
+export function buildPortCandidates(
+  requestedPort: number,
+  fallbackCount = DEFAULT_DAEMON_PORT_FALLBACK_COUNT,
+): number[] {
+  const normalizedPort =
+    Number.isInteger(requestedPort) && requestedPort >= 0 && requestedPort <= MAX_TCP_PORT
+      ? requestedPort
+      : 0;
+  if (normalizedPort === 0 || fallbackCount <= 0) {
+    return [normalizedPort];
+  }
+
+  const candidates: number[] = [];
+  const maxPort = Math.min(MAX_TCP_PORT, normalizedPort + fallbackCount);
+  for (let p = normalizedPort; p <= maxPort; p += 1) {
+    candidates.push(p);
+  }
+  // Ultimate fallback: let the OS choose any free ephemeral port if the sequential range is full.
+  candidates.push(0);
+  return candidates;
+}
+
+export function isAntielementDaemonHealthPayload(payload: unknown): boolean {
+  if (!payload || typeof payload !== 'object') {
+    return false;
+  }
+  const obj = payload as Record<string, unknown>;
+  if (obj.ok !== true) {
+    return false;
+  }
+  if (obj.service === DAEMON_SERVICE_NAME) {
+    return true;
+  }
+  // Backward compatibility with daemons started before `service` was added to /healthz.
+  return typeof obj.pid === 'number' && typeof obj.uptimeMs === 'number';
+}
+
+function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return false;
+  }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code === 'EPERM';
+  }
+}
+
+function parseOptionalPidHeader(raw: string | string[] | undefined): number | null {
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  if (!value) {
+    return null;
+  }
+  const parsed = Number.parseInt(value.trim(), 10);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
 export interface DaemonInstance {
@@ -97,7 +180,7 @@ function setCorsHeaders(res: http.ServerResponse): void {
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
   res.setHeader(
     'Access-Control-Allow-Headers',
-    'Content-Type, X-Antielement-Mutation-Id, X-Antielement-Client',
+    'Content-Type, X-Antielement-Mutation-Id, X-Antielement-Client, X-Antielement-Mcp-Pid, X-Antielement-Mcp-Version',
   );
 }
 
@@ -224,17 +307,27 @@ function decodeSegment(segment: string): string {
 export async function startDaemon(options: StartDaemonOptions = {}): Promise<DaemonInstance> {
   const host = options.host ?? '127.0.0.1';
   const requestedPort = options.port ?? 0;
+  const portFallbackCount =
+    options.portFallbackCount ??
+    (requestedPort > 0 ? DEFAULT_DAEMON_PORT_FALLBACK_COUNT : 0);
   const homeDir = options.homeDir;
   const startedAtMs = Date.now();
 
   await ensureGlobalDirs(homeDir);
 
   let info: DaemonInfo | null = null;
-  let wss!: WebSocketServer;
+  let wss: WebSocketServer | null = null;
   let activeContext: ActiveStudioContext | null = null;
   let persistedLocale: SupportedLocale | undefined = (await readStudioSettings(homeDir))?.locale;
+  const mcpClients = new Map<
+    string,
+    { pid: number | null; version: string | null; lastSeenAt: string; lastSeenAtMs: number }
+  >();
   let lastMcpSeenAt: string | null = null;
   let lastMcpBroadcastMs = 0;
+  let currentAgentActivity: AgentActivityState | null = null;
+  let agentActivityTimer: ReturnType<typeof setTimeout> | null = null;
+  let agentActivitySeq = 0;
 
   const broadcast = (event: DaemonWsEvent): void => {
     if (!wss) {
@@ -244,6 +337,131 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
     for (const client of wss.clients) {
       if (client.readyState === WebSocket.OPEN) {
         client.send(encoded);
+      }
+    }
+  };
+
+  const getLiveAgentActivity = (): AgentActivityState | null => {
+    if (!currentAgentActivity) {
+      return null;
+    }
+    if (Date.parse(currentAgentActivity.expiresAt) <= Date.now()) {
+      currentAgentActivity = null;
+      return null;
+    }
+    return currentAgentActivity;
+  };
+
+  const setAgentActivity = (input: SetAgentActivityRequest | null): AgentActivityState | null => {
+    if (agentActivityTimer !== null) {
+      clearTimeout(agentActivityTimer);
+      agentActivityTimer = null;
+    }
+    if (!input || input.phase === 'idle') {
+      const prev = currentAgentActivity;
+      currentAgentActivity = null;
+      broadcast({
+        type: 'agent.activity',
+        activity: null,
+        projectId: input?.projectId ?? prev?.projectId,
+        artifactId: input?.artifactId ?? prev?.artifactId ?? null,
+      });
+      return null;
+    }
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const prev = getLiveAgentActivity();
+    const nextArtifactId =
+      typeof input.artifactId === 'string' && input.artifactId.trim()
+        ? input.artifactId.trim()
+        : null;
+    const nextFrameId =
+      typeof input.frameId === 'string' && input.frameId.trim() ? input.frameId.trim() : null;
+    const sameTarget = Boolean(
+      prev &&
+        prev.projectId === input.projectId &&
+        (prev.artifactId ?? null) === nextArtifactId,
+    );
+
+    const ttlMs =
+      input.phase === 'working'
+        ? Math.max(5_000, Math.min(180_000, Math.round(input.ttlMs ?? 90_000)))
+        : input.phase === 'applying'
+          ? 6_000
+          : input.phase === 'done'
+            ? 3_000
+            : 4_500;
+
+    const cleanMessage =
+      typeof input.message === 'string' && input.message.trim()
+        ? input.message.trim().slice(0, 140)
+        : undefined;
+
+    agentActivitySeq += 1;
+    const next: AgentActivityState = {
+      id: sameTarget && prev ? prev.id : `act_${nowMs}_${agentActivitySeq}`,
+      projectId: input.projectId,
+      artifactId: nextArtifactId,
+      frameId: nextFrameId,
+      phase: input.phase,
+      ...(cleanMessage ? { message: cleanMessage } : {}),
+      ...(input.operation ? { operation: input.operation } : {}),
+      startedAt: sameTarget && prev ? prev.startedAt : nowIso,
+      updatedAt: nowIso,
+      expiresAt: new Date(nowMs + ttlMs).toISOString(),
+    };
+
+    currentAgentActivity = next;
+    agentActivityTimer = setTimeout(() => {
+      agentActivityTimer = null;
+      if (currentAgentActivity?.id === next.id) {
+        currentAgentActivity = null;
+        broadcast({
+          type: 'agent.activity',
+          activity: null,
+          projectId: next.projectId,
+          artifactId: next.artifactId ?? null,
+        });
+      }
+    }, ttlMs);
+    agentActivityTimer.unref?.();
+
+    broadcast({
+      type: 'agent.activity',
+      activity: next,
+      projectId: next.projectId,
+      artifactId: next.artifactId ?? null,
+    });
+    return next;
+  };
+
+  const recomputeMcpLastSeen = (): string | null => {
+    let latest: string | null = null;
+    let latestMs = -1;
+    for (const entry of mcpClients.values()) {
+      if (entry.lastSeenAtMs > latestMs) {
+        latestMs = entry.lastSeenAtMs;
+        latest = entry.lastSeenAt;
+      }
+    }
+    lastMcpSeenAt = latest;
+    return latest;
+  };
+
+  const pruneDeadMcpClients = (): void => {
+    const hadClients = mcpClients.size > 0;
+    let removedAny = false;
+    for (const [key, entry] of mcpClients.entries()) {
+      if (entry.pid !== null && !isProcessAlive(entry.pid)) {
+        mcpClients.delete(key);
+        removedAny = true;
+      }
+    }
+    if (removedAny) {
+      recomputeMcpLastSeen();
+      if (hadClients && mcpClients.size === 0) {
+        broadcast({ type: 'mcp.disconnected' });
       }
     }
   };
@@ -267,24 +485,63 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
       typeof rawMutationId === 'string' && rawMutationId.trim() ? rawMutationId.trim() : undefined;
     const baseUrl = `http://${info?.host ?? host}:${info?.port ?? requestedPort}`;
 
-    if (req.headers['x-antielement-client'] === 'antigravity-mcp') {
+    if (method === 'POST' && pathname === '/api/mcp/disconnect') {
+      const body = await readJsonBody(req).catch((): Record<string, unknown> => ({}));
+      const headerPid = parseOptionalPidHeader(req.headers['x-antielement-mcp-pid']);
+      const bodyPid =
+        typeof body.pid === 'number' && Number.isInteger(body.pid) && body.pid > 0
+          ? body.pid
+          : null;
+      const targetPid = headerPid ?? bodyPid;
+      const hadClients = mcpClients.size > 0;
+      if (targetPid !== null) {
+        mcpClients.delete(`pid:${targetPid}`);
+      } else {
+        mcpClients.delete('legacy');
+      }
+      pruneDeadMcpClients();
+      recomputeMcpLastSeen();
+      if (hadClients && mcpClients.size === 0) {
+        broadcast({ type: 'mcp.disconnected' });
+      }
+      sendJson(res, 200, { ok: true, activeClients: mcpClients.size });
+      return;
+    }
+
+    const isMcpRequest = req.headers['x-antielement-client'] === 'antigravity-mcp';
+    if (isMcpRequest) {
       const nowMs = Date.now();
-      const firstConnect = lastMcpSeenAt === null;
-      lastMcpSeenAt = new Date(nowMs).toISOString();
-      if (firstConnect || nowMs - lastMcpBroadcastMs >= 5000) {
+      const nowIso = new Date(nowMs).toISOString();
+      const mcpPid = parseOptionalPidHeader(req.headers['x-antielement-mcp-pid']);
+      const rawVer = req.headers['x-antielement-mcp-version'];
+      const mcpVersion =
+        typeof rawVer === 'string' && rawVer.trim() ? rawVer.trim() : null;
+      const clientKey = mcpPid !== null ? `pid:${mcpPid}` : 'legacy';
+      const wasDisconnected = lastMcpSeenAt === null;
+      mcpClients.set(clientKey, {
+        pid: mcpPid,
+        version: mcpVersion,
+        lastSeenAt: nowIso,
+        lastSeenAtMs: nowMs,
+      });
+      lastMcpSeenAt = nowIso;
+      if (wasDisconnected || nowMs - lastMcpBroadcastMs >= 5000) {
         lastMcpBroadcastMs = nowMs;
         broadcast({ type: 'mcp.connected', lastSeenAt: lastMcpSeenAt });
       }
     }
 
     if (method === 'GET' && pathname === '/healthz') {
+      pruneDeadMcpClients();
       sendJson(res, 200, {
         ok: true,
+        service: DAEMON_SERVICE_NAME,
         pid: process.pid,
         port: info?.port ?? requestedPort,
         version: DAEMON_VERSION,
         uptimeMs: Date.now() - startedAtMs,
         mcpLastSeenAt: lastMcpSeenAt,
+        mcpActiveCount: mcpClients.size,
       });
       return;
     }
@@ -335,6 +592,61 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
       }
     }
 
+    if (pathname === '/api/studio/activity') {
+      if (method === 'GET') {
+        sendJson(res, 200, { activity: getLiveAgentActivity() });
+        return;
+      }
+      if (method === 'PUT') {
+        const body = await readJsonBody(req);
+        const rawPhase = body.phase;
+        if (
+          rawPhase !== 'working' &&
+          rawPhase !== 'applying' &&
+          rawPhase !== 'done' &&
+          rawPhase !== 'error' &&
+          rawPhase !== 'idle'
+        ) {
+          throw new HttpRequestError(
+            400,
+            'Invalid "phase" in studio activity (expected working, applying, done, error, or idle).',
+          );
+        }
+        const projectId = typeof body.projectId === 'string' ? body.projectId.trim() : '';
+        if (rawPhase !== 'idle' && !projectId) {
+          throw new HttpRequestError(400, '"projectId" is required when setting studio activity.');
+        }
+        const artifactId =
+          typeof body.artifactId === 'string' && body.artifactId.trim()
+            ? body.artifactId.trim()
+            : null;
+        const frameId =
+          typeof body.frameId === 'string' && body.frameId.trim() ? body.frameId.trim() : null;
+        const message = typeof body.message === 'string' ? body.message : undefined;
+        const operation = typeof body.operation === 'string' ? body.operation : undefined;
+        const ttlMs = typeof body.ttlMs === 'number' && Number.isFinite(body.ttlMs) ? body.ttlMs : undefined;
+        const activity = setAgentActivity(
+          rawPhase === 'idle'
+            ? {
+                projectId: projectId || getLiveAgentActivity()?.projectId || '',
+                artifactId,
+                phase: 'idle',
+              }
+            : {
+                projectId,
+                artifactId,
+                frameId,
+                phase: rawPhase as AgentActivityPhase,
+                message,
+                operation,
+                ttlMs,
+              },
+        );
+        sendJson(res, 200, { activity });
+        return;
+      }
+    }
+
     if (pathname === '/api/studio/open' && method === 'POST') {
       const body = await readJsonBody(req);
       const projectId = typeof body.projectId === 'string' ? body.projectId.trim() : '';
@@ -355,6 +667,12 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
           `Artifact "${artifactId}" not found in project "${projectId}".`,
         );
       }
+      if (artifact.archived) {
+        throw new StoreError(
+          409,
+          `Artifact "${artifactId}" is archived. Unarchive it before opening.`,
+        );
+      }
 
       const alreadyActive = Boolean(
         activeContext &&
@@ -372,14 +690,18 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
         }
       }
 
-      broadcast({
-        type: 'studio.openArtifact',
-        projectId,
-        artifactId,
-        ...(frameId ? { frameId } : {}),
-        ...(focusWindow ? { focusWindow: true } : {}),
-        manifest,
-      });
+      const skipped = alreadyActive && !focusWindow;
+      if (!skipped) {
+        broadcast({
+          type: 'studio.openArtifact',
+          projectId,
+          artifactId,
+          ...(!alreadyActive && frameId ? { frameId } : {}),
+          ...(focusWindow ? { focusWindow: true } : {}),
+          ...(alreadyActive ? { alreadyActive: true } : {}),
+          manifest,
+        });
+      }
 
       if (connectedClients > 0 && !alreadyActive) {
         activeContext = {
@@ -392,9 +714,27 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
         };
       }
 
+      const liveAct = getLiveAgentActivity();
+      if (
+        isMcpRequest &&
+        liveAct &&
+        liveAct.phase === 'working' &&
+        liveAct.projectId === projectId &&
+        (!liveAct.artifactId || liveAct.artifactId === artifactId)
+      ) {
+        setAgentActivity({
+          projectId,
+          artifactId,
+          frameId: frameId ?? liveAct.frameId ?? null,
+          phase: 'done',
+          operation: 'open_artifact',
+        });
+      }
+
       const result: OpenArtifactResult = {
         opened: connectedClients > 0,
         alreadyActive,
+        ...(skipped ? { skipped: true } : {}),
         connectedClients,
         projectId,
         artifactId,
@@ -475,6 +815,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
         sendJson(res, 200, {
           ...result,
           fonts: attachFontFileUrls(result.fonts, baseUrl, projectId, artifactIdParam),
+          builtinFonts: [...BUILTIN_CURATED_FONTS],
         });
         return;
       }
@@ -492,6 +833,14 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
           scope: result.scope,
           updatedAt: result.updatedAt,
         });
+        if (isMcpRequest && getLiveAgentActivity()?.phase !== 'working') {
+          setAgentActivity({
+            projectId,
+            artifactId: result.artifactId ?? null,
+            phase: 'done',
+            operation: 'inject_fonts',
+          });
+        }
         sendJson(res, 200, {
           ...result,
           injected: attachFontFileUrls(result.injected, baseUrl, projectId, result.artifactId),
@@ -619,6 +968,14 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
             updatedAt: result.artifact.meta.updatedAt,
           });
           broadcast({ type: 'project.updated', projectId, manifest: result.artifact.manifest });
+          if (isMcpRequest) {
+            setAgentActivity({
+              projectId,
+              artifactId: result.artifact.meta.id,
+              phase: 'done',
+              operation: 'upsert_design_system_package',
+            });
+          }
         }
         sendJson(res, 200, result);
         return;
@@ -656,6 +1013,14 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
           updatedAt: result.meta.updatedAt,
         });
       }
+      if (isMcpRequest) {
+        setAgentActivity({
+          projectId,
+          artifactId: result.meta.id,
+          phase: 'done',
+          operation: 'import_claude_bundle',
+        });
+      }
       sendJson(res, 200, result);
       return;
     }
@@ -672,10 +1037,17 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
         }
         if (method === 'PUT') {
           const body = await readJsonBody(req);
+          const preserveStyleOverrides =
+            body.preserveStyleOverrides !== undefined
+              ? body.preserveStyleOverrides === true
+              : isMcpRequest;
           const result = await upsertArtifact(
             projectId,
             artifactId,
-            body as unknown as UpsertArtifactInput,
+            {
+              ...(body as unknown as UpsertArtifactInput),
+              preserveStyleOverrides,
+            },
             homeDir,
           );
           broadcast({
@@ -686,9 +1058,18 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
             ...(mutationId ? { mutationId } : {}),
           });
           broadcast({ type: 'project.updated', projectId, manifest: result.manifest });
+          if (isMcpRequest) {
+            setAgentActivity({
+              projectId,
+              artifactId,
+              phase: 'done',
+              operation: 'upsert_artifact',
+            });
+          }
           sendJson(res, 200, {
             meta: result.meta,
             editModeDefaults: result.editModeDefaults,
+            preservedStyleOverridesCount: result.preservedStyleOverridesCount,
           });
           return;
         }
@@ -722,6 +1103,39 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
         }
       }
 
+      if (parts.length === 6 && parts[5] === 'archive' && method === 'POST') {
+        const result = await archiveArtifact(projectId, artifactId, homeDir);
+        if (
+          activeContext &&
+          activeContext.projectId === projectId &&
+          activeContext.artifactId === artifactId
+        ) {
+          activeContext = {
+            view: 'home',
+            projectId: null,
+            artifactId: null,
+            frameId: null,
+            ...(persistedLocale ? { locale: persistedLocale } : {}),
+            updatedAt: new Date().toISOString(),
+          };
+        }
+        broadcast({ type: 'project.updated', projectId, manifest: result.manifest });
+        sendJson(res, 200, {
+          meta: result.meta,
+          originalBytes: result.originalBytes,
+          compressedBytes: result.compressedBytes,
+          savedBytes: result.savedBytes,
+        });
+        return;
+      }
+
+      if (parts.length === 6 && parts[5] === 'unarchive' && method === 'POST') {
+        const result = await unarchiveArtifact(projectId, artifactId, homeDir);
+        broadcast({ type: 'project.updated', projectId, manifest: result.manifest });
+        sendJson(res, 200, { meta: result.meta });
+        return;
+      }
+
       if (parts.length === 6 && parts[5] === 'locks') {
         if (method === 'GET') {
           const locks = await getArtifactLocks(projectId, artifactId, homeDir);
@@ -751,11 +1165,18 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
       if (parts.length === 7 && parts[5] === 'frames' && parts[6] && method === 'PATCH') {
         const frameId = decodeSegment(parts[6]);
         const body = await readJsonBody(req);
+        const preserveStyleOverrides =
+          body.preserveStyleOverrides !== undefined
+            ? body.preserveStyleOverrides === true
+            : isMcpRequest;
         const result = await patchArtifactFrame(
           projectId,
           artifactId,
           frameId,
-          body as unknown as PatchArtifactFrameInput,
+          {
+            ...(body as unknown as PatchArtifactFrameInput),
+            preserveStyleOverrides,
+          },
           homeDir,
         );
         broadcast({
@@ -766,11 +1187,21 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
           ...(mutationId ? { mutationId } : {}),
         });
         broadcast({ type: 'project.updated', projectId, manifest: result.manifest });
+        if (isMcpRequest) {
+          setAgentActivity({
+            projectId,
+            artifactId,
+            frameId: result.frameId,
+            phase: 'done',
+            operation: 'patch_artifact_frame',
+          });
+        }
         sendJson(res, 200, {
           meta: result.meta,
           frameId: result.frameId,
           created: result.created,
           editModeDefaults: result.editModeDefaults,
+          preservedStyleOverridesCount: result.preservedStyleOverridesCount,
         });
         return;
       }
@@ -833,6 +1264,14 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
           updatedAt: result.updatedAt,
           ...(mutationId ? { mutationId } : {}),
         });
+        if (isMcpRequest) {
+          setAgentActivity({
+            projectId,
+            artifactId,
+            phase: 'done',
+            operation: 'patch_artifact_editmode',
+          });
+        }
         sendJson(res, 200, result);
         return;
       }
@@ -943,6 +1382,17 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
 
   const server = http.createServer((req, res) => {
     void handleRequest(req, res).catch((error) => {
+      const isMcp = req.headers['x-antielement-client'] === 'antigravity-mcp';
+      const liveAct = getLiveAgentActivity();
+      if (isMcp && liveAct && liveAct.phase === 'working') {
+        setAgentActivity({
+          projectId: liveAct.projectId,
+          artifactId: liveAct.artifactId ?? null,
+          frameId: liveAct.frameId ?? null,
+          phase: 'error',
+          message: error instanceof Error ? error.message : 'Operation failed',
+        });
+      }
       if (error instanceof StoreError || error instanceof HttpRequestError) {
         sendJson(res, error.statusCode, { error: error.message });
         return;
@@ -953,18 +1403,72 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
     });
   });
 
-  wss = new WebSocketServer({ server, path: '/ws' });
+  const candidates = buildPortCandidates(requestedPort, portFallbackCount);
+  let bound = false;
+  let lastListenError: unknown = null;
 
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(requestedPort, host, () => {
-      server.off('error', reject);
-      resolve();
-    });
+  for (const candidatePort of candidates) {
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const onError = (err: Error) => {
+          server.off('listening', onListening);
+          reject(err);
+        };
+        const onListening = () => {
+          server.off('error', onError);
+          resolve();
+        };
+        server.once('error', onError);
+        server.once('listening', onListening);
+        server.listen(candidatePort, host);
+      });
+      bound = true;
+      break;
+    } catch (error) {
+      lastListenError = error;
+      if (!isPortConflictError(error)) {
+        throw error;
+      }
+    }
+  }
+
+  if (!bound) {
+    throw lastListenError instanceof Error
+      ? lastListenError
+      : new Error('Failed to bind Daemon HTTP server to any available port.');
+  }
+
+  // Attach WebSocketServer ONLY after the HTTP server has successfully bound a port,
+  // preventing ws from re-emitting listen errors (`EADDRINUSE`/`EACCES`) as uncaught exceptions.
+  server.on('error', (err) => {
+    console.error('[antielement-daemon] HTTP server error:', err);
   });
+  wss = new WebSocketServer({ server, path: '/ws' });
+  wss.on('error', (err) => {
+    console.error('[antielement-daemon] WebSocket server error:', err);
+  });
+  wss.on('connection', (ws) => {
+    const live = getLiveAgentActivity();
+    if (live && ws.readyState === WebSocket.OPEN) {
+      ws.send(
+        JSON.stringify({
+          type: 'agent.activity',
+          activity: live,
+          projectId: live.projectId,
+          artifactId: live.artifactId ?? null,
+        } satisfies DaemonWsEvent),
+      );
+    }
+  });
+
+  const pruneTimer = setInterval(() => {
+    pruneDeadMcpClients();
+  }, MCP_PRUNE_INTERVAL_MS);
+  pruneTimer.unref?.();
 
   const address = server.address() as AddressInfo | null;
   if (!address) {
+    clearInterval(pruneTimer);
     await new Promise<void>((resolve) => server.close(() => resolve()));
     throw new Error('Failed to bind Daemon HTTP server address.');
   }
@@ -985,14 +1489,23 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
       return;
     }
     closed = true;
+    clearInterval(pruneTimer);
 
-    for (const client of wss.clients) {
-      client.terminate();
+    if (agentActivityTimer !== null) {
+      clearTimeout(agentActivityTimer);
+      agentActivityTimer = null;
     }
 
-    await new Promise<void>((resolve) => {
-      wss.close(() => resolve());
-    });
+    if (wss) {
+      for (const client of wss.clients) {
+        client.terminate();
+      }
+      await new Promise<void>((resolve) => {
+        wss?.close(() => resolve());
+      });
+    }
+
+    server.closeAllConnections?.();
 
     await new Promise<void>((resolve, reject) => {
       server.close((err) => (err ? reject(err) : resolve()));

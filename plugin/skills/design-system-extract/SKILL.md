@@ -52,8 +52,8 @@ Prefer `upsert_design_system_package` over raw `upsert_design_system` whenever c
 When asked to upgrade a legacy v1 Design System artifact (identified by `get_design_system_package` returning `isLegacy: true`):
 1. Read the existing `DESIGN.md` (`get_design_system`), the existing artifact HTML (`get_artifact`), and any linked repository (`workspacePath`).
 2. Extract all tokens, guidelines, component previews, and assets into the structured v2 schema.
-3. Call `upsert_design_system_package` passing the **existing `artifactId`** so the artifact is upgraded in place (`designSystemVersion: 2`) while preserving its ID and comments.
-4. Call `open_artifact` (`{ projectId, artifactId }`) so Electron refreshes with the left navigation sidebar, visual-only canvas artboards, and separated Specs reader.
+3. Call `set_canvas_activity` (`{ projectId, artifactId, phase: "working", message }`), then call `upsert_design_system_package` passing the **existing `artifactId`** so the artifact is upgraded in place (`designSystemVersion: 2`) while preserving its ID and comments.
+4. Call `open_artifact` (`{ projectId, artifactId }`) so Electron opens the Design System canvas if the user isn't already viewing it.
 
 ## 4. Handoff Back to Orchestrator
 

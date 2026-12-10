@@ -1,7 +1,7 @@
 # Antielement Design 文档总览
 
 > Status: Current
-> Last reviewed: 2026-12-07
+> Last reviewed: 2026-12-09
 > Applies to: Project documentation map and category boundaries.
 
 本目录采用 `repo-docs-skills` 文档治理规范管理，显式区分**已确立设计与决策**、**协议草案**与**代码实现真值**。
@@ -18,6 +18,7 @@
 | [planning/implementation-status.md](./planning/implementation-status.md) | 当前代码真值 | 对比文档期望与仓库真实代码状态，禁止把规划或草案写成已实现 |
 | [contributing/documentation.md](./contributing/documentation.md) | 文档治理规范 | 本项目的文档工作流、分类隔离规则、状态标记规范与完成自检清单 |
 | [contributing/desktop-overlays.md](./contributing/desktop-overlays.md) | 桌面端 UI 规范 (`Current`) | Electron + 沙箱 iframe 环境下下拉、弹框、选色/选字体浮层的点击外部与 Esc 收起规范 |
+| [contributing/canvas-scroll-and-play-mode.md](./contributing/canvas-scroll-and-play-mode.md) | 画布与播放态规范 (`Current`) | 画布单页/播放态/全窗口演示的滚动宿主契约（`data-ae-scroll-host`）、`position: sticky` 踩坑排查与 Artifact 编写清单 |
 | [contributing/release.md](./contributing/release.md) | 发布与部署指南 (`Current`) | macOS 与 Windows 打包（`.dmg` / `.zip` / `.exe` + 校验清单）、GitHub Actions 自动构建、Release 上传清单与应用内更新注意事项 |
 
 ## 使用原则

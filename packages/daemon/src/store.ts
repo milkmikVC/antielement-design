@@ -1,9 +1,12 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { unzipSync, zipSync, type Zippable } from 'fflate';
 import {
   assertSafeId,
   extractEditModeDefaults,
+  extractStyleOverridesFromHtml,
+  getArtifactArchivePath,
   getArtifactCommentsPath,
   getArtifactDesignSystemDir,
   getArtifactDir,
@@ -13,6 +16,7 @@ import {
   getArtifactLocksPath,
   getDaemonInfoPath,
   getGlobalHomeDir,
+  getProjectArchivesDir,
   getProjectArtifactsDir,
   getProjectAssetsDir,
   getProjectDesignSystemDir,
@@ -24,8 +28,12 @@ import {
   getProjectVersionsDir,
   getProjectsDir,
   getStudioSettingsPath,
+  getThumbnailArtifactPrefix,
+  getThumbnailCacheDir,
   patchEditModeDefaults,
+  preserveStyleOverridesInHtml,
   SUPPORTED_LOCALES,
+  type ArchiveArtifactResult,
   type ArtifactDesignSystemResponse,
   type ArtifactDetail,
   type ArtifactLocks,
@@ -607,6 +615,90 @@ export async function upsertDesignSystem(
   });
 }
 
+const ARCHIVE_ALREADY_COMPRESSED_EXTS = new Set([
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.gif',
+  '.webp',
+  '.woff',
+  '.woff2',
+  '.zip',
+  '.gz',
+  '.br',
+  '.mp4',
+  '.webm',
+]);
+const MAX_ARCHIVE_FILES = 2000;
+const MAX_ARCHIVE_DIR_DEPTH = 10;
+const MAX_ARCHIVE_RESTORE_BYTES = 128 * 1024 * 1024;
+
+function assertArtifactNotArchived(meta: ArtifactMeta, action = 'access or modify'): void {
+  if (meta.archived) {
+    throw new StoreError(
+      409,
+      `Artifact "${meta.id}" is archived. Unarchive it before attempting to ${action}.`,
+    );
+  }
+}
+
+async function pruneArtifactThumbnailCache(
+  projectId: string,
+  artifactId: string,
+  homeDir?: string,
+): Promise<void> {
+  const cacheDir = getThumbnailCacheDir(homeDir);
+  const prefix = getThumbnailArtifactPrefix(projectId, artifactId);
+  try {
+    const entries = await fs.readdir(cacheDir, { withFileTypes: true });
+    await Promise.all(
+      entries
+        .filter((entry) => entry.isFile() && entry.name.startsWith(prefix))
+        .map((entry) => fs.rm(path.join(cacheDir, entry.name), { force: true }).catch(() => {})),
+    );
+  } catch {
+    // Best-effort cache cleanup; ignore ENOENT when thumbnail cache dir does not exist yet.
+  }
+}
+
+async function collectArtifactFilesForArchive(
+  artifactDir: string,
+): Promise<{ entries: Zippable; originalBytes: number; fileCount: number }> {
+  const entries: Zippable = {};
+  let originalBytes = 0;
+  let fileCount = 0;
+
+  async function walk(currentDir: string, relDir: string, depth: number): Promise<void> {
+    if (depth > MAX_ARCHIVE_DIR_DEPTH) {
+      throw new StoreError(400, 'Artifact directory nesting exceeds archive depth limit.');
+    }
+    const dirEntries = await fs.readdir(currentDir, { withFileTypes: true });
+    for (const entry of dirEntries) {
+      if (entry.name === '.DS_Store' || entry.name.endsWith('.tmp')) {
+        continue;
+      }
+      const absPath = path.join(currentDir, entry.name);
+      const relPath = relDir ? `${relDir}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        await walk(absPath, relPath, depth + 1);
+      } else if (entry.isFile()) {
+        fileCount += 1;
+        if (fileCount > MAX_ARCHIVE_FILES) {
+          throw new StoreError(400, `Artifact exceeds ${MAX_ARCHIVE_FILES} file archive limit.`);
+        }
+        const buf = await fs.readFile(absPath);
+        originalBytes += buf.byteLength;
+        const ext = path.posix.extname(entry.name).toLowerCase();
+        const level = ARCHIVE_ALREADY_COMPRESSED_EXTS.has(ext) ? 0 : 9;
+        entries[relPath] = [new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength), { level }];
+      }
+    }
+  }
+
+  await walk(artifactDir, '', 0);
+  return { entries, originalBytes, fileCount };
+}
+
 export async function getArtifact(
   projectId: string,
   artifactId: string,
@@ -618,6 +710,7 @@ export async function getArtifact(
   if (!meta) {
     throw new StoreError(404, `Artifact "${artifactId}" not found in project "${projectId}".`);
   }
+  assertArtifactNotArchived(meta, 'open');
 
   const htmlPath = getArtifactHtmlPath(projectId, artifactId, homeDir);
   let html: string;
@@ -641,7 +734,8 @@ export async function getArtifact(
     readArtifactComments(projectId, artifactId, homeDir),
     readArtifactLocks(projectId, artifactId, homeDir),
   ]);
-  return { meta, html, editModeDefaults, comments, locks };
+  const styleOverrides = extractStyleOverridesFromHtml(html);
+  return { meta, html, editModeDefaults, comments, locks, styleOverrides };
 }
 
 export async function upsertArtifact(
@@ -653,6 +747,7 @@ export async function upsertArtifact(
   meta: ArtifactMeta;
   editModeDefaults: Record<string, unknown> | null;
   manifest: ProjectManifest;
+  preservedStyleOverridesCount: number;
 }> {
   assertSafeIdOrThrow(artifactId, 'artifactId');
   if (typeof input.html !== 'string') {
@@ -664,6 +759,10 @@ export async function upsertArtifact(
     const existingIndex = manifest.artifacts.findIndex((a) => a.id === artifactId);
     const existing = existingIndex >= 0 ? manifest.artifacts[existingIndex] : undefined;
 
+    if (existing?.archived) {
+      assertArtifactNotArchived(existing, 'edit');
+    }
+
     if (existing?.locked) {
       throw new StoreError(
         423,
@@ -671,18 +770,31 @@ export async function upsertArtifact(
       );
     }
 
+    let finalHtml = input.html;
+    let preservedStyleOverridesCount = 0;
+
     if (existing) {
       const locks = await readArtifactLocks(projectId, artifactId, homeDir);
-      if (locks.frames.length > 0 || locks.elements.length > 0) {
+      const shouldPreserveOverrides = input.preserveStyleOverrides === true;
+      const needsOldHtml =
+        shouldPreserveOverrides || locks.frames.length > 0 || locks.elements.length > 0;
+      if (needsOldHtml) {
         const htmlPath = getArtifactHtmlPath(projectId, artifactId, homeDir);
         const oldHtml = await fs.readFile(htmlPath, 'utf8').catch(() => '');
         if (oldHtml) {
-          const check = assertLocksPreserved(oldHtml, input.html, locks);
-          if (!check.ok) {
-            throw new StoreError(
-              423,
-              `Cannot update artifact "${artifactId}": ${check.violations.join('; ')}. Ask the user to unlock in Antielement Design or use patch_artifact_frame on an unlocked frame.`,
-            );
+          if (shouldPreserveOverrides) {
+            const merged = preserveStyleOverridesInHtml(oldHtml, finalHtml);
+            finalHtml = merged.html;
+            preservedStyleOverridesCount = merged.preservedCount;
+          }
+          if (locks.frames.length > 0 || locks.elements.length > 0) {
+            const check = assertLocksPreserved(oldHtml, finalHtml, locks);
+            if (!check.ok) {
+              throw new StoreError(
+                423,
+                `Cannot update artifact "${artifactId}": ${check.violations.join('; ')}. Ask the user to unlock in Antielement Design or use patch_artifact_frame on an unlocked frame.`,
+              );
+            }
           }
         }
       }
@@ -727,7 +839,7 @@ export async function upsertArtifact(
 
     const artifactDir = getArtifactDir(projectId, artifactId, homeDir);
     await fs.mkdir(artifactDir, { recursive: true });
-    await writeFileAtomic(getArtifactHtmlPath(projectId, artifactId, homeDir), input.html);
+    await writeFileAtomic(getArtifactHtmlPath(projectId, artifactId, homeDir), finalHtml);
 
     const commentsPath = getArtifactCommentsPath(projectId, artifactId, homeDir);
     try {
@@ -747,12 +859,12 @@ export async function upsertArtifact(
 
     let editModeDefaults: Record<string, unknown> | null = null;
     try {
-      editModeDefaults = extractEditModeDefaults(input.html);
+      editModeDefaults = extractEditModeDefaults(finalHtml);
     } catch {
       editModeDefaults = null;
     }
 
-    return { meta, editModeDefaults, manifest };
+    return { meta, editModeDefaults, manifest, preservedStyleOverridesCount };
   });
 }
 
@@ -775,6 +887,7 @@ export async function updateArtifactMeta(
     if (!existing) {
       throw new StoreError(404, `Artifact "${artifactId}" not found in project "${projectId}".`);
     }
+    assertArtifactNotArchived(existing, 'update metadata');
 
     const isUnlocking = input.locked === false;
     if (existing.locked && !isUnlocking) {
@@ -874,9 +987,11 @@ export async function getArtifactLocks(
 ): Promise<ArtifactLocks> {
   assertSafeIdOrThrow(artifactId, 'artifactId');
   const manifest = await readManifestOrThrow(projectId, homeDir);
-  if (!manifest.artifacts.some((a) => a.id === artifactId)) {
+  const meta = manifest.artifacts.find((a) => a.id === artifactId);
+  if (!meta) {
     throw new StoreError(404, `Artifact "${artifactId}" not found in project "${projectId}".`);
   }
+  assertArtifactNotArchived(meta, 'access locks');
   return readArtifactLocks(projectId, artifactId, homeDir);
 }
 
@@ -889,9 +1004,11 @@ export async function upsertArtifactLocks(
   assertSafeIdOrThrow(artifactId, 'artifactId');
   return withProjectLock(projectId, homeDir, async () => {
     const manifest = await readManifestOrThrow(projectId, homeDir);
-    if (!manifest.artifacts.some((a) => a.id === artifactId)) {
+    const meta = manifest.artifacts.find((a) => a.id === artifactId);
+    if (!meta) {
       throw new StoreError(404, `Artifact "${artifactId}" not found in project "${projectId}".`);
     }
+    assertArtifactNotArchived(meta, 'modify locks');
     const normalized = normalizeArtifactLocks(input);
     await writeArtifactLocks(projectId, artifactId, normalized, homeDir);
     return normalized;
@@ -910,6 +1027,7 @@ export async function patchArtifactFrame(
   created: boolean;
   editModeDefaults: Record<string, unknown> | null;
   manifest: ProjectManifest;
+  preservedStyleOverridesCount: number;
 }> {
   assertSafeIdOrThrow(artifactId, 'artifactId');
   const cleanFrameId = typeof frameId === 'string' ? frameId.trim() : '';
@@ -927,6 +1045,7 @@ export async function patchArtifactFrame(
       throw new StoreError(404, `Artifact "${artifactId}" not found in project "${projectId}".`);
     }
     const meta = manifest.artifacts[index]!;
+    assertArtifactNotArchived(meta, 'edit frames');
     if (meta.locked) {
       throw new StoreError(
         423,
@@ -961,9 +1080,19 @@ export async function patchArtifactFrame(
       );
     }
 
+    let finalHtml = patched.html;
+    let preservedStyleOverridesCount = 0;
+    if (input.preserveStyleOverrides === true) {
+      const merged = preserveStyleOverridesInHtml(oldHtml, finalHtml, {
+        targetFrameId: cleanFrameId,
+      });
+      finalHtml = merged.html;
+      preservedStyleOverridesCount = merged.preservedCount;
+    }
+
     const frameElements = locks.elements.filter((el) => el.frameId === cleanFrameId);
     if (frameElements.length > 0) {
-      const check = assertLocksPreserved(oldHtml, patched.html, {
+      const check = assertLocksPreserved(oldHtml, finalHtml, {
         frames: [],
         elements: frameElements,
       });
@@ -975,7 +1104,7 @@ export async function patchArtifactFrame(
       }
     }
 
-    await writeFileAtomic(htmlPath, patched.html);
+    await writeFileAtomic(htmlPath, finalHtml);
     const now = new Date().toISOString();
     meta.updatedAt = now;
     manifest.updatedAt = now;
@@ -983,7 +1112,7 @@ export async function patchArtifactFrame(
 
     let editModeDefaults: Record<string, unknown> | null = null;
     try {
-      editModeDefaults = extractEditModeDefaults(patched.html);
+      editModeDefaults = extractEditModeDefaults(finalHtml);
     } catch {
       editModeDefaults = null;
     }
@@ -994,6 +1123,7 @@ export async function patchArtifactFrame(
       created: patched.created,
       editModeDefaults,
       manifest,
+      preservedStyleOverridesCount,
     };
   });
 }
@@ -1012,6 +1142,7 @@ export async function patchArtifactEditMode(
     if (!meta) {
       throw new StoreError(404, `Artifact "${artifactId}" not found in project "${projectId}".`);
     }
+    assertArtifactNotArchived(meta, 'edit tweaks');
     if (meta.locked) {
       throw new StoreError(
         423,
@@ -1047,6 +1178,183 @@ export async function patchArtifactEditMode(
   });
 }
 
+export async function archiveArtifact(
+  projectId: string,
+  artifactId: string,
+  homeDir?: string,
+): Promise<ArchiveArtifactResult & { manifest: ProjectManifest }> {
+  assertSafeIdOrThrow(artifactId, 'artifactId');
+
+  return withProjectLock(projectId, homeDir, async () => {
+    const manifest = await readManifestOrThrow(projectId, homeDir);
+    const index = manifest.artifacts.findIndex((a) => a.id === artifactId);
+    if (index < 0) {
+      throw new StoreError(404, `Artifact "${artifactId}" not found in project "${projectId}".`);
+    }
+    const existing = manifest.artifacts[index]!;
+    if (existing.locked) {
+      throw new StoreError(
+        423,
+        `Artifact "${artifactId}" is locked. Unlock it before archiving.`,
+      );
+    }
+
+    const archivePath = getArtifactArchivePath(projectId, artifactId, homeDir);
+    if (existing.archived) {
+      const stat = await fs.stat(archivePath).catch(() => null);
+      if (!stat || !stat.isFile()) {
+        throw new StoreError(
+          404,
+          `Archive file for artifact "${artifactId}" is missing on disk.`,
+        );
+      }
+      const originalBytes = existing.archiveOriginalBytes ?? stat.size;
+      const compressedBytes = existing.archiveCompressedBytes ?? stat.size;
+      return {
+        meta: existing,
+        manifest,
+        originalBytes,
+        compressedBytes,
+        savedBytes: Math.max(0, originalBytes - compressedBytes),
+      };
+    }
+
+    const artifactDir = getArtifactDir(projectId, artifactId, homeDir);
+    const dirStat = await fs.stat(artifactDir).catch(() => null);
+    if (!dirStat || !dirStat.isDirectory()) {
+      throw new StoreError(404, `Artifact directory for "${artifactId}" is missing.`);
+    }
+
+    const { entries, originalBytes } = await collectArtifactFilesForArchive(artifactDir);
+    const zipped = zipSync(entries);
+    const zipBuffer = Buffer.from(zipped.buffer, zipped.byteOffset, zipped.byteLength);
+    const compressedBytes = zipBuffer.byteLength;
+
+    await fs.mkdir(getProjectArchivesDir(projectId, homeDir), { recursive: true });
+    await writeBufferAtomic(archivePath, zipBuffer);
+
+    const now = new Date().toISOString();
+    const updated: ArtifactMeta = {
+      ...existing,
+      archived: true,
+      archivedAt: now,
+      archiveOriginalBytes: originalBytes,
+      archiveCompressedBytes: compressedBytes,
+    };
+
+    manifest.artifacts[index] = updated;
+    manifest.updatedAt = now;
+    await writeManifest(manifest, homeDir);
+
+    await fs.rm(artifactDir, { recursive: true, force: true });
+    await pruneArtifactThumbnailCache(projectId, artifactId, homeDir);
+
+    return {
+      meta: updated,
+      manifest,
+      originalBytes,
+      compressedBytes,
+      savedBytes: Math.max(0, originalBytes - compressedBytes),
+    };
+  });
+}
+
+export async function unarchiveArtifact(
+  projectId: string,
+  artifactId: string,
+  homeDir?: string,
+): Promise<{ meta: ArtifactMeta; manifest: ProjectManifest }> {
+  assertSafeIdOrThrow(artifactId, 'artifactId');
+
+  return withProjectLock(projectId, homeDir, async () => {
+    const manifest = await readManifestOrThrow(projectId, homeDir);
+    const index = manifest.artifacts.findIndex((a) => a.id === artifactId);
+    if (index < 0) {
+      throw new StoreError(404, `Artifact "${artifactId}" not found in project "${projectId}".`);
+    }
+    const existing = manifest.artifacts[index]!;
+    if (!existing.archived) {
+      return { meta: existing, manifest };
+    }
+
+    const archivePath = getArtifactArchivePath(projectId, artifactId, homeDir);
+    let zipBuf: Buffer;
+    try {
+      zipBuf = await fs.readFile(archivePath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        throw new StoreError(
+          404,
+          `Archive file for artifact "${artifactId}" is missing on disk.`,
+        );
+      }
+      throw error;
+    }
+
+    let extracted: Record<string, Uint8Array>;
+    try {
+      extracted = unzipSync(new Uint8Array(zipBuf.buffer, zipBuf.byteOffset, zipBuf.byteLength));
+    } catch (error) {
+      throw new StoreError(
+        400,
+        `Failed to decompress archive for "${artifactId}": ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+
+    const fileEntries: Array<{ relPath: string; data: Uint8Array }> = [];
+    let totalBytes = 0;
+    for (const [rawName, data] of Object.entries(extracted)) {
+      if (!rawName || rawName.endsWith('/')) {
+        continue;
+      }
+      const safeRel = normalizeSafeRelPath(rawName);
+      totalBytes += data.byteLength;
+      if (fileEntries.length >= MAX_ARCHIVE_FILES) {
+        throw new StoreError(400, `Archive exceeds ${MAX_ARCHIVE_FILES} file limit.`);
+      }
+      if (totalBytes > MAX_ARCHIVE_RESTORE_BYTES) {
+        throw new StoreError(400, 'Archive exceeds maximum uncompressed size limit.');
+      }
+      fileEntries.push({ relPath: safeRel, data });
+    }
+
+    const artifactsRoot = getProjectArtifactsDir(projectId, homeDir);
+    const artifactDir = getArtifactDir(projectId, artifactId, homeDir);
+    const tempRestoreDir = path.join(
+      artifactsRoot,
+      `.restore-${artifactId}-${process.pid}-${crypto.randomUUID().slice(0, 8)}`,
+    );
+
+    await fs.mkdir(tempRestoreDir, { recursive: true });
+    try {
+      for (const item of fileEntries) {
+        const destPath = path.join(tempRestoreDir, ...item.relPath.split('/'));
+        await fs.mkdir(path.dirname(destPath), { recursive: true });
+        await fs.writeFile(destPath, item.data);
+      }
+      await fs.rm(artifactDir, { recursive: true, force: true });
+      await fs.rename(tempRestoreDir, artifactDir);
+    } catch (error) {
+      await fs.rm(tempRestoreDir, { recursive: true, force: true }).catch(() => {});
+      throw error;
+    }
+
+    const now = new Date().toISOString();
+    const updated: ArtifactMeta = { ...existing };
+    delete updated.archived;
+    delete updated.archivedAt;
+    delete updated.archiveOriginalBytes;
+    delete updated.archiveCompressedBytes;
+
+    manifest.artifacts[index] = updated;
+    manifest.updatedAt = now;
+    await writeManifest(manifest, homeDir);
+    await fs.rm(archivePath, { force: true }).catch(() => {});
+
+    return { meta: updated, manifest };
+  });
+}
+
 export async function deleteArtifact(
   projectId: string,
   artifactId: string,
@@ -1072,6 +1380,8 @@ export async function deleteArtifact(
     manifest.updatedAt = new Date().toISOString();
     await writeManifest(manifest, homeDir);
     await fs.rm(getArtifactDir(projectId, artifactId, homeDir), { recursive: true, force: true });
+    await fs.rm(getArtifactArchivePath(projectId, artifactId, homeDir), { force: true });
+    await pruneArtifactThumbnailCache(projectId, artifactId, homeDir);
 
     return manifest;
   });
@@ -1085,9 +1395,11 @@ export async function listComments(
 ): Promise<CommentItem[]> {
   assertSafeIdOrThrow(artifactId, 'artifactId');
   const manifest = await readManifestOrThrow(projectId, homeDir);
-  if (!manifest.artifacts.some((a) => a.id === artifactId)) {
+  const meta = manifest.artifacts.find((a) => a.id === artifactId);
+  if (!meta) {
     throw new StoreError(404, `Artifact "${artifactId}" not found in project "${projectId}".`);
   }
+  assertArtifactNotArchived(meta, 'access comments');
 
   const comments = await readArtifactComments(projectId, artifactId, homeDir);
   return comments.filter((comment) => {
@@ -1127,6 +1439,7 @@ export async function createComment(
     if (!meta) {
       throw new StoreError(404, `Artifact "${artifactId}" not found in project "${projectId}".`);
     }
+    assertArtifactNotArchived(meta, 'add comments');
     if (meta.locked) {
       throw new StoreError(423, 'Artifact is locked. Unlock it to add comments.');
     }
@@ -1189,9 +1502,11 @@ export async function updateComment(
 
   return withProjectLock(projectId, homeDir, async () => {
     const manifest = await readManifestOrThrow(projectId, homeDir);
-    if (!manifest.artifacts.some((a) => a.id === artifactId)) {
+    const meta = manifest.artifacts.find((a) => a.id === artifactId);
+    if (!meta) {
       throw new StoreError(404, `Artifact "${artifactId}" not found in project "${projectId}".`);
     }
+    assertArtifactNotArchived(meta, 'update comments');
 
     const comments = await readArtifactComments(projectId, artifactId, homeDir);
     const target = comments.find((c) => c.id === commentId);
@@ -1233,9 +1548,11 @@ export async function deleteComment(
 
   return withProjectLock(projectId, homeDir, async () => {
     const manifest = await readManifestOrThrow(projectId, homeDir);
-    if (!manifest.artifacts.some((a) => a.id === artifactId)) {
+    const meta = manifest.artifacts.find((a) => a.id === artifactId);
+    if (!meta) {
       throw new StoreError(404, `Artifact "${artifactId}" not found in project "${projectId}".`);
     }
+    assertArtifactNotArchived(meta, 'delete comments');
 
     const comments = await readArtifactComments(projectId, artifactId, homeDir);
     const next = comments.filter((c) => c.id !== commentId);
@@ -1276,6 +1593,7 @@ export async function getArtifactDesignSystem(
   if (!meta) {
     throw new StoreError(404, `Artifact "${artifactId}" not found in project "${projectId}".`);
   }
+  assertArtifactNotArchived(meta, 'access design system');
 
   const locked = Boolean(meta.locked || manifest.designSystemLocked);
   const projectDesignMd = await getDesignSystem(projectId, homeDir);
@@ -1517,6 +1835,9 @@ export async function upsertDesignSystemPackage(
     if (generateArtifact) {
       assertSafeIdOrThrow(targetArtifactId, 'artifactId');
       const targetExisting = manifest.artifacts.find((a) => a.id === targetArtifactId);
+      if (targetExisting?.archived) {
+        assertArtifactNotArchived(targetExisting, 'update design system');
+      }
       if (targetExisting?.locked) {
         throw new StoreError(
           423,
@@ -1635,6 +1956,7 @@ export async function patchDesignSystemToken(
       throw new StoreError(404, `Artifact "${artifactId}" not found in project "${projectId}".`);
     }
     const meta = manifest.artifacts[metaIndex]!;
+    assertArtifactNotArchived(meta, 'modify design system tokens');
     if (meta.locked || manifest.designSystemLocked) {
       throw new StoreError(
         423,
@@ -2029,9 +2351,11 @@ export async function listWorkspaceFonts(
   const manifest = await readManifestOrThrow(projectId, homeDir);
   if (artifactId) {
     assertSafeIdOrThrow(artifactId, 'artifactId');
-    if (!manifest.artifacts.some((a) => a.id === artifactId)) {
+    const meta = manifest.artifacts.find((a) => a.id === artifactId);
+    if (!meta) {
       throw new StoreError(404, `Artifact "${artifactId}" not found in project "${projectId}".`);
     }
+    assertArtifactNotArchived(meta, 'list artifact fonts');
   }
 
   const projectFonts = await readWorkspaceFontsManifest(
@@ -2205,8 +2529,12 @@ export async function injectWorkspaceFonts(
 
   return withProjectLock(projectId, homeDir, async () => {
     const manifest = await readManifestOrThrow(projectId, homeDir);
-    if (artifactId && !manifest.artifacts.some((a) => a.id === artifactId)) {
-      throw new StoreError(404, `Artifact "${artifactId}" not found in project "${projectId}".`);
+    if (artifactId) {
+      const meta = manifest.artifacts.find((a) => a.id === artifactId);
+      if (!meta) {
+        throw new StoreError(404, `Artifact "${artifactId}" not found in project "${projectId}".`);
+      }
+      assertArtifactNotArchived(meta, 'inject fonts');
     }
 
     const fontsDir =
@@ -2305,7 +2633,10 @@ export async function removeWorkspaceFont(
   }
 
   return withProjectLock(projectId, homeDir, async () => {
-    await readManifestOrThrow(projectId, homeDir);
+    const manifest = await readManifestOrThrow(projectId, homeDir);
+    const artifactMeta = artifactId
+      ? manifest.artifacts.find((a) => a.id === artifactId)
+      : undefined;
 
     const candidateScopes: Array<{
       scope: 'project' | 'artifact';
@@ -2317,6 +2648,9 @@ export async function removeWorkspaceFont(
     if (opts?.scope === 'artifact') {
       if (!artifactId) {
         throw new StoreError(400, 'artifactId is required when scope is "artifact".');
+      }
+      if (artifactMeta) {
+        assertArtifactNotArchived(artifactMeta, 'remove artifact fonts');
       }
       candidateScopes.push({
         scope: 'artifact',
@@ -2331,7 +2665,7 @@ export async function removeWorkspaceFont(
         manifestPath: getProjectFontsManifestPath(projectId, homeDir),
       });
     } else {
-      if (artifactId) {
+      if (artifactId && !artifactMeta?.archived) {
         candidateScopes.push({
           scope: 'artifact',
           fontsDir: getArtifactFontsDir(projectId, artifactId, homeDir),
@@ -2399,13 +2733,17 @@ export async function readWorkspaceFontBinary(
   if (!mimeType) {
     throw new StoreError(400, `Unsupported font extension "${ext}".`);
   }
-  await readManifestOrThrow(projectId, homeDir);
+  const manifest = await readManifestOrThrow(projectId, homeDir);
 
   if (scope === 'artifact') {
     if (!artifactId) {
       throw new StoreError(400, 'artifactId is required for artifact font file.');
     }
     assertSafeIdOrThrow(artifactId, 'artifactId');
+    const meta = manifest.artifacts.find((a) => a.id === artifactId);
+    if (meta) {
+      assertArtifactNotArchived(meta, 'read artifact fonts');
+    }
     const abs = path.join(getArtifactFontsDir(projectId, artifactId, homeDir), cleanName);
     const buffer = await fs.readFile(abs).catch((err) => {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') {

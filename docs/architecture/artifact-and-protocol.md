@@ -1,8 +1,8 @@
 # Artifact 载体与通信协议
 
 > Status: Current
-> Last reviewed: 2026-12-07
-> Applies to: File layout, DESIGN.md format, EDITMODE/postMessage protocol, inline comment schema, 4-layer Lock contracts, and Phase 1 MCP/Skill contracts.
+> Last reviewed: 2026-12-11
+> Applies to: File layout, DESIGN.md format, EDITMODE/postMessage protocol, inline comment schema, 4-layer Lock contracts, compressed Artifact archive storage, and Phase 1 MCP/Skill contracts.
 
 > [!NOTE]
 > 本文件规范已在 Phase 1.1–1.4 全部随代码实现与端到端测试验证落地，状态由 `Draft` 转正为 `Current`。
@@ -26,6 +26,8 @@
 │       ├── locks.json           # 当前 Artifact 的页面（frames[]）与元素（elements[]）锁定集合
 │       ├── fonts/               # 可选：单画稿级工作区候选字体（fonts.json + 字体文件）
 │       └── design-system/       # 可选：当前 Design System Artifact 的结构化 v2 包（支持同项目多套 DS 并存）
+├── archives/
+│   └── <artifact-id>.zip        # 已归档 Artifact 的整目录压缩包（归档时删除原展开目录与缩略图缓存，恢复时原子解压还原）
 ├── versions/                    # 轻量快照目录（Phase 2 深化可视化 Diff）
 └── assets/                      # 本地图片、图标等静态资源
 ```
@@ -72,7 +74,7 @@
 - **同主题同 Artifact 演进约定**：针对同一设计主题或功能流程的后续修改、方案微调/衍生变体或新增关联页面，默认复用同一个 `artifactId`——先调用 `get_artifact` 读取磁盘最新源码，在原 `[data-ae-frame]` 上局部更新或追加新的 `<section data-ae-frame>` 画板（同时保留未改动画板与用户已调节的 `/*EDITMODE-BEGIN*/` 默认值），再写回同一 `artifactId`；仅在切换至无关设计主题、单独维护 `kind: "design-system"` 规范，或用户明确要求新建独立 Artifact 时才创建新的 `artifactId`。
 - **响应式 HTML + 名义画板视口 + Full Window（`Fill` / `Fit`）架构**：
   - **产物源码层**：画板内部采用流式响应式网页布局（`width: 100%` / Flex / Grid），不写死外层固定像素盒子。
-  - **画布模式（Canvas）**：外层画板容器按 `data-width` / `data-height` 锁定名义视口尺寸（默认 `1440×900` 或 `390×844`），并注入 `container-type: inline-size` 以隔离多画板容器宽度；画板默认锁定交互，点击 `▶ Play` 后才解锁内部点击与滚动。
+  - **画布模式（Canvas）**：外层画板容器按 `data-width` / `data-height` 锁定名义视口尺寸（默认 `1440×900` 或 `390×844`），并注入 `container-type: inline-size` 以隔离多画板容器宽度；画板默认锁定交互，点击 `▶ Play` 后解锁内部点击，并为单页原生画板锁定视口高度与 `overflow-y: auto` 滚动宿主（`data-ae-scroll-host="1"`），详见 [画布滚动与播放模式规范](../contributing/canvas-scroll-and-play-mode.md)。
   - **全窗口演示模式（`Open full window`）**：隔离渲染目标 `[data-ae-frame]`，并在宿主组件 `FullWindowView` 层直接以真实 `<iframe>` 视口切换两种浏览方式——**`Fill` 模式**让 `<iframe>` 100% 铺满当前窗口触发原生响应式排版；**`Fit` 模式**按名义宽高（`data-width × data-height`）固定 `<iframe>` 视口，再按窗口可用宽高共同等比缩放居中呈现。
 - **元素锚定**：关键交互区域与容器元素建议附带稳定 `data-dc-id` 属性；若缺少 `data-dc-id`，画布运行时自动回退记录相对所属 Frame 的 CSS 选择器路径及归一化坐标。
 - **待处理队列与回传闭环**：Electron 提交的批注先以 `status: "open"` 写入 `artifacts/<id>/comments.json` 队列并经 Daemon WebSocket 推至 AGY `aux_pane` MCP App，同时 Electron 会通过 `PUT /api/studio/context` 实时同步当前打开的 `projectId / artifactId / frameId`；用户既可在 `aux_pane` 一键通过 `app.sendMessage()` 送回当前对话，也可在任意对话直接输入 `/design-comments` 触发 `design-comments` 技能，经 MCP `get_active_artifact` 自动定位当前画布并批处理未解决批注。
@@ -101,11 +103,11 @@
 ### 4.2 Phase 1 MCP 资源与工具组（已实现并验证）
 
 - **UI 资源**：`ui://antielement/studio-pane.html`（MIME `text/html;profile=mcp-app`，由 `esbuild` 打包为单文件 HTML `dist/studio-pane.html`）
-- **模型可见工具（23 个）**：
+- **模型可见工具（24 个）**：
   - 健康与项目：`get_daemon_status`、`list_projects`、`create_project`、`get_project_state`、`get_active_artifact`
   - 设计系统：`get_design_system`、`upsert_design_system`、`get_design_system_package`、`get_design_system_file`、`upsert_design_system_package`
-  - 工作区字体：`list_fonts`、`inject_fonts`（支持 `project` / `artifact` 作用域注入本地字体路径 `sourcePath`、Base64、`https://` `fontUrl`、`googleFont` 或 `cssUrl`，实时推送至桌面端选字器与画布）、`remove_font`
-  - Artifact 管理：`get_artifact`、`upsert_artifact`、`patch_artifact_frame`（局部替换或追加单个 `[data-ae-frame]` 画板，保留未改动画板、`EDITMODE` 与锁定区域）、`patch_artifact_editmode`、`delete_artifact`、`open_artifact`（驱动 Electron 桌面端跳转打开目标 Artifact 与可选 `[data-ae-frame]`）
+  - 字体系统：`list_fonts`（返回工作区/设计系统字体以及 12 款开箱即用的预置中英精选字体清单，Agent 可直接在 CSS `font-family` 引用预置字体而无需注入）、`inject_fonts`（为额外自定义/品牌字体支持 `project` / `artifact` 作用域注入本地字体路径 `sourcePath`、Base64、`https://` `fontUrl`、`googleFont` 或 `cssUrl`，实时推送至桌面端选字器与画布）、`remove_font`
+  - Artifact 管理与实时状态：`get_artifact`（除源码、`EDITMODE`、批注与锁外，显式解析并返回用户在桌面端手动修改的元素样式覆盖 `styleOverrides`）、`upsert_artifact`、`patch_artifact_frame`（局部替换或追加单个 `[data-ae-frame]` 画板，保留未改动画板、`EDITMODE` 与锁定区域；MCP 写入默认自动保留省略的 `<style data-ae-overrides="1">` 用户手动样式覆盖，除非显式传 `preserveStyleOverrides: false`）、`patch_artifact_editmode`、`delete_artifact`、`open_artifact`（先比对桌面端当前活跃画布，若已在目标 Artifact 则跳过跳转且不重置缩放/平移/视图状态，否则跳转打开目标 Artifact 与可选 `[data-ae-frame]`）、`set_canvas_activity`（向桌面端画布广播 Agent 实时工作进度与目标画板，写操作落盘时自动流转为更新完成动效并支持安全 TTL 自动回收）
   - 导入与批注联动：`import_claude_bundle`、`list_comments`、`resolve_comment`
   - 侧边栏入口：`open_studio_pane`（声明 `aux_pane` 与 `global` entrypoints，关联 `ui://antielement/studio-pane.html`）
 - **App 专用工具（2 个，`_meta.ui.visibility: ["app"]`）**：`app_get_studio_state`、`app_update_comment_status`
@@ -114,17 +116,18 @@
 
 ## 5. Local Daemon HTTP + WebSocket API（已实现并验证）
 
-Daemon 默认绑定 `127.0.0.1` 并在 `~/.antielement-design/daemon.json` 暴露端口与 PID；`/ws` 端点广播 `projects.updated`、`project.updated`、`designSystem.updated`、`artifact.updated`、`artifact.deleted`、`comments.updated`、`locks.updated`、`fonts.updated` 与 `studio.openArtifact` 事件。其中写请求可携带 `X-Antielement-Mutation-Id` 请求头，Daemon 在 `artifact.updated` 与 `designSystem.updated` 事件中原样透传 `mutationId`，供桌面端准确忽略自身发起的保存回响（避免刷新画布与丢失当前选中状态）。
+Daemon 默认绑定 `127.0.0.1:47821`（端口冲突或被系统保留触发 `EADDRINUSE` / `EACCES` 时自动顺延尝试 `47822..47841`，最终兜底使用 OS 随机空闲端口），并将实际端口、PID 与服务标识写入 `~/.antielement-design/daemon.json`；`/ws` 端点广播 `projects.updated`、`project.updated`、`designSystem.updated`、`artifact.updated`、`artifact.deleted`、`comments.updated`、`locks.updated`、`fonts.updated`、`mcp.connected`、`mcp.disconnected`、`agent.activity` 与 `studio.openArtifact` 事件（新连入的桌面端客户端会立即收到当前未过期的 `agent.activity` 状态）。其中写请求可携带 `X-Antielement-Mutation-Id` 请求头，Daemon 在 `artifact.updated` 与 `designSystem.updated` 事件中原样透传 `mutationId`，供桌面端准确忽略自身发起的保存回响（避免刷新画布与丢失当前选中状态）。
 
-- **健康与实时上下文**：`GET /healthz`、`GET|PUT /api/studio/context`、`POST /api/studio/open`、`GET|POST /api/projects`、`GET|PATCH|DELETE /api/projects/:projectId`
+- **健康、MCP 在线状态与实时上下文**：`GET /healthz`（返回 `service: "antielement-daemon"`、`mcpLastSeenAt` 与 `mcpActiveCount`，并按上报 PID 自动清理已退出 MCP 客户端）、`POST /api/mcp/disconnect`（MCP 进程退出时主动注销在线状态并广播 `mcp.disconnected`）、`GET|PUT /api/studio/context`、`GET|PUT /api/studio/activity`、`POST /api/studio/open`、`GET|POST /api/projects`、`GET|PATCH|DELETE /api/projects/:projectId`
 - **工作区字体与二进制字体服务**：
-  - `GET /api/projects/:projectId/fonts`（可选 `?artifactId=...`，聚合项目级、画稿级与 Design System 字体并附带 `fileUrl`）
+  - `GET /api/projects/:projectId/fonts`（可选 `?artifactId=...`，聚合项目级、画稿级与 Design System 字体并附带 `fileUrl`，同时透出 `builtinFonts` 预置中英精选字体目录）
   - `POST /api/projects/:projectId/fonts`（支持 `sourcePath`、`contentBase64`、`fontUrl`、`cssUrl`、`googleFont`，落盘后广播 `fonts.updated`）
   - `DELETE /api/projects/:projectId/fonts/:fontId`（可选 `?scope=&artifactId=`，删除条目与无引用字体文件并广播 `fonts.updated`）
   - `GET /api/projects/:projectId/fonts/files/:fileName`、`GET /api/projects/:projectId/artifacts/:artifactId/fonts/files/:fileName`、`GET /api/projects/:projectId/design-system/fonts/files/:fileName`（返回字体二进制并附带 `Access-Control-Allow-Origin: *` 与长缓存头）
 - **设计系统**：`GET|PUT /api/projects/:projectId/design-system`、`GET|PUT /api/projects/:projectId/design-system/package`、`GET /api/projects/:projectId/design-system/file`、`GET /api/projects/:projectId/artifacts/:artifactId/design-system`、`PATCH /api/projects/:projectId/artifacts/:artifactId/design-system/tokens`
 - **Artifact 与 EDITMODE / Frame 局部回写**：
   - `GET|PUT|PATCH|DELETE /api/projects/:projectId/artifacts/:artifactId`
+  - `POST /api/projects/:projectId/artifacts/:artifactId/archive` / `POST /api/projects/:projectId/artifacts/:artifactId/unarchive`（归档将 `artifacts/<id>/` 整目录打包压缩为 `archives/<id>.zip`，写入 `manifest.json` 归档元数据与体积统计并清理展开目录及 `~/.antielement-design/cache/thumbnails/` 缩略图缓存；已锁定 Artifact 返回 `423`，已归档 Artifact 在读写/打开/批注/锁接口返回 `409`，取消归档时原子解压还原全部文件并删除压缩包）
   - `GET /api/projects/:projectId/artifacts/:artifactId/raw`（返回 `text/html` 与严格沙箱 CSP 头）
   - `PATCH /api/projects/:projectId/artifacts/:artifactId/frames/:frameId`（受每项目异步互斥锁与 DOM 锁校验保护，支持 `createIfMissing` 追加画板）
   - `PATCH /api/projects/:projectId/artifacts/:artifactId/editmode`（受每项目异步互斥锁与原子写保护）

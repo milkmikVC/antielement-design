@@ -26,10 +26,11 @@ Use this workflow whenever the user invokes `/design-comments` or asks to inspec
 3. **Read latest Artifact source & locks on disk**
    - Call `get_artifact` with `{ projectId, artifactId }`.
    - Check `meta.locked`, `locks.frames`, and `locks.elements`. If the Artifact is locked, or if an open comment targets a locked frame or locked element, do not attempt to modify that locked target (the Daemon blocks locked writes)—report clearly to the user which locked Artifact/page/element needs to be unlocked in **Antielement Design** and leave its comment open.
-   - Respect any user-tuned `/*EDITMODE-BEGIN*/{...}/*EDITMODE-END*/` values already saved in `html`; never reset them unless a comment explicitly requests changing a tweak value.
+   - Respect any user-tuned `/*EDITMODE-BEGIN*/{...}/*EDITMODE-END*/` values and manual element `styleOverrides` (`<style id="ae-style-overrides" data-ae-overrides="1">`) already saved in `html`; never reset or drop them unless a comment explicitly requests changing that exact property (and if it does, update/remove that rule in `<style data-ae-overrides="1">` so it takes effect cleanly).
    - Call `get_design_system` (`{ projectId }`) if style changes should stay aligned with `DESIGN.md` (and note whether the Design System is `locked`).
 
-4. **Apply surgical edits per open comment**
+4. **Signal live progress & apply surgical edits per open comment**
+   - Call `set_canvas_activity` (`{ projectId, artifactId, frameId?, phase: "working", message }`) with a short user-language note before generating edits so the user sees live progress on the canvas.
    - Use each comment's `anchor.frameId`, `anchor.dcId`, `anchor.selector`, `anchor.xRatio`/`anchor.yRatio`, and `body` to locate the exact section/element.
    - Update only what the comments ask for inside unlocked targets, keeping layout responsive (`100%` fluid containers) and all `data-ae-frame` / `data-dc-id` / `EDITMODE` markers intact.
    - **Single-frame changes or Artifacts with locked sibling frames**: prefer `patch_artifact_frame` (`{ projectId, artifactId, frameId, html }`) so untouched/locked frames and `/*EDITMODE-BEGIN*/` defaults stay byte-for-byte intact.
@@ -38,7 +39,7 @@ Use this workflow whenever the user invokes `/design-comments` or asks to inspec
 5. **Persist, hot-reload, open canvas, and mark resolved**
    - Call `patch_artifact_frame` (for single-frame edits) or `upsert_artifact` with `{ projectId, artifactId, html }` so the Daemon writes atomically and hot-reloads the open Electron canvas at once.
    - Call `resolve_comment` with `{ projectId, artifactId, commentId, status: "resolved" }` for every comment that was addressed (do not mark a comment resolved if a lock or blocker prevented applying it).
-   - Call `open_artifact` with `{ projectId, artifactId }` (plus `frameId` if a single frame was targeted) so the Electron desktop app navigates directly to the updated Artifact if the user isn't currently viewing it.
+   - Call `open_artifact` with `{ projectId, artifactId }` (plus `frameId` if a single frame was targeted) so the Electron desktop app navigates directly to the updated Artifact if the user isn't currently viewing it (if the user is already viewing it, navigation is skipped automatically without resetting canvas state).
 
 6. **Report concisely in user-friendly language**
    - Reply in the user's language, summarizing each addressed piece of feedback by its human-readable page/area name and the concrete visual adjustments made.

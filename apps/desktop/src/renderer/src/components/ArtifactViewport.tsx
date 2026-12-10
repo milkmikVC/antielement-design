@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '@iconify/react';
 import type {
+  AgentActivityState,
   ArtifactLocks,
   CommentAnchor,
   CommentItem,
@@ -14,14 +15,21 @@ import { getShortcutLabel } from '../lib/platform';
 import {
   injectSingleCanvasRuntime,
   type CanvasRuntimeI18nStrings,
+  type CanvasViewportSnapshot,
+  type CommentVisibility,
 } from '../lib/singleCanvasRuntime';
 import type {
   ComputedElementStyles,
   SelectedElementInfo,
   SelectionScreenRect,
 } from '../lib/styleOverrides';
-import googleSansLatinExtUrl from '../assets/fonts/google-sans-latin-ext.woff2?url';
-import googleSansLatinUrl from '../assets/fonts/google-sans-latin.woff2?url';
+import {
+  buildBundledBuiltinFontFaceCss,
+  getAllBuiltinCdnStylesheetUrls,
+  getBuiltinCdnStylesheetUrlsForSources,
+  mergeStylesheetUrls,
+  useBuiltinCdnFontsActivated,
+} from '../lib/builtinFontsRuntime';
 import { ArtboardExportMenu, type ArtboardExportTarget } from './ArtboardExportMenu';
 import {
   CanvasContextMenu,
@@ -57,7 +65,12 @@ interface PendingCommentDraft {
 }
 
 export type CanvasShortcutAction = CanvasContextAction | 'undo' | 'redo';
-export type { CanvasContextAction, CanvasContextMenuState };
+export type { CanvasContextAction, CanvasContextMenuState, CommentVisibility };
+
+const DEFAULT_COMMENT_VISIBILITY: CommentVisibility = {
+  showOpen: true,
+  showResolved: false,
+};
 
 interface ArtifactViewportProps {
   artifactId: string;
@@ -68,6 +81,7 @@ interface ArtifactViewportProps {
   toolMode: CanvasToolMode;
   studioTheme: StudioTheme;
   comments: CommentItem[];
+  commentVisibility?: CommentVisibility;
   highlightedCommentId: string | null;
   selectedElement: SelectedElementInfo | null;
   propertiesOpen: boolean;
@@ -79,6 +93,9 @@ interface ArtifactViewportProps {
   fontsLoading?: boolean;
   onRemoveWorkspaceFont?: (font: WorkspaceFontEntry) => Promise<void> | void;
   totalFrames: number;
+  frames?: CanvasFrameInfo[];
+  agentActivity?: AgentActivityState | null;
+  onDismissAgentActivity?: () => void;
   exporting: boolean;
   exportProgress: ExportProgressEvent | null;
   canPasteForTarget: (targetKind: 'artifact' | 'frame' | 'element') => boolean;
@@ -141,6 +158,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
   toolMode,
   studioTheme,
   comments,
+  commentVisibility = DEFAULT_COMMENT_VISIBILITY,
   highlightedCommentId,
   selectedElement,
   propertiesOpen,
@@ -152,6 +170,9 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
   fontsLoading = false,
   onRemoveWorkspaceFont,
   totalFrames,
+  frames = [],
+  agentActivity = null,
+  onDismissAgentActivity,
   exporting,
   exportProgress,
   canPasteForTarget,
@@ -186,6 +207,10 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
   tRef.current = t;
   const stageRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const latestViewportRef = useRef<CanvasViewportSnapshot | null>(null);
+  const lastInjectedArtifactIdRef = useRef<string | null>(null);
+  const agentActivityRef = useRef<AgentActivityState | null>(agentActivity);
+  agentActivityRef.current = agentActivity;
   const [draft, setDraft] = useState<PendingCommentDraft | null>(null);
   const [exportMenuTarget, setExportMenuTarget] = useState<ArtboardExportTarget | null>(null);
   const [dsEditor, setDsEditor] = useState<DsEditorState | null>(null);
@@ -193,6 +218,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
   const [transforming, setTransforming] = useState(false);
   const [commentText, setCommentText] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>({
     width: 1200,
     height: 800,
@@ -230,10 +256,21 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
     onPageFontsChange,
     onOpenFullWindow,
   };
+  const builtinCdnActivated = useBuiltinCdnFontsActivated();
+  const effectiveStylesheetUrls = useMemo(
+    () =>
+      mergeStylesheetUrls(
+        workspaceStylesheetUrls,
+        builtinCdnActivated
+          ? getAllBuiltinCdnStylesheetUrls()
+          : getBuiltinCdnStylesheetUrlsForSources([html]),
+      ),
+    [workspaceStylesheetUrls, builtinCdnActivated, html],
+  );
   const workspaceFontCssRef = useRef(workspaceFontCss);
   workspaceFontCssRef.current = workspaceFontCss;
-  const workspaceStylesheetUrlsRef = useRef(workspaceStylesheetUrls);
-  workspaceStylesheetUrlsRef.current = workspaceStylesheetUrls;
+  const effectiveStylesheetUrlsRef = useRef(effectiveStylesheetUrls);
+  effectiveStylesheetUrlsRef.current = effectiveStylesheetUrls;
   const stageWidthRef = useRef(stageSize.width);
   stageWidthRef.current = stageSize.width;
   const stageHeightRef = useRef(stageSize.height);
@@ -241,15 +278,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
   const artifactLockedRef = useRef(artifactLocked);
   artifactLockedRef.current = artifactLocked;
 
-  const fontFaceCss = useMemo(() => {
-    const base = typeof window !== 'undefined' ? window.location.href : 'http://localhost/';
-    const extHref = new URL(googleSansLatinExtUrl, base).href;
-    const latinHref = new URL(googleSansLatinUrl, base).href;
-    return [
-      `@font-face { font-family: 'Google Sans'; font-style: normal; font-weight: 400 700; font-display: swap; src: url('${extHref}') format('woff2'); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }`,
-      `@font-face { font-family: 'Google Sans'; font-style: normal; font-weight: 400 700; font-display: swap; src: url('${latinHref}') format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }`,
-    ].join('\n');
-  }, []);
+  const fontFaceCss = useMemo(() => buildBundledBuiltinFontFaceCss(), []);
 
   const runtimeI18n = useMemo<CanvasRuntimeI18nStrings>(
     () => ({
@@ -263,6 +292,8 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
       unlockPage: t('runtime.unlockPage'),
       artifactLocked: t('runtime.artifactLocked'),
       lockedSuffix: t('runtime.lockedSuffix'),
+      agentWorking: t('runtime.agentWorking'),
+      agentUpdated: t('runtime.agentUpdated'),
     }),
     [t],
   );
@@ -273,14 +304,23 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
     if (!html) {
       return '';
     }
+    const isSameArtifactReload =
+      lastInjectedArtifactIdRef.current !== null &&
+      lastInjectedArtifactIdRef.current === artifactId;
+    const initialViewport = isSameArtifactReload ? latestViewportRef.current : null;
+    if (!isSameArtifactReload) {
+      latestViewportRef.current = null;
+    }
+    lastInjectedArtifactIdRef.current = artifactId;
     return injectSingleCanvasRuntime(html, {
       fontFaceCss,
       workspaceFontCss: workspaceFontCssRef.current,
-      stylesheetUrls: workspaceStylesheetUrlsRef.current,
+      stylesheetUrls: effectiveStylesheetUrlsRef.current,
       isDesignSystem,
       i18n: runtimeI18nRef.current,
+      initialViewport,
     });
-  }, [html, fontFaceCss, isDesignSystem]);
+  }, [artifactId, html, fontFaceCss, isDesignSystem]);
 
   const syncIframeState = () => {
     const win = iframeRef.current?.contentWindow;
@@ -294,7 +334,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
       {
         type: '__studio_sync_fonts',
         fontFaceCss: workspaceFontCss,
-        stylesheetUrls: workspaceStylesheetUrls,
+        stylesheetUrls: effectiveStylesheetUrls,
       },
       '*',
     );
@@ -303,6 +343,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
         type: '__studio_sync_comments',
         comments,
         highlightedCommentId,
+        visibility: commentVisibility,
       },
       '*',
     );
@@ -314,6 +355,20 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
       },
       '*',
     );
+    const activeAct = agentActivityRef.current;
+    win.postMessage(
+      {
+        type: '__studio_agent_activity',
+        activity: activeAct
+          ? {
+              phase: activeAct.phase,
+              frameId: activeAct.frameId ?? null,
+              message: activeAct.message,
+            }
+          : null,
+      },
+      '*',
+    );
   };
 
   useEffect(() => {
@@ -322,13 +377,33 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
     toolMode,
     studioTheme,
     comments,
+    commentVisibility,
     highlightedCommentId,
     runtimeI18n,
     artifactLocked,
     locks,
     workspaceFontCss,
-    workspaceStylesheetUrls,
+    effectiveStylesheetUrls,
+    agentActivity,
   ]);
+
+  useEffect(() => {
+    if (!agentActivity || (agentActivity.phase !== 'working' && agentActivity.phase !== 'applying')) {
+      setElapsedSec(0);
+      return;
+    }
+    const startMs = Date.parse(agentActivity.startedAt);
+    const compute = () => {
+      if (Number.isNaN(startMs)) {
+        setElapsedSec(0);
+        return;
+      }
+      setElapsedSec(Math.max(0, Math.floor((Date.now() - startMs) / 1000)));
+    };
+    compute();
+    const timer = window.setInterval(compute, 1000);
+    return () => window.clearInterval(timer);
+  }, [agentActivity]);
 
   const dsEditorRef = useRef(dsEditor);
   dsEditorRef.current = dsEditor;
@@ -431,11 +506,26 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
       }
       const cbs = callbacksRef.current;
       if (data.type === '__studio_viewport_state') {
+        const nextZoom = typeof data.zoom === 'number' ? data.zoom : 1;
+        const nextFocusedFrameId =
+          typeof data.focusedFrameId === 'string' ? data.focusedFrameId : null;
+        const nextViewMode: CanvasViewMode = data.viewMode === 'single' ? 'single' : 'overview';
+        const nextSingleFitMode: SingleFitMode = data.singleFitMode === 'fit' ? 'fit' : 'fill';
+        if (typeof data.x === 'number' && typeof data.y === 'number') {
+          latestViewportRef.current = {
+            x: data.x,
+            y: data.y,
+            zoom: nextZoom,
+            viewMode: nextViewMode,
+            singleFitMode: nextSingleFitMode,
+            focusedFrameId: nextFocusedFrameId,
+          };
+        }
         cbs.onViewportStateChange({
-          zoom: typeof data.zoom === 'number' ? data.zoom : 1,
-          focusedFrameId: typeof data.focusedFrameId === 'string' ? data.focusedFrameId : null,
-          viewMode: data.viewMode === 'single' ? 'single' : 'overview',
-          singleFitMode: data.singleFitMode === 'fit' ? 'fit' : 'fill',
+          zoom: nextZoom,
+          focusedFrameId: nextFocusedFrameId,
+          viewMode: nextViewMode,
+          singleFitMode: nextSingleFitMode,
           playingFrameId: typeof data.playingFrameId === 'string' ? data.playingFrameId : null,
           ...(Array.isArray(data.frames) ? { frames: data.frames as CanvasFrameInfo[] } : {}),
         });
@@ -670,6 +760,28 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
     return null;
   }
 
+  const isAgentWorking =
+    agentActivity?.phase === 'working' || agentActivity?.phase === 'applying';
+  const activityTargetFrameTitle = agentActivity?.frameId
+    ? frames.find((f) => f.id === agentActivity.frameId)?.title ?? agentActivity.frameId
+    : null;
+  const activityLabel = (() => {
+    if (!agentActivity) return '';
+    if (agentActivity.message) return agentActivity.message;
+    if (agentActivity.phase === 'working') return t('agent.workingDefault');
+    if (agentActivity.phase === 'applying') return t('agent.applyingDefault');
+    if (agentActivity.phase === 'error') return t('agent.errorDefault');
+    if (agentActivity.operation === 'inject_fonts') return t('agent.doneFonts');
+    if (agentActivity.operation === 'upsert_design_system_package') {
+      return t('agent.doneDesignSystem');
+    }
+    if (activityTargetFrameTitle) {
+      return t('agent.doneFrame', { frame: activityTargetFrameTitle });
+    }
+    return t('agent.doneDefault');
+  })();
+  const formattedElapsed = `${Math.floor(elapsedSec / 60)}:${String(elapsedSec % 60).padStart(2, '0')}`;
+
   return (
     <div ref={stageRef} className="relative h-full w-full overflow-hidden">
       <iframe
@@ -684,6 +796,74 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
         srcDoc={injectedHtml}
         onLoad={syncIframeState}
       />
+
+      {agentActivity ? (
+        <div className="pointer-events-none absolute inset-x-0 bottom-4 z-30">
+          <div
+            role="status"
+            aria-live="polite"
+            className={`ae-glass ae-agent-pill-in pointer-events-auto absolute bottom-0 left-1/2 flex max-w-[min(520px,calc(100%-32px))] items-center gap-2.5 rounded-full border px-3.5 py-2 text-[12.5px] font-medium text-foreground shadow-[var(--ae-shadow-float)] ${
+              agentActivity.phase === 'done'
+                ? 'border-success/35'
+                : agentActivity.phase === 'error'
+                  ? 'border-danger/35'
+                  : 'border-accent/35'
+            }`}
+          >
+            {isAgentWorking ? (
+              <span className="flex shrink-0 items-center gap-[3px] pl-0.5" aria-hidden="true">
+                <span
+                  className="ae-agent-wave-dot h-1.5 w-1.5 rounded-full bg-accent"
+                  style={{ animationDelay: '0ms' }}
+                />
+                <span
+                  className="ae-agent-wave-dot h-1.5 w-1.5 rounded-full bg-accent"
+                  style={{ animationDelay: '160ms' }}
+                />
+                <span
+                  className="ae-agent-wave-dot h-1.5 w-1.5 rounded-full bg-accent"
+                  style={{ animationDelay: '320ms' }}
+                />
+              </span>
+            ) : agentActivity.phase === 'done' ? (
+              <Icon
+                icon="heroicons:check-circle-solid"
+                className="h-4 w-4 shrink-0 text-success"
+              />
+            ) : (
+              <Icon
+                icon="heroicons:exclamation-circle-solid"
+                className="h-4 w-4 shrink-0 text-danger"
+              />
+            )}
+
+            <span className="truncate">{activityLabel}</span>
+
+            {isAgentWorking && activityTargetFrameTitle ? (
+              <span className="max-w-[140px] shrink-0 truncate rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-accent">
+                {activityTargetFrameTitle}
+              </span>
+            ) : null}
+
+            {isAgentWorking && elapsedSec > 0 ? (
+              <span className="shrink-0 font-mono text-[11px] tabular-nums text-subtle-foreground">
+                {formattedElapsed}
+              </span>
+            ) : null}
+
+            {onDismissAgentActivity ? (
+              <button
+                type="button"
+                onClick={onDismissAgentActivity}
+                aria-label={t('agent.dismissAria')}
+                className="ml-0.5 inline-grid h-5 w-5 shrink-0 cursor-pointer place-items-center rounded-full text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
+              >
+                <Icon icon="heroicons:x-mark" className="h-3.5 w-3.5" />
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
 
       {!isDesignSystem &&
       !artifactLocked &&

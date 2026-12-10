@@ -1,9 +1,13 @@
+import { watch as fsWatch, type FSWatcher } from 'node:fs';
 import fs from 'node:fs/promises';
 import {
+  APP_VERSION,
   getDaemonInfoPath,
+  getGlobalHomeDir,
   getStudioSettingsPath,
   SUPPORTED_LOCALES,
   type ActiveStudioContext,
+  type AgentActivityState,
   type ArtifactDesignSystemResponse,
   type ArtifactDetail,
   type ArtifactMeta,
@@ -20,7 +24,9 @@ import {
   type PatchArtifactFrameInput,
   type ProjectManifest,
   type ProjectSnapshot,
+  type SetAgentActivityRequest,
   type StudioSettings,
+  type StyleOverrideRule,
   type SupportedLocale,
   type UpdateArtifactMetaInput,
   type UpsertArtifactInput,
@@ -93,6 +99,7 @@ export interface ActiveArtifactResolution {
   projectName?: string;
   artifact?: ArtifactMeta;
   openComments: CommentItem[];
+  styleOverrides?: StyleOverrideRule[];
   otherArtifactsWithOpenComments: Array<{
     projectId: string;
     projectName: string;
@@ -140,6 +147,8 @@ export function createDaemonProxy(homeDir?: string) {
         signal: AbortSignal.timeout(timeoutMs),
         headers: {
           'X-Antielement-Client': 'antigravity-mcp',
+          'X-Antielement-Mcp-Pid': String(process.pid),
+          'X-Antielement-Mcp-Version': APP_VERSION,
           ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
           ...init?.headers,
         },
@@ -171,6 +180,21 @@ export function createDaemonProxy(homeDir?: string) {
     async getHealth(): Promise<{ info: DaemonInfo; health: DaemonHealth }> {
       const { info, data } = await requestJson<DaemonHealth>('/healthz', undefined, 2000);
       return { info, health: data };
+    },
+
+    async notifyDisconnect(): Promise<void> {
+      try {
+        await requestJson<{ ok: boolean }>(
+          '/api/mcp/disconnect',
+          {
+            method: 'POST',
+            body: JSON.stringify({ pid: process.pid }),
+          },
+          300,
+        );
+      } catch {
+        // Best-effort disconnect notification; ignore if Daemon already closed.
+      }
     },
 
     async listProjects(): Promise<ProjectManifest[]> {
@@ -266,10 +290,15 @@ export function createDaemonProxy(homeDir?: string) {
       projectId: string,
       artifactId: string,
       input: UpsertArtifactInput,
-    ): Promise<{ meta: ArtifactMeta; editModeDefaults: Record<string, unknown> | null }> {
+    ): Promise<{
+      meta: ArtifactMeta;
+      editModeDefaults: Record<string, unknown> | null;
+      preservedStyleOverridesCount?: number;
+    }> {
       const { data } = await requestJson<{
         meta: ArtifactMeta;
         editModeDefaults: Record<string, unknown> | null;
+        preservedStyleOverridesCount?: number;
       }>(
         `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}`,
         {
@@ -338,12 +367,14 @@ export function createDaemonProxy(homeDir?: string) {
       frameId: string;
       created: boolean;
       editModeDefaults: Record<string, unknown> | null;
+      preservedStyleOverridesCount?: number;
     }> {
       const { data } = await requestJson<{
         meta: ArtifactMeta;
         frameId: string;
         created: boolean;
         editModeDefaults: Record<string, unknown> | null;
+        preservedStyleOverridesCount?: number;
       }>(
         `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/frames/${encodeURIComponent(frameId)}`,
         {
@@ -411,6 +442,19 @@ export function createDaemonProxy(homeDir?: string) {
       return data;
     },
 
+    async setCanvasActivity(
+      input: SetAgentActivityRequest,
+    ): Promise<{ activity: AgentActivityState | null }> {
+      const { data } = await requestJson<{ activity: AgentActivityState | null }>(
+        '/api/studio/activity',
+        {
+          method: 'PUT',
+          body: JSON.stringify(input),
+        },
+      );
+      return data;
+    },
+
     async listComments(
       projectId: string,
       artifactId: string,
@@ -466,12 +510,13 @@ export function createDaemonProxy(homeDir?: string) {
       if (activeContext?.projectId && activeContext?.artifactId) {
         const matchedProject = projects.find((p) => p.id === activeContext.projectId);
         const matchedArtifact = matchedProject?.artifacts.find(
-          (a) => a.id === activeContext.artifactId,
+          (a) => a.id === activeContext.artifactId && !a.archived,
         );
         if (matchedProject && matchedArtifact) {
-          const openComments = await this.listComments(matchedProject.id, matchedArtifact.id, {
-            status: 'open',
-          });
+          const [openComments, detail] = await Promise.all([
+            this.listComments(matchedProject.id, matchedArtifact.id, { status: 'open' }),
+            this.getArtifact(matchedProject.id, matchedArtifact.id).catch(() => null),
+          ]);
           return {
             source: 'electron-active',
             activeContext,
@@ -479,6 +524,9 @@ export function createDaemonProxy(homeDir?: string) {
             projectName: matchedProject.name,
             artifact: matchedArtifact,
             openComments,
+            ...(detail?.styleOverrides && detail.styleOverrides.length > 0
+              ? { styleOverrides: detail.styleOverrides }
+              : {}),
             otherArtifactsWithOpenComments: [],
           };
         }
@@ -493,6 +541,9 @@ export function createDaemonProxy(homeDir?: string) {
 
       for (const project of projects) {
         for (const artifact of project.artifacts) {
+          if (artifact.archived) {
+            continue;
+          }
           const openComments = await this.listComments(project.id, artifact.id, { status: 'open' });
           if (openComments.length === 0) {
             continue;
@@ -566,11 +617,12 @@ export function createDaemonProxy(homeDir?: string) {
           activeContext?.projectId === activeProjectId
             ? activeContext.artifactId ?? undefined
             : undefined;
+        const activeArtifacts = snapshot.project.artifacts.filter((a) => !a.archived);
         const targetArtifactId = preferredArtifactId ?? contextArtifactId;
         const activeArtifactId =
-          targetArtifactId && snapshot.project.artifacts.some((a) => a.id === targetArtifactId)
+          targetArtifactId && activeArtifacts.some((a) => a.id === targetArtifactId)
             ? targetArtifactId
-            : snapshot.project.artifacts[0]?.id;
+            : activeArtifacts[0]?.id;
 
         const comments = activeArtifactId
           ? await this.listComments(activeProjectId, activeArtifactId)
@@ -594,6 +646,151 @@ export function createDaemonProxy(homeDir?: string) {
           projects: [],
           error: error instanceof Error ? error.message : String(error),
         };
+      }
+    },
+  };
+}
+
+export interface DaemonPresenceOptions {
+  homeDir?: string;
+  /** Interval between pings while waiting for the Local Daemon to come online. Defaults to 3000ms. */
+  disconnectedIntervalMs?: number;
+  /** Interval between keep-alive pings while connected to the Local Daemon. Defaults to 10000ms. */
+  connectedIntervalMs?: number;
+}
+
+export interface DaemonPresenceHandle {
+  pingNow: () => Promise<boolean>;
+  stop: () => Promise<void>;
+}
+
+/**
+ * Maintains lightweight, non-blocking presence heartbeats from the Antigravity MCP server
+ * to the Local Daemon, watching `daemon.json` for immediate reconnection whenever the desktop
+ * app starts or changes ports. All timers and watchers are unref'd so stdio shutdown stays clean.
+ */
+export function startDaemonPresenceHeartbeat(
+  options: DaemonPresenceOptions = {},
+): DaemonPresenceHandle {
+  const proxy = createDaemonProxy(options.homeDir);
+  const watchDir = getGlobalHomeDir(options.homeDir);
+  const disconnectedIntervalMs = Math.max(200, options.disconnectedIntervalMs ?? 3000);
+  const connectedIntervalMs = Math.max(500, options.connectedIntervalMs ?? 10000);
+
+  let stopped = false;
+  let connected = false;
+  let inFlight: Promise<boolean> | null = null;
+  let pollTimer: NodeJS.Timeout | null = null;
+  let debounceTimer: NodeJS.Timeout | null = null;
+  let watcher: FSWatcher | null = null;
+
+  const ensureWatcher = () => {
+    if (stopped || watcher) {
+      return;
+    }
+    try {
+      const nextWatcher = fsWatch(watchDir, { persistent: false }, (_eventType, filename) => {
+        if (stopped) {
+          return;
+        }
+        const name = typeof filename === 'string' ? filename : '';
+        if (name && name !== 'daemon.json' && !name.startsWith('daemon.json')) {
+          return;
+        }
+        if (debounceTimer) {
+          clearTimeout(debounceTimer);
+        }
+        debounceTimer = setTimeout(() => {
+          debounceTimer = null;
+          void pingNow();
+        }, 120);
+        debounceTimer.unref?.();
+      });
+      nextWatcher.on('error', () => {
+        try {
+          nextWatcher.close();
+        } catch {
+          // Ignore close errors.
+        }
+        if (watcher === nextWatcher) {
+          watcher = null;
+        }
+      });
+      nextWatcher.unref?.();
+      watcher = nextWatcher;
+    } catch {
+      // Directory may not exist yet; we will retry attaching on the next poll tick.
+    }
+  };
+
+  const scheduleNext = () => {
+    if (stopped) {
+      return;
+    }
+    if (pollTimer) {
+      clearTimeout(pollTimer);
+    }
+    const delay = connected ? connectedIntervalMs : disconnectedIntervalMs;
+    pollTimer = setTimeout(() => {
+      pollTimer = null;
+      void pingNow();
+    }, delay);
+    pollTimer.unref?.();
+  };
+
+  const pingNow = async (): Promise<boolean> => {
+    if (stopped) {
+      return false;
+    }
+    if (inFlight) {
+      return inFlight;
+    }
+    ensureWatcher();
+    inFlight = (async () => {
+      try {
+        await proxy.getHealth();
+        connected = true;
+        return true;
+      } catch {
+        connected = false;
+        return false;
+      } finally {
+        inFlight = null;
+        scheduleNext();
+      }
+    })();
+    return inFlight;
+  };
+
+  ensureWatcher();
+  void pingNow();
+
+  return {
+    pingNow,
+    async stop(): Promise<void> {
+      if (stopped) {
+        return;
+      }
+      stopped = true;
+      if (pollTimer) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+      if (debounceTimer) {
+        clearTimeout(debounceTimer);
+        debounceTimer = null;
+      }
+      if (watcher) {
+        try {
+          watcher.close();
+        } catch {
+          // Ignore close errors.
+        }
+        watcher = null;
+      }
+      if (connected) {
+        connected = false;
+        await proxy.notifyDisconnect();
       }
     },
   };
