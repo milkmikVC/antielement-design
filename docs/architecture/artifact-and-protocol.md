@@ -101,11 +101,11 @@
 ### 4.2 Phase 1 MCP 资源与工具组（已实现并验证）
 
 - **UI 资源**：`ui://antielement/studio-pane.html`（MIME `text/html;profile=mcp-app`，由 `esbuild` 打包为单文件 HTML `dist/studio-pane.html`）
-- **模型可见工具（23 个）**：
+- **模型可见工具（24 个）**：
   - 健康与项目：`get_daemon_status`、`list_projects`、`create_project`、`get_project_state`、`get_active_artifact`
   - 设计系统：`get_design_system`、`upsert_design_system`、`get_design_system_package`、`get_design_system_file`、`upsert_design_system_package`
   - 工作区字体：`list_fonts`、`inject_fonts`（支持 `project` / `artifact` 作用域注入本地字体路径 `sourcePath`、Base64、`https://` `fontUrl`、`googleFont` 或 `cssUrl`，实时推送至桌面端选字器与画布）、`remove_font`
-  - Artifact 管理：`get_artifact`、`upsert_artifact`、`patch_artifact_frame`（局部替换或追加单个 `[data-ae-frame]` 画板，保留未改动画板、`EDITMODE` 与锁定区域）、`patch_artifact_editmode`、`delete_artifact`、`open_artifact`（驱动 Electron 桌面端跳转打开目标 Artifact 与可选 `[data-ae-frame]`）
+  - Artifact 管理与实时状态：`get_artifact`（除源码、`EDITMODE`、批注与锁外，显式解析并返回用户在桌面端手动修改的元素样式覆盖 `styleOverrides`）、`upsert_artifact`、`patch_artifact_frame`（局部替换或追加单个 `[data-ae-frame]` 画板，保留未改动画板、`EDITMODE` 与锁定区域；MCP 写入默认自动保留省略的 `<style data-ae-overrides="1">` 用户手动样式覆盖，除非显式传 `preserveStyleOverrides: false`）、`patch_artifact_editmode`、`delete_artifact`、`open_artifact`（先比对桌面端当前活跃画布，若已在目标 Artifact 则跳过跳转且不重置缩放/平移/视图状态，否则跳转打开目标 Artifact 与可选 `[data-ae-frame]`）、`set_canvas_activity`（向桌面端画布广播 Agent 实时工作进度与目标画板，写操作落盘时自动流转为更新完成动效并支持安全 TTL 自动回收）
   - 导入与批注联动：`import_claude_bundle`、`list_comments`、`resolve_comment`
   - 侧边栏入口：`open_studio_pane`（声明 `aux_pane` 与 `global` entrypoints，关联 `ui://antielement/studio-pane.html`）
 - **App 专用工具（2 个，`_meta.ui.visibility: ["app"]`）**：`app_get_studio_state`、`app_update_comment_status`
@@ -114,9 +114,9 @@
 
 ## 5. Local Daemon HTTP + WebSocket API（已实现并验证）
 
-Daemon 默认绑定 `127.0.0.1` 并在 `~/.antielement-design/daemon.json` 暴露端口与 PID；`/ws` 端点广播 `projects.updated`、`project.updated`、`designSystem.updated`、`artifact.updated`、`artifact.deleted`、`comments.updated`、`locks.updated`、`fonts.updated` 与 `studio.openArtifact` 事件。其中写请求可携带 `X-Antielement-Mutation-Id` 请求头，Daemon 在 `artifact.updated` 与 `designSystem.updated` 事件中原样透传 `mutationId`，供桌面端准确忽略自身发起的保存回响（避免刷新画布与丢失当前选中状态）。
+Daemon 默认绑定 `127.0.0.1` 并在 `~/.antielement-design/daemon.json` 暴露端口与 PID；`/ws` 端点广播 `projects.updated`、`project.updated`、`designSystem.updated`、`artifact.updated`、`artifact.deleted`、`comments.updated`、`locks.updated`、`fonts.updated`、`agent.activity` 与 `studio.openArtifact` 事件（新连入的桌面端客户端会立即收到当前未过期的 `agent.activity` 状态）。其中写请求可携带 `X-Antielement-Mutation-Id` 请求头，Daemon 在 `artifact.updated` 与 `designSystem.updated` 事件中原样透传 `mutationId`，供桌面端准确忽略自身发起的保存回响（避免刷新画布与丢失当前选中状态）。
 
-- **健康与实时上下文**：`GET /healthz`、`GET|PUT /api/studio/context`、`POST /api/studio/open`、`GET|POST /api/projects`、`GET|PATCH|DELETE /api/projects/:projectId`
+- **健康与实时上下文**：`GET /healthz`、`GET|PUT /api/studio/context`、`GET|PUT /api/studio/activity`、`POST /api/studio/open`、`GET|POST /api/projects`、`GET|PATCH|DELETE /api/projects/:projectId`
 - **工作区字体与二进制字体服务**：
   - `GET /api/projects/:projectId/fonts`（可选 `?artifactId=...`，聚合项目级、画稿级与 Design System 字体并附带 `fileUrl`）
   - `POST /api/projects/:projectId/fonts`（支持 `sourcePath`、`contentBase64`、`fontUrl`、`cssUrl`、`googleFont`，落盘后广播 `fonts.updated`）

@@ -11,6 +11,8 @@ export interface CanvasRuntimeI18nStrings {
   unlockPage: string;
   artifactLocked: string;
   lockedSuffix: string;
+  agentWorking?: string;
+  agentUpdated?: string;
 }
 
 export const DEFAULT_CANVAS_RUNTIME_I18N: CanvasRuntimeI18nStrings = {
@@ -20,11 +22,22 @@ export const DEFAULT_CANVAS_RUNTIME_I18N: CanvasRuntimeI18nStrings = {
   exportArtboard: 'Export artboard',
   backToOverview: '← Back to Canvas Overview',
   exitPlayAndOverview: '■ Exit Play & Overview (Esc)',
-  lockPage: 'Lock page',
-  unlockPage: 'Unlock page',
+  lockPage: 'Lock artboard',
+  unlockPage: 'Unlock artboard',
   artifactLocked: 'Artifact is locked',
   lockedSuffix: ' · Locked',
+  agentWorking: 'Agent editing…',
+  agentUpdated: 'Updated',
 };
+
+export interface CanvasViewportSnapshot {
+  x: number;
+  y: number;
+  zoom: number;
+  viewMode: 'overview' | 'single';
+  singleFitMode: 'fill' | 'fit';
+  focusedFrameId: string | null;
+}
 
 export interface StudioCommentPickMessage {
   type: '__studio_comment_pick';
@@ -36,6 +49,8 @@ export interface StudioCommentPickMessage {
 
 export interface StudioViewportStateMessage {
   type: '__studio_viewport_state';
+  x: number;
+  y: number;
   zoom: number;
   focusedFrameId: string | null;
   viewMode: 'overview' | 'single';
@@ -767,6 +782,119 @@ const CHILD_CANVAS_BRIDGE_JS = `(function () {
       applyPreviewStyleOverride(data.selector || 'frame', data.patch || null);
     } else if (data.type === '__ae_child_sync_fonts') {
       syncChildWorkspaceFonts(data.fontFaceCss || '', data.stylesheetUrls || []);
+    } else if (data.type === '__ae_child_collect_skeleton') {
+      var blocks = [];
+      try {
+        var rootEl = document.body;
+        if (rootEl) {
+          var viewW = document.documentElement.scrollWidth || window.innerWidth || 1440;
+          var viewH = Math.max(document.documentElement.scrollHeight || 0, rootEl.scrollHeight || 0, window.innerHeight || 900);
+          var seen = [];
+          function overlapsChild(x, y, w, h, kind) {
+            for (var si = 0; si < seen.length; si++) {
+              var s = seen[si];
+              if (s.kind !== kind) continue;
+              var ix = Math.max(0, Math.min(x + w, s.x + s.w) - Math.max(x, s.x));
+              var iy = Math.max(0, Math.min(y + h, s.y + s.h) - Math.max(y, s.y));
+              var inter = ix * iy;
+              var minArea = Math.max(1, Math.min(w * h, s.w * s.h));
+              if (inter / minArea > 0.55) return true;
+            }
+            return false;
+          }
+          function pushChildBlock(kind, x, y, w, h, r) {
+            if (blocks.length >= 36 || w < 24 || h < 10) return;
+            var rx = Math.round(x), ry = Math.round(y), rw = Math.round(w), rh = Math.round(h);
+            if (overlapsChild(rx, ry, rw, rh, kind)) return;
+            var b = { kind: kind, x: rx, y: ry, w: rw, h: rh, r: Math.max(4, Math.round(r || 6)) };
+            seen.push(b);
+            blocks.push(b);
+          }
+          function emitMacroCardChild(x, y, w, h, rad) {
+            pushChildBlock('surface', x, y, w, h, Math.max(8, rad));
+            var pad = Math.min(18, Math.max(10, Math.round(Math.min(w, h) * 0.08)));
+            var iw = w - pad * 2;
+            var ih = h - pad * 2;
+            if (iw < 40 || ih < 24) return;
+            if (h >= 150) {
+              var mediaH = Math.round(ih * 0.58);
+              pushChildBlock('media', x + pad, y + pad, iw, mediaH, Math.max(6, rad - 3));
+              var ty = y + pad + mediaH + 14;
+              if (ty + 14 <= y + h - pad) {
+                pushChildBlock('heading', x + pad, ty, Math.round(iw * 0.58), 13, 4);
+              }
+              if (ty + 32 <= y + h - pad) {
+                pushChildBlock('text', x + pad, ty + 22, Math.round(iw * 0.36), 10, 4);
+              }
+            } else {
+              var cy = y + Math.round((h - 12) / 2);
+              pushChildBlock('heading', x + pad, cy, Math.round(iw * 0.34), 12, 4);
+              if (iw >= 260) {
+                pushChildBlock('text', x + pad + Math.round(iw * 0.44), cy + 1, Math.round(iw * 0.22), 10, 4);
+                pushChildBlock('control', x + w - pad - Math.min(92, Math.round(iw * 0.16)), cy - 3, Math.min(92, Math.round(iw * 0.16)), 18, 6);
+              }
+            }
+          }
+          function walkChild(el, depth) {
+            if (!el || el.nodeType !== 1 || blocks.length >= 36 || depth > 8) return;
+            var tag = el.tagName ? el.tagName.toLowerCase() : '';
+            if (/^(script|style|link|meta|noscript|template|head|br|wbr|option|svg)$/.test(tag)) return;
+            var cs = window.getComputedStyle(el);
+            if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) < 0.05) return;
+            var rect = el.getBoundingClientRect();
+            var x = rect.left + (window.scrollX || 0);
+            var y = rect.top + (window.scrollY || 0);
+            var w = rect.width;
+            var h = rect.height;
+            if (w < 44 || h < 18 || y > viewH + 40 || x > viewW + 40) return;
+            var rad = Math.min(Math.round(parseFloat(cs.borderTopLeftRadius) || 0), Math.round(Math.min(w, h) / 2));
+            var isFullWrap = w >= viewW * 0.94 && h >= viewH * 0.88;
+            var bg = cs.backgroundColor || '';
+            var hasBg = Boolean(bg && bg !== 'transparent' && bg !== 'rgba(0, 0, 0, 0)');
+            var hasBorder = (parseFloat(cs.borderTopWidth) || 0) >= 0.5 || (parseFloat(cs.borderBottomWidth) || 0) >= 0.5 || (parseFloat(cs.borderLeftWidth) || 0) >= 0.5;
+            var hasShadow = Boolean(cs.boxShadow && cs.boxShadow !== 'none');
+            var hasCardLook = hasBg || hasBorder || hasShadow;
+
+            if ((tag === 'header' || tag === 'nav') && w >= viewW * 0.5 && h <= 108) {
+              pushChildBlock('surface', x, y, w, h, rad);
+              var nh = Math.round((h - 14) / 2);
+              pushChildBlock('heading', x + 20, y + nh, Math.min(180, Math.round(w * 0.16)), 14, 5);
+              pushChildBlock('control', x + w - 130, y + nh - 2, 108, 18, 6);
+              return;
+            }
+            if (tag === 'aside' && w <= viewW * 0.34 && h >= 240) {
+              pushChildBlock('surface', x, y, w, h, rad);
+              for (var si = 0; si < 5; si++) {
+                var sy = y + 24 + si * 34;
+                if (sy + 14 > y + h - 16) break;
+                pushChildBlock('text', x + 18, sy, Math.round((w - 36) * (si === 0 ? 0.72 : si % 2 ? 0.84 : 0.62)), 12, 4);
+              }
+              return;
+            }
+            if (tag === 'tr' && w >= viewW * 0.45 && h >= 32 && h <= 110) {
+              emitMacroCardChild(x, y, w, h, rad || 6);
+              return;
+            }
+            if (!isFullWrap && hasCardLook && w >= 120 && h >= 52 && ((w <= viewW * 0.62 && h <= 460) || (h <= 110 && w <= viewW * 0.96))) {
+              emitMacroCardChild(x, y, w, h, rad || 10);
+              return;
+            }
+            if (!isFullWrap && (tag === 'img' || tag === 'video' || tag === 'canvas') && w >= 80 && h >= 60) {
+              pushChildBlock('media', x, y, w, h, Math.max(6, rad));
+              return;
+            }
+            if (!isFullWrap && /^h[1-3]$/.test(tag) && w >= 60 && h <= 72) {
+              pushChildBlock('heading', x, y + Math.round(h * 0.18), Math.min(w, Math.round(viewW * 0.48)), Math.max(12, Math.min(22, Math.round(h * 0.58))), 5);
+              return;
+            }
+            for (var k = 0; k < el.children.length; k++) {
+              walkChild(el.children[k], depth + 1);
+            }
+          }
+          walkChild(rootEl, 0);
+        }
+      } catch (_e) {}
+      window.parent.postMessage({ type: '__ae_child_skeleton_rects', blocks: blocks }, '*');
     }
   });
 
@@ -1907,8 +2035,173 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     background-color: rgba(255, 255, 255, 0.06) !important;
     background-image: linear-gradient(90deg, rgba(255, 255, 255, 0) 0%, rgba(255, 255, 255, 0.09) 50%, rgba(255, 255, 255, 0) 100%) !important;
   }
+  @property --ae-orbit-angle {
+    syntax: '<angle>';
+    inherits: false;
+    initial-value: 0deg;
+  }
+  @keyframes ae-agent-orbit {
+    from { --ae-orbit-angle: 0deg; }
+    to { --ae-orbit-angle: 360deg; }
+  }
+  @keyframes ae-agent-sk-breathe {
+    0%, 100% { opacity: 0.48; }
+    50% { opacity: 0.96; }
+  }
+  @keyframes ae-agent-done-ring {
+    0% {
+      box-shadow: 0 0 0 2px rgba(22, 128, 77, 0.68), 0 12px 32px rgba(17, 19, 24, 0.07);
+    }
+    100% {
+      box-shadow: 0 0 0 1px rgba(22, 128, 77, 0), 0 12px 32px rgba(17, 19, 24, 0.06);
+    }
+  }
+  .ae-frame-body[data-agent-state="working"] {
+    box-shadow: 0 0 0 1px rgba(200, 100, 70, 0.16), 0 14px 36px rgba(17, 19, 24, 0.07) !important;
+  }
+  .ae-frame-body[data-agent-state="working"] > [data-ae-frame],
+  .ae-frame-body[data-agent-state="working"] > .ae-frame-iframe {
+    opacity: 0 !important;
+    transition: opacity 220ms ease !important;
+  }
+  .ae-frame-body[data-agent-state="done"] {
+    animation: ae-agent-done-ring 1.1s cubic-bezier(0.22, 1, 0.36, 1) forwards !important;
+  }
+  .ae-frame-agent-veil {
+    position: absolute !important;
+    inset: 0 !important;
+    z-index: 2147483000 !important;
+    pointer-events: none !important;
+    overflow: hidden !important;
+    border-radius: inherit !important;
+    opacity: 0 !important;
+    visibility: hidden !important;
+    transition: opacity 320ms cubic-bezier(0.22, 1, 0.36, 1), visibility 320ms ease !important;
+  }
+  .ae-frame-body[data-agent-state="working"] > .ae-frame-agent-veil {
+    opacity: 1 !important;
+    visibility: visible !important;
+  }
+  .ae-frame-body[data-agent-state="done"] > .ae-frame-agent-veil {
+    opacity: 0 !important;
+    visibility: hidden !important;
+  }
+  .ae-frame-agent-orbit {
+    position: absolute !important;
+    inset: 0 !important;
+    z-index: 3 !important;
+    border-radius: inherit !important;
+    padding: 3px !important;
+    pointer-events: none !important;
+    background: conic-gradient(
+      from var(--ae-orbit-angle),
+      rgba(200, 100, 70, 0.08) 0deg,
+      rgba(200, 100, 70, 0.1) 210deg,
+      rgba(200, 100, 70, 0.45) 285deg,
+      rgba(200, 100, 70, 0.88) 334deg,
+      rgba(232, 152, 124, 0.96) 352deg,
+      rgba(200, 100, 70, 0.08) 360deg
+    ) !important;
+    -webkit-mask:
+      linear-gradient(#fff 0 0) content-box,
+      linear-gradient(#fff 0 0) !important;
+    -webkit-mask-composite: xor !important;
+    mask:
+      linear-gradient(#fff 0 0) content-box,
+      linear-gradient(#fff 0 0) !important;
+    mask-composite: exclude !important;
+    animation: ae-agent-orbit 2.8s linear infinite !important;
+  }
+  #ae-canvas-stage[data-ae-theme="dark"] .ae-frame-agent-orbit {
+    background: conic-gradient(
+      from var(--ae-orbit-angle),
+      rgba(217, 119, 87, 0.1) 0deg,
+      rgba(217, 119, 87, 0.12) 210deg,
+      rgba(217, 119, 87, 0.48) 285deg,
+      rgba(217, 119, 87, 0.9) 334deg,
+      rgba(244, 174, 148, 0.98) 352deg,
+      rgba(217, 119, 87, 0.1) 360deg
+    ) !important;
+  }
+  .ae-frame-agent-skeleton {
+    position: absolute !important;
+    inset: 0 !important;
+    box-sizing: border-box !important;
+    background: #f5f6f8 !important;
+  }
+  #ae-canvas-stage[data-ae-theme="dark"] .ae-frame-agent-skeleton {
+    background: #13151b !important;
+  }
+  .ae-frame-agent-sk-node {
+    position: absolute !important;
+    box-sizing: border-box !important;
+    animation: ae-agent-sk-breathe 2.1s ease-in-out infinite !important;
+    will-change: opacity !important;
+  }
+  .ae-frame-agent-sk-node[data-kind="surface"] {
+    background: rgba(255, 255, 255, 0.72) !important;
+    border: 1px solid rgba(17, 19, 24, 0.075) !important;
+    animation: none !important;
+  }
+  .ae-frame-agent-sk-node[data-kind="media"] {
+    background: rgba(17, 19, 24, 0.065) !important;
+    border: 1px solid rgba(17, 19, 24, 0.045) !important;
+  }
+  .ae-frame-agent-sk-node[data-kind="heading"] {
+    background: rgba(17, 19, 24, 0.115) !important;
+  }
+  .ae-frame-agent-sk-node[data-kind="text"] {
+    background: rgba(17, 19, 24, 0.07) !important;
+  }
+  .ae-frame-agent-sk-node[data-kind="control"] {
+    background: rgba(17, 19, 24, 0.085) !important;
+    border: 1px solid rgba(17, 19, 24, 0.055) !important;
+  }
+  #ae-canvas-stage[data-ae-theme="dark"] .ae-frame-agent-sk-node[data-kind="surface"] {
+    background: rgba(255, 255, 255, 0.03) !important;
+    border-color: rgba(255, 255, 255, 0.07) !important;
+  }
+  #ae-canvas-stage[data-ae-theme="dark"] .ae-frame-agent-sk-node[data-kind="media"] {
+    background: rgba(255, 255, 255, 0.055) !important;
+    border-color: rgba(255, 255, 255, 0.045) !important;
+  }
+  #ae-canvas-stage[data-ae-theme="dark"] .ae-frame-agent-sk-node[data-kind="heading"] {
+    background: rgba(255, 255, 255, 0.115) !important;
+  }
+  #ae-canvas-stage[data-ae-theme="dark"] .ae-frame-agent-sk-node[data-kind="text"] {
+    background: rgba(255, 255, 255, 0.065) !important;
+  }
+  #ae-canvas-stage[data-ae-theme="dark"] .ae-frame-agent-sk-node[data-kind="control"] {
+    background: rgba(255, 255, 255, 0.08) !important;
+    border-color: rgba(255, 255, 255, 0.055) !important;
+  }
+  .ae-frame-agent-sk-fallback {
+    position: absolute !important;
+    inset: 0 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 20px !important;
+    padding: 32px !important;
+    box-sizing: border-box !important;
+  }
+  .ae-frame-agent-sk-fallback[data-mobile="1"] {
+    padding: 20px !important;
+    gap: 14px !important;
+  }
+  .ae-frame-agent-sk-fb {
+    border-radius: 10px !important;
+    background: rgba(17, 19, 24, 0.075) !important;
+    animation: ae-agent-sk-breathe 2.1s ease-in-out infinite !important;
+  }
+  #ae-canvas-stage[data-ae-theme="dark"] .ae-frame-agent-sk-fb {
+    background: rgba(255, 255, 255, 0.07) !important;
+  }
   @media (prefers-reduced-motion: reduce) {
-    .ae-frame-sk {
+    .ae-frame-sk,
+    .ae-frame-agent-orbit,
+    .ae-frame-agent-sk-node,
+    .ae-frame-agent-sk-fb,
+    .ae-frame-body[data-agent-state="done"] {
       animation: none !important;
     }
   }
@@ -2723,11 +3016,15 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
   function emitViewportState(includeFrames) {
     var focusedId = canvasViewMode === 'single' ? activeSingleFrameId : focusedFrameId;
     var zoomPct = Math.round(viewport.zoom * 100);
-    var stateKey = zoomPct + '|' + (focusedId || '') + '|' + canvasViewMode + '|' + singleFitMode + '|' + (playingFrameId || '');
+    var posX = Math.round(viewport.x / 2);
+    var posY = Math.round(viewport.y / 2);
+    var stateKey = zoomPct + '|' + posX + '|' + posY + '|' + (focusedId || '') + '|' + canvasViewMode + '|' + singleFitMode + '|' + (playingFrameId || '');
     lastStateReportAt = Date.now();
     lastReportedKey = stateKey;
     var payload = {
       type: '__studio_viewport_state',
+      x: Number(viewport.x.toFixed(2)),
+      y: Number(viewport.y.toFixed(2)),
       zoom: Number(viewport.zoom.toFixed(4)),
       focusedFrameId: focusedId,
       viewMode: canvasViewMode,
@@ -2862,7 +3159,9 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
   function reportViewportState(immediate, includeFrames) {
     var focusedId = canvasViewMode === 'single' ? activeSingleFrameId : focusedFrameId;
     var zoomPct = Math.round(viewport.zoom * 100);
-    var stateKey = zoomPct + '|' + (focusedId || '') + '|' + canvasViewMode + '|' + singleFitMode + '|' + (playingFrameId || '');
+    var posX = Math.round(viewport.x / 2);
+    var posY = Math.round(viewport.y / 2);
+    var stateKey = zoomPct + '|' + posX + '|' + posY + '|' + (focusedId || '') + '|' + canvasViewMode + '|' + singleFitMode + '|' + (playingFrameId || '');
     if (!immediate && !includeFrames && stateKey === lastReportedKey) {
       return;
     }
@@ -3815,7 +4114,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
         var child = curr.children[i];
         var tag = child.tagName ? child.tagName.toLowerCase() : '';
         if (isIgnoredNativeWrapperTag(tag)) continue;
-        if (child.classList && (child.classList.contains('ae-pin-layer') || child.classList.contains('ae-frame-skeleton'))) continue;
+        if (child.classList && (child.classList.contains('ae-pin-layer') || child.classList.contains('ae-frame-skeleton') || child.classList.contains('ae-frame-agent-veil'))) continue;
         var cs = window.getComputedStyle(child);
         if (cs.display === 'none' || cs.visibility === 'hidden') continue;
         if (cs.position === 'fixed' || cs.position === 'absolute') continue;
@@ -5033,6 +5332,21 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
         reportPageFonts();
       } else if (data.type === '__ae_child_rendered') {
         markFrameLoaded(childEntry.body);
+      } else if (data.type === '__ae_child_skeleton_rects' && Array.isArray(data.blocks)) {
+        var cBody = childEntry.body;
+        var cVeil = cBody && cBody.querySelector(':scope > .ae-frame-agent-veil');
+        var cSk = cVeil && cVeil.querySelector(':scope > .ae-frame-agent-skeleton');
+        if (cSk && data.blocks.length >= 3) {
+          cSk.innerHTML = '';
+          data.blocks.forEach(function (b) {
+            var n = document.createElement('div');
+            n.className = 'ae-frame-agent-sk-node';
+            n.setAttribute('data-kind', b.kind || 'text');
+            var delay = Math.min(720, Math.max(0, Math.round((b.y || 0) * 0.45)));
+            n.style.cssText = 'left:' + b.x + 'px;top:' + b.y + 'px;width:' + b.w + 'px;height:' + b.h + 'px;border-radius:' + (b.r || 4) + 'px;' + (b.kind === 'surface' ? '' : 'animation-delay:' + delay + 'ms;');
+            cSk.appendChild(n);
+          });
+        }
       }
       return;
     }
@@ -5163,6 +5477,211 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
           }, '*');
         }
       }
+    } else if (data.type === '__studio_agent_activity') {
+      var act = data.activity && typeof data.activity === 'object' ? data.activity : null;
+      var actPhase = act && typeof act.phase === 'string' ? act.phase : null;
+      var actFrameId = act && typeof act.frameId === 'string' && act.frameId.trim() ? act.frameId.trim() : null;
+      var actMessage = act && typeof act.message === 'string' && act.message.trim() ? act.message.trim() : '';
+      var allCols = Array.prototype.slice.call(document.querySelectorAll('.ae-frame-col'));
+      var matchingCols = actFrameId
+        ? allCols.filter(function (c) { return c.getAttribute('data-frame-col') === actFrameId; })
+        : [];
+      var targetCols = matchingCols.length > 0
+        ? matchingCols
+        : allCols.filter(function (c) {
+            var fid = c.getAttribute('data-frame-col') || '';
+            return !artifactLocked && !isFrameLocked(fid);
+          });
+      var targetSet = new Set(targetCols);
+      var stateAttr = actPhase === 'working' || actPhase === 'applying'
+        ? 'working'
+        : actPhase === 'done'
+          ? 'done'
+          : '';
+
+      function extractNativeSkeletonBlocks(body) {
+        var frameRoot = body.querySelector(':scope > [data-ae-frame]');
+        if (!frameRoot) return [];
+        var bodyRect = body.getBoundingClientRect();
+        var bodyW = body.offsetWidth || 1440;
+        var bodyH = body.offsetHeight || 900;
+        var scaleX = bodyRect.width > 1 ? bodyRect.width / bodyW : (viewport.zoom || 1);
+        var scaleY = bodyRect.height > 1 ? bodyRect.height / bodyH : scaleX;
+        var blocks = [];
+        var seen = [];
+        function overlaps(x, y, w, h, kind) {
+          for (var si = 0; si < seen.length; si++) {
+            var s = seen[si];
+            if (s.kind !== kind) continue;
+            var ix = Math.max(0, Math.min(x + w, s.x + s.w) - Math.max(x, s.x));
+            var iy = Math.max(0, Math.min(y + h, s.y + s.h) - Math.max(y, s.y));
+            var inter = ix * iy;
+            var minArea = Math.max(1, Math.min(w * h, s.w * s.h));
+            if (inter / minArea > 0.55) return true;
+          }
+          return false;
+        }
+        function pushBlock(kind, x, y, w, h, r) {
+          if (blocks.length >= 36 || w < 24 || h < 10) return;
+          var rx = Math.round(x), ry = Math.round(y), rw = Math.round(w), rh = Math.round(h);
+          if (overlaps(rx, ry, rw, rh, kind)) return;
+          var b = { kind: kind, x: rx, y: ry, w: rw, h: rh, r: Math.max(4, Math.round(r || 6)) };
+          seen.push(b);
+          blocks.push(b);
+        }
+        function emitMacroCard(x, y, w, h, rad) {
+          pushBlock('surface', x, y, w, h, Math.max(8, rad));
+          var pad = Math.min(18, Math.max(10, Math.round(Math.min(w, h) * 0.08)));
+          var iw = w - pad * 2;
+          var ih = h - pad * 2;
+          if (iw < 40 || ih < 24) return;
+          if (h >= 150) {
+            var mediaH = Math.round(ih * 0.58);
+            pushBlock('media', x + pad, y + pad, iw, mediaH, Math.max(6, rad - 3));
+            var ty = y + pad + mediaH + 14;
+            if (ty + 14 <= y + h - pad) {
+              pushBlock('heading', x + pad, ty, Math.round(iw * 0.58), 13, 4);
+            }
+            if (ty + 32 <= y + h - pad) {
+              pushBlock('text', x + pad, ty + 22, Math.round(iw * 0.36), 10, 4);
+            }
+          } else {
+            var cy = y + Math.round((h - 12) / 2);
+            pushBlock('heading', x + pad, cy, Math.round(iw * 0.34), 12, 4);
+            if (iw >= 260) {
+              pushBlock('text', x + pad + Math.round(iw * 0.44), cy + 1, Math.round(iw * 0.22), 10, 4);
+              pushBlock('control', x + w - pad - Math.min(92, Math.round(iw * 0.16)), cy - 3, Math.min(92, Math.round(iw * 0.16)), 18, 6);
+            }
+          }
+        }
+        function walk(el, depth) {
+          if (!el || el.nodeType !== 1 || blocks.length >= 36 || depth > 8) return;
+          if (el.classList && (el.classList.contains('ae-frame-agent-veil') || el.classList.contains('ae-frame-skeleton') || el.classList.contains('ae-pin-layer'))) return;
+          var tag = el.tagName ? el.tagName.toLowerCase() : '';
+          if (/^(script|style|link|meta|noscript|template|br|wbr|option|svg)$/.test(tag)) return;
+          var cs = window.getComputedStyle(el);
+          if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) < 0.05) return;
+          var r = el.getBoundingClientRect();
+          var x = (r.left - bodyRect.left) / scaleX;
+          var y = (r.top - bodyRect.top) / scaleY;
+          var w = r.width / scaleX;
+          var h = r.height / scaleY;
+          if (w < 44 || h < 18 || y > bodyH + 40 || x > bodyW + 40 || x + w < -20 || y + h < -20) return;
+          var rad = Math.min(Math.round(parseFloat(cs.borderTopLeftRadius) || 0), Math.round(Math.min(w, h) / 2));
+          var isFullWrap = el === frameRoot || (w >= bodyW * 0.94 && h >= bodyH * 0.88);
+          var bg = cs.backgroundColor || '';
+          var hasBg = Boolean(bg && bg !== 'transparent' && bg !== 'rgba(0, 0, 0, 0)');
+          var hasBorder = (parseFloat(cs.borderTopWidth) || 0) >= 0.5 || (parseFloat(cs.borderBottomWidth) || 0) >= 0.5 || (parseFloat(cs.borderLeftWidth) || 0) >= 0.5;
+          var hasShadow = Boolean(cs.boxShadow && cs.boxShadow !== 'none');
+          var hasCardLook = hasBg || hasBorder || hasShadow;
+
+          if ((tag === 'header' || tag === 'nav') && w >= bodyW * 0.5 && h <= 108) {
+            pushBlock('surface', x, y, w, h, rad);
+            var nh = Math.round((h - 14) / 2);
+            pushBlock('heading', x + 20, y + nh, Math.min(180, Math.round(w * 0.16)), 14, 5);
+            pushBlock('control', x + w - 130, y + nh - 2, 108, 18, 6);
+            return;
+          }
+          if (tag === 'aside' && w <= bodyW * 0.34 && h >= 240) {
+            pushBlock('surface', x, y, w, h, rad);
+            for (var si = 0; si < 5; si++) {
+              var sy = y + 24 + si * 34;
+              if (sy + 14 > y + h - 16) break;
+              pushBlock('text', x + 18, sy, Math.round((w - 36) * (si === 0 ? 0.72 : si % 2 ? 0.84 : 0.62)), 12, 4);
+            }
+            return;
+          }
+          if (tag === 'tr' && w >= bodyW * 0.45 && h >= 32 && h <= 110) {
+            emitMacroCard(x, y, w, h, rad || 6);
+            return;
+          }
+          if (!isFullWrap && hasCardLook && w >= 120 && h >= 52 && ((w <= bodyW * 0.62 && h <= 460) || (h <= 110 && w <= bodyW * 0.96))) {
+            emitMacroCard(x, y, w, h, rad || 10);
+            return;
+          }
+          if (!isFullWrap && (tag === 'img' || tag === 'video' || tag === 'canvas') && w >= 80 && h >= 60) {
+            pushBlock('media', x, y, w, h, Math.max(6, rad));
+            return;
+          }
+          if (!isFullWrap && /^h[1-3]$/.test(tag) && w >= 60 && h <= 72) {
+            pushBlock('heading', x, y + Math.round(h * 0.18), Math.min(w, Math.round(bodyW * 0.48)), Math.max(12, Math.min(22, Math.round(h * 0.58))), 5);
+            return;
+          }
+          for (var k = 0; k < el.children.length; k++) {
+            walk(el.children[k], depth + 1);
+          }
+        }
+        walk(frameRoot, 0);
+        return blocks;
+      }
+
+      function populateSkeletonLayer(skEl, body, fid) {
+        skEl.innerHTML = '';
+        var blocks = extractNativeSkeletonBlocks(body);
+        if (blocks.length >= 3) {
+          blocks.forEach(function (b) {
+            var n = document.createElement('div');
+            n.className = 'ae-frame-agent-sk-node';
+            n.setAttribute('data-kind', b.kind);
+            var delay = Math.min(720, Math.max(0, Math.round(b.y * 0.45)));
+            n.style.cssText = 'left:' + b.x + 'px;top:' + b.y + 'px;width:' + b.w + 'px;height:' + b.h + 'px;border-radius:' + b.r + 'px;' + (b.kind === 'surface' ? '' : 'animation-delay:' + delay + 'ms;');
+            skEl.appendChild(n);
+          });
+          return;
+        }
+        var childEntry = findChildEntryByFrameId(fid);
+        if (childEntry && childEntry.iframe && childEntry.iframe.contentWindow) {
+          try {
+            childEntry.iframe.contentWindow.postMessage({ type: '__ae_child_collect_skeleton' }, '*');
+          } catch (_e) {}
+        }
+        var isMobile = (body.offsetWidth || 1440) <= 520;
+        var fb = document.createElement('div');
+        fb.className = 'ae-frame-agent-sk-fallback';
+        if (isMobile) fb.setAttribute('data-mobile', '1');
+        var heights = isMobile ? [24, 150, 100, 100, 100] : [32, 200, 160, 160];
+        heights.forEach(function (hh, idx) {
+          var bar = document.createElement('div');
+          bar.className = 'ae-frame-agent-sk-fb';
+          bar.style.cssText = 'height:' + hh + 'px;width:' + (idx === 0 ? '36%' : '100%') + ';animation-delay:' + (idx * 140) + 'ms;';
+          fb.appendChild(bar);
+        });
+        skEl.appendChild(fb);
+      }
+
+      allCols.forEach(function (col) {
+        var body = col.querySelector('.ae-frame-body');
+        var fid = col.getAttribute('data-frame-col') || '';
+        if (!body) return;
+        if (stateAttr && targetSet.has(col)) {
+          var veil = body.querySelector(':scope > .ae-frame-agent-veil');
+          if (!veil) {
+            veil = document.createElement('div');
+            veil.className = 'ae-frame-agent-veil';
+            veil.setAttribute('aria-hidden', 'true');
+            var skLayer = document.createElement('div');
+            skLayer.className = 'ae-frame-agent-skeleton';
+            var orbit = document.createElement('div');
+            orbit.className = 'ae-frame-agent-orbit';
+            veil.appendChild(skLayer);
+            veil.appendChild(orbit);
+            body.appendChild(veil);
+          }
+          if (stateAttr === 'working' && body.getAttribute('data-agent-state') !== 'working') {
+            var sk = veil.querySelector(':scope > .ae-frame-agent-skeleton');
+            if (sk) {
+              populateSkeletonLayer(sk, body, fid);
+            }
+          }
+          if (stateAttr === 'done') {
+            body.removeAttribute('data-agent-state');
+            void body.offsetWidth;
+          }
+          body.setAttribute('data-agent-state', stateAttr);
+        } else {
+          body.removeAttribute('data-agent-state');
+        }
+      });
     } else if (data.type === '__studio_canvas_cmd') {
       var sw = stageEl.clientWidth || window.innerWidth || 1280;
       var sh = stageEl.clientHeight || window.innerHeight || 800;
@@ -5236,7 +5755,54 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
   }
 
   requestAnimationFrame(function () {
-    fitAll();
+    var initVp = window.__AE_INITIAL_VIEWPORT__;
+    var restored = false;
+    if (
+      initVp &&
+      typeof initVp === 'object' &&
+      typeof initVp.zoom === 'number' &&
+      isFinite(initVp.zoom) &&
+      initVp.zoom > 0
+    ) {
+      var initFrames = getFramesSummary();
+      if (initVp.viewMode === 'single') {
+        var targetSingle =
+          initVp.focusedFrameId &&
+          initFrames.some(function (f) { return f.id === initVp.focusedFrameId; })
+            ? initVp.focusedFrameId
+            : (initFrames[0] && initFrames[0].id) || null;
+        if (targetSingle) {
+          enterSingleView(targetSingle, initVp.singleFitMode === 'fit' ? 'fit' : 'fill');
+          if (
+            typeof initVp.x === 'number' &&
+            isFinite(initVp.x) &&
+            typeof initVp.y === 'number' &&
+            isFinite(initVp.y)
+          ) {
+            viewport = { x: initVp.x, y: initVp.y, zoom: clampZoom(initVp.zoom) };
+            applyTransform({ syncState: true, immediateReport: true, includeFrames: true });
+          }
+          restored = true;
+        }
+      } else if (
+        typeof initVp.x === 'number' &&
+        isFinite(initVp.x) &&
+        typeof initVp.y === 'number' &&
+        isFinite(initVp.y)
+      ) {
+        focusedFrameId =
+          initVp.focusedFrameId &&
+          initFrames.some(function (f) { return f.id === initVp.focusedFrameId; })
+            ? initVp.focusedFrameId
+            : null;
+        viewport = { x: initVp.x, y: initVp.y, zoom: clampZoom(initVp.zoom) };
+        applyTransform({ syncState: true, immediateReport: true, includeFrames: true });
+        restored = true;
+      }
+    }
+    if (!restored) {
+      fitAll();
+    }
     requestAnimationFrame(startProgressiveHydration);
   });
   if (document.fonts && document.fonts.ready) {
@@ -5285,6 +5851,7 @@ export function injectSingleCanvasRuntime(
     stylesheetUrls?: string[];
     isDesignSystem?: boolean;
     i18n?: Partial<CanvasRuntimeI18nStrings>;
+    initialViewport?: CanvasViewportSnapshot | null;
   },
 ): string {
   if (html.includes('data-ae-runtime="1"')) {
@@ -5304,7 +5871,12 @@ export function injectSingleCanvasRuntime(
         ...options.i18n,
       })};</script>\n`
     : '';
-  const payload = fontBlock + dsFlagBlock + i18nBlock + RUNTIME_SCRIPT;
+  const initialViewportBlock = options?.initialViewport
+    ? `<script data-ae-initial-viewport="1">window.__AE_INITIAL_VIEWPORT__=${JSON.stringify(
+        options.initialViewport,
+      )};</script>\n`
+    : '';
+  const payload = fontBlock + dsFlagBlock + i18nBlock + initialViewportBlock + RUNTIME_SCRIPT;
   const closeBodyIndex = html.lastIndexOf('</body>');
   if (closeBodyIndex !== -1) {
     return html.slice(0, closeBodyIndex) + payload + '\n' + html.slice(closeBodyIndex);

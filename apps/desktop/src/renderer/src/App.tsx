@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '@iconify/react';
 import type {
+  AgentActivityState,
   AntigravityIntegrationStatus,
   AppUpdateState,
   ArtifactDesignSystemResponse,
@@ -205,6 +206,8 @@ export const App: React.FC = () => {
   const [antigravityStatus, setAntigravityStatus] = useState<AntigravityIntegrationStatus | null>(
     null,
   );
+  const [agentActivity, setAgentActivity] = useState<AgentActivityState | null>(null);
+  const [dismissedActivityKey, setDismissedActivityKey] = useState<string | null>(null);
   const [setupOpen, setSetupOpen] = useState(false);
   const [changelogOpen, setChangelogOpen] = useState(false);
   const [updateState, setUpdateState] = useState<AppUpdateState | null>(null);
@@ -567,60 +570,74 @@ export const App: React.FC = () => {
     [client],
   );
 
-  const loadArtifact = useCallback(async () => {
-    if (!client || !selectedProjectId || !selectedArtifactId) {
-      setArtifactDetail(null);
-      setDsState(null);
-      setActiveDsDoc(null);
-      return;
-    }
-    setArtifactLoading(true);
-    setDialogError(null);
-    setActiveDsDoc(null);
-    try {
-      const detail = await client.getArtifact(selectedProjectId, selectedArtifactId);
-      if (saveTimerRef.current !== null) {
-        window.clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = null;
-      }
-      pendingStyleOpsRef.current.clear();
-      styleUndoBaselineRef.current = null;
-      historyRef.current = createEmptyHistory();
-      setHistoryCounts({ undo: 0, redo: 0 });
-      setArtifactDetail(detail);
-      latestHtmlRef.current = {
-        projectId: selectedProjectId,
-        artifactId: selectedArtifactId,
-        html: detail.html,
-      };
-      setSelectedElement(null);
-      setSelectedFrameContainer(null);
-      setSaveState('idle');
-      setSaveError(null);
-      setFrames([]);
-      setFocusedFrameId(null);
-      setCanvasViewMode('overview');
-      setPlayingFrameId(null);
-      setPageFonts([]);
-      if (detail.meta.kind === 'design-system') {
-        void loadArtifactDesignSystem(selectedProjectId, selectedArtifactId);
-      } else {
+  const loadArtifact = useCallback(
+    async (opts?: { preserveState?: boolean }) => {
+      const preserveState = Boolean(opts?.preserveState);
+      if (!client || !selectedProjectId || !selectedArtifactId) {
+        setArtifactDetail(null);
         setDsState(null);
+        setActiveDsDoc(null);
+        return;
       }
-    } catch (err) {
-      console.error('Failed to load artifact:', err);
-      setDialogError({
-        ...sanitizeErrorForUser(err, 'load-artifact', localeRef.current),
-        onRetry: () => {
-          void loadArtifact();
-        },
-      });
-      setArtifactDetail(null);
-      setDsState(null);
-    } finally {
-      setArtifactLoading(false);
-    }
-  }, [client, selectedProjectId, selectedArtifactId, loadArtifactDesignSystem]);
+      if (!preserveState) {
+        setArtifactLoading(true);
+        setActiveDsDoc(null);
+      }
+      setDialogError(null);
+      try {
+        const detail = await client.getArtifact(selectedProjectId, selectedArtifactId);
+        if (saveTimerRef.current !== null) {
+          window.clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = null;
+        }
+        pendingStyleOpsRef.current.clear();
+        styleUndoBaselineRef.current = null;
+        if (!preserveState) {
+          historyRef.current = createEmptyHistory();
+          setHistoryCounts({ undo: 0, redo: 0 });
+        }
+        setArtifactDetail(detail);
+        latestHtmlRef.current = {
+          projectId: selectedProjectId,
+          artifactId: selectedArtifactId,
+          html: detail.html,
+        };
+        setSelectedElement(null);
+        setSelectedFrameContainer(null);
+        setSaveState('idle');
+        setSaveError(null);
+        if (!preserveState) {
+          setFrames([]);
+          setFocusedFrameId(null);
+          setCanvasViewMode('overview');
+          setPlayingFrameId(null);
+          setPageFonts([]);
+        }
+        if (detail.meta.kind === 'design-system') {
+          void loadArtifactDesignSystem(selectedProjectId, selectedArtifactId);
+        } else {
+          setDsState(null);
+        }
+      } catch (err) {
+        console.error('Failed to load artifact:', err);
+        setDialogError({
+          ...sanitizeErrorForUser(err, 'load-artifact', localeRef.current),
+          onRetry: () => {
+            void loadArtifact();
+          },
+        });
+        if (!preserveState) {
+          setArtifactDetail(null);
+          setDsState(null);
+        }
+      } finally {
+        if (!preserveState) {
+          setArtifactLoading(false);
+        }
+      }
+    },
+    [client, selectedProjectId, selectedArtifactId, loadArtifactDesignSystem],
+  );
 
   const loadWorkspaceFonts = useCallback(
     async (projectId: string | null, artifactId: string | null) => {
@@ -701,6 +718,7 @@ export const App: React.FC = () => {
       });
   }, [
     client,
+    wsConnected,
     viewMode,
     selectedProjectId,
     selectedArtifactId,
@@ -708,6 +726,22 @@ export const App: React.FC = () => {
     fullWindowFrame.frameId,
     locale,
   ]);
+
+  useEffect(() => {
+    if (!agentActivity) {
+      return;
+    }
+    const remainingMs = Date.parse(agentActivity.expiresAt) - Date.now();
+    if (Number.isNaN(remainingMs) || remainingMs <= 0) {
+      setAgentActivity(null);
+      setDismissedActivityKey(null);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setAgentActivity((prev) => (prev?.id === agentActivity.id && prev.updatedAt === agentActivity.updatedAt ? null : prev));
+    }, remainingMs + 100);
+    return () => window.clearTimeout(timer);
+  }, [agentActivity]);
 
   useEffect(() => {
     if (!daemonInfo || !client) {
@@ -775,7 +809,7 @@ export const App: React.FC = () => {
             );
             return;
           }
-          void loadArtifact();
+          void loadArtifact({ preserveState: true });
         } else if (
           event.type === 'fonts.updated' &&
           event.projectId === selectedProjectId
@@ -815,6 +849,11 @@ export const App: React.FC = () => {
                 }
               : prev,
           );
+        } else if (event.type === 'agent.activity') {
+          setAgentActivity(event.activity);
+          if (!event.activity) {
+            setDismissedActivityKey(null);
+          }
         } else if (event.type === 'studio.openArtifact') {
           setProjects((prev) =>
             prev.some((p) => p.id === event.projectId)
@@ -823,8 +862,8 @@ export const App: React.FC = () => {
           );
           const alreadyViewing =
             (viewModeRef.current === 'canvas' || viewModeRef.current === 'full-window') &&
-            selectedProjectId === event.projectId &&
-            selectedArtifactId === event.artifactId;
+            selectedProjectIdRef.current === event.projectId &&
+            selectedArtifactIdRef.current === event.artifactId;
 
           if (!alreadyViewing) {
             setNotesOpen(false);
@@ -841,8 +880,6 @@ export const App: React.FC = () => {
             setSelectedProjectId(event.projectId);
             setSelectedArtifactId(event.artifactId);
             setViewMode('canvas');
-          } else if (event.frameId && viewModeRef.current === 'canvas') {
-            sendCanvasCommand({ cmd: 'focus-frame', frameId: event.frameId });
           }
 
           if (event.focusWindow) {
@@ -1743,6 +1780,25 @@ export const App: React.FC = () => {
     setSelectedElement(null);
     setSelectedFrameContainer(null);
     setViewMode('home');
+  }, [persistLatestHtml]);
+
+  useEffect(() => {
+    const flushPendingOnLeave = () => {
+      if (saveTimerRef.current !== null || pendingStyleOpsRef.current.size > 0) {
+        void persistLatestHtml();
+      }
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushPendingOnLeave();
+      }
+    };
+    window.addEventListener('blur', flushPendingOnLeave);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('blur', flushPendingOnLeave);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, [persistLatestHtml]);
 
   const handleExportArtifact = useCallback(
@@ -2837,6 +2893,33 @@ export const App: React.FC = () => {
     return frames.find((f) => f.id === focusedFrameId)?.title ?? focusedFrameId;
   }, [frames, focusedFrameId, t]);
 
+  const visibleAgentActivity = useMemo(() => {
+    if (!agentActivity) return null;
+    if (
+      dismissedActivityKey &&
+      dismissedActivityKey === `${agentActivity.id}:${agentActivity.phase}`
+    ) {
+      return null;
+    }
+    return agentActivity;
+  }, [agentActivity, dismissedActivityKey]);
+
+  const activeCanvasActivity = useMemo(() => {
+    if (!visibleAgentActivity || !selectedProjectId || !selectedArtifactId) {
+      return null;
+    }
+    if (visibleAgentActivity.projectId !== selectedProjectId) {
+      return null;
+    }
+    if (
+      visibleAgentActivity.artifactId &&
+      visibleAgentActivity.artifactId !== selectedArtifactId
+    ) {
+      return null;
+    }
+    return visibleAgentActivity;
+  }, [visibleAgentActivity, selectedProjectId, selectedArtifactId]);
+
   const changelogDialog = (
     <ChangelogDialog
       open={changelogOpen}
@@ -2910,6 +2993,7 @@ export const App: React.FC = () => {
           daemonPort={daemonInfo?.port}
           daemonBaseUrl={client?.baseUrl}
           antigravityStatus={antigravityStatus}
+          agentActivity={visibleAgentActivity}
           updateState={updateState}
           busyAction={busyAction}
           onOpenArtifact={handleOpenArtifactFromHome}
@@ -3657,6 +3741,15 @@ export const App: React.FC = () => {
                 fontsLoading={fontsLoading}
                 onRemoveWorkspaceFont={handleRemoveWorkspaceFont}
                 totalFrames={Math.max(1, frames.length)}
+                frames={frames}
+                agentActivity={activeCanvasActivity}
+                onDismissAgentActivity={() => {
+                  if (activeCanvasActivity) {
+                    setDismissedActivityKey(
+                      `${activeCanvasActivity.id}:${activeCanvasActivity.phase}`,
+                    );
+                  }
+                }}
                 exporting={exporting}
                 exportProgress={exportProgress}
                 canPasteForTarget={canPasteForTarget}

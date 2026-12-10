@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '@iconify/react';
 import type {
+  AgentActivityState,
   AntigravityIntegrationStatus,
   AppUpdateState,
   ArtifactDetail,
@@ -42,6 +43,7 @@ interface HomeViewProps {
   daemonPort?: number;
   daemonBaseUrl?: string;
   antigravityStatus: AntigravityIntegrationStatus | null;
+  agentActivity?: AgentActivityState | null;
   updateState?: AppUpdateState | null;
   busyAction: boolean;
   onOpenArtifact: (projectId: string, artifactId: string) => void;
@@ -516,6 +518,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   daemonPort,
   daemonBaseUrl,
   antigravityStatus,
+  agentActivity = null,
   updateState,
   busyAction,
   onOpenArtifact,
@@ -1109,11 +1112,21 @@ export const HomeView: React.FC<HomeViewProps> = ({
               <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
                 {filteredEntries.map(({ project, artifact }) => {
                   const isDs = artifact.kind === 'design-system';
+                  const isCardAgentWorking = Boolean(
+                    agentActivity &&
+                      (agentActivity.phase === 'working' || agentActivity.phase === 'applying') &&
+                      agentActivity.projectId === project.id &&
+                      (!agentActivity.artifactId || agentActivity.artifactId === artifact.id),
+                  );
                   return (
                     <div
                       key={`${project.id}/${artifact.id}`}
                       onClick={() => onOpenArtifact(project.id, artifact.id)}
-                      className="group cursor-pointer rounded-[14px] border border-border bg-surface p-3 shadow-[0_1px_2px_rgba(17,19,24,0.025),0_6px_18px_rgba(17,19,24,0.04)] transition-all duration-150 hover:-translate-y-0.5 hover:border-border-strong hover:shadow-[0_12px_26px_rgba(17,19,24,0.075)]"
+                      className={`group cursor-pointer rounded-[14px] border bg-surface p-3 shadow-[0_1px_2px_rgba(17,19,24,0.025),0_6px_18px_rgba(17,19,24,0.04)] transition-all duration-150 hover:-translate-y-0.5 hover:border-border-strong hover:shadow-[0_12px_26px_rgba(17,19,24,0.075)] ${
+                        isCardAgentWorking
+                          ? 'border-accent/55 ring-2 ring-accent/15'
+                          : 'border-border'
+                      }`}
                     >
                       <div
                         className="relative aspect-[16/10] overflow-hidden rounded-[9px] border border-black/[0.06] bg-surface-elevated"
@@ -1129,6 +1142,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
                           daemonBaseUrl={daemonBaseUrl}
                           fontFaceCss={fontFaceCss}
                         />
+                        {isCardAgentWorking ? (
+                          <div className="ae-glass pointer-events-none absolute top-2.5 left-2.5 z-10 inline-flex items-center gap-1.5 rounded-full border border-accent/35 px-2.5 py-1 text-[11px] font-medium text-foreground shadow-sm">
+                            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-accent" />
+                            <span>{t('agent.homeWorkingBadge')}</span>
+                          </div>
+                        ) : null}
                         <div className="absolute top-2.5 right-2.5 z-10">
                           <ArtifactActionMenu
                             variant="card"

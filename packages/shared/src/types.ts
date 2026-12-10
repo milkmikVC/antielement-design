@@ -53,6 +53,14 @@ export interface PatchArtifactFrameInput {
   width?: number;
   height?: number;
   createIfMissing?: boolean;
+  preserveStyleOverrides?: boolean;
+}
+
+export interface StyleOverrideRule {
+  frameId: string | null;
+  selector: string;
+  cssSelector: string;
+  properties: Record<string, string>;
 }
 
 export interface CommentAnchor {
@@ -184,11 +192,18 @@ export type DaemonWsEvent =
     }
   | { type: 'mcp.connected'; lastSeenAt: string }
   | {
+      type: 'agent.activity';
+      activity: AgentActivityState | null;
+      projectId?: string;
+      artifactId?: string | null;
+    }
+  | {
       type: 'studio.openArtifact';
       projectId: string;
       artifactId: string;
       frameId?: string | null;
       focusWindow?: boolean;
+      alreadyActive?: boolean;
       manifest: ProjectManifest;
     };
 
@@ -213,6 +228,7 @@ export interface UpsertArtifactInput {
   pinned?: boolean;
   designSystemId?: string | null;
   html: string;
+  preserveStyleOverrides?: boolean;
 }
 
 export interface UpdateArtifactMetaInput {
@@ -495,6 +511,7 @@ export interface ArtifactDetail {
   editModeDefaults: Record<string, unknown> | null;
   comments: CommentItem[];
   locks: ArtifactLocks;
+  styleOverrides?: StyleOverrideRule[];
 }
 
 export interface DesktopStatusSnapshot {
@@ -539,11 +556,37 @@ export interface OpenArtifactRequest {
 export interface OpenArtifactResult {
   opened: boolean;
   alreadyActive: boolean;
+  skipped?: boolean;
   connectedClients: number;
   projectId: string;
   artifactId: string;
   artifactTitle: string;
   frameId?: string | null;
+}
+
+export type AgentActivityPhase = 'working' | 'applying' | 'done' | 'error';
+
+export interface AgentActivityState {
+  id: string;
+  projectId: string;
+  artifactId?: string | null;
+  frameId?: string | null;
+  phase: AgentActivityPhase;
+  message?: string;
+  operation?: string;
+  startedAt: string;
+  updatedAt: string;
+  expiresAt: string;
+}
+
+export interface SetAgentActivityRequest {
+  projectId: string;
+  artifactId?: string | null;
+  frameId?: string | null;
+  phase: AgentActivityPhase | 'idle';
+  message?: string;
+  operation?: string;
+  ttlMs?: number;
 }
 
 export type ExportFormat =

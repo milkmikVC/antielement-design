@@ -2,6 +2,8 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
+  type AgentActivityPhase,
+  type AgentActivityState,
   type ArtifactLocks,
   APP_VERSION,
   SUPPORTED_LOCALES,
@@ -15,6 +17,7 @@ import {
   type ImportArtifactInput,
   type OpenArtifactResult,
   type PatchArtifactFrameInput,
+  type SetAgentActivityRequest,
   type StudioActiveView,
   type SupportedLocale,
   type UpdateArtifactMetaInput,
@@ -235,6 +238,9 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
   let persistedLocale: SupportedLocale | undefined = (await readStudioSettings(homeDir))?.locale;
   let lastMcpSeenAt: string | null = null;
   let lastMcpBroadcastMs = 0;
+  let currentAgentActivity: AgentActivityState | null = null;
+  let agentActivityTimer: ReturnType<typeof setTimeout> | null = null;
+  let agentActivitySeq = 0;
 
   const broadcast = (event: DaemonWsEvent): void => {
     if (!wss) {
@@ -246,6 +252,101 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
         client.send(encoded);
       }
     }
+  };
+
+  const getLiveAgentActivity = (): AgentActivityState | null => {
+    if (!currentAgentActivity) {
+      return null;
+    }
+    if (Date.parse(currentAgentActivity.expiresAt) <= Date.now()) {
+      currentAgentActivity = null;
+      return null;
+    }
+    return currentAgentActivity;
+  };
+
+  const setAgentActivity = (input: SetAgentActivityRequest | null): AgentActivityState | null => {
+    if (agentActivityTimer !== null) {
+      clearTimeout(agentActivityTimer);
+      agentActivityTimer = null;
+    }
+    if (!input || input.phase === 'idle') {
+      const prev = currentAgentActivity;
+      currentAgentActivity = null;
+      broadcast({
+        type: 'agent.activity',
+        activity: null,
+        projectId: input?.projectId ?? prev?.projectId,
+        artifactId: input?.artifactId ?? prev?.artifactId ?? null,
+      });
+      return null;
+    }
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const prev = getLiveAgentActivity();
+    const nextArtifactId =
+      typeof input.artifactId === 'string' && input.artifactId.trim()
+        ? input.artifactId.trim()
+        : null;
+    const nextFrameId =
+      typeof input.frameId === 'string' && input.frameId.trim() ? input.frameId.trim() : null;
+    const sameTarget = Boolean(
+      prev &&
+        prev.projectId === input.projectId &&
+        (prev.artifactId ?? null) === nextArtifactId,
+    );
+
+    const ttlMs =
+      input.phase === 'working'
+        ? Math.max(5_000, Math.min(180_000, Math.round(input.ttlMs ?? 90_000)))
+        : input.phase === 'applying'
+          ? 6_000
+          : input.phase === 'done'
+            ? 3_000
+            : 4_500;
+
+    const cleanMessage =
+      typeof input.message === 'string' && input.message.trim()
+        ? input.message.trim().slice(0, 140)
+        : undefined;
+
+    agentActivitySeq += 1;
+    const next: AgentActivityState = {
+      id: sameTarget && prev ? prev.id : `act_${nowMs}_${agentActivitySeq}`,
+      projectId: input.projectId,
+      artifactId: nextArtifactId,
+      frameId: nextFrameId,
+      phase: input.phase,
+      ...(cleanMessage ? { message: cleanMessage } : {}),
+      ...(input.operation ? { operation: input.operation } : {}),
+      startedAt: sameTarget && prev ? prev.startedAt : nowIso,
+      updatedAt: nowIso,
+      expiresAt: new Date(nowMs + ttlMs).toISOString(),
+    };
+
+    currentAgentActivity = next;
+    agentActivityTimer = setTimeout(() => {
+      agentActivityTimer = null;
+      if (currentAgentActivity?.id === next.id) {
+        currentAgentActivity = null;
+        broadcast({
+          type: 'agent.activity',
+          activity: null,
+          projectId: next.projectId,
+          artifactId: next.artifactId ?? null,
+        });
+      }
+    }, ttlMs);
+    agentActivityTimer.unref?.();
+
+    broadcast({
+      type: 'agent.activity',
+      activity: next,
+      projectId: next.projectId,
+      artifactId: next.artifactId ?? null,
+    });
+    return next;
   };
 
   const handleRequest = async (
@@ -267,7 +368,8 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
       typeof rawMutationId === 'string' && rawMutationId.trim() ? rawMutationId.trim() : undefined;
     const baseUrl = `http://${info?.host ?? host}:${info?.port ?? requestedPort}`;
 
-    if (req.headers['x-antielement-client'] === 'antigravity-mcp') {
+    const isMcpRequest = req.headers['x-antielement-client'] === 'antigravity-mcp';
+    if (isMcpRequest) {
       const nowMs = Date.now();
       const firstConnect = lastMcpSeenAt === null;
       lastMcpSeenAt = new Date(nowMs).toISOString();
@@ -335,6 +437,61 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
       }
     }
 
+    if (pathname === '/api/studio/activity') {
+      if (method === 'GET') {
+        sendJson(res, 200, { activity: getLiveAgentActivity() });
+        return;
+      }
+      if (method === 'PUT') {
+        const body = await readJsonBody(req);
+        const rawPhase = body.phase;
+        if (
+          rawPhase !== 'working' &&
+          rawPhase !== 'applying' &&
+          rawPhase !== 'done' &&
+          rawPhase !== 'error' &&
+          rawPhase !== 'idle'
+        ) {
+          throw new HttpRequestError(
+            400,
+            'Invalid "phase" in studio activity (expected working, applying, done, error, or idle).',
+          );
+        }
+        const projectId = typeof body.projectId === 'string' ? body.projectId.trim() : '';
+        if (rawPhase !== 'idle' && !projectId) {
+          throw new HttpRequestError(400, '"projectId" is required when setting studio activity.');
+        }
+        const artifactId =
+          typeof body.artifactId === 'string' && body.artifactId.trim()
+            ? body.artifactId.trim()
+            : null;
+        const frameId =
+          typeof body.frameId === 'string' && body.frameId.trim() ? body.frameId.trim() : null;
+        const message = typeof body.message === 'string' ? body.message : undefined;
+        const operation = typeof body.operation === 'string' ? body.operation : undefined;
+        const ttlMs = typeof body.ttlMs === 'number' && Number.isFinite(body.ttlMs) ? body.ttlMs : undefined;
+        const activity = setAgentActivity(
+          rawPhase === 'idle'
+            ? {
+                projectId: projectId || getLiveAgentActivity()?.projectId || '',
+                artifactId,
+                phase: 'idle',
+              }
+            : {
+                projectId,
+                artifactId,
+                frameId,
+                phase: rawPhase as AgentActivityPhase,
+                message,
+                operation,
+                ttlMs,
+              },
+        );
+        sendJson(res, 200, { activity });
+        return;
+      }
+    }
+
     if (pathname === '/api/studio/open' && method === 'POST') {
       const body = await readJsonBody(req);
       const projectId = typeof body.projectId === 'string' ? body.projectId.trim() : '';
@@ -372,14 +529,18 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
         }
       }
 
-      broadcast({
-        type: 'studio.openArtifact',
-        projectId,
-        artifactId,
-        ...(frameId ? { frameId } : {}),
-        ...(focusWindow ? { focusWindow: true } : {}),
-        manifest,
-      });
+      const skipped = alreadyActive && !focusWindow;
+      if (!skipped) {
+        broadcast({
+          type: 'studio.openArtifact',
+          projectId,
+          artifactId,
+          ...(!alreadyActive && frameId ? { frameId } : {}),
+          ...(focusWindow ? { focusWindow: true } : {}),
+          ...(alreadyActive ? { alreadyActive: true } : {}),
+          manifest,
+        });
+      }
 
       if (connectedClients > 0 && !alreadyActive) {
         activeContext = {
@@ -392,9 +553,27 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
         };
       }
 
+      const liveAct = getLiveAgentActivity();
+      if (
+        isMcpRequest &&
+        liveAct &&
+        liveAct.phase === 'working' &&
+        liveAct.projectId === projectId &&
+        (!liveAct.artifactId || liveAct.artifactId === artifactId)
+      ) {
+        setAgentActivity({
+          projectId,
+          artifactId,
+          frameId: frameId ?? liveAct.frameId ?? null,
+          phase: 'done',
+          operation: 'open_artifact',
+        });
+      }
+
       const result: OpenArtifactResult = {
         opened: connectedClients > 0,
         alreadyActive,
+        ...(skipped ? { skipped: true } : {}),
         connectedClients,
         projectId,
         artifactId,
@@ -492,6 +671,14 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
           scope: result.scope,
           updatedAt: result.updatedAt,
         });
+        if (isMcpRequest && getLiveAgentActivity()?.phase !== 'working') {
+          setAgentActivity({
+            projectId,
+            artifactId: result.artifactId ?? null,
+            phase: 'done',
+            operation: 'inject_fonts',
+          });
+        }
         sendJson(res, 200, {
           ...result,
           injected: attachFontFileUrls(result.injected, baseUrl, projectId, result.artifactId),
@@ -619,6 +806,14 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
             updatedAt: result.artifact.meta.updatedAt,
           });
           broadcast({ type: 'project.updated', projectId, manifest: result.artifact.manifest });
+          if (isMcpRequest) {
+            setAgentActivity({
+              projectId,
+              artifactId: result.artifact.meta.id,
+              phase: 'done',
+              operation: 'upsert_design_system_package',
+            });
+          }
         }
         sendJson(res, 200, result);
         return;
@@ -656,6 +851,14 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
           updatedAt: result.meta.updatedAt,
         });
       }
+      if (isMcpRequest) {
+        setAgentActivity({
+          projectId,
+          artifactId: result.meta.id,
+          phase: 'done',
+          operation: 'import_claude_bundle',
+        });
+      }
       sendJson(res, 200, result);
       return;
     }
@@ -672,10 +875,17 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
         }
         if (method === 'PUT') {
           const body = await readJsonBody(req);
+          const preserveStyleOverrides =
+            body.preserveStyleOverrides !== undefined
+              ? body.preserveStyleOverrides === true
+              : isMcpRequest;
           const result = await upsertArtifact(
             projectId,
             artifactId,
-            body as unknown as UpsertArtifactInput,
+            {
+              ...(body as unknown as UpsertArtifactInput),
+              preserveStyleOverrides,
+            },
             homeDir,
           );
           broadcast({
@@ -686,9 +896,18 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
             ...(mutationId ? { mutationId } : {}),
           });
           broadcast({ type: 'project.updated', projectId, manifest: result.manifest });
+          if (isMcpRequest) {
+            setAgentActivity({
+              projectId,
+              artifactId,
+              phase: 'done',
+              operation: 'upsert_artifact',
+            });
+          }
           sendJson(res, 200, {
             meta: result.meta,
             editModeDefaults: result.editModeDefaults,
+            preservedStyleOverridesCount: result.preservedStyleOverridesCount,
           });
           return;
         }
@@ -751,11 +970,18 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
       if (parts.length === 7 && parts[5] === 'frames' && parts[6] && method === 'PATCH') {
         const frameId = decodeSegment(parts[6]);
         const body = await readJsonBody(req);
+        const preserveStyleOverrides =
+          body.preserveStyleOverrides !== undefined
+            ? body.preserveStyleOverrides === true
+            : isMcpRequest;
         const result = await patchArtifactFrame(
           projectId,
           artifactId,
           frameId,
-          body as unknown as PatchArtifactFrameInput,
+          {
+            ...(body as unknown as PatchArtifactFrameInput),
+            preserveStyleOverrides,
+          },
           homeDir,
         );
         broadcast({
@@ -766,11 +992,21 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
           ...(mutationId ? { mutationId } : {}),
         });
         broadcast({ type: 'project.updated', projectId, manifest: result.manifest });
+        if (isMcpRequest) {
+          setAgentActivity({
+            projectId,
+            artifactId,
+            frameId: result.frameId,
+            phase: 'done',
+            operation: 'patch_artifact_frame',
+          });
+        }
         sendJson(res, 200, {
           meta: result.meta,
           frameId: result.frameId,
           created: result.created,
           editModeDefaults: result.editModeDefaults,
+          preservedStyleOverridesCount: result.preservedStyleOverridesCount,
         });
         return;
       }
@@ -833,6 +1069,14 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
           updatedAt: result.updatedAt,
           ...(mutationId ? { mutationId } : {}),
         });
+        if (isMcpRequest) {
+          setAgentActivity({
+            projectId,
+            artifactId,
+            phase: 'done',
+            operation: 'patch_artifact_editmode',
+          });
+        }
         sendJson(res, 200, result);
         return;
       }
@@ -943,6 +1187,17 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
 
   const server = http.createServer((req, res) => {
     void handleRequest(req, res).catch((error) => {
+      const isMcp = req.headers['x-antielement-client'] === 'antigravity-mcp';
+      const liveAct = getLiveAgentActivity();
+      if (isMcp && liveAct && liveAct.phase === 'working') {
+        setAgentActivity({
+          projectId: liveAct.projectId,
+          artifactId: liveAct.artifactId ?? null,
+          frameId: liveAct.frameId ?? null,
+          phase: 'error',
+          message: error instanceof Error ? error.message : 'Operation failed',
+        });
+      }
       if (error instanceof StoreError || error instanceof HttpRequestError) {
         sendJson(res, error.statusCode, { error: error.message });
         return;
@@ -954,6 +1209,19 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
   });
 
   wss = new WebSocketServer({ server, path: '/ws' });
+  wss.on('connection', (ws) => {
+    const live = getLiveAgentActivity();
+    if (live && ws.readyState === WebSocket.OPEN) {
+      ws.send(
+        JSON.stringify({
+          type: 'agent.activity',
+          activity: live,
+          projectId: live.projectId,
+          artifactId: live.artifactId ?? null,
+        } satisfies DaemonWsEvent),
+      );
+    }
+  });
 
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
@@ -985,6 +1253,11 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
       return;
     }
     closed = true;
+
+    if (agentActivityTimer !== null) {
+      clearTimeout(agentActivityTimer);
+      agentActivityTimer = null;
+    }
 
     for (const client of wss.clients) {
       client.terminate();

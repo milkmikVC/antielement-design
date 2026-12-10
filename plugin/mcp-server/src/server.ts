@@ -357,9 +357,9 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
   server.registerTool(
     'get_artifact',
     {
-      title: 'Get Artifact HTML, Defaults, Comments & Locks',
+      title: 'Get Artifact HTML, Defaults, Style Overrides, Comments & Locks',
       description:
-        'Fetch an artifact metadata (including locked state), full single-layer canvas HTML source, /*EDITMODE-BEGIN*/ defaults, comments, and frame/element locks.',
+        'Fetch an artifact metadata (including locked state), full single-layer canvas HTML source, /*EDITMODE-BEGIN*/ defaults, user manual element styleOverrides (<style data-ae-overrides="1">), comments, and frame/element locks. Always read this before iterating on an existing artifact so you see and respect every property the user manually edited in Antielement Design.',
       inputSchema: {
         projectId: z.string().min(1),
         artifactId: z.string().min(1),
@@ -382,8 +382,24 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
           lockParts.push(`Locked elements: [${elDesc}]`);
         }
         const lockSummary = lockParts.length > 0 ? ` — ${lockParts.join('; ')}` : '';
+        const overrides = detail.styleOverrides ?? [];
+        let overrideSection = '';
+        if (overrides.length > 0) {
+          const lines = overrides.map((rule) => {
+            const props = Object.entries(rule.properties)
+              .map(([k, v]) => `${k}: ${v}`)
+              .join('; ');
+            const scope = rule.frameId ? `frame "${rule.frameId}" -> ${rule.selector}` : rule.cssSelector;
+            return `- ${scope}: ${props}`;
+          });
+          overrideSection =
+            `\n\n[USER MANUAL STYLE OVERRIDES — ${overrides.length} element(s) edited directly in Antielement Design]\n` +
+            `Respect and preserve these user-edited properties unless the user explicitly asks to change or revert them:\n` +
+            `${lines.join('\n')}\n` +
+            `(Stored in <style id="ae-style-overrides" data-ae-overrides="1">. Keep matching selectors/data-dc-id intact; omitting this style tag on upsert_artifact/patch_artifact_frame auto-preserves these rules, or include an updated <style data-ae-overrides="1"> / set preserveStyleOverrides: false only when the user explicitly asks to override them.)`;
+        }
         return toolSuccess(
-          `Artifact "${artifactId}" (${detail.html.length} chars, ${detail.comments.length} comments${lockSummary}).`,
+          `Artifact "${artifactId}" (${detail.html.length} chars, ${detail.comments.length} comments, ${overrides.length} manual style override(s)${lockSummary}).${overrideSection}`,
           { ...detail },
         );
       }),
@@ -394,7 +410,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     {
       title: 'Upsert Single-Layer Canvas Artifact',
       description:
-        'Create or update a self-contained single-layer canvas HTML artifact (with labeled [data-ae-frame] frames at 1440px/390px) and broadcast hot reload to Electron. When revising an existing design, exploring follow-up variants, or adding related pages/screens, reuse the existing artifactId (call get_artifact first, then edit frames in place or append new [data-ae-frame] frames) instead of creating a new artifactId unless the topic is unrelated or the user explicitly asks for a separate artifact.',
+        'Create or update a self-contained single-layer canvas HTML artifact (with labeled [data-ae-frame] frames at 1440px/390px) and broadcast hot reload to Electron. When revising an existing design, exploring follow-up variants, or adding related pages/screens, reuse the existing artifactId (call get_artifact first, inspect styleOverrides/locks/EDITMODE, then edit frames in place or append new [data-ae-frame] frames). Existing user manual style overrides (<style data-ae-overrides="1">) are preserved automatically if omitted unless preserveStyleOverrides is explicitly set to false.',
       inputSchema: {
         projectId: z.string().min(1),
         artifactId: z.string().min(1),
@@ -404,12 +420,22 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
         kind: z.enum(['design', 'design-system']).optional(),
         pinned: z.boolean().optional(),
         designSystemId: z.string().optional(),
+        preserveStyleOverrides: z
+          .boolean()
+          .optional()
+          .describe(
+            'Defaults to true: automatically preserves existing user manual <style data-ae-overrides="1"> edits if omitted from html. Set false only when the user explicitly asks to reset/discard manual overrides.',
+          ),
       },
     },
     ({ projectId, artifactId, ...input }) =>
       runTool(async () => {
         const result = await proxy.upsertArtifact(projectId, artifactId, input);
-        return toolSuccess(`Saved artifact "${artifactId}" ("${result.meta.title}").`, {
+        const preservedNote =
+          result.preservedStyleOverridesCount && result.preservedStyleOverridesCount > 0
+            ? ` (auto-preserved ${result.preservedStyleOverridesCount} user manual style override rule(s))`
+            : '';
+        return toolSuccess(`Saved artifact "${artifactId}" ("${result.meta.title}")${preservedNote}.`, {
           ...result,
         });
       }),
@@ -420,7 +446,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     {
       title: 'Patch or Append Single Frame in Artifact',
       description:
-        'Surgically replace a single [data-ae-frame] block (or append a new frame with createIfMissing: true) inside an existing Artifact without touching untouched/locked sibling frames, /*EDITMODE-BEGIN*/ defaults, or bundle assets. Prefer this over upsert_artifact when revising one frame or adding a page to an Artifact with locked frames/elements.',
+        'Surgically replace a single [data-ae-frame] block (or append a new frame with createIfMissing: true) inside an existing Artifact without touching untouched/locked sibling frames, /*EDITMODE-BEGIN*/ defaults, user manual styleOverrides (<style data-ae-overrides="1">), or bundle assets. Prefer this over upsert_artifact when revising one frame or adding a page to an Artifact with locked frames/elements or manual style edits.',
       inputSchema: {
         projectId: z.string().min(1),
         artifactId: z.string().min(1),
@@ -431,13 +457,23 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
         width: z.number().optional(),
         height: z.number().optional(),
         createIfMissing: z.boolean().optional().describe('Set true to append a new frame if frameId does not exist yet'),
+        preserveStyleOverrides: z
+          .boolean()
+          .optional()
+          .describe(
+            'Defaults to true: automatically preserves existing frame <style data-ae-overrides="1"> rules if omitted. Set false only when explicitly discarding user manual style edits.',
+          ),
       },
     },
     ({ projectId, artifactId, frameId, ...input }) =>
       runTool(async () => {
         const result = await proxy.patchArtifactFrame(projectId, artifactId, frameId, input);
+        const preservedNote =
+          result.preservedStyleOverridesCount && result.preservedStyleOverridesCount > 0
+            ? ` (auto-preserved ${result.preservedStyleOverridesCount} user manual style override rule(s))`
+            : '';
         return toolSuccess(
-          `${result.created ? 'Appended' : 'Patched'} frame "${result.frameId}" in artifact "${artifactId}".`,
+          `${result.created ? 'Appended' : 'Patched'} frame "${result.frameId}" in artifact "${artifactId}"${preservedNote}.`,
           { projectId, artifactId, ...result },
         );
       }),
@@ -492,14 +528,14 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     {
       title: 'Open Artifact in Desktop Canvas',
       description:
-        'Navigate the Antielement Design Electron desktop app to open a specific artifact canvas (and optionally focus a [data-ae-frame]). If the desktop app is already showing that artifact, it stays in place without resetting the view. Call this as the final step after creating or modifying an artifact so the user lands directly on the updated canvas.',
+        'Navigate the Antielement Design Electron desktop app to open a specific artifact canvas (and optionally focus a [data-ae-frame]). Checks the currently open canvas first: if the desktop app is already viewing that artifact, navigation is skipped completely so canvas zoom, pan, view mode, and selection are never reset. Call this as the final step after creating or modifying an artifact.',
       inputSchema: {
         projectId: z.string().min(1),
         artifactId: z.string().min(1),
         frameId: z
           .string()
           .optional()
-          .describe('Optional [data-ae-frame] ID to focus on the canvas'),
+          .describe('Optional [data-ae-frame] ID to focus when opening a different artifact'),
         focusWindow: z
           .boolean()
           .optional()
@@ -512,8 +548,50 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
         const text = !result.opened
           ? `Requested opening "${projectId}/${artifactId}", but no Antielement Design desktop window is currently connected.`
           : result.alreadyActive
-            ? `Antielement Design is already showing "${projectId}/${artifactId}" ("${result.artifactTitle}").`
+            ? `Antielement Design is already showing "${projectId}/${artifactId}" ("${result.artifactTitle}"); skipped navigation to preserve canvas state.`
             : `Opened "${projectId}/${artifactId}" ("${result.artifactTitle}") in Antielement Design desktop canvas.`;
+        return toolSuccess(text, { ...result });
+      }),
+  );
+
+  server.registerTool(
+    'set_canvas_activity',
+    {
+      title: 'Report Live Agent Activity on Desktop Canvas',
+      description:
+        'Broadcast a live working/progress indicator to the Antielement Design desktop canvas while you are designing, generating HTML, or modifying a frame so the user visibly sees live progress in the canvas. Call with phase "working" and a concise human-readable message right before authoring or revising HTML; it automatically transitions to a completion reveal animation when you persist via upsert_artifact / patch_artifact_frame / patch_artifact_editmode / upsert_design_system_package (or call phase "idle" to clear early).',
+      inputSchema: {
+        projectId: z.string().min(1),
+        artifactId: z
+          .string()
+          .optional()
+          .describe('Target artifactId being created or edited (omit if creating a project-level artifact)'),
+        frameId: z
+          .string()
+          .optional()
+          .describe('Optional [data-ae-frame] ID being edited so the live animation highlights that exact artboard'),
+        phase: z
+          .enum(['working', 'applying', 'done', 'idle'])
+          .describe('Activity phase ("working" while authoring/designing, "idle" to clear)'),
+        message: z
+          .string()
+          .optional()
+          .describe('Short user-facing progress message in the user language (e.g. "正在优化顶部导航与排版…")'),
+      },
+    },
+    ({ projectId, artifactId, frameId, phase, message }) =>
+      runTool(async () => {
+        const result = await proxy.setCanvasActivity({
+          projectId,
+          artifactId: artifactId ?? null,
+          frameId: frameId ?? null,
+          phase,
+          message,
+        });
+        const text =
+          phase === 'idle'
+            ? `Cleared canvas activity indicator for "${projectId}".`
+            : `Updated canvas activity (${phase}) for "${projectId}${artifactId ? `/${artifactId}` : ''}${frameId ? `#${frameId}` : ''}".`;
         return toolSuccess(text, { ...result });
       }),
   );
@@ -543,8 +621,12 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
             ? ` (${resolved.otherArtifactsWithOpenComments.length} other artifact(s) also have open comments)`
             : '';
         const lockedNote = resolved.artifact.locked ? ' [LOCKED ARTIFACT]' : '';
+        const overridesNote =
+          resolved.styleOverrides && resolved.styleOverrides.length > 0
+            ? `, ${resolved.styleOverrides.length} manual user style override(s)`
+            : '';
         return toolSuccess(
-          `Resolved "${resolved.projectId}/${resolved.artifact.id}" ("${resolved.artifact.title}", ${sourceLabel}${lockedNote}): ${resolved.openComments.length} open comment(s)${extraNote}.`,
+          `Resolved "${resolved.projectId}/${resolved.artifact.id}" ("${resolved.artifact.title}", ${sourceLabel}${lockedNote}): ${resolved.openComments.length} open comment(s)${overridesNote}${extraNote}.`,
           { ...resolved },
         );
       }),

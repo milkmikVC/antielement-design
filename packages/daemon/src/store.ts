@@ -4,6 +4,7 @@ import path from 'node:path';
 import {
   assertSafeId,
   extractEditModeDefaults,
+  extractStyleOverridesFromHtml,
   getArtifactCommentsPath,
   getArtifactDesignSystemDir,
   getArtifactDir,
@@ -25,6 +26,7 @@ import {
   getProjectsDir,
   getStudioSettingsPath,
   patchEditModeDefaults,
+  preserveStyleOverridesInHtml,
   SUPPORTED_LOCALES,
   type ArtifactDesignSystemResponse,
   type ArtifactDetail,
@@ -641,7 +643,8 @@ export async function getArtifact(
     readArtifactComments(projectId, artifactId, homeDir),
     readArtifactLocks(projectId, artifactId, homeDir),
   ]);
-  return { meta, html, editModeDefaults, comments, locks };
+  const styleOverrides = extractStyleOverridesFromHtml(html);
+  return { meta, html, editModeDefaults, comments, locks, styleOverrides };
 }
 
 export async function upsertArtifact(
@@ -653,6 +656,7 @@ export async function upsertArtifact(
   meta: ArtifactMeta;
   editModeDefaults: Record<string, unknown> | null;
   manifest: ProjectManifest;
+  preservedStyleOverridesCount: number;
 }> {
   assertSafeIdOrThrow(artifactId, 'artifactId');
   if (typeof input.html !== 'string') {
@@ -671,18 +675,31 @@ export async function upsertArtifact(
       );
     }
 
+    let finalHtml = input.html;
+    let preservedStyleOverridesCount = 0;
+
     if (existing) {
       const locks = await readArtifactLocks(projectId, artifactId, homeDir);
-      if (locks.frames.length > 0 || locks.elements.length > 0) {
+      const shouldPreserveOverrides = input.preserveStyleOverrides === true;
+      const needsOldHtml =
+        shouldPreserveOverrides || locks.frames.length > 0 || locks.elements.length > 0;
+      if (needsOldHtml) {
         const htmlPath = getArtifactHtmlPath(projectId, artifactId, homeDir);
         const oldHtml = await fs.readFile(htmlPath, 'utf8').catch(() => '');
         if (oldHtml) {
-          const check = assertLocksPreserved(oldHtml, input.html, locks);
-          if (!check.ok) {
-            throw new StoreError(
-              423,
-              `Cannot update artifact "${artifactId}": ${check.violations.join('; ')}. Ask the user to unlock in Antielement Design or use patch_artifact_frame on an unlocked frame.`,
-            );
+          if (shouldPreserveOverrides) {
+            const merged = preserveStyleOverridesInHtml(oldHtml, finalHtml);
+            finalHtml = merged.html;
+            preservedStyleOverridesCount = merged.preservedCount;
+          }
+          if (locks.frames.length > 0 || locks.elements.length > 0) {
+            const check = assertLocksPreserved(oldHtml, finalHtml, locks);
+            if (!check.ok) {
+              throw new StoreError(
+                423,
+                `Cannot update artifact "${artifactId}": ${check.violations.join('; ')}. Ask the user to unlock in Antielement Design or use patch_artifact_frame on an unlocked frame.`,
+              );
+            }
           }
         }
       }
@@ -727,7 +744,7 @@ export async function upsertArtifact(
 
     const artifactDir = getArtifactDir(projectId, artifactId, homeDir);
     await fs.mkdir(artifactDir, { recursive: true });
-    await writeFileAtomic(getArtifactHtmlPath(projectId, artifactId, homeDir), input.html);
+    await writeFileAtomic(getArtifactHtmlPath(projectId, artifactId, homeDir), finalHtml);
 
     const commentsPath = getArtifactCommentsPath(projectId, artifactId, homeDir);
     try {
@@ -747,12 +764,12 @@ export async function upsertArtifact(
 
     let editModeDefaults: Record<string, unknown> | null = null;
     try {
-      editModeDefaults = extractEditModeDefaults(input.html);
+      editModeDefaults = extractEditModeDefaults(finalHtml);
     } catch {
       editModeDefaults = null;
     }
 
-    return { meta, editModeDefaults, manifest };
+    return { meta, editModeDefaults, manifest, preservedStyleOverridesCount };
   });
 }
 
@@ -910,6 +927,7 @@ export async function patchArtifactFrame(
   created: boolean;
   editModeDefaults: Record<string, unknown> | null;
   manifest: ProjectManifest;
+  preservedStyleOverridesCount: number;
 }> {
   assertSafeIdOrThrow(artifactId, 'artifactId');
   const cleanFrameId = typeof frameId === 'string' ? frameId.trim() : '';
@@ -961,9 +979,19 @@ export async function patchArtifactFrame(
       );
     }
 
+    let finalHtml = patched.html;
+    let preservedStyleOverridesCount = 0;
+    if (input.preserveStyleOverrides === true) {
+      const merged = preserveStyleOverridesInHtml(oldHtml, finalHtml, {
+        targetFrameId: cleanFrameId,
+      });
+      finalHtml = merged.html;
+      preservedStyleOverridesCount = merged.preservedCount;
+    }
+
     const frameElements = locks.elements.filter((el) => el.frameId === cleanFrameId);
     if (frameElements.length > 0) {
-      const check = assertLocksPreserved(oldHtml, patched.html, {
+      const check = assertLocksPreserved(oldHtml, finalHtml, {
         frames: [],
         elements: frameElements,
       });
@@ -975,7 +1003,7 @@ export async function patchArtifactFrame(
       }
     }
 
-    await writeFileAtomic(htmlPath, patched.html);
+    await writeFileAtomic(htmlPath, finalHtml);
     const now = new Date().toISOString();
     meta.updatedAt = now;
     manifest.updatedAt = now;
@@ -983,7 +1011,7 @@ export async function patchArtifactFrame(
 
     let editModeDefaults: Record<string, unknown> | null = null;
     try {
-      editModeDefaults = extractEditModeDefaults(patched.html);
+      editModeDefaults = extractEditModeDefaults(finalHtml);
     } catch {
       editModeDefaults = null;
     }
@@ -994,6 +1022,7 @@ export async function patchArtifactFrame(
       created: patched.created,
       editModeDefaults,
       manifest,
+      preservedStyleOverridesCount,
     };
   });
 }
