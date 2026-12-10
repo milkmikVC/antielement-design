@@ -16,14 +16,20 @@ import {
   injectSingleCanvasRuntime,
   type CanvasRuntimeI18nStrings,
   type CanvasViewportSnapshot,
+  type CommentVisibility,
 } from '../lib/singleCanvasRuntime';
 import type {
   ComputedElementStyles,
   SelectedElementInfo,
   SelectionScreenRect,
 } from '../lib/styleOverrides';
-import googleSansLatinExtUrl from '../assets/fonts/google-sans-latin-ext.woff2?url';
-import googleSansLatinUrl from '../assets/fonts/google-sans-latin.woff2?url';
+import {
+  buildBundledBuiltinFontFaceCss,
+  getAllBuiltinCdnStylesheetUrls,
+  getBuiltinCdnStylesheetUrlsForSources,
+  mergeStylesheetUrls,
+  useBuiltinCdnFontsActivated,
+} from '../lib/builtinFontsRuntime';
 import { ArtboardExportMenu, type ArtboardExportTarget } from './ArtboardExportMenu';
 import {
   CanvasContextMenu,
@@ -59,7 +65,12 @@ interface PendingCommentDraft {
 }
 
 export type CanvasShortcutAction = CanvasContextAction | 'undo' | 'redo';
-export type { CanvasContextAction, CanvasContextMenuState };
+export type { CanvasContextAction, CanvasContextMenuState, CommentVisibility };
+
+const DEFAULT_COMMENT_VISIBILITY: CommentVisibility = {
+  showOpen: true,
+  showResolved: false,
+};
 
 interface ArtifactViewportProps {
   artifactId: string;
@@ -70,6 +81,7 @@ interface ArtifactViewportProps {
   toolMode: CanvasToolMode;
   studioTheme: StudioTheme;
   comments: CommentItem[];
+  commentVisibility?: CommentVisibility;
   highlightedCommentId: string | null;
   selectedElement: SelectedElementInfo | null;
   propertiesOpen: boolean;
@@ -146,6 +158,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
   toolMode,
   studioTheme,
   comments,
+  commentVisibility = DEFAULT_COMMENT_VISIBILITY,
   highlightedCommentId,
   selectedElement,
   propertiesOpen,
@@ -243,10 +256,21 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
     onPageFontsChange,
     onOpenFullWindow,
   };
+  const builtinCdnActivated = useBuiltinCdnFontsActivated();
+  const effectiveStylesheetUrls = useMemo(
+    () =>
+      mergeStylesheetUrls(
+        workspaceStylesheetUrls,
+        builtinCdnActivated
+          ? getAllBuiltinCdnStylesheetUrls()
+          : getBuiltinCdnStylesheetUrlsForSources([html]),
+      ),
+    [workspaceStylesheetUrls, builtinCdnActivated, html],
+  );
   const workspaceFontCssRef = useRef(workspaceFontCss);
   workspaceFontCssRef.current = workspaceFontCss;
-  const workspaceStylesheetUrlsRef = useRef(workspaceStylesheetUrls);
-  workspaceStylesheetUrlsRef.current = workspaceStylesheetUrls;
+  const effectiveStylesheetUrlsRef = useRef(effectiveStylesheetUrls);
+  effectiveStylesheetUrlsRef.current = effectiveStylesheetUrls;
   const stageWidthRef = useRef(stageSize.width);
   stageWidthRef.current = stageSize.width;
   const stageHeightRef = useRef(stageSize.height);
@@ -254,15 +278,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
   const artifactLockedRef = useRef(artifactLocked);
   artifactLockedRef.current = artifactLocked;
 
-  const fontFaceCss = useMemo(() => {
-    const base = typeof window !== 'undefined' ? window.location.href : 'http://localhost/';
-    const extHref = new URL(googleSansLatinExtUrl, base).href;
-    const latinHref = new URL(googleSansLatinUrl, base).href;
-    return [
-      `@font-face { font-family: 'Google Sans'; font-style: normal; font-weight: 400 700; font-display: swap; src: url('${extHref}') format('woff2'); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }`,
-      `@font-face { font-family: 'Google Sans'; font-style: normal; font-weight: 400 700; font-display: swap; src: url('${latinHref}') format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }`,
-    ].join('\n');
-  }, []);
+  const fontFaceCss = useMemo(() => buildBundledBuiltinFontFaceCss(), []);
 
   const runtimeI18n = useMemo<CanvasRuntimeI18nStrings>(
     () => ({
@@ -299,7 +315,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
     return injectSingleCanvasRuntime(html, {
       fontFaceCss,
       workspaceFontCss: workspaceFontCssRef.current,
-      stylesheetUrls: workspaceStylesheetUrlsRef.current,
+      stylesheetUrls: effectiveStylesheetUrlsRef.current,
       isDesignSystem,
       i18n: runtimeI18nRef.current,
       initialViewport,
@@ -318,7 +334,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
       {
         type: '__studio_sync_fonts',
         fontFaceCss: workspaceFontCss,
-        stylesheetUrls: workspaceStylesheetUrls,
+        stylesheetUrls: effectiveStylesheetUrls,
       },
       '*',
     );
@@ -327,6 +343,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
         type: '__studio_sync_comments',
         comments,
         highlightedCommentId,
+        visibility: commentVisibility,
       },
       '*',
     );
@@ -360,12 +377,13 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
     toolMode,
     studioTheme,
     comments,
+    commentVisibility,
     highlightedCommentId,
     runtimeI18n,
     artifactLocked,
     locks,
     workspaceFontCss,
-    workspaceStylesheetUrls,
+    effectiveStylesheetUrls,
     agentActivity,
   ]);
 

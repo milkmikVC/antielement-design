@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -11,7 +12,14 @@ import {
   type DaemonWsEvent,
   type ProjectManifest,
 } from '@antielement/shared';
-import { readDaemonInfo, startDaemon, type DaemonInstance } from './index.js';
+import {
+  buildPortCandidates,
+  isAntielementDaemonHealthPayload,
+  isPortConflictError,
+  readDaemonInfo,
+  startDaemon,
+  type DaemonInstance,
+} from './index.js';
 
 const tempDirs: string[] = [];
 const daemons: DaemonInstance[] = [];
@@ -1623,10 +1631,13 @@ describe('local daemon server', () => {
       expect(listRes.status).toBe(200);
       const listJson = (await listRes.json()) as {
         fonts: Array<{ id: string; family: string; scope: string; fileUrl?: string }>;
+        builtinFonts?: Array<{ id: string; family: string; language: string; delivery: string }>;
       };
       expect(listJson.fonts.some((f) => f.scope === 'artifact' && f.family === 'Art Mono')).toBe(true);
       expect(listJson.fonts.some((f) => f.scope === 'project' && f.family === 'Editorial Display')).toBe(true);
       expect(listJson.fonts.some((f) => f.scope === 'project' && f.family === 'Noto Serif SC')).toBe(true);
+      expect(listJson.builtinFonts?.some((f) => f.family === 'Inter' && f.delivery === 'bundled')).toBe(true);
+      expect(listJson.builtinFonts?.some((f) => f.family === 'MiSans' && f.delivery === 'cdn')).toBe(true);
       const dsEntry = listJson.fonts.find((f) => f.scope === 'design-system' && f.family === 'DS Brand');
       expect(dsEntry?.fileUrl).toContain('/api/projects/ws-font-proj/design-system/fonts/files/');
 
@@ -1817,5 +1828,111 @@ describe('local daemon server', () => {
     ).json()) as ArtifactDetail;
     expect(afterClear.styleOverrides).toEqual([]);
     expect(afterClear.html).not.toContain('data-ae-overrides="1"');
+  });
+
+  it('automatically increments to the next free port when preferred ports are occupied', async () => {
+    expect(buildPortCandidates(47821, 3)).toEqual([47821, 47822, 47823, 47824, 0]);
+    expect(buildPortCandidates(0, 5)).toEqual([0]);
+    expect(isPortConflictError(Object.assign(new Error('in use'), { code: 'EADDRINUSE' }))).toBe(true);
+    expect(isPortConflictError(Object.assign(new Error('excluded'), { code: 'EACCES' }))).toBe(true);
+    expect(isPortConflictError(Object.assign(new Error('other'), { code: 'EINVAL' }))).toBe(false);
+    expect(isAntielementDaemonHealthPayload({ ok: true, service: 'antielement-daemon' })).toBe(true);
+    expect(isAntielementDaemonHealthPayload({ ok: true, status: 'other-service' })).toBe(false);
+
+    // Reserve two consecutive ports on 127.0.0.1 to simulate port conflicts.
+    const blocker1 = net.createServer();
+    await new Promise<void>((resolve, reject) => {
+      blocker1.once('error', reject);
+      blocker1.listen(0, '127.0.0.1', () => resolve());
+    });
+    const basePort = (blocker1.address() as net.AddressInfo).port;
+    const blocker2 = net.createServer();
+    let blocker2Listening = false;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        blocker2.once('error', reject);
+        blocker2.listen(basePort + 1, '127.0.0.1', () => {
+          blocker2Listening = true;
+          resolve();
+        });
+      });
+    } catch {
+      // basePort + 1 was already occupied by something else, which still exercises skipping it!
+    }
+
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'antielement-port-fallback-'));
+    tempDirs.push(homeDir);
+    try {
+      const daemon = await startDaemon({ port: basePort, homeDir, portFallbackCount: 10 });
+      daemons.push(daemon);
+
+      expect(daemon.info.port).toBeGreaterThanOrEqual(basePort + 2);
+      const savedInfo = await readDaemonInfo(homeDir);
+      expect(savedInfo?.port).toBe(daemon.info.port);
+
+      const healthRes = await fetch(`http://${daemon.info.host}:${daemon.info.port}/healthz`);
+      expect(healthRes.status).toBe(200);
+      expect(await healthRes.json()).toMatchObject({
+        ok: true,
+        service: 'antielement-daemon',
+        port: daemon.info.port,
+      });
+
+      const { ws } = await connectWs(`http://${daemon.info.host}:${daemon.info.port}`);
+      ws.close();
+    } finally {
+      await new Promise<void>((resolve) => blocker1.close(() => resolve()));
+      if (blocker2Listening) {
+        await new Promise<void>((resolve) => blocker2.close(() => resolve()));
+      }
+    }
+  });
+
+  it('tracks live MCP clients by PID and broadcasts mcp.connected / mcp.disconnected', async () => {
+    const { baseUrl } = await setupTestDaemon();
+    const { ws, events } = await connectWs(baseUrl);
+    try {
+      const hbRes = await fetch(`${baseUrl}/healthz`, {
+        headers: {
+          'X-Antielement-Client': 'antigravity-mcp',
+          'X-Antielement-Mcp-Pid': String(process.pid),
+          'X-Antielement-Mcp-Version': '0.1.5',
+        },
+      });
+      expect(hbRes.status).toBe(200);
+      const hbJson = (await hbRes.json()) as {
+        mcpLastSeenAt: string | null;
+        mcpActiveCount: number;
+      };
+      expect(typeof hbJson.mcpLastSeenAt).toBe('string');
+      expect(hbJson.mcpActiveCount).toBe(1);
+
+      const connectedEv = await waitForEvent(events, (e) => e.type === 'mcp.connected');
+      expect(connectedEv.type).toBe('mcp.connected');
+
+      const discRes = await fetch(`${baseUrl}/api/mcp/disconnect`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Antielement-Client': 'antigravity-mcp',
+          'X-Antielement-Mcp-Pid': String(process.pid),
+        },
+        body: JSON.stringify({ pid: process.pid }),
+      });
+      expect(discRes.status).toBe(200);
+      expect(await discRes.json()).toMatchObject({ ok: true, activeClients: 0 });
+
+      const disconnectedEv = await waitForEvent(events, (e) => e.type === 'mcp.disconnected');
+      expect(disconnectedEv.type).toBe('mcp.disconnected');
+
+      const afterHealth = (await (await fetch(`${baseUrl}/healthz`)).json()) as {
+        mcpLastSeenAt: string | null;
+        mcpActiveCount: number;
+      };
+      expect(afterHealth.mcpLastSeenAt).toBeNull();
+      expect(afterHealth.mcpActiveCount).toBe(0);
+    } finally {
+      ws.close();
+    }
   });
 });

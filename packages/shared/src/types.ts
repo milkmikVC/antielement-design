@@ -1,3 +1,4 @@
+import type { BuiltinFontDefinition } from './builtinFonts.js';
 import type { SupportedLocale } from './i18n.js';
 
 export interface DaemonInfo {
@@ -106,6 +107,8 @@ export interface AntigravityIntegrationStatus {
   pluginAutoSyncedVersion?: string | null;
   mcpConnected: boolean;
   mcpLastSeenAt: string | null;
+  mcpVerificationSource?: 'heartbeat' | 'process-probe' | 'none';
+  mcpProcessPid?: number | null;
 }
 
 export type AppUpdateStatusKind =
@@ -191,6 +194,7 @@ export type DaemonWsEvent =
       updatedAt: string;
     }
   | { type: 'mcp.connected'; lastSeenAt: string }
+  | { type: 'mcp.disconnected' }
   | {
       type: 'agent.activity';
       activity: AgentActivityState | null;
@@ -727,6 +731,7 @@ export interface WorkspaceFontsResponse {
   projectId: string;
   artifactId?: string;
   fonts: WorkspaceFontEntry[];
+  builtinFonts?: BuiltinFontDefinition[];
   updatedAt: string;
 }
 

@@ -1,6 +1,9 @@
 import os from 'node:os';
 import path from 'node:path';
 
+export const DEFAULT_DAEMON_PORT = 47821;
+export const DEFAULT_DAEMON_PORT_FALLBACK_COUNT = 20;
+
 const SAFE_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 
 /**

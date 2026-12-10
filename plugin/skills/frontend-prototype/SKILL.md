@@ -16,6 +16,9 @@ Build production-craft interactive HTML Artifacts that run cleanly inside a stri
 - **Responsive-first artboard authoring & clean labels**: Make inner page wrappers fluid (`width: 100%; min-height: 100%`) rather than hardcoding fixed `width: 1440px; height: 900px;`. On the Canvas and in `Open full window -> Fit`, `data-width="1440"` defines the nominal viewport width; in `Open full window -> Fill`, fluid wrappers expand edge-to-edge across the full window like Claude Design. **Never display pixel resolutions (e.g. `1440px`, `1440×900`, `1728×1080`) in visible `data-title`, `data-note`, or page labels**—keep `data-width` / `data-height` strictly as hidden nominal viewport attributes. Use comfortable desktop typography (`14px–15px` body copy, `34px–36px` controls, `18px–24px` headings).
 - **Scope CSS to `[data-ae-frame]` / class selectors**: Avoid styling `body { display: flex; overflow: hidden; }` directly because the studio canvas stage mounts all `[data-ae-frame]` sections inside `#ae-canvas-stage`. Style the frame container (e.g., `[data-ae-frame="main"] { background: ...; }`) and let it expand to its full natural height.
 - **Self-contained only**: Inline all CSS and JS in a single HTML document. Never rely on external `<script src>` CDNs or external CSS files—strict iframe CSP blocks external network scripts/styles. Inline SVG icons are welcome.
+- **Built-in curated fonts ready out-of-the-box**: Reference any of the 12 built-in EN/ZH font families directly in CSS `font-family` without adding `<link>` tags or calling `inject_fonts` (Antielement Design loads them automatically for canvas, full-window preview, thumbnails, and exports):
+  - English (offline): `Google Sans`, `Inter`, `Plus Jakarta Sans`, `Space Grotesk`, `Playfair Display`, `Instrument Serif`, `JetBrains Mono`
+  - Chinese (auto on-demand sliced CDN): `MiSans`, `Noto Sans SC`, `Noto Serif SC`, `LXGW WenKai`, `Smiley Sans Oblique`
 
 ## 2. Anti-Slop Craft
 
