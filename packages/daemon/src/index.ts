@@ -2,7 +2,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { startDaemon } from './server.js';
+import { DEFAULT_DAEMON_PORT } from '@antielement/shared';
+import { isAntielementDaemonHealthPayload, startDaemon } from './server.js';
 import { readDaemonInfo } from './store.js';
 
 export * from './designSystemBuilder.js';
@@ -32,7 +33,11 @@ async function probeExistingDaemon(): Promise<{ pid: number; url: string } | nul
     const response = await fetch(`${url}/healthz`, {
       signal: AbortSignal.timeout(1000),
     });
-    if (response.ok) {
+    if (!response.ok) {
+      return null;
+    }
+    const payload = (await response.json()) as unknown;
+    if (isAntielementDaemonHealthPayload(payload)) {
       return { pid: existing.pid, url };
     }
     return null;
@@ -51,7 +56,11 @@ if (isMainModule()) {
   }
 
   const portEnv = process.env.ANTIELEMENT_DAEMON_PORT;
-  const port = portEnv ? Number(portEnv) : 47821;
+  const parsedPort = portEnv ? Number.parseInt(portEnv, 10) : NaN;
+  const port =
+    Number.isInteger(parsedPort) && parsedPort >= 0 && parsedPort <= 65535
+      ? parsedPort
+      : DEFAULT_DAEMON_PORT;
   const daemon = await startDaemon({ port });
 
   console.log(

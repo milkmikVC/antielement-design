@@ -7,3 +7,5 @@ release/
 .vite/
 coverage/
 docs/research/
+.vercel/
+.env.local

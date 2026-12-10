@@ -187,6 +187,16 @@
   border-radius: 999px;
 }
 
+.ae-scroll-y {
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+.ae-scroll-y-centered {
+  overflow-y: auto;
+  scrollbar-gutter: stable both-edges;
+}
+
 .ae-drag-region {
   -webkit-app-region: drag;
 }

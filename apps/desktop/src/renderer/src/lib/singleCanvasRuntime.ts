@@ -26,6 +26,11 @@ export const DEFAULT_CANVAS_RUNTIME_I18N: CanvasRuntimeI18nStrings = {
   lockedSuffix: ' · Locked',
 };
 
+export interface CommentVisibility {
+  showOpen: boolean;
+  showResolved: boolean;
+}
+
 export interface StudioCommentPickMessage {
   type: '__studio_comment_pick';
   anchor: CommentAnchor;
@@ -1517,6 +1522,9 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     background: #52525b !important;
     opacity: 0.72 !important;
   }
+  .ae-comment-pin[data-status="resolved"][data-active="1"] {
+    opacity: 1 !important;
+  }
   .ae-comment-pin[data-active="1"] {
     transform: translate(-50%, -50%) scale(1.18) !important;
     box-shadow: 0 0 0 4px rgba(217, 119, 87, 0.45) !important;
@@ -1590,6 +1598,13 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     outline: 2px solid #c86446 !important;
     outline-offset: -1px !important;
     box-shadow: 0 24px 64px rgba(0, 0, 0, 0.52) !important;
+  }
+  #ae-canvas-stage[data-view="single"] .ae-frame-body[data-playing="1"][data-is-iframe="0"],
+  .ae-frame-body[data-playing="1"][data-ae-scroll-host="1"] {
+    overflow-x: hidden !important;
+    overflow-y: auto !important;
+    overscroll-behavior: contain !important;
+    contain: style !important;
   }
   #ae-canvas-stage[data-ae-theme="dark"] #ae-back-overview-btn {
     border-color: rgba(255, 255, 255, 0.18) !important;
@@ -1939,6 +1954,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
   var selectedTarget = null;
   var currentComments = [];
   var highlightedCommentId = null;
+  var commentVisibility = { showOpen: true, showResolved: false };
   var artifactLocked = false;
   var currentLocks = { frames: [], elements: [] };
   var childIframes = [];
@@ -2602,6 +2618,10 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     body.style.width = origW + 'px';
     body.style.minHeight = origH + 'px';
     body.style.height = isIframe ? (origH + 'px') : '';
+    body.style.maxHeight = '';
+    body.removeAttribute('data-ae-scroll-host');
+    body.style.removeProperty('--ae-viewport-h');
+    body.scrollTop = 0;
   }
 
   function getActiveSingleFrameElements() {
@@ -2689,7 +2709,46 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     syncPlayState();
   }
 
+  function notifyPlayModeScrollChange(playing, frameId) {
+    var fire = function () {
+      try {
+        window.dispatchEvent(new Event('resize'));
+      } catch (_e) {}
+      try {
+        window.dispatchEvent(new CustomEvent('antielement:playmode', {
+          detail: { playing: Boolean(playing), frameId: frameId || null }
+        }));
+      } catch (_e2) {}
+    };
+    fire();
+    requestAnimationFrame(fire);
+  }
+
   function setPlayingFrame(frameId) {
+    var prevPlayingId = playingFrameId;
+    var prevInfo = canvasViewMode === 'single' ? getActiveSingleFrameElements() : null;
+    var enteringNativePlay = Boolean(
+      !prevPlayingId &&
+      frameId &&
+      canvasViewMode === 'single' &&
+      prevInfo &&
+      !prevInfo.isIframe &&
+      frameId === activeSingleFrameId
+    );
+    var exitingNativePlay = Boolean(
+      prevPlayingId &&
+      !frameId &&
+      canvasViewMode === 'single' &&
+      prevInfo &&
+      !prevInfo.isIframe
+    );
+    var preservedPanY = enteringNativePlay
+      ? Math.max(0, Math.round(-viewport.y / Math.max(viewport.zoom || 1, 0.01)))
+      : 0;
+    var preservedScrollTop = exitingNativePlay
+      ? (prevInfo.body.scrollTop || 0)
+      : 0;
+
     playingFrameId = frameId || null;
     if (playingFrameId) {
       mode = 'interact';
@@ -2700,9 +2759,18 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     if (canvasViewMode === 'single') {
       if (playingFrameId && playingFrameId !== activeSingleFrameId) {
         enterSingleView(playingFrameId, singleFitMode);
+        notifyPlayModeScrollChange(true, playingFrameId);
         return;
       }
-      applyTransform({ syncState: true, immediateReport: true, includeFrames: true });
+      applySingleLayout(Boolean(playingFrameId));
+      var curInfo = getActiveSingleFrameElements();
+      if (enteringNativePlay && curInfo && curInfo.body && preservedPanY > 0) {
+        curInfo.body.scrollTop = preservedPanY;
+      } else if (exitingNativePlay && curInfo && curInfo.body && preservedScrollTop > 0) {
+        viewport.y = -Math.round(preservedScrollTop * (viewport.zoom || 1));
+        applyTransform({ syncState: false, immediateReport: true, includeFrames: false });
+      }
+      notifyPlayModeScrollChange(Boolean(playingFrameId), playingFrameId);
       return;
     }
     syncPlayState();
@@ -2711,6 +2779,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     } else {
       applyTransform({ syncState: true, immediateReport: true, includeFrames: true });
     }
+    notifyPlayModeScrollChange(Boolean(playingFrameId), playingFrameId);
   }
 
   function getCachedFramesSummary() {
@@ -2950,13 +3019,28 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     stageEl.setAttribute('data-view', 'single');
     stageEl.setAttribute('data-fit', singleFitMode);
 
+    var isNativePlaying = Boolean(!info.isIframe && playingFrameId && playingFrameId === activeSingleFrameId);
+    var prevScrollTop = isNativePlaying ? (info.body.scrollTop || 0) : 0;
+
     if (singleFitMode === 'fill') {
       info.col.style.width = sw + 'px';
       info.body.style.width = sw + 'px';
       info.body.style.minHeight = sh + 'px';
-      info.body.style.height = info.isIframe ? (sh + 'px') : 'auto';
-      if (resetViewport) {
+      if (isNativePlaying) {
+        info.body.style.height = sh + 'px';
+        info.body.style.maxHeight = sh + 'px';
+        info.body.setAttribute('data-ae-scroll-host', '1');
+        info.body.style.setProperty('--ae-viewport-h', sh + 'px');
         viewport = { zoom: 1, x: 0, y: 0 };
+      } else {
+        info.body.style.height = info.isIframe ? (sh + 'px') : 'auto';
+        info.body.style.maxHeight = '';
+        info.body.removeAttribute('data-ae-scroll-host');
+        info.body.style.removeProperty('--ae-viewport-h');
+        info.body.scrollTop = 0;
+        if (resetViewport) {
+          viewport = { zoom: 1, x: 0, y: 0 };
+        }
       }
     } else {
       restoreFrameOrigDimensions(info.col);
@@ -2968,7 +3052,20 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
       var fitZoom = actualH <= 1400
         ? clampZoom(Math.min(1, (sw - pad) / info.origW, (sh - pad) / actualH))
         : clampZoom(Math.min(1, (sw - pad) / info.origW));
-      if (resetViewport) {
+      var fitViewportH = Math.max(320, Math.floor((sh - pad) / Math.max(fitZoom, 0.1)));
+      if (isNativePlaying && actualH > fitViewportH + 1) {
+        info.body.style.height = fitViewportH + 'px';
+        info.body.style.maxHeight = fitViewportH + 'px';
+        info.body.setAttribute('data-ae-scroll-host', '1');
+        info.body.style.setProperty('--ae-viewport-h', fitViewportH + 'px');
+        if (resetViewport) {
+          viewport = {
+            zoom: fitZoom,
+            x: Math.round((sw - info.origW * fitZoom) / 2),
+            y: Math.max(fitPad, Math.round((sh - fitViewportH * fitZoom) / 2))
+          };
+        }
+      } else if (resetViewport) {
         var scaledH = actualH * fitZoom;
         viewport = {
           zoom: fitZoom,
@@ -2979,6 +3076,10 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     }
 
     applyTransform({ syncState: true, immediateReport: true, includeFrames: true });
+
+    if (isNativePlaying && prevScrollTop > 0) {
+      info.body.scrollTop = prevScrollTop;
+    }
 
     if (singleFitMode === 'fill') {
       outerLastHoverTarget = null;
@@ -3128,6 +3229,10 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
       layer.textContent = '';
     });
     currentComments.forEach(function (comment, idx) {
+      var isResolved = comment.status === 'resolved';
+      if (isResolved ? !commentVisibility.showResolved : !commentVisibility.showOpen) {
+        return;
+      }
       var targetFrameId = (comment.anchor && comment.anchor.frameId) || null;
       var layer = targetFrameId
         ? document.querySelector('.ae-pin-layer[data-pin-layer="' + targetFrameId + '"]')
@@ -4324,7 +4429,13 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     dismissContextMenuIfOpen();
     var playingBody = e.target && e.target.closest ? e.target.closest('.ae-frame-body[data-playing="1"]') : null;
     if (playingFrameId && playingBody && !e.ctrlKey && !e.metaKey) {
-      if (canScrollElementInDirection(e.target, playingBody, Number(e.deltaX || 0), Number(e.deltaY || 0))) {
+      var dx = Number(e.deltaX || 0);
+      var dy = Number(e.deltaY || 0);
+      if (
+        canScrollElementInDirection(e.target, playingBody, dx, dy) ||
+        (playingBody.getAttribute('data-ae-scroll-host') === '1' &&
+          canScrollElementInDirection(playingBody, playingBody.parentElement, dx, dy))
+      ) {
         return;
       }
     }
@@ -5111,6 +5222,12 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     } else if (data.type === '__studio_sync_comments') {
       currentComments = Array.isArray(data.comments) ? data.comments : [];
       highlightedCommentId = data.highlightedCommentId || null;
+      if (data.visibility && typeof data.visibility === 'object') {
+        commentVisibility = {
+          showOpen: data.visibility.showOpen !== false,
+          showResolved: Boolean(data.visibility.showResolved)
+        };
+      }
       renderPins();
     } else if (data.type === '__studio_sync_locks') {
       artifactLocked = Boolean(data.artifactLocked);
@@ -5484,6 +5601,7 @@ function buildFullWindowFromParsed(
     display: flex !important;
     flex-direction: column !important;
     background: #ffffff !important;
+    --ae-viewport-h: 100vh;
   }
   #ae-full-stage > [data-ae-frame] {
     width: 100% !important;
@@ -5503,6 +5621,7 @@ function buildFullWindowFromParsed(
   var chosen = frames.find(function (el) { return el.getAttribute('data-ae-frame') === targetId; }) || frames[0] || null;
   var stage = document.createElement('div');
   stage.id = 'ae-full-stage';
+  stage.setAttribute('data-ae-scroll-host', '1');
 
   var innerRoot = null;
   if (chosen) {
@@ -5544,8 +5663,23 @@ function buildFullWindowFromParsed(
     }
   }
 
+  function notifyFullStageReady() {
+    try {
+      window.dispatchEvent(new Event('resize'));
+    } catch (_e) {}
+    try {
+      window.dispatchEvent(new CustomEvent('antielement:playmode', {
+        detail: { playing: true, frameId: targetId || null, fullWindow: true }
+      }));
+    } catch (_e2) {}
+  }
+
   window.addEventListener('resize', ensureFluidRoot);
-  requestAnimationFrame(ensureFluidRoot);
+  notifyFullStageReady();
+  requestAnimationFrame(function () {
+    ensureFluidRoot();
+    notifyFullStageReady();
+  });
 })();
 </script>`;
 
@@ -5611,6 +5745,7 @@ export interface ThumbnailPreviewPayload {
 export function buildThumbnailHtml(
   html: string,
   fontFaceCss?: string,
+  options?: { workspaceFontCss?: string; stylesheetUrls?: string[] },
 ): ThumbnailPreviewPayload {
   let width = 1440;
   let height = 900;
@@ -5646,7 +5781,7 @@ export function buildThumbnailHtml(
   }
 </style>`;
 
-  const isolated = buildFullWindowHtml(html, null, fontFaceCss);
+  const isolated = buildFullWindowHtml(html, null, fontFaceCss, options);
   const closeBody = isolated.lastIndexOf('</body>');
   const thumbHtml =
     closeBody !== -1

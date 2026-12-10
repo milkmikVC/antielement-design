@@ -24,8 +24,13 @@ import type {
   WorkspaceFontEntry,
 } from '@antielement/shared';
 import { connectDaemonWs, createDaemonClient, type DaemonClient } from './api/daemonClient';
-import googleSansLatinExtUrl from './assets/fonts/google-sans-latin-ext.woff2?url';
-import googleSansLatinUrl from './assets/fonts/google-sans-latin.woff2?url';
+import {
+  buildBundledBuiltinFontFaceCss,
+  buildEmbeddedBuiltinFontAssetsForHtml,
+  getBuiltinCdnStylesheetUrlsForSources,
+  mergeStylesheetUrls,
+  syncDocumentBuiltinFonts,
+} from './lib/builtinFontsRuntime';
 import { AntigravitySetupDialog } from './components/AntigravitySetupDialog';
 import { ArtifactExportPopover } from './components/ArtifactExportPopover';
 import {
@@ -155,6 +160,8 @@ export const App: React.FC = () => {
   const [playingFrameId, setPlayingFrameId] = useState<string | null>(null);
   const [frames, setFrames] = useState<CanvasFrameInfo[]>([]);
   const [notesOpen, setNotesOpen] = useState(false);
+  const [showOpenComments, setShowOpenComments] = useState(true);
+  const [showResolvedComments, setShowResolvedComments] = useState(false);
   const [propertiesOpen, setPropertiesOpen] = useState(false);
   const [selectedElement, setSelectedElement] = useState<SelectedElementInfo | null>(null);
   const [selectedFrameContainer, setSelectedFrameContainer] =
@@ -387,6 +394,42 @@ export const App: React.FC = () => {
     }
   }, [refreshProjects]);
 
+  const antigravityRefreshInFlightRef = useRef(false);
+  const lastAntigravityRefreshAtRef = useRef(0);
+
+  const refreshAntigravityStatusSilent = useCallback(async (opts?: { force?: boolean }) => {
+    if (!window.antielement?.getStatus || antigravityRefreshInFlightRef.current) {
+      return;
+    }
+    const now = Date.now();
+    if (!opts?.force && now - lastAntigravityRefreshAtRef.current < 3000) {
+      return;
+    }
+    antigravityRefreshInFlightRef.current = true;
+    lastAntigravityRefreshAtRef.current = now;
+    try {
+      const snap = await window.antielement.getStatus();
+      if (snap.daemonInfo) {
+        const nextInfo = snap.daemonInfo;
+        setDaemonInfo((prev) =>
+          prev &&
+          prev.host === nextInfo.host &&
+          prev.port === nextInfo.port &&
+          prev.pid === nextInfo.pid
+            ? prev
+            : nextInfo,
+        );
+      }
+      if (snap.antigravity) {
+        setAntigravityStatus(snap.antigravity);
+      }
+    } catch {
+      // Silent background verification — keep current UI state on transient failures.
+    } finally {
+      antigravityRefreshInFlightRef.current = false;
+    }
+  }, []);
+
   const handleRecheckAntigravity = useCallback(async () => {
     if (!window.antielement || setupChecking) {
       return;
@@ -396,7 +439,15 @@ export const App: React.FC = () => {
     try {
       const snap = await window.antielement.getStatus();
       if (snap.daemonInfo) {
-        setDaemonInfo(snap.daemonInfo);
+        const nextInfo = snap.daemonInfo;
+        setDaemonInfo((prev) =>
+          prev &&
+          prev.host === nextInfo.host &&
+          prev.port === nextInfo.port &&
+          prev.pid === nextInfo.pid
+            ? prev
+            : nextInfo,
+        );
       }
       if (snap.antigravity) {
         setAntigravityStatus(snap.antigravity);
@@ -448,6 +499,40 @@ export const App: React.FC = () => {
   useEffect(() => {
     void bootstrapConnection();
   }, [bootstrapConnection]);
+
+  useEffect(() => {
+    const onFocus = () => {
+      void refreshAntigravityStatusSilent();
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshAntigravityStatusSilent();
+      }
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [refreshAntigravityStatusSilent]);
+
+  useEffect(() => {
+    if (!setupOpen || antigravityStatus?.state === 'connected') {
+      return;
+    }
+    void refreshAntigravityStatusSilent({ force: true });
+    const interval = window.setInterval(() => {
+      void refreshAntigravityStatusSilent({ force: true });
+    }, 4000);
+    return () => window.clearInterval(interval);
+  }, [setupOpen, antigravityStatus?.state, refreshAntigravityStatusSilent]);
+
+  useEffect(() => {
+    if (wsConnected) {
+      void refreshAntigravityStatusSilent();
+    }
+  }, [wsConnected, refreshAntigravityStatusSilent]);
 
   useEffect(() => {
     const api = window.antielement;
@@ -815,11 +900,14 @@ export const App: React.FC = () => {
                   ...prev,
                   mcpConnected: true,
                   mcpLastSeenAt: event.lastSeenAt,
+                  mcpVerificationSource: 'heartbeat',
                   state:
                     prev.pluginInstalled && !prev.pluginDisabled ? 'connected' : prev.state,
                 }
               : prev,
           );
+        } else if (event.type === 'mcp.disconnected') {
+          void refreshAntigravityStatusSilent({ force: true });
         } else if (event.type === 'studio.openArtifact') {
           setProjects((prev) =>
             prev.some((p) => p.id === event.projectId)
@@ -871,6 +959,7 @@ export const App: React.FC = () => {
     artifactDetail?.meta.kind,
     refreshProjects,
     sendCanvasCommand,
+    refreshAntigravityStatusSilent,
   ]);
 
   useEffect(() => {
@@ -1455,6 +1544,7 @@ export const App: React.FC = () => {
               : [...prev.comments, res.comment],
           };
         });
+        setShowOpenComments(true);
         setHighlightedCommentId(res.comment.id);
         setNotesOpen(true);
       } catch (err) {
@@ -1491,6 +1581,13 @@ export const App: React.FC = () => {
             }
           : prev,
       );
+      if (
+        highlightedCommentId === comment.id &&
+        ((nextStatus === 'resolved' && !showResolvedComments) ||
+          (nextStatus === 'open' && !showOpenComments))
+      ) {
+        setHighlightedCommentId(null);
+      }
     } catch (err) {
       console.error('Failed to update comment status:', err);
       setDialogError(sanitizeErrorForUser(err, 'comment', locale));
@@ -1773,15 +1870,14 @@ export const App: React.FC = () => {
     scheduleStyleSave();
   }, [selectedElement, currentProject, artifactDetail, scheduleStyleSave]);
 
-  const exportFontCss = useMemo(() => {
-    const base = typeof window !== 'undefined' ? window.location.href : 'http://localhost/';
-    const extHref = new URL(googleSansLatinExtUrl, base).href;
-    const latinHref = new URL(googleSansLatinUrl, base).href;
-    return [
-      `@font-face { font-family: 'Google Sans'; font-style: normal; font-weight: 400 700; font-display: swap; src: url('${extHref}') format('woff2'); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }`,
-      `@font-face { font-family: 'Google Sans'; font-style: normal; font-weight: 400 700; font-display: swap; src: url('${latinHref}') format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }`,
-    ].join('\n');
-  }, []);
+  const exportFontCss = useMemo(() => buildBundledBuiltinFontFaceCss(), []);
+
+  useEffect(() => {
+    syncDocumentBuiltinFonts(document, {
+      fontFaceCss: exportFontCss,
+      stylesheetUrls: getBuiltinCdnStylesheetUrlsForSources([artifactDetail?.html]),
+    });
+  }, [exportFontCss, artifactDetail?.html]);
 
   useEffect(() => {
     if (!window.antielement?.onExportProgress) {
@@ -1841,22 +1937,43 @@ export const App: React.FC = () => {
       ) {
         const target = baseFrames.find((f) => f.id === resolvedTargetId) ?? baseFrames[0];
         if (target) {
-          const wsAssets =
-            format === 'frame-html'
-              ? await buildEmbeddedWorkspaceFontAssets(workspaceFonts)
-              : workspaceFontAssets;
-          exportFrames = [
-            {
-              id: target.id,
-              title: target.title,
-              width: target.width,
-              height: target.height,
-              html: buildFullWindowHtml(rawHtml, target.id, exportFontCss, {
-                workspaceFontCss: wsAssets.fontFaceCss,
-                stylesheetUrls: wsAssets.stylesheetUrls,
-              }),
-            },
-          ];
+          if (format === 'frame-html') {
+            const [wsAssets, builtinAssets] = await Promise.all([
+              buildEmbeddedWorkspaceFontAssets(workspaceFonts),
+              buildEmbeddedBuiltinFontAssetsForHtml(rawHtml),
+            ]);
+            exportFrames = [
+              {
+                id: target.id,
+                title: target.title,
+                width: target.width,
+                height: target.height,
+                html: buildFullWindowHtml(rawHtml, target.id, builtinAssets.fontFaceCss, {
+                  workspaceFontCss: wsAssets.fontFaceCss,
+                  stylesheetUrls: mergeStylesheetUrls(
+                    wsAssets.stylesheetUrls,
+                    builtinAssets.stylesheetUrls,
+                  ),
+                }),
+              },
+            ];
+          } else {
+            exportFrames = [
+              {
+                id: target.id,
+                title: target.title,
+                width: target.width,
+                height: target.height,
+                html: buildFullWindowHtml(rawHtml, target.id, exportFontCss, {
+                  workspaceFontCss: workspaceFontAssets.fontFaceCss,
+                  stylesheetUrls: mergeStylesheetUrls(
+                    workspaceFontAssets.stylesheetUrls,
+                    getBuiltinCdnStylesheetUrlsForSources([rawHtml]),
+                  ),
+                }),
+              },
+            ];
+          }
         }
       } else {
         const batchHtml = buildFullWindowHtmlBatch(
@@ -1865,7 +1982,10 @@ export const App: React.FC = () => {
           exportFontCss,
           {
             workspaceFontCss: workspaceFontAssets.fontFaceCss,
-            stylesheetUrls: workspaceFontAssets.stylesheetUrls,
+            stylesheetUrls: mergeStylesheetUrls(
+              workspaceFontAssets.stylesheetUrls,
+              getBuiltinCdnStylesheetUrlsForSources([rawHtml]),
+            ),
           },
         );
         exportFrames = baseFrames.map((f) => ({
@@ -2225,7 +2345,10 @@ export const App: React.FC = () => {
         };
         const fullHtml = buildFullWindowHtml(rawHtml, frameId, exportFontCss, {
           workspaceFontCss: workspaceFontAssets.fontFaceCss,
-          stylesheetUrls: workspaceFontAssets.stylesheetUrls,
+          stylesheetUrls: mergeStylesheetUrls(
+            workspaceFontAssets.stylesheetUrls,
+            getBuiltinCdnStylesheetUrlsForSources([rawHtml]),
+          ),
         });
         copyingPngRef.current = true;
         setCopyingPng(true);
@@ -2267,10 +2390,16 @@ export const App: React.FC = () => {
           htmlText =
             extractElementOuterHtml(rawHtml, frameId, menu.selector) ?? menu.outerHtml ?? '';
         } else {
-          const wsAssets = await buildEmbeddedWorkspaceFontAssets(workspaceFonts);
-          htmlText = buildFullWindowHtml(rawHtml, frameId, exportFontCss, {
+          const [wsAssets, builtinAssets] = await Promise.all([
+            buildEmbeddedWorkspaceFontAssets(workspaceFonts),
+            buildEmbeddedBuiltinFontAssetsForHtml(rawHtml),
+          ]);
+          htmlText = buildFullWindowHtml(rawHtml, frameId, builtinAssets.fontFaceCss, {
             workspaceFontCss: wsAssets.fontFaceCss,
-            stylesheetUrls: wsAssets.stylesheetUrls,
+            stylesheetUrls: mergeStylesheetUrls(
+              wsAssets.stylesheetUrls,
+              builtinAssets.stylesheetUrls,
+            ),
           });
         }
         if (!htmlText) {
@@ -2719,6 +2848,10 @@ export const App: React.FC = () => {
     () => (artifactDetail?.comments ?? []).filter((c) => c.status === 'open').length,
     [artifactDetail],
   );
+  const commentVisibility = useMemo(
+    () => ({ showOpen: showOpenComments, showResolved: showResolvedComments }),
+    [showOpenComments, showResolvedComments],
+  );
 
   const currentArtifactMeta = useMemo(
     () => currentProject?.artifacts.find((a) => a.id === selectedArtifactId) ?? null,
@@ -3102,7 +3235,7 @@ export const App: React.FC = () => {
                   <div className="mb-1.5 px-1 text-[10.5px] font-semibold uppercase tracking-wider text-subtle-foreground">
                     {t('canvas.projectsLabel')}
                   </div>
-                  <div className="max-h-32 space-y-1 overflow-y-auto">
+                  <div className="ae-scroll-y max-h-32 space-y-1">
                     {projects.map((proj) => (
                       <button
                         key={proj.id}
@@ -3128,7 +3261,7 @@ export const App: React.FC = () => {
                     <div className="mb-1.5 px-1 text-[10.5px] font-semibold uppercase tracking-wider text-subtle-foreground">
                       {t('canvas.artifactsLabel')}
                     </div>
-                    <div className="max-h-36 space-y-1 overflow-y-auto">
+                    <div className="ae-scroll-y max-h-36 space-y-1">
                       {currentProject.artifacts
                         .filter((art) => !art.archived)
                         .map((art) => (
@@ -3625,7 +3758,11 @@ export const App: React.FC = () => {
                 >
                   <Icon icon="lucide:message-circle-more" className="h-[18px] w-[18px]" />
                   {openCommentsCount > 0 ? (
-                    <span className="absolute -top-1.5 -right-1.5 inline-grid h-4 min-w-4 place-items-center rounded-full border border-background bg-accent px-1 text-[10px] font-bold text-white">
+                    <span
+                      className={`absolute -top-1.5 -right-1.5 inline-grid h-4 min-w-4 place-items-center rounded-full border border-background px-1 text-[10px] font-bold text-white transition-colors ${
+                        showOpenComments ? 'bg-accent' : 'bg-muted-foreground/75'
+                      }`}
+                    >
                       {openCommentsCount}
                     </span>
                   ) : null}
@@ -3707,6 +3844,7 @@ export const App: React.FC = () => {
                 toolMode={toolMode}
                 studioTheme={studioTheme}
                 comments={artifactDetail.comments}
+                commentVisibility={commentVisibility}
                 highlightedCommentId={highlightedCommentId}
                 selectedElement={selectedElement}
                 propertiesOpen={propertiesOpen}
@@ -3808,10 +3946,12 @@ export const App: React.FC = () => {
 
             {notesOpen && artifactDetail && currentProject ? (
               <NotesDrawer
-                projectId={currentProject.id}
-                artifactId={artifactDetail.meta.id}
                 artifactTitle={artifactDetail.meta.title}
                 comments={artifactDetail.comments}
+                showOpen={showOpenComments}
+                showResolved={showResolvedComments}
+                onToggleShowOpen={() => setShowOpenComments((prev) => !prev)}
+                onToggleShowResolved={() => setShowResolvedComments((prev) => !prev)}
                 highlightedCommentId={highlightedCommentId}
                 onClose={() => setNotesOpen(false)}
                 onSelectComment={(comment) => {

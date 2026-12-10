@@ -17,11 +17,13 @@ vi.mock('electron', () => ({
 
 import {
   buildMacReplaceScript,
+  buildWindowsElevateScript,
   buildWindowsUpdateScript,
   createAppUpdater,
   detectInstallCapability,
   parseExpandedAssetsHtml,
   resolveAppBundlePath,
+  resolveWindowsPowerShellPath,
   selectMacReleaseAssets,
   selectReleaseAssets,
 } from './updater.js';
@@ -574,17 +576,30 @@ describe('Windows updater support', () => {
     expect(devBuild.capability).toBe('manual-download');
   });
 
-  it('generates safe positional-arg PowerShell script for Windows silent NSIS update', () => {
+  it('generates elevated UAC bootstrap and direct-logging PowerShell update scripts for Windows', () => {
+    const elevate = buildWindowsElevateScript();
+    expect(elevate).toContain('[string]$PowerShellPath');
+    expect(elevate).toContain('[string]$ApplyScriptPath');
+    expect(elevate).toContain('[string]$JobFile');
+    expect(elevate).toContain('-Verb RunAs');
+    expect(elevate).toContain('NativeErrorCode -eq 1223');
+
     const script = buildWindowsUpdateScript();
-    expect(script).toContain('[int]$ParentPid');
-    expect(script).toContain('[string]$InstallerPath');
-    expect(script).toContain('[string]$AppExecPath');
-    expect(script).toContain('Wait-Process -Id $ParentPid');
-    expect(script).toContain('-ArgumentList "/S" -Wait -PassThru');
-    expect(script).toContain('Start-Process -FilePath $AppExecPath');
+    expect(script).toContain('[string]$JobFile');
+    expect(script).not.toContain('Start-Transcript');
+    expect(script).toContain('Wait-Process -Id $parentPid');
+    expect(script).toContain('/S --updated --force-run');
+    expect(script).toContain('System.Diagnostics.ProcessStartInfo');
+    expect(script).toContain('Resolve-InstalledAppExe');
+    expect(script).toContain('Launch-AppAsUser');
+
+    expect(resolveWindowsPowerShellPath({ SystemRoot: 'C:\\Windows' })).toBe(
+      'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+    );
+    expect(resolveWindowsPowerShellPath({})).toBe('powershell.exe');
   });
 
-  it('checks checksums-win.sha256, downloads .exe, verifies SHA-256, and spawns PowerShell installer', async () => {
+  it('checks checksums-win.sha256, downloads .exe, reuses verified cache, handles UAC cancel, and elevates before quit', async () => {
     const userDataDir = await makeTempDir('ae-win-updater-test-');
     const exeBytes = Buffer.from('mock-windows-nsis-installer-payload');
     const validSha = crypto.createHash('sha256').update(exeBytes).digest('hex');
@@ -594,65 +609,75 @@ describe('Windows updater support', () => {
     const winSumUrl =
       'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/checksums-win.sha256';
 
-    const spawned: Array<{ command: string; args: string[] }> = [];
+    const executed: Array<{ command: string; args: string[] }> = [];
     let quitRequested = false;
+    let simulateUacCancel = false;
+    let exeFetchCount = 0;
+
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes('/releases/latest')) {
+        return new Response(
+          JSON.stringify({
+            tag_name: 'v0.2.0',
+            html_url: 'https://github.com/milkmikVC/antielement-design/releases/tag/v0.2.0',
+            assets: [
+              {
+                name: 'Antielement-Design-Setup-0.2.0-x64.exe',
+                browser_download_url: exeUrl,
+                size: exeBytes.byteLength,
+              },
+              {
+                name: 'checksums-win.sha256',
+                browser_download_url: winSumUrl,
+                size: 120,
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === winSumUrl) {
+        return new Response(`${validSha}  Antielement-Design-Setup-0.2.0-x64.exe\n`, {
+          status: 200,
+        });
+      }
+      if (url === exeUrl) {
+        exeFetchCount += 1;
+        return new Response(exeBytes, {
+          status: 200,
+          headers: { 'content-length': String(exeBytes.byteLength) },
+        });
+      }
+      return new Response('not found', { status: 404 });
+    };
 
     const updater = createAppUpdater({
-      currentVersion: '0.1.3',
+      currentVersion: '0.1.4',
       platform: 'win32',
       arch: 'x64',
       isPackaged: true,
-      execPath: 'C:\\Users\\kirei\\AppData\\Local\\Programs\\antielement-design\\Antielement Design.exe',
+      execPath: 'C:\\Program Files\\Antielement Design\\Antielement Design.exe',
       userDataDir,
       accessFn: async () => {},
       onStateChange: () => {},
       requestQuit: () => {
         quitRequested = true;
       },
-      spawnFn: ((command: string, args: readonly string[]) => {
-        spawned.push({ command, args: [...args] });
-        return { unref: () => {} } as ReturnType<typeof import('node:child_process').spawn>;
-      }) as unknown as typeof import('node:child_process').spawn,
-      fetchFn: async (input) => {
-        const url = String(input);
-        if (url.includes('/releases/latest')) {
-          return new Response(
-            JSON.stringify({
-              tag_name: 'v0.2.0',
-              html_url: 'https://github.com/milkmikVC/antielement-design/releases/tag/v0.2.0',
-              assets: [
-                {
-                  name: 'Antielement-Design-Setup-0.2.0-x64.exe',
-                  browser_download_url: exeUrl,
-                  size: exeBytes.byteLength,
-                },
-                {
-                  name: 'checksums-win.sha256',
-                  browser_download_url: winSumUrl,
-                  size: 120,
-                },
-              ],
-            }),
-            { status: 200 },
-          );
+      execFileFn: async (command, args) => {
+        executed.push({ command, args: [...args] });
+        if (simulateUacCancel) {
+          const cancelErr = Object.assign(new Error('User canceled UAC'), { code: 1223 });
+          throw cancelErr;
         }
-        if (url === winSumUrl) {
-          return new Response(`${validSha}  Antielement-Design-Setup-0.2.0-x64.exe\n`, {
-            status: 200,
-          });
-        }
-        if (url === exeUrl) {
-          return new Response(exeBytes, {
-            status: 200,
-            headers: { 'content-length': String(exeBytes.byteLength) },
-          });
-        }
-        return new Response('not found', { status: 404 });
+        return { stdout: '', stderr: '' };
       },
+      fetchFn: mockFetch,
     });
 
     const checkRes = await updater.checkForUpdates();
     expect(checkRes.ok).toBe(true);
+    expect(checkRes.state.status).toBe('available');
     expect(checkRes.state.capability).toBe('auto-replace');
     expect(checkRes.state.release?.packageName).toBe('Antielement-Design-Setup-0.2.0-x64.exe');
     expect(checkRes.state.release?.packageSha256).toBe(validSha);
@@ -660,21 +685,66 @@ describe('Windows updater support', () => {
     const dlRes = await updater.downloadUpdate();
     expect(dlRes.ok).toBe(true);
     expect(dlRes.state.status).toBe('ready-to-install');
-    expect(dlRes.state.downloadedFilePath).toBe(
-      path.join(userDataDir, 'updates', '0.2.0', 'Antielement-Design-Setup-0.2.0-x64.exe'),
+    expect(exeFetchCount).toBe(1);
+    const cachedExePath = path.join(
+      userDataDir,
+      'updates',
+      '0.2.0',
+      'Antielement-Design-Setup-0.2.0-x64.exe',
     );
+    expect(dlRes.state.downloadedFilePath).toBe(cachedExePath);
 
+    // Reopening the app and checking updates again should reuse the verified cached installer.
+    const secondSessionUpdater = createAppUpdater({
+      currentVersion: '0.1.4',
+      platform: 'win32',
+      arch: 'x64',
+      isPackaged: true,
+      execPath: 'C:\\Program Files\\Antielement Design\\Antielement Design.exe',
+      userDataDir,
+      accessFn: async () => {},
+      onStateChange: () => {},
+      requestQuit: () => {},
+      fetchFn: mockFetch,
+    });
+    const recheck = await secondSessionUpdater.checkForUpdates();
+    expect(recheck.ok).toBe(true);
+    expect(recheck.state.status).toBe('ready-to-install');
+    expect(recheck.state.downloadedFilePath).toBe(cachedExePath);
+    expect(recheck.state.progressPercent).toBe(100);
+    expect(exeFetchCount).toBe(1);
+
+    // Canceling UAC keeps the app open in ready-to-install state without losing the download.
+    simulateUacCancel = true;
+    const canceledInstall = await updater.installUpdate();
+    expect(canceledInstall.ok).toBe(false);
+    expect(canceledInstall.state.status).toBe('ready-to-install');
+    expect(canceledInstall.state.downloadedFilePath).toBe(cachedExePath);
+    expect(quitRequested).toBe(false);
+
+    // Approving UAC writes UTF-8 BOM scripts + update-job.json, runs launch-update.ps1, and quits.
+    simulateUacCancel = false;
     const installRes = await updater.installUpdate();
     expect(installRes.ok).toBe(true);
     expect(quitRequested).toBe(true);
-    expect(spawned).toHaveLength(1);
-    expect(spawned[0]!.command).toBe('powershell.exe');
-    expect(spawned[0]!.args).toContain('-File');
-    expect(spawned[0]!.args).toContain(
-      path.join(userDataDir, 'updates', '0.2.0', 'apply-update.ps1'),
+    expect(executed).toHaveLength(2);
+    const lastExec = executed[1]!;
+    expect(lastExec.command.toLowerCase()).toContain('powershell.exe');
+    expect(lastExec.args).toContain('-File');
+    expect(lastExec.args).toContain(path.join(userDataDir, 'updates', '0.2.0', 'launch-update.ps1'));
+    expect(lastExec.args).toContain(path.join(userDataDir, 'updates', '0.2.0', 'apply-update.ps1'));
+    const jobPath = path.join(userDataDir, 'updates', '0.2.0', 'update-job.json');
+    expect(lastExec.args).toContain(jobPath);
+
+    const jobJson = JSON.parse(await fs.readFile(jobPath, 'utf8')) as {
+      installerPath: string;
+      appExecPath: string;
+      targetVersion: string;
+    };
+    expect(jobJson.installerPath).toBe(cachedExePath);
+    expect(jobJson.appExecPath).toBe(
+      'C:\\Program Files\\Antielement Design\\Antielement Design.exe',
     );
-    expect(spawned[0]!.args).toContain(
-      'C:\\Users\\kirei\\AppData\\Local\\Programs\\antielement-design\\Antielement Design.exe',
-    );
+    expect(jobJson.targetVersion).toBe('0.2.0');
   });
 });
