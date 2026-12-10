@@ -1,7 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '@iconify/react';
-import type { WorkspaceFontEntry } from '@antielement/shared';
+import {
+  BUILTIN_CURATED_FONTS,
+  getBuiltinFontByFamily,
+  type WorkspaceFontEntry,
+} from '@antielement/shared';
 import { useI18n } from '../i18n';
+import { activateAllBuiltinCdnFonts } from '../lib/builtinFontsRuntime';
 import { extractPrimaryFontName, formatFontFamilyCss } from '../lib/workspaceFonts';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 
@@ -17,10 +22,12 @@ interface FontOptionItem {
   key: string;
   family: string;
   cssValue: string;
-  group: 'project' | 'system';
+  group: 'project' | 'builtin' | 'system';
   badge?: string;
   label?: string;
   note?: string;
+  sampleText?: string;
+  searchKeywords?: string[];
   scope?: WorkspaceFontEntry['scope'];
   workspaceEntry?: WorkspaceFontEntry;
 }
@@ -75,7 +82,7 @@ export const FontPicker: React.FC<FontPickerProps> = ({
   onPreviewFont,
   onRemoveWorkspaceFont,
 }) => {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState<number>(-1);
@@ -86,18 +93,34 @@ export const FontPicker: React.FC<FontPickerProps> = ({
 
   const activePrimaryName = useMemo(() => extractPrimaryFontName(value), [value]);
 
-  const { projectOptions, systemOptions, totalSystemCount } = useMemo(() => {
+  const { projectOptions, builtinOptions, systemOptions, totalSystemCount } = useMemo(() => {
     const q = query.trim().toLowerCase();
     const seenLower = new Set<string>();
     const projAll: FontOptionItem[] = [];
     const projByLower = new Map<string, FontOptionItem>();
 
-    const matchesFilter = (item: { family: string; badge?: string; label?: string; note?: string }) =>
+    const matchesFilter = (item: {
+      family: string;
+      badge?: string;
+      label?: string;
+      note?: string;
+      searchKeywords?: string[];
+    }) =>
       !q ||
       item.family.toLowerCase().includes(q) ||
       Boolean(item.badge && item.badge.toLowerCase().includes(q)) ||
       Boolean(item.label && item.label.toLowerCase().includes(q)) ||
-      Boolean(item.note && item.note.toLowerCase().includes(q));
+      Boolean(item.note && item.note.toLowerCase().includes(q)) ||
+      Boolean(item.searchKeywords?.some((kw) => kw.toLowerCase().includes(q)));
+
+    const resolveBuiltinLabel = (displayName: string, family: string): string | undefined => {
+      if (displayName === family) return undefined;
+      if (displayName.toLowerCase().startsWith(family.toLowerCase())) {
+        const suffix = displayName.slice(family.length).trim();
+        return suffix || undefined;
+      }
+      return displayName;
+    };
 
     for (const ef of extraFonts ?? []) {
       const fam = ef.family.trim();
@@ -105,13 +128,18 @@ export const FontPicker: React.FC<FontPickerProps> = ({
       const lower = fam.toLowerCase();
       if (seenLower.has(lower)) continue;
       seenLower.add(lower);
+      const builtin = getBuiltinFontByFamily(fam);
       const item: FontOptionItem = {
         key: `ds:${ef.key}`,
         family: fam,
         cssValue: ef.cssValue,
         group: 'project',
         badge: ef.badge,
-        label: ef.label,
+        label: ef.label ?? (builtin ? resolveBuiltinLabel(builtin.displayName[locale], fam) : undefined),
+        sampleText: builtin?.sampleText,
+        searchKeywords: builtin
+          ? [builtin.displayName.en, builtin.displayName['zh-CN'], ...builtin.aliases]
+          : undefined,
       };
       projByLower.set(lower, item);
       projAll.push(item);
@@ -131,13 +159,18 @@ export const FontPicker: React.FC<FontPickerProps> = ({
         continue;
       }
       seenLower.add(lower);
+      const builtin = getBuiltinFontByFamily(fam);
       const item: FontOptionItem = {
         key: `ws:${wf.id}`,
         family: fam,
         cssValue: formatFontFamilyCss(fam, wf.fallback ?? 'sans-serif'),
         group: 'project',
-        label: wf.label,
+        label: wf.label ?? (builtin ? resolveBuiltinLabel(builtin.displayName[locale], fam) : undefined),
         note: wf.note,
+        sampleText: builtin?.sampleText,
+        searchKeywords: builtin
+          ? [builtin.displayName.en, builtin.displayName['zh-CN'], ...builtin.aliases]
+          : undefined,
         scope: wf.scope,
         workspaceEntry: wf,
       };
@@ -151,11 +184,17 @@ export const FontPicker: React.FC<FontPickerProps> = ({
       const lower = fam.toLowerCase();
       if (seenLower.has(lower)) continue;
       seenLower.add(lower);
+      const builtin = getBuiltinFontByFamily(fam);
       const item: FontOptionItem = {
         key: `page:${lower}`,
         family: fam,
-        cssValue: formatFontFamilyCss(fam, 'sans-serif'),
+        cssValue: formatFontFamilyCss(fam, builtin?.fallback ?? 'sans-serif'),
         group: 'project',
+        label: builtin ? resolveBuiltinLabel(builtin.displayName[locale], fam) : undefined,
+        sampleText: builtin?.sampleText,
+        searchKeywords: builtin
+          ? [builtin.displayName.en, builtin.displayName['zh-CN'], ...builtin.aliases]
+          : undefined,
       };
       projByLower.set(lower, item);
       projAll.push(item);
@@ -163,7 +202,34 @@ export const FontPicker: React.FC<FontPickerProps> = ({
 
     const projFiltered = projAll.filter(matchesFilter);
 
-    // Build ordered system fonts: built-in defaults + installed preferred common fonts + remaining A-Z
+    // Curated built-in EN + ZH fonts (prioritize current UI language first)
+    const orderedBuiltins = [...BUILTIN_CURATED_FONTS].sort((a, b) => {
+      const preferZh = locale === 'zh-CN';
+      const aRank = preferZh ? (a.language === 'zh' ? 0 : 1) : a.language === 'en' ? 0 : 1;
+      const bRank = preferZh ? (b.language === 'zh' ? 0 : 1) : b.language === 'en' ? 0 : 1;
+      return aRank - bRank;
+    });
+
+    const builtinAll: FontOptionItem[] = [];
+    for (const bf of orderedBuiltins) {
+      const lower = bf.family.toLowerCase();
+      if (seenLower.has(lower)) continue;
+      seenLower.add(lower);
+      builtinAll.push({
+        key: `builtin:${bf.id}`,
+        family: bf.family,
+        cssValue: formatFontFamilyCss(bf.family, bf.fallback),
+        group: 'builtin',
+        badge: bf.language === 'zh' ? t('fontPicker.langZh') : t('fontPicker.langEn'),
+        label: resolveBuiltinLabel(bf.displayName[locale], bf.family),
+        note: bf.note[locale],
+        sampleText: bf.sampleText,
+        searchKeywords: [bf.displayName.en, bf.displayName['zh-CN'], ...bf.aliases],
+      });
+    }
+    const builtinFiltered = builtinAll.filter(matchesFilter);
+
+    // Build ordered system fonts: system-ui + installed preferred common fonts + remaining A-Z
     const systemExactByLower = new Map<string, string>();
     for (const rawFam of systemFonts) {
       const fam = rawFam.trim();
@@ -174,7 +240,7 @@ export const FontPicker: React.FC<FontPickerProps> = ({
       }
     }
 
-    const orderedSystemNames: string[] = ['system-ui', 'Google Sans'];
+    const orderedSystemNames: string[] = ['system-ui'];
     for (const pref of PREFERRED_SYSTEM_FONTS) {
       const installed = systemExactByLower.get(pref.toLowerCase());
       if (installed) {
@@ -205,20 +271,22 @@ export const FontPicker: React.FC<FontPickerProps> = ({
     const cappedSys = q ? sysMatches : sysMatches.slice(0, SYSTEM_UNFILTERED_CAP);
     return {
       projectOptions: projFiltered,
+      builtinOptions: builtinFiltered,
       systemOptions: cappedSys,
       totalSystemCount: totalSys,
     };
-  }, [extraFonts, workspaceFonts, pageFonts, systemFonts, query]);
+  }, [extraFonts, workspaceFonts, pageFonts, systemFonts, query, locale, t]);
 
   const flatOptions = useMemo(
-    () => [...projectOptions, ...systemOptions],
-    [projectOptions, systemOptions],
+    () => [...projectOptions, ...builtinOptions, ...systemOptions],
+    [projectOptions, builtinOptions, systemOptions],
   );
 
   const handleOpenChange = (nextOpen: boolean) => {
     setOpen(nextOpen);
     onOpenChange?.(nextOpen);
     if (nextOpen) {
+      activateAllBuiltinCdnFonts();
       committedOnCloseRef.current = false;
       setQuery('');
       setActiveIndex(-1);
@@ -317,7 +385,7 @@ export const FontPicker: React.FC<FontPickerProps> = ({
             className="text-[12px] text-muted-foreground"
             style={{ fontFamily: opt.cssValue }}
           >
-            {t('fontPicker.samplePreview')}
+            {opt.sampleText ?? t('fontPicker.samplePreview')}
           </span>
           {canDelete && opt.workspaceEntry ? (
             <button
@@ -455,6 +523,15 @@ export const FontPicker: React.FC<FontPickerProps> = ({
                       {t('fontPicker.mcpHint')}
                     </div>
                   )}
+                </div>
+              ) : null}
+
+              {builtinOptions.length > 0 ? (
+                <div>
+                  <div className="px-2 py-1 text-[10.5px] font-semibold uppercase tracking-wider text-subtle-foreground">
+                    {t('fontPicker.groupBuiltin')}
+                  </div>
+                  {builtinOptions.map((opt) => renderRow(opt, runningIdx++))}
                 </div>
               ) : null}
 

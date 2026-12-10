@@ -23,8 +23,13 @@ import type {
   WorkspaceFontEntry,
 } from '@antielement/shared';
 import { connectDaemonWs, createDaemonClient, type DaemonClient } from './api/daemonClient';
-import googleSansLatinExtUrl from './assets/fonts/google-sans-latin-ext.woff2?url';
-import googleSansLatinUrl from './assets/fonts/google-sans-latin.woff2?url';
+import {
+  buildBundledBuiltinFontFaceCss,
+  buildEmbeddedBuiltinFontAssetsForHtml,
+  getBuiltinCdnStylesheetUrlsForSources,
+  mergeStylesheetUrls,
+  syncDocumentBuiltinFonts,
+} from './lib/builtinFontsRuntime';
 import { AntigravitySetupDialog } from './components/AntigravitySetupDialog';
 import { ArtifactExportPopover } from './components/ArtifactExportPopover';
 import {
@@ -1808,15 +1813,14 @@ export const App: React.FC = () => {
     scheduleStyleSave();
   }, [selectedElement, currentProject, artifactDetail, scheduleStyleSave]);
 
-  const exportFontCss = useMemo(() => {
-    const base = typeof window !== 'undefined' ? window.location.href : 'http://localhost/';
-    const extHref = new URL(googleSansLatinExtUrl, base).href;
-    const latinHref = new URL(googleSansLatinUrl, base).href;
-    return [
-      `@font-face { font-family: 'Google Sans'; font-style: normal; font-weight: 400 700; font-display: swap; src: url('${extHref}') format('woff2'); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }`,
-      `@font-face { font-family: 'Google Sans'; font-style: normal; font-weight: 400 700; font-display: swap; src: url('${latinHref}') format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }`,
-    ].join('\n');
-  }, []);
+  const exportFontCss = useMemo(() => buildBundledBuiltinFontFaceCss(), []);
+
+  useEffect(() => {
+    syncDocumentBuiltinFonts(document, {
+      fontFaceCss: exportFontCss,
+      stylesheetUrls: getBuiltinCdnStylesheetUrlsForSources([artifactDetail?.html]),
+    });
+  }, [exportFontCss, artifactDetail?.html]);
 
   useEffect(() => {
     if (!window.antielement?.onExportProgress) {
@@ -1876,22 +1880,43 @@ export const App: React.FC = () => {
       ) {
         const target = baseFrames.find((f) => f.id === resolvedTargetId) ?? baseFrames[0];
         if (target) {
-          const wsAssets =
-            format === 'frame-html'
-              ? await buildEmbeddedWorkspaceFontAssets(workspaceFonts)
-              : workspaceFontAssets;
-          exportFrames = [
-            {
-              id: target.id,
-              title: target.title,
-              width: target.width,
-              height: target.height,
-              html: buildFullWindowHtml(rawHtml, target.id, exportFontCss, {
-                workspaceFontCss: wsAssets.fontFaceCss,
-                stylesheetUrls: wsAssets.stylesheetUrls,
-              }),
-            },
-          ];
+          if (format === 'frame-html') {
+            const [wsAssets, builtinAssets] = await Promise.all([
+              buildEmbeddedWorkspaceFontAssets(workspaceFonts),
+              buildEmbeddedBuiltinFontAssetsForHtml(rawHtml),
+            ]);
+            exportFrames = [
+              {
+                id: target.id,
+                title: target.title,
+                width: target.width,
+                height: target.height,
+                html: buildFullWindowHtml(rawHtml, target.id, builtinAssets.fontFaceCss, {
+                  workspaceFontCss: wsAssets.fontFaceCss,
+                  stylesheetUrls: mergeStylesheetUrls(
+                    wsAssets.stylesheetUrls,
+                    builtinAssets.stylesheetUrls,
+                  ),
+                }),
+              },
+            ];
+          } else {
+            exportFrames = [
+              {
+                id: target.id,
+                title: target.title,
+                width: target.width,
+                height: target.height,
+                html: buildFullWindowHtml(rawHtml, target.id, exportFontCss, {
+                  workspaceFontCss: workspaceFontAssets.fontFaceCss,
+                  stylesheetUrls: mergeStylesheetUrls(
+                    workspaceFontAssets.stylesheetUrls,
+                    getBuiltinCdnStylesheetUrlsForSources([rawHtml]),
+                  ),
+                }),
+              },
+            ];
+          }
         }
       } else {
         const batchHtml = buildFullWindowHtmlBatch(
@@ -1900,7 +1925,10 @@ export const App: React.FC = () => {
           exportFontCss,
           {
             workspaceFontCss: workspaceFontAssets.fontFaceCss,
-            stylesheetUrls: workspaceFontAssets.stylesheetUrls,
+            stylesheetUrls: mergeStylesheetUrls(
+              workspaceFontAssets.stylesheetUrls,
+              getBuiltinCdnStylesheetUrlsForSources([rawHtml]),
+            ),
           },
         );
         exportFrames = baseFrames.map((f) => ({
@@ -2260,7 +2288,10 @@ export const App: React.FC = () => {
         };
         const fullHtml = buildFullWindowHtml(rawHtml, frameId, exportFontCss, {
           workspaceFontCss: workspaceFontAssets.fontFaceCss,
-          stylesheetUrls: workspaceFontAssets.stylesheetUrls,
+          stylesheetUrls: mergeStylesheetUrls(
+            workspaceFontAssets.stylesheetUrls,
+            getBuiltinCdnStylesheetUrlsForSources([rawHtml]),
+          ),
         });
         copyingPngRef.current = true;
         setCopyingPng(true);
@@ -2302,10 +2333,16 @@ export const App: React.FC = () => {
           htmlText =
             extractElementOuterHtml(rawHtml, frameId, menu.selector) ?? menu.outerHtml ?? '';
         } else {
-          const wsAssets = await buildEmbeddedWorkspaceFontAssets(workspaceFonts);
-          htmlText = buildFullWindowHtml(rawHtml, frameId, exportFontCss, {
+          const [wsAssets, builtinAssets] = await Promise.all([
+            buildEmbeddedWorkspaceFontAssets(workspaceFonts),
+            buildEmbeddedBuiltinFontAssetsForHtml(rawHtml),
+          ]);
+          htmlText = buildFullWindowHtml(rawHtml, frameId, builtinAssets.fontFaceCss, {
             workspaceFontCss: wsAssets.fontFaceCss,
-            stylesheetUrls: wsAssets.stylesheetUrls,
+            stylesheetUrls: mergeStylesheetUrls(
+              wsAssets.stylesheetUrls,
+              builtinAssets.stylesheetUrls,
+            ),
           });
         }
         if (!htmlText) {

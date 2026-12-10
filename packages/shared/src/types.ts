@@ -1,3 +1,4 @@
+import type { BuiltinFontDefinition } from './builtinFonts.js';
 import type { SupportedLocale } from './i18n.js';
 
 export interface DaemonInfo {
@@ -687,6 +688,7 @@ export interface WorkspaceFontsResponse {
   projectId: string;
   artifactId?: string;
   fonts: WorkspaceFontEntry[];
+  builtinFonts?: BuiltinFontDefinition[];
   updatedAt: string;
 }
 

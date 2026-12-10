@@ -5745,6 +5745,7 @@ export interface ThumbnailPreviewPayload {
 export function buildThumbnailHtml(
   html: string,
   fontFaceCss?: string,
+  options?: { workspaceFontCss?: string; stylesheetUrls?: string[] },
 ): ThumbnailPreviewPayload {
   let width = 1440;
   let height = 900;
@@ -5780,7 +5781,7 @@ export function buildThumbnailHtml(
   }
 </style>`;
 
-  const isolated = buildFullWindowHtml(html, null, fontFaceCss);
+  const isolated = buildFullWindowHtml(html, null, fontFaceCss, options);
   const closeBody = isolated.lastIndexOf('</body>');
   const thumbHtml =
     closeBody !== -1

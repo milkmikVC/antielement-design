@@ -652,9 +652,14 @@ describe('studio MCP server end-to-end', () => {
       arguments: { projectId: 'mcp-fonts', artifactId: 'hero' },
     });
     expect(listed.isError).toBeFalsy();
-    const listStruct = listed.structuredContent as { fonts: Array<{ id: string; fileUrl?: string }> };
+    const listStruct = listed.structuredContent as {
+      fonts: Array<{ id: string; fileUrl?: string }>;
+      builtinFonts?: Array<{ family: string; delivery: string }>;
+    };
     expect(listStruct.fonts.some((f) => f.id === 'noto-serif-sc')).toBe(true);
     expect(listStruct.fonts.some((f) => f.id === 'hero-sans' && Boolean(f.fileUrl))).toBe(true);
+    expect(listStruct.builtinFonts?.some((f) => f.family === 'Google Sans')).toBe(true);
+    expect(listStruct.builtinFonts?.some((f) => f.family === 'MiSans')).toBe(true);
 
     const removed = await client.callTool({
       name: 'remove_font',

@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { APP_VERSION } from '@antielement/shared';
+import { APP_VERSION, BUILTIN_CURATED_FONTS } from '@antielement/shared';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
@@ -664,9 +664,9 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
   server.registerTool(
     'list_fonts',
     {
-      title: 'List Workspace Fonts',
+      title: 'List Workspace & Built-in Fonts',
       description:
-        'List all fonts available in the project and optional artifact workspace (MCP-injected project/artifact fonts plus Design System fonts).',
+        'List all fonts available to the project and optional artifact: (1) workspace/Design System fonts, and (2) built-in curated EN/ZH fonts that Antielement Design pre-loads automatically and can be used directly in CSS font-family without calling inject_fonts.',
       inputSchema: {
         projectId: z.string().min(1),
         artifactId: z.string().optional().describe('Optional artifactId to include artifact-scoped fonts'),
@@ -675,11 +675,15 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     ({ projectId, artifactId }) =>
       runTool(async () => {
         const result = await proxy.listFonts(projectId, artifactId);
-        return toolSuccess(
+        const builtinFonts = result.builtinFonts ?? [...BUILTIN_CURATED_FONTS];
+        const builtinSummary = builtinFonts.map((f) => f.family).join(', ');
+        const workspaceSummary =
           result.fonts.length === 0
-            ? `No workspace fonts found in project "${projectId}". Use inject_fonts to add candidate fonts.`
-            : `Found ${result.fonts.length} workspace font(s) in "${projectId}": ${result.fonts.map((f) => `${f.family} (${f.scope})`).join(', ')}.`,
-          { ...result },
+            ? `No custom workspace fonts in project "${projectId}".`
+            : `Found ${result.fonts.length} workspace font(s) in "${projectId}": ${result.fonts.map((f) => `${f.family} (${f.scope})`).join(', ')}.`;
+        return toolSuccess(
+          `${workspaceSummary} Built-in curated fonts ready to use directly in CSS font-family (no inject_fonts needed): ${builtinSummary}.`,
+          { ...result, builtinFonts },
         );
       }),
   );
@@ -687,9 +691,9 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
   server.registerTool(
     'inject_fonts',
     {
-      title: 'Inject Fonts into Project or Artifact Workspace',
+      title: 'Inject Custom Fonts into Project or Artifact Workspace',
       description:
-        'Inject 1..N candidate fonts (local .woff2/.woff/.ttf/.otf via sourcePath, base64, https fontUrl, Google Fonts name, or https cssUrl) into the project or artifact workspace. Desktop hot-loads them immediately into the canvas and font picker for live visual comparison.',
+        'Inject 1..N additional custom/candidate fonts (local .woff2/.woff/.ttf/.otf via sourcePath, base64, https fontUrl, Google Fonts name, or https cssUrl) into the project or artifact workspace. Note: built-in curated EN/ZH fonts (Google Sans, Inter, Plus Jakarta Sans, Space Grotesk, Playfair Display, Instrument Serif, JetBrains Mono, MiSans, Noto Sans SC, Noto Serif SC, LXGW WenKai, Smiley Sans Oblique) are already pre-loaded automatically and do NOT need inject_fonts.',
       inputSchema: {
         projectId: z.string().min(1),
         scope: z
