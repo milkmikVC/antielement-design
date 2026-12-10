@@ -6,7 +6,12 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { strToU8, zipSync } from 'fflate';
 import { WebSocket } from 'ws';
 import {
+  getArtifactArchivePath,
+  getArtifactDir,
   getDaemonInfoPath,
+  getThumbnailArtifactPrefix,
+  getThumbnailCacheDir,
+  type ArchiveArtifactResult,
   type ArtifactDetail,
   type CommentItem,
   type DaemonWsEvent,
@@ -1609,6 +1614,214 @@ describe('local daemon server', () => {
     const dsArt = (await dsArtRes.json()) as ArtifactDetail;
     expect(dsArt.html).toContain('font-family: "Editorial Display"');
     expect(dsArt.html).toContain('--font-editorial-display: "Editorial Display", serif;');
+  });
+
+  it('compresses artifacts into zip archives, prunes thumbnail caches, enforces 409/423 guards, and restores losslessly', async () => {
+    const { baseUrl, homeDir } = await setupTestDaemon();
+
+    await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'arch-proj', name: 'Archive Project' }),
+    });
+
+    const largeHtml = `<!doctype html>
+<html>
+  <body>
+    <section data-ae-frame="main" data-title="Main" data-width="1440">
+      ${'<div class="card"><h2>Design exploration card</h2><p>Repeated structured content for high compression ratio.</p></div>\n'.repeat(160)}
+    </section>
+    <script>
+      const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{"accentColor":"#D97757"}/*EDITMODE-END*/;
+    </script>
+  </body>
+</html>`;
+
+    await fetch(`${baseUrl}/api/projects/arch-proj/artifacts/hero-v1`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Hero V1', html: largeHtml, pinned: true }),
+    });
+
+    // Add a comment, a frame lock, and an artifact-scoped font to verify full directory round-trip
+    await fetch(`${baseUrl}/api/projects/arch-proj/artifacts/hero-v1/comments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        anchor: { frameId: 'main', xRatio: 0.25, yRatio: 0.4 },
+        body: 'Keep this spacing',
+      }),
+    });
+    await fetch(`${baseUrl}/api/projects/arch-proj/artifacts/hero-v1/locks`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ frames: ['main'], elements: [] }),
+    });
+    await fetch(`${baseUrl}/api/projects/arch-proj/fonts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        scope: 'artifact',
+        artifactId: 'hero-v1',
+        fonts: [{ family: 'Test Mono', contentBase64: Buffer.from('wOF2-test-font').toString('base64') }],
+      }),
+    });
+
+    // Seed a cached thumbnail file for this artifact and another artifact
+    const thumbDir = getThumbnailCacheDir(homeDir);
+    await fs.mkdir(thumbDir, { recursive: true });
+    const targetThumb = path.join(
+      thumbDir,
+      `${getThumbnailArtifactPrefix('arch-proj', 'hero-v1')}abc123_1440x900.jpg`,
+    );
+    const otherThumb = path.join(
+      thumbDir,
+      `${getThumbnailArtifactPrefix('arch-proj', 'other-art')}def456_1440x900.jpg`,
+    );
+    await fs.writeFile(targetThumb, Buffer.from('fake-jpeg-data'));
+    await fs.writeFile(otherThumb, Buffer.from('other-jpeg-data'));
+
+    // Locked artifact cannot be archived (423)
+    await fetch(`${baseUrl}/api/projects/arch-proj/artifacts/hero-v1`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ locked: true }),
+    });
+    const lockedArchiveRes = await fetch(
+      `${baseUrl}/api/projects/arch-proj/artifacts/hero-v1/archive`,
+      { method: 'POST' },
+    );
+    expect(lockedArchiveRes.status).toBe(423);
+
+    // Unlock and archive
+    await fetch(`${baseUrl}/api/projects/arch-proj/artifacts/hero-v1`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ locked: false }),
+    });
+
+    const archiveRes = await fetch(
+      `${baseUrl}/api/projects/arch-proj/artifacts/hero-v1/archive`,
+      { method: 'POST' },
+    );
+    expect(archiveRes.status).toBe(200);
+    const archiveJson = (await archiveRes.json()) as ArchiveArtifactResult;
+    expect(archiveJson.meta.archived).toBe(true);
+    expect(archiveJson.meta.archivedAt).toBeTruthy();
+    expect(archiveJson.originalBytes).toBeGreaterThan(10_000);
+    expect(archiveJson.compressedBytes).toBeLessThan(archiveJson.originalBytes / 3);
+    expect(archiveJson.savedBytes).toBe(archiveJson.originalBytes - archiveJson.compressedBytes);
+
+    // Expanded dir removed, zip created, only target artifact thumbnail removed
+    const expandedExists = await fs
+      .stat(getArtifactDir('arch-proj', 'hero-v1', homeDir))
+      .then(() => true)
+      .catch(() => false);
+    const archiveExists = await fs
+      .stat(getArtifactArchivePath('arch-proj', 'hero-v1', homeDir))
+      .then(() => true)
+      .catch(() => false);
+    const targetThumbExists = await fs
+      .stat(targetThumb)
+      .then(() => true)
+      .catch(() => false);
+    const otherThumbExists = await fs
+      .stat(otherThumb)
+      .then(() => true)
+      .catch(() => false);
+    expect(expandedExists).toBe(false);
+    expect(archiveExists).toBe(true);
+    expect(targetThumbExists).toBe(false);
+    expect(otherThumbExists).toBe(true);
+
+    // Archived artifact rejects GET, PUT, PATCH, comments, locks, and /api/studio/open with 409
+    expect((await fetch(`${baseUrl}/api/projects/arch-proj/artifacts/hero-v1`)).status).toBe(409);
+    expect(
+      (
+        await fetch(`${baseUrl}/api/projects/arch-proj/artifacts/hero-v1`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ html: '<html></html>' }),
+        })
+      ).status,
+    ).toBe(409);
+    expect(
+      (
+        await fetch(`${baseUrl}/api/projects/arch-proj/artifacts/hero-v1`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title: 'Should Fail' }),
+        })
+      ).status,
+    ).toBe(409);
+    expect(
+      (await fetch(`${baseUrl}/api/projects/arch-proj/artifacts/hero-v1/comments`)).status,
+    ).toBe(409);
+    expect(
+      (await fetch(`${baseUrl}/api/projects/arch-proj/artifacts/hero-v1/locks`)).status,
+    ).toBe(409);
+    expect(
+      (
+        await fetch(`${baseUrl}/api/studio/open`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ projectId: 'arch-proj', artifactId: 'hero-v1' }),
+        })
+      ).status,
+    ).toBe(409);
+
+    // Unarchive restores HTML, comments, locks, fonts, and cleans up zip archive
+    const unarchiveRes = await fetch(
+      `${baseUrl}/api/projects/arch-proj/artifacts/hero-v1/unarchive`,
+      { method: 'POST' },
+    );
+    expect(unarchiveRes.status).toBe(200);
+    const unarchiveJson = (await unarchiveRes.json()) as { meta: ProjectManifest['artifacts'][number] };
+    expect(unarchiveJson.meta.archived).toBeUndefined();
+    expect(unarchiveJson.meta.archivedAt).toBeUndefined();
+    expect(unarchiveJson.meta.archiveCompressedBytes).toBeUndefined();
+    expect(unarchiveJson.meta.pinned).toBe(true);
+
+    const archiveStillExists = await fs
+      .stat(getArtifactArchivePath('arch-proj', 'hero-v1', homeDir))
+      .then(() => true)
+      .catch(() => false);
+    expect(archiveStillExists).toBe(false);
+
+    const restoredRes = await fetch(`${baseUrl}/api/projects/arch-proj/artifacts/hero-v1`);
+    expect(restoredRes.status).toBe(200);
+    const restoredDetail = (await restoredRes.json()) as ArtifactDetail;
+    expect(restoredDetail.html).toBe(largeHtml);
+    expect(restoredDetail.comments).toHaveLength(1);
+    expect(restoredDetail.comments[0]?.body).toBe('Keep this spacing');
+    expect(restoredDetail.locks.frames).toEqual(['main']);
+
+    const restoredFontsRes = await fetch(
+      `${baseUrl}/api/projects/arch-proj/fonts?artifactId=hero-v1`,
+    );
+    expect(restoredFontsRes.status).toBe(200);
+    const restoredFonts = (await restoredFontsRes.json()) as {
+      fonts: Array<{ family: string; scope: string }>;
+    };
+    expect(
+      restoredFonts.fonts.some((f) => f.family === 'Test Mono' && f.scope === 'artifact'),
+    ).toBe(true);
+
+    // Re-archive and directly delete archived artifact (removes zip + manifest entry)
+    const reArchiveRes = await fetch(
+      `${baseUrl}/api/projects/arch-proj/artifacts/hero-v1/archive`,
+      { method: 'POST' },
+    );
+    expect(reArchiveRes.status).toBe(200);
+    const deleteRes = await fetch(`${baseUrl}/api/projects/arch-proj/artifacts/hero-v1`, {
+      method: 'DELETE',
+    });
+    expect(deleteRes.status).toBe(200);
+    const zipAfterDelete = await fs
+      .stat(getArtifactArchivePath('arch-proj', 'hero-v1', homeDir))
+      .then(() => true)
+      .catch(() => false);
+    expect(zipAfterDelete).toBe(false);
   });
 
   it('automatically increments to the next free port when preferred ports are occupied', async () => {

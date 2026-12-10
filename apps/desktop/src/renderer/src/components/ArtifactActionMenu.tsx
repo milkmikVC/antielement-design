@@ -20,6 +20,7 @@ interface ArtifactActionMenuProps {
   variant?: 'card' | 'row';
   onTogglePin: () => Promise<void> | void;
   onToggleLock: () => Promise<void> | void;
+  onToggleArchive: () => Promise<void> | void;
   onOpenRename: () => void;
   onDuplicate: () => Promise<void> | void;
   onCopyId: () => Promise<void> | void;
@@ -35,6 +36,7 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
   variant = 'card',
   onTogglePin,
   onToggleLock,
+  onToggleArchive,
   onOpenRename,
   onDuplicate,
   onCopyId,
@@ -44,6 +46,7 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [menuView, setMenuView] = useState<'main' | 'move'>('main');
+  const isArchived = Boolean(artifact.archived);
 
   const handleOpenChange = (nextOpen: boolean) => {
     setOpen(nextOpen);
@@ -66,27 +69,42 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
         return;
       }
       const key = e.key.toLowerCase();
-      if (key === 'p') {
+      if (key === 'a' && !busy && (!artifact.locked || isArchived)) {
         e.preventDefault();
         setOpen(false);
-        void onTogglePin();
-      } else if (key === 'l') {
-        e.preventDefault();
-        setOpen(false);
-        void onToggleLock();
-      } else if (key === 'r' && !artifact.locked) {
-        e.preventDefault();
-        setOpen(false);
-        onOpenRename();
+        void onToggleArchive();
       } else if (key === 'c') {
         e.preventDefault();
         setOpen(false);
         void onCopyId();
+      } else if (!isArchived && key === 'p' && !busy) {
+        e.preventDefault();
+        setOpen(false);
+        void onTogglePin();
+      } else if (!isArchived && key === 'l' && !busy) {
+        e.preventDefault();
+        setOpen(false);
+        void onToggleLock();
+      } else if (!isArchived && key === 'r' && !busy && !artifact.locked) {
+        e.preventDefault();
+        setOpen(false);
+        onOpenRename();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, menuView, artifact.locked, onTogglePin, onToggleLock, onOpenRename, onCopyId]);
+  }, [
+    open,
+    menuView,
+    busy,
+    artifact.locked,
+    isArchived,
+    onTogglePin,
+    onToggleLock,
+    onToggleArchive,
+    onOpenRename,
+    onCopyId,
+  ]);
 
   const itemClass =
     'flex w-full cursor-pointer items-center justify-between rounded-[10px] px-2.5 py-2 text-[13.5px] font-normal text-foreground transition-colors hover:bg-black/[0.055] disabled:pointer-events-none disabled:opacity-45';
@@ -125,109 +143,172 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
       >
           {menuView === 'main' ? (
             <div role="menu" aria-label={t('actionMenu.optionsAria')} className="space-y-0.5">
-              <button
-                type="button"
-                role="menuitem"
-                disabled={busy}
-                onClick={() => {
-                  handleOpenChange(false);
-                  void onTogglePin();
-                }}
-                className={itemClass}
-              >
-                <span className="flex items-center gap-2.5">
-                  <Icon
-                    icon={artifact.pinned ? 'lucide:pin-off' : 'lucide:pin'}
-                    className="h-4 w-4 shrink-0 text-foreground"
-                  />
-                  <span>{artifact.pinned ? t('actionMenu.unpin') : t('actionMenu.pin')}</span>
-                </span>
-                <span className="text-[12px] font-medium text-subtle-foreground">P</span>
-              </button>
+              {isArchived ? (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={busy}
+                    onClick={() => {
+                      handleOpenChange(false);
+                      void onToggleArchive();
+                    }}
+                    className={itemClass}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Icon
+                        icon="lucide:archive-restore"
+                        className="h-4 w-4 shrink-0 text-accent"
+                      />
+                      <span>{t('actionMenu.unarchive')}</span>
+                    </span>
+                    <span className="text-[12px] font-medium text-subtle-foreground">A</span>
+                  </button>
 
-              <button
-                type="button"
-                role="menuitem"
-                disabled={busy}
-                onClick={() => {
-                  handleOpenChange(false);
-                  void onToggleLock();
-                }}
-                className={itemClass}
-              >
-                <span className="flex items-center gap-2.5">
-                  <Icon
-                    icon={artifact.locked ? 'lucide:lock-open' : 'lucide:lock'}
-                    className={`h-4 w-4 shrink-0 ${artifact.locked ? 'text-amber-600' : 'text-foreground'}`}
-                  />
-                  <span>{artifact.locked ? t('common.unlock') : t('common.lock')}</span>
-                </span>
-                <span className="text-[12px] font-medium text-subtle-foreground">L</span>
-              </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      handleOpenChange(false);
+                      void onCopyId();
+                    }}
+                    className={itemClass}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Icon icon="lucide:link-2" className="h-4 w-4 shrink-0 text-foreground" />
+                      <span>{t('actionMenu.copyId')}</span>
+                    </span>
+                    <span className="text-[12px] font-medium text-subtle-foreground">C</span>
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={busy}
+                    onClick={() => {
+                      handleOpenChange(false);
+                      void onTogglePin();
+                    }}
+                    className={itemClass}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Icon
+                        icon={artifact.pinned ? 'lucide:pin-off' : 'lucide:pin'}
+                        className="h-4 w-4 shrink-0 text-foreground"
+                      />
+                      <span>{artifact.pinned ? t('actionMenu.unpin') : t('actionMenu.pin')}</span>
+                    </span>
+                    <span className="text-[12px] font-medium text-subtle-foreground">P</span>
+                  </button>
 
-              <button
-                type="button"
-                role="menuitem"
-                disabled={busy || Boolean(artifact.locked)}
-                title={artifact.locked ? t('actionMenu.unlockFirst') : undefined}
-                onClick={() => {
-                  handleOpenChange(false);
-                  onOpenRename();
-                }}
-                className={itemClass}
-              >
-                <span className="flex items-center gap-2.5">
-                  <Icon icon="lucide:pencil" className="h-4 w-4 shrink-0 text-foreground" />
-                  <span>{t('actionMenu.rename')}</span>
-                </span>
-                <span className="text-[12px] font-medium text-subtle-foreground">R</span>
-              </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={busy}
+                    onClick={() => {
+                      handleOpenChange(false);
+                      void onToggleLock();
+                    }}
+                    className={itemClass}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Icon
+                        icon={artifact.locked ? 'lucide:lock-open' : 'lucide:lock'}
+                        className={`h-4 w-4 shrink-0 ${artifact.locked ? 'text-amber-600' : 'text-foreground'}`}
+                      />
+                      <span>{artifact.locked ? t('common.unlock') : t('common.lock')}</span>
+                    </span>
+                    <span className="text-[12px] font-medium text-subtle-foreground">L</span>
+                  </button>
 
-              <button
-                type="button"
-                role="menuitem"
-                disabled={busy}
-                onClick={() => {
-                  handleOpenChange(false);
-                  void onDuplicate();
-                }}
-                className={itemClass}
-              >
-                <span className="flex items-center gap-2.5">
-                  <Icon icon="lucide:copy" className="h-4 w-4 shrink-0 text-foreground" />
-                  <span>{t('actionMenu.duplicate')}</span>
-                </span>
-              </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={busy || Boolean(artifact.locked)}
+                    title={artifact.locked ? t('actionMenu.unlockFirst') : undefined}
+                    onClick={() => {
+                      handleOpenChange(false);
+                      onOpenRename();
+                    }}
+                    className={itemClass}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Icon icon="lucide:pencil" className="h-4 w-4 shrink-0 text-foreground" />
+                      <span>{t('actionMenu.rename')}</span>
+                    </span>
+                    <span className="text-[12px] font-medium text-subtle-foreground">R</span>
+                  </button>
 
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  handleOpenChange(false);
-                  void onCopyId();
-                }}
-                className={itemClass}
-              >
-                <span className="flex items-center gap-2.5">
-                  <Icon icon="lucide:link-2" className="h-4 w-4 shrink-0 text-foreground" />
-                  <span>{t('actionMenu.copyId')}</span>
-                </span>
-                <span className="text-[12px] font-medium text-subtle-foreground">C</span>
-              </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={busy}
+                    onClick={() => {
+                      handleOpenChange(false);
+                      void onDuplicate();
+                    }}
+                    className={itemClass}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Icon icon="lucide:copy" className="h-4 w-4 shrink-0 text-foreground" />
+                      <span>{t('actionMenu.duplicate')}</span>
+                    </span>
+                  </button>
 
-              <button
-                type="button"
-                role="menuitem"
-                disabled={busy}
-                onClick={() => setMenuView('move')}
-                className={itemClass}
-              >
-                <span className="flex items-center gap-2.5">
-                  <Icon icon="lucide:forward" className="h-4 w-4 shrink-0 text-foreground" />
-                  <span>{t('actionMenu.moveTo')}</span>
-                </span>
-                <Icon icon="heroicons:chevron-right" className="h-3.5 w-3.5 text-subtle-foreground" />
-              </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      handleOpenChange(false);
+                      void onCopyId();
+                    }}
+                    className={itemClass}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Icon icon="lucide:link-2" className="h-4 w-4 shrink-0 text-foreground" />
+                      <span>{t('actionMenu.copyId')}</span>
+                    </span>
+                    <span className="text-[12px] font-medium text-subtle-foreground">C</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={busy}
+                    onClick={() => setMenuView('move')}
+                    className={itemClass}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Icon icon="lucide:forward" className="h-4 w-4 shrink-0 text-foreground" />
+                      <span>{t('actionMenu.moveTo')}</span>
+                    </span>
+                    <Icon
+                      icon="heroicons:chevron-right"
+                      className="h-3.5 w-3.5 text-subtle-foreground"
+                    />
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={busy || Boolean(artifact.locked)}
+                    title={artifact.locked ? t('actionMenu.unlockFirst') : undefined}
+                    onClick={() => {
+                      handleOpenChange(false);
+                      void onToggleArchive();
+                    }}
+                    className={itemClass}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Icon icon="lucide:archive" className="h-4 w-4 shrink-0 text-foreground" />
+                      <span>{t('actionMenu.archive')}</span>
+                    </span>
+                    <span className="text-[12px] font-medium text-subtle-foreground">A</span>
+                  </button>
+                </>
+              )}
 
               <div className="my-1.5 h-px bg-border" />
 
@@ -558,6 +639,180 @@ export const DeleteArtifactDialog: React.FC<DeleteArtifactDialogProps> = ({
           </Button>
           <Button variant="danger" disabled={submitting} onClick={() => void handleConfirm()}>
             {submitting ? t('common.deleting') : t('common.delete')}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export function formatStorageBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    return '0 B';
+  }
+  if (bytes < 1024) {
+    return `${Math.round(bytes)} B`;
+  }
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(bytes >= 100 * 1024 ? 0 : 1)} KB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+interface RestoreArtifactDialogProps {
+  entry: ArtifactActionEntry | null;
+  onClose: () => void;
+  onRestore: (
+    projectId: string,
+    artifact: ArtifactMeta,
+    openAfterRestore: boolean,
+  ) => Promise<void>;
+}
+
+export const RestoreArtifactDialog: React.FC<RestoreArtifactDialogProps> = ({
+  entry,
+  onClose,
+  onRestore,
+}) => {
+  const { locale, t } = useI18n();
+  const [submittingMode, setSubmittingMode] = useState<'only' | 'open' | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const submitting = submittingMode !== null;
+
+  useEffect(() => {
+    if (!entry) {
+      return;
+    }
+    setError(null);
+    setSubmittingMode(null);
+  }, [entry]);
+
+  useEffect(() => {
+    if (!entry) {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submitting) {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [entry, submitting, onClose]);
+
+  if (!entry) {
+    return null;
+  }
+
+  const handleAction = async (openAfterRestore: boolean) => {
+    if (submitting) {
+      return;
+    }
+    setSubmittingMode(openAfterRestore ? 'open' : 'only');
+    setError(null);
+    try {
+      await onRestore(entry.project.id, entry.artifact, openAfterRestore);
+      onClose();
+    } catch (err) {
+      console.error('Failed to restore archived artifact:', err);
+      setError(sanitizeErrorForUser(err, 'unarchive-artifact', locale).message);
+    } finally {
+      setSubmittingMode(null);
+    }
+  };
+
+  const hasSizeStats =
+    typeof entry.artifact.archiveCompressedBytes === 'number' &&
+    typeof entry.artifact.archiveOriginalBytes === 'number' &&
+    entry.artifact.archiveOriginalBytes > 0;
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="ae-restore-artifact-title"
+      aria-describedby="ae-restore-artifact-desc"
+      onClick={() => {
+        if (!submitting) {
+          onClose();
+        }
+      }}
+      className="ae-fade-in ae-no-drag fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-xs"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="ae-dialog-in w-full max-w-[440px] rounded-2xl border border-border-strong bg-surface p-5 text-foreground shadow-[0_24px_64px_rgba(17,19,24,0.18)]"
+      >
+        <div className="flex items-start gap-3">
+          <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-border bg-surface-elevated text-accent">
+            <Icon icon="lucide:archive-restore" className="h-4.5 w-4.5" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <h2
+              id="ae-restore-artifact-title"
+              className="text-[15px] font-semibold tracking-[-0.02em] text-foreground"
+            >
+              {t('actionMenu.restoreTitle', { title: entry.artifact.title })}
+            </h2>
+            <p
+              id="ae-restore-artifact-desc"
+              className="mt-1 text-[13px] leading-relaxed text-muted-foreground"
+            >
+              {t('actionMenu.restoreDescBefore')}
+              <span className="font-medium text-foreground">{entry.project.name}</span>
+              {t('actionMenu.restoreDescAfter')}
+            </p>
+            {hasSizeStats ? (
+              <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-elevated px-2.5 py-1 text-[11.5px] tabular-nums text-muted-foreground">
+                <Icon icon="lucide:archive" className="h-3.5 w-3.5 text-subtle-foreground" />
+                <span>
+                  {t('actionMenu.restoreStorageSummary', {
+                    compressed: formatStorageBytes(entry.artifact.archiveCompressedBytes!),
+                    original: formatStorageBytes(entry.artifact.archiveOriginalBytes!),
+                  })}
+                </span>
+              </div>
+            ) : null}
+          </div>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-7 w-7 shrink-0 rounded-lg text-muted-foreground"
+            disabled={submitting}
+            onClick={onClose}
+            aria-label={t('actionMenu.closeRestoreAria')}
+          >
+            <Icon icon="heroicons:x-mark" className="h-4 w-4" />
+          </Button>
+        </div>
+
+        {error ? (
+          <div className="mt-3 rounded-lg border border-danger/30 bg-danger-soft px-3 py-2 text-[12px] text-danger">
+            {error}
+          </div>
+        ) : null}
+
+        <div className="mt-5 flex items-center justify-end gap-2">
+          <Button variant="ghost" disabled={submitting} onClick={onClose}>
+            {t('common.cancel')}
+          </Button>
+          <Button
+            variant="default"
+            disabled={submitting}
+            onClick={() => void handleAction(false)}
+          >
+            {submittingMode === 'only' ? t('actionMenu.restoring') : t('actionMenu.restoreOnly')}
+          </Button>
+          <Button
+            variant="primary"
+            disabled={submitting}
+            className="bg-[#14161b] text-white hover:bg-[#232730]"
+            onClick={() => void handleAction(true)}
+          >
+            {submittingMode === 'open'
+              ? t('actionMenu.restoring')
+              : t('actionMenu.restoreAndOpen')}
           </Button>
         </div>
       </div>

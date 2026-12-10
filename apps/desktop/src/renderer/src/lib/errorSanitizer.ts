@@ -8,6 +8,8 @@ export type ErrorContext =
   | 'rename-artifact'
   | 'duplicate-artifact'
   | 'move-artifact'
+  | 'archive-artifact'
+  | 'unarchive-artifact'
   | 'delete-artifact'
   | 'import'
   | 'export'
@@ -57,6 +59,16 @@ const CONTEXT_COPY_EN: Record<ErrorContext, UserFacingError> = {
     title: 'Could not move artifact',
     message: 'This artifact could not be moved to the selected project.',
     suggestion: 'Make sure the destination project is available and try again.',
+  },
+  'archive-artifact': {
+    title: 'Could not archive artifact',
+    message: 'This artifact could not be compressed and archived right now.',
+    suggestion: 'Make sure the artifact is unlocked and try again.',
+  },
+  'unarchive-artifact': {
+    title: 'Could not restore artifact',
+    message: 'This archived artifact could not be decompressed right now.',
+    suggestion: 'Check available disk space and try restoring again.',
   },
   'delete-artifact': {
     title: 'Could not delete artifact',
@@ -131,6 +143,16 @@ const CONTEXT_COPY_ZH_CN: Record<ErrorContext, UserFacingError> = {
     message: '无法将该设计稿移动到所选项目。',
     suggestion: '请确认目标项目可用后重试。',
   },
+  'archive-artifact': {
+    title: '无法归档设计稿',
+    message: '暂时无法压缩归档该设计稿。',
+    suggestion: '请确认设计稿未锁定后重试。',
+  },
+  'unarchive-artifact': {
+    title: '无法恢复设计稿',
+    message: '暂时无法解压还原该已归档设计稿。',
+    suggestion: '请检查可用磁盘空间后重试。',
+  },
   'delete-artifact': {
     title: '无法删除设计稿',
     message: '暂时无法删除该设计稿。',
@@ -178,6 +200,8 @@ interface LocalizedPatternCopy {
   defaultRetrySuggestion: string;
   lockedMessage: string;
   lockedSuggestion: string;
+  archivedMessage: string;
+  archivedSuggestion: string;
   permissionMessage: string;
   permissionSuggestion: string;
   diskFullMessage: string;
@@ -195,6 +219,8 @@ const PATTERN_COPY_BY_LOCALE: Record<SupportedLocale, LocalizedPatternCopy> = {
     defaultRetrySuggestion: 'Please try again.',
     lockedMessage: 'This item is locked. Unlock it first to make changes.',
     lockedSuggestion: 'Use the lock toggle on the canvas or home card to unlock it.',
+    archivedMessage: 'This artifact is archived and compressed on disk.',
+    archivedSuggestion: 'Unarchive it from Home before opening or editing.',
     permissionMessage: 'Access to the requested location is restricted.',
     permissionSuggestion: 'Choose a writable folder such as Downloads or Desktop and try again.',
     diskFullMessage: 'There is not enough free storage space to complete this action.',
@@ -210,6 +236,8 @@ const PATTERN_COPY_BY_LOCALE: Record<SupportedLocale, LocalizedPatternCopy> = {
     defaultRetrySuggestion: '请重试。',
     lockedMessage: '当前内容已锁定，请先解锁后再进行修改。',
     lockedSuggestion: '请在画布右上角或首页卡片菜单中点击解锁图标后再试。',
+    archivedMessage: '该设计稿已归档压缩存储。',
+    archivedSuggestion: '请先在首页取消归档恢复后再打开或编辑。',
     permissionMessage: '没有权限访问目标位置。',
     permissionSuggestion: '请选择“下载”或“桌面”等可写文件夹后重试。',
     diskFullMessage: '可用磁盘空间不足，无法完成此操作。',
@@ -263,6 +291,14 @@ export function sanitizeErrorForUser(
       title: base.title,
       message: patternCopy.lockedMessage,
       suggestion: patternCopy.lockedSuggestion,
+    };
+  }
+
+  if (/\b(409|archived)\b/.test(raw)) {
+    return {
+      title: base.title,
+      message: patternCopy.archivedMessage,
+      suggestion: patternCopy.archivedSuggestion,
     };
   }
 

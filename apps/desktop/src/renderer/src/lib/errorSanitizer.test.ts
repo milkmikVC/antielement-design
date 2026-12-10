@@ -18,6 +18,8 @@ describe('sanitizeErrorForUser', () => {
     'rename-artifact',
     'duplicate-artifact',
     'move-artifact',
+    'archive-artifact',
+    'unarchive-artifact',
     'delete-artifact',
     'import',
     'export',
@@ -69,5 +71,8 @@ describe('sanitizeErrorForUser', () => {
 
     const lockedZh = sanitizeErrorForUser(new Error('423 Locked'), 'save', 'zh-CN');
     expect(lockedZh.message).toContain('已锁定');
+
+    const archivedZh = sanitizeErrorForUser(new Error('409 Artifact is archived'), 'load-artifact', 'zh-CN');
+    expect(archivedZh.message).toContain('已归档');
   });
 });
