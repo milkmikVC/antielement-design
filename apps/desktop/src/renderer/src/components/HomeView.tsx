@@ -3,6 +3,7 @@ import { Icon } from '@iconify/react';
 import type {
   AntigravityIntegrationStatus,
   AppUpdateState,
+  ArchiveArtifactResult,
   ArtifactDetail,
   ArtifactKind,
   ArtifactMeta,
@@ -18,7 +19,9 @@ import { buildThumbnailHtml, type ThumbnailPreviewPayload } from '../lib/singleC
 import {
   ArtifactActionMenu,
   DeleteArtifactDialog,
+  formatStorageBytes,
   RenameArtifactDialog,
+  RestoreArtifactDialog,
 } from './ArtifactActionMenu';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { Button } from './ui/button';
@@ -47,6 +50,12 @@ interface HomeViewProps {
   onOpenArtifact: (projectId: string, artifactId: string) => void;
   onTogglePin: (projectId: string, artifact: ArtifactMeta) => Promise<void>;
   onToggleLock: (projectId: string, artifact: ArtifactMeta) => Promise<void>;
+  onArchiveArtifact: (projectId: string, artifact: ArtifactMeta) => Promise<ArchiveArtifactResult>;
+  onUnarchiveArtifact: (
+    projectId: string,
+    artifact: ArtifactMeta,
+    options?: { openAfterRestore?: boolean; suppressErrorDialog?: boolean },
+  ) => Promise<void>;
   onRenameArtifact: (projectId: string, artifact: ArtifactMeta, nextTitle: string) => Promise<void>;
   onDuplicateArtifact: (projectId: string, artifact: ArtifactMeta) => Promise<void>;
   onMoveArtifact: (
@@ -189,6 +198,50 @@ const ArtifactThumbnailFallback: React.FC<{ artifact: ArtifactMeta; compact?: bo
         />
       </div>
       <div className="truncate text-[12px] font-semibold text-foreground">{artifact.title}</div>
+    </div>
+  );
+};
+
+const ArchivedArtifactPreview: React.FC<{ artifact: ArtifactMeta; compact?: boolean }> = ({
+  artifact,
+  compact = false,
+}) => {
+  const { t } = useI18n();
+  const compressed = artifact.archiveCompressedBytes;
+  const original = artifact.archiveOriginalBytes;
+  const savedPercent =
+    typeof compressed === 'number' && typeof original === 'number' && original > 0 && compressed < original
+      ? Math.round(((original - compressed) / original) * 100)
+      : null;
+
+  if (compact) {
+    return (
+      <div className="flex h-full w-full items-center justify-center bg-black/[0.035] text-muted-foreground">
+        <Icon icon="lucide:archive" className="h-3.5 w-3.5" />
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-black/[0.025] px-4 text-center">
+      <div className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-border-strong bg-surface/90 text-muted-foreground shadow-2xs">
+        <Icon icon="lucide:archive" className="h-5 w-5" />
+      </div>
+      <div className="space-y-0.5">
+        <div className="text-[12.5px] font-medium text-foreground/80">
+          {t('home.archivedStorageLabel')}
+        </div>
+        {typeof compressed === 'number' ? (
+          <div className="flex items-center justify-center gap-1.5 text-[11.5px] tabular-nums text-muted-foreground">
+            <span>{formatStorageBytes(compressed)}</span>
+            {savedPercent !== null && savedPercent > 0 ? (
+              <span className="rounded-full bg-black/[0.055] px-1.5 py-0.5 text-[10.5px] font-medium text-foreground/75">
+                {t('home.archivedSavedBadge', { percent: savedPercent })}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 };
@@ -521,6 +574,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onOpenArtifact,
   onTogglePin,
   onToggleLock,
+  onArchiveArtifact,
+  onUnarchiveArtifact,
   onRenameArtifact,
   onDuplicateArtifact,
   onMoveArtifact,
@@ -547,6 +602,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const [sortBy, setSortBy] = useState<HomeSortBy>('updated');
   const [typeFilter, setTypeFilter] = useState<HomeTypeFilter>('any');
   const [pinnedOnly, setPinnedOnly] = useState(false);
+  const [showArchived, setShowArchived] = useState(false);
 
   const [newMenuOpen, setNewMenuOpen] = useState(false);
   const [newMode, setNewMode] = useState<'project' | 'design' | 'design-system'>('project');
@@ -554,6 +610,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const [dragActive, setDragActive] = useState(false);
   const [renameTarget, setRenameTarget] = useState<HomeArtifactEntry | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<HomeArtifactEntry | null>(null);
+  const [restoreTarget, setRestoreTarget] = useState<HomeArtifactEntry | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -597,6 +654,36 @@ export const HomeView: React.FC<HomeViewProps> = ({
     }
   };
 
+  const handleToggleArchiveEntry = async (project: ProjectManifest, artifact: ArtifactMeta) => {
+    try {
+      if (artifact.archived) {
+        await onUnarchiveArtifact(project.id, artifact, { openAfterRestore: false });
+        showToast(t('home.toastUnarchived', { title: artifact.title }));
+        return;
+      }
+      const res = await onArchiveArtifact(project.id, artifact);
+      const compressed = formatStorageBytes(res.compressedBytes);
+      const savedPercent =
+        res.originalBytes > 0 && res.savedBytes > 0
+          ? Math.round((res.savedBytes / res.originalBytes) * 100)
+          : 0;
+      showToast(
+        savedPercent > 0
+          ? t('home.toastArchivedSaved', {
+              title: artifact.title,
+              compressed,
+              percent: savedPercent,
+            })
+          : t('home.toastArchived', {
+              title: artifact.title,
+              compressed,
+            }),
+      );
+    } catch {
+      // ErrorDialog is surfaced by App.tsx.
+    }
+  };
+
   const allEntries = useMemo<HomeArtifactEntry[]>(() => {
     const out: HomeArtifactEntry[] = [];
     for (const project of projects) {
@@ -607,9 +694,18 @@ export const HomeView: React.FC<HomeViewProps> = ({
     return out;
   }, [projects]);
 
+  const activeEntriesCount = useMemo(
+    () => allEntries.filter(({ artifact }) => !artifact.archived).length,
+    [allEntries],
+  );
+  const archivedEntriesCount = allEntries.length - activeEntriesCount;
+
   const filteredEntries = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
     const list = allEntries.filter(({ project, artifact }) => {
+      if (!showArchived && artifact.archived) {
+        return false;
+      }
       const artKind = artifact.kind ?? 'design';
       if (typeFilter !== 'any' && artKind !== typeFilter) {
         return false;
@@ -632,7 +728,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
       }
       return b.artifact.updatedAt.localeCompare(a.artifact.updatedAt);
     });
-  }, [allEntries, typeFilter, pinnedOnly, searchQuery, sortBy]);
+  }, [allEntries, showArchived, typeFilter, pinnedOnly, searchQuery, sortBy]);
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -668,7 +764,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
     }
   };
 
-  const activeFiltersCount = (typeFilter !== 'any' ? 1 : 0) + (pinnedOnly ? 1 : 0);
+  const activeFiltersCount =
+    (typeFilter !== 'any' ? 1 : 0) + (pinnedOnly ? 1 : 0) + (showArchived ? 1 : 0);
   const agyState = antigravityStatus?.state ?? 'not-installed';
   const agyConnected = agyState === 'connected';
   const agyDotClass =
@@ -753,7 +850,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
           <div className="inline-flex h-8.5 items-center gap-2 rounded-[10px] border border-border bg-surface px-3 text-[13.5px] font-semibold shadow-xs">
             <span>{t('home.artifacts')}</span>
             <span className="text-[12px] font-medium tabular-nums text-subtle-foreground">
-              {allEntries.length}
+              {showArchived ? allEntries.length : activeEntriesCount}
             </span>
           </div>
         </div>
@@ -992,9 +1089,21 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       </span>
                     </button>
 
-                    <div className="flex items-center justify-between px-3 py-3 text-[14px]">
+                    <div className="flex items-center justify-between border-b border-border/80 px-3 py-3 text-[14px]">
                       <span>{t('home.pinned')}</span>
                       <Switch checked={pinnedOnly} onCheckedChange={setPinnedOnly} />
+                    </div>
+
+                    <div className="flex items-center justify-between px-3 py-3 text-[14px]">
+                      <span className="flex items-center gap-1.5">
+                        <span>{t('home.showArchived')}</span>
+                        {archivedEntriesCount > 0 ? (
+                          <span className="rounded-full bg-black/[0.06] px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
+                            {archivedEntriesCount}
+                          </span>
+                        ) : null}
+                      </span>
+                      <Switch checked={showArchived} onCheckedChange={setShowArchived} />
                     </div>
                   </PopoverContent>
                 </Popover>
@@ -1064,56 +1173,107 @@ export const HomeView: React.FC<HomeViewProps> = ({
               </div>
             ) : filteredEntries.length === 0 ? (
               <div className="mx-auto mt-12 max-w-[420px] rounded-2xl border border-dashed border-border-strong p-6 text-center">
-                <p className="text-[13.5px] font-semibold text-foreground">
-                  {t('home.noMatchingTitle')}
-                </p>
-                <p className="mt-1 text-[12px] text-muted-foreground">
-                  {allEntries.length === 0
-                    ? t('home.noMatchingEmptyDesc')
-                    : t('home.noMatchingFilterDesc')}
-                </p>
-                <div className="mt-4 flex justify-center gap-2">
-                  {allEntries.length > 0 ? (
-                    <Button
-                      variant="outline"
-                      onClick={() => {
-                        setTypeFilter('any');
-                        setPinnedOnly(false);
-                        setSearchQuery('');
-                      }}
-                    >
-                      {t('home.resetFilters')}
-                    </Button>
-                  ) : (
-                    <Button
-                      variant="primary"
-                      disabled={busyAction}
-                      onClick={() => {
-                        const targetProj = projects[0]?.id;
-                        if (targetProj) {
-                          void onCreateStarterArtifact(
-                            targetProj,
-                            'design',
-                            t('home.starterArtifactTitle'),
-                          );
-                        }
-                      }}
-                    >
-                      <Icon icon="heroicons:plus" className="h-4 w-4" />
-                      {t('home.loadStarterArtifact')}
-                    </Button>
-                  )}
-                </div>
+                {activeEntriesCount === 0 && archivedEntriesCount > 0 && !showArchived ? (
+                  <>
+                    <div className="mx-auto mb-2.5 inline-flex h-9 w-9 items-center justify-center rounded-xl border border-border bg-surface-elevated text-muted-foreground">
+                      <Icon icon="lucide:archive" className="h-4.5 w-4.5" />
+                    </div>
+                    <p className="text-[13.5px] font-semibold text-foreground">
+                      {t('home.allArchivedTitle')}
+                    </p>
+                    <p className="mt-1 text-[12px] text-muted-foreground">
+                      {t('home.allArchivedDesc', { count: archivedEntriesCount })}
+                    </p>
+                    <div className="mt-4 flex justify-center gap-2">
+                      <Button variant="default" onClick={() => setShowArchived(true)}>
+                        <Icon icon="lucide:archive" className="h-3.5 w-3.5" />
+                        {t('home.showArchivedAction')}
+                      </Button>
+                      <Button
+                        variant="primary"
+                        disabled={busyAction}
+                        className="bg-[#14161b] text-white hover:bg-[#232730]"
+                        onClick={() => {
+                          const targetProj = projects[0]?.id;
+                          if (targetProj) {
+                            void onCreateStarterArtifact(
+                              targetProj,
+                              'design',
+                              t('home.starterArtifactTitle'),
+                            );
+                          }
+                        }}
+                      >
+                        <Icon icon="heroicons:plus" className="h-4 w-4" />
+                        {t('home.loadStarterArtifact')}
+                      </Button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <p className="text-[13.5px] font-semibold text-foreground">
+                      {t('home.noMatchingTitle')}
+                    </p>
+                    <p className="mt-1 text-[12px] text-muted-foreground">
+                      {allEntries.length === 0
+                        ? t('home.noMatchingEmptyDesc')
+                        : t('home.noMatchingFilterDesc')}
+                    </p>
+                    <div className="mt-4 flex justify-center gap-2">
+                      {allEntries.length > 0 ? (
+                        <Button
+                          variant="outline"
+                          onClick={() => {
+                            setTypeFilter('any');
+                            setPinnedOnly(false);
+                            setSearchQuery('');
+                          }}
+                        >
+                          {t('home.resetFilters')}
+                        </Button>
+                      ) : (
+                        <Button
+                          variant="primary"
+                          disabled={busyAction}
+                          onClick={() => {
+                            const targetProj = projects[0]?.id;
+                            if (targetProj) {
+                              void onCreateStarterArtifact(
+                                targetProj,
+                                'design',
+                                t('home.starterArtifactTitle'),
+                              );
+                            }
+                          }}
+                        >
+                          <Icon icon="heroicons:plus" className="h-4 w-4" />
+                          {t('home.loadStarterArtifact')}
+                        </Button>
+                      )}
+                    </div>
+                  </>
+                )}
               </div>
             ) : layoutView === 'grid' ? (
               <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
                 {filteredEntries.map(({ project, artifact }) => {
                   const isDs = artifact.kind === 'design-system';
+                  const isArchived = Boolean(artifact.archived);
                   return (
                     <div
                       key={`${project.id}/${artifact.id}`}
-                      onClick={() => onOpenArtifact(project.id, artifact.id)}
-                      className="group cursor-pointer rounded-[14px] border border-border bg-surface p-3 shadow-[0_1px_2px_rgba(17,19,24,0.025),0_6px_18px_rgba(17,19,24,0.04)] transition-all duration-150 hover:-translate-y-0.5 hover:border-border-strong hover:shadow-[0_12px_26px_rgba(17,19,24,0.075)]"
+                      onClick={() => {
+                        if (isArchived) {
+                          setRestoreTarget({ project, artifact });
+                        } else {
+                          onOpenArtifact(project.id, artifact.id);
+                        }
+                      }}
+                      className={`group cursor-pointer rounded-[14px] border p-3 shadow-[0_1px_2px_rgba(17,19,24,0.025),0_6px_18px_rgba(17,19,24,0.04)] transition-all duration-150 hover:-translate-y-0.5 hover:border-border-strong hover:shadow-[0_12px_26px_rgba(17,19,24,0.075)] ${
+                        isArchived
+                          ? 'border-dashed border-border-strong/80 bg-surface-elevated/60'
+                          : 'border-border bg-surface'
+                      }`}
                     >
                       <div
                         className="relative aspect-[16/10] overflow-hidden rounded-[9px] border border-black/[0.06] bg-surface-elevated"
@@ -1123,12 +1283,16 @@ export const HomeView: React.FC<HomeViewProps> = ({
                           backgroundSize: '14px 14px',
                         }}
                       >
-                        <ArtifactThumbnail
-                          projectId={project.id}
-                          artifact={artifact}
-                          daemonBaseUrl={daemonBaseUrl}
-                          fontFaceCss={fontFaceCss}
-                        />
+                        {isArchived ? (
+                          <ArchivedArtifactPreview artifact={artifact} />
+                        ) : (
+                          <ArtifactThumbnail
+                            projectId={project.id}
+                            artifact={artifact}
+                            daemonBaseUrl={daemonBaseUrl}
+                            fontFaceCss={fontFaceCss}
+                          />
+                        )}
                         <div className="absolute top-2.5 right-2.5 z-10">
                           <ArtifactActionMenu
                             variant="card"
@@ -1138,6 +1302,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                             busy={busyAction}
                             onTogglePin={() => onTogglePin(project.id, artifact)}
                             onToggleLock={() => onToggleLock(project.id, artifact)}
+                            onToggleArchive={() => handleToggleArchiveEntry(project, artifact)}
                             onOpenRename={() => setRenameTarget({ project, artifact })}
                             onDuplicate={async () => {
                               await onDuplicateArtifact(project.id, artifact);
@@ -1159,7 +1324,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       <div className="flex items-end justify-between gap-2 px-1 pt-3 pb-0.5">
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5">
-                            <span className="truncate text-[15px] font-semibold tracking-[-0.02em] text-foreground">
+                            <span
+                              className={`truncate text-[15px] font-semibold tracking-[-0.02em] ${
+                                isArchived ? 'text-muted-foreground' : 'text-foreground'
+                              }`}
+                            >
                               {artifact.title}
                             </span>
                             {artifact.locked ? (
@@ -1186,12 +1355,20 @@ export const HomeView: React.FC<HomeViewProps> = ({
                           </div>
                         </div>
 
-                        {isDs ? (
-                          <span className="inline-flex shrink-0 items-center gap-1 rounded-[6px] border border-black/[0.08] bg-black/[0.04] px-2 py-0.5 text-[11.5px] font-medium tracking-[-0.01em] text-[#3c404b]">
-                            <Icon icon="heroicons:swatch" className="h-3 w-3 text-[#6c717d]" />
-                            <span>{t('common.designSystem')}</span>
-                          </span>
-                        ) : null}
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {isArchived ? (
+                            <span className="inline-flex shrink-0 items-center gap-1 rounded-[6px] border border-border-strong bg-surface px-2 py-0.5 text-[11.5px] font-medium tracking-[-0.01em] text-muted-foreground">
+                              <Icon icon="lucide:archive" className="h-3 w-3" />
+                              <span>{t('common.archived')}</span>
+                            </span>
+                          ) : null}
+                          {isDs ? (
+                            <span className="inline-flex shrink-0 items-center gap-1 rounded-[6px] border border-black/[0.08] bg-black/[0.04] px-2 py-0.5 text-[11.5px] font-medium tracking-[-0.01em] text-[#3c404b]">
+                              <Icon icon="heroicons:swatch" className="h-3 w-3 text-[#6c717d]" />
+                              <span>{t('common.designSystem')}</span>
+                            </span>
+                          ) : null}
+                        </div>
                       </div>
                     </div>
                   );
@@ -1209,25 +1386,54 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 </div>
                 {filteredEntries.map(({ project, artifact }) => {
                   const isDs = artifact.kind === 'design-system';
+                  const isArchived = Boolean(artifact.archived);
                   return (
                     <div
                       key={`${project.id}/${artifact.id}`}
-                      onClick={() => onOpenArtifact(project.id, artifact.id)}
-                      className="group grid h-[66px] cursor-pointer grid-cols-[2.2fr_1.2fr_0.9fr_0.7fr_104px] items-center rounded-[10px] border-b border-black/[0.055] px-3 transition-colors last:border-b-0 hover:bg-surface-elevated"
+                      onClick={() => {
+                        if (isArchived) {
+                          setRestoreTarget({ project, artifact });
+                        } else {
+                          onOpenArtifact(project.id, artifact.id);
+                        }
+                      }}
+                      className={`group grid h-[66px] cursor-pointer grid-cols-[2.2fr_1.2fr_0.9fr_0.7fr_104px] items-center rounded-[10px] border-b border-black/[0.055] px-3 transition-colors last:border-b-0 hover:bg-surface-elevated ${
+                        isArchived ? 'opacity-85' : ''
+                      }`}
                     >
                       <div className="flex min-w-0 items-center gap-3.5 pr-3">
                         <div className="h-10 w-16 shrink-0 overflow-hidden rounded-[8px] border border-border bg-surface-elevated">
-                          <ArtifactThumbnail
-                            projectId={project.id}
-                            artifact={artifact}
-                            daemonBaseUrl={daemonBaseUrl}
-                            fontFaceCss={fontFaceCss}
-                            compact
-                          />
+                          {isArchived ? (
+                            <ArchivedArtifactPreview artifact={artifact} compact />
+                          ) : (
+                            <ArtifactThumbnail
+                              projectId={project.id}
+                              artifact={artifact}
+                              daemonBaseUrl={daemonBaseUrl}
+                              fontFaceCss={fontFaceCss}
+                              compact
+                            />
+                          )}
                         </div>
-                        <span className="truncate text-[14.5px] font-semibold tracking-[-0.02em] text-foreground">
+                        <span
+                          className={`truncate text-[14.5px] font-semibold tracking-[-0.02em] ${
+                            isArchived ? 'text-muted-foreground' : 'text-foreground'
+                          }`}
+                        >
                           {artifact.title}
                         </span>
+                        {isArchived ? (
+                          <span className="inline-flex shrink-0 items-center gap-1 rounded-[6px] border border-border-strong bg-surface-elevated px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+                            <Icon icon="lucide:archive" className="h-3 w-3" />
+                            <span>
+                              {typeof artifact.archiveCompressedBytes === 'number'
+                                ? t('home.archivedSizeCompact', {
+                                    compressed: formatStorageBytes(artifact.archiveCompressedBytes),
+                                  })
+                                : t('common.archived')}
+                            </span>
+                          </span>
+                        ) : null}
                         {artifact.locked ? (
                           <span title={t('common.locked')}>
                             <Icon icon="lucide:lock" className="h-3.5 w-3.5 shrink-0 text-amber-600" />
@@ -1261,7 +1467,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
                       <div className="flex items-center justify-end gap-1.5">
                         <span className="text-[12.5px] font-medium text-accent opacity-0 transition-opacity group-hover:opacity-100">
-                          {t('home.openArrow')}
+                          {isArchived ? t('home.restoreArrow') : t('home.openArrow')}
                         </span>
                         <ArtifactActionMenu
                           variant="row"
@@ -1271,6 +1477,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                           busy={busyAction}
                           onTogglePin={() => onTogglePin(project.id, artifact)}
                           onToggleLock={() => onToggleLock(project.id, artifact)}
+                          onToggleArchive={() => handleToggleArchiveEntry(project, artifact)}
                           onOpenRename={() => setRenameTarget({ project, artifact })}
                           onDuplicate={async () => {
                             await onDuplicateArtifact(project.id, artifact);
@@ -1306,6 +1513,20 @@ export const HomeView: React.FC<HomeViewProps> = ({
         entry={deleteTarget}
         onClose={() => setDeleteTarget(null)}
         onDelete={onDeleteArtifact}
+      />
+
+      <RestoreArtifactDialog
+        entry={restoreTarget}
+        onClose={() => setRestoreTarget(null)}
+        onRestore={async (projectId, artifact, openAfterRestore) => {
+          await onUnarchiveArtifact(projectId, artifact, {
+            openAfterRestore,
+            suppressErrorDialog: true,
+          });
+          if (!openAfterRestore) {
+            showToast(t('home.toastUnarchived', { title: artifact.title }));
+          }
+        }}
       />
 
       {toastMessage ? (

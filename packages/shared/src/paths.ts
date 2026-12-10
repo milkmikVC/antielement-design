@@ -81,6 +81,19 @@ export function getProjectArtifactsDir(projectId: string, homeDir?: string): str
   return path.join(getProjectDir(projectId, homeDir), 'artifacts');
 }
 
+export function getProjectArchivesDir(projectId: string, homeDir?: string): string {
+  return path.join(getProjectDir(projectId, homeDir), 'archives');
+}
+
+export function getArtifactArchivePath(
+  projectId: string,
+  artifactId: string,
+  homeDir?: string,
+): string {
+  assertSafeId(artifactId, 'artifactId');
+  return path.join(getProjectArchivesDir(projectId, homeDir), `${artifactId}.zip`);
+}
+
 export function getArtifactDir(
   projectId: string,
   artifactId: string,
@@ -148,4 +161,12 @@ export function getProjectVersionsDir(projectId: string, homeDir?: string): stri
 
 export function getThumbnailCacheDir(homeDir?: string): string {
   return path.join(getGlobalHomeDir(homeDir), 'cache', 'thumbnails');
+}
+
+function sanitizeThumbnailSegment(raw: string): string {
+  return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'item';
+}
+
+export function getThumbnailArtifactPrefix(projectId: string, artifactId: string): string {
+  return `${sanitizeThumbnailSegment(projectId)}__${sanitizeThumbnailSegment(artifactId)}__`;
 }

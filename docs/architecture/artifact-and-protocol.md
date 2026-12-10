@@ -1,8 +1,8 @@
 # Artifact 载体与通信协议
 
 > Status: Current
-> Last reviewed: 2026-12-07
-> Applies to: File layout, DESIGN.md format, EDITMODE/postMessage protocol, inline comment schema, 4-layer Lock contracts, and Phase 1 MCP/Skill contracts.
+> Last reviewed: 2026-12-11
+> Applies to: File layout, DESIGN.md format, EDITMODE/postMessage protocol, inline comment schema, 4-layer Lock contracts, compressed Artifact archive storage, and Phase 1 MCP/Skill contracts.
 
 > [!NOTE]
 > 本文件规范已在 Phase 1.1–1.4 全部随代码实现与端到端测试验证落地，状态由 `Draft` 转正为 `Current`。
@@ -26,6 +26,8 @@
 │       ├── locks.json           # 当前 Artifact 的页面（frames[]）与元素（elements[]）锁定集合
 │       ├── fonts/               # 可选：单画稿级工作区候选字体（fonts.json + 字体文件）
 │       └── design-system/       # 可选：当前 Design System Artifact 的结构化 v2 包（支持同项目多套 DS 并存）
+├── archives/
+│   └── <artifact-id>.zip        # 已归档 Artifact 的整目录压缩包（归档时删除原展开目录与缩略图缓存，恢复时原子解压还原）
 ├── versions/                    # 轻量快照目录（Phase 2 深化可视化 Diff）
 └── assets/                      # 本地图片、图标等静态资源
 ```
@@ -125,6 +127,7 @@ Daemon 默认绑定 `127.0.0.1` 并在 `~/.antielement-design/daemon.json` 暴�
 - **设计系统**：`GET|PUT /api/projects/:projectId/design-system`、`GET|PUT /api/projects/:projectId/design-system/package`、`GET /api/projects/:projectId/design-system/file`、`GET /api/projects/:projectId/artifacts/:artifactId/design-system`、`PATCH /api/projects/:projectId/artifacts/:artifactId/design-system/tokens`
 - **Artifact 与 EDITMODE / Frame 局部回写**：
   - `GET|PUT|PATCH|DELETE /api/projects/:projectId/artifacts/:artifactId`
+  - `POST /api/projects/:projectId/artifacts/:artifactId/archive` / `POST /api/projects/:projectId/artifacts/:artifactId/unarchive`（归档将 `artifacts/<id>/` 整目录打包压缩为 `archives/<id>.zip`，写入 `manifest.json` 归档元数据与体积统计并清理展开目录及 `~/.antielement-design/cache/thumbnails/` 缩略图缓存；已锁定 Artifact 返回 `423`，已归档 Artifact 在读写/打开/批注/锁接口返回 `409`，取消归档时原子解压还原全部文件并删除压缩包）
   - `GET /api/projects/:projectId/artifacts/:artifactId/raw`（返回 `text/html` 与严格沙箱 CSP 头）
   - `PATCH /api/projects/:projectId/artifacts/:artifactId/frames/:frameId`（受每项目异步互斥锁与 DOM 锁校验保护，支持 `createIfMissing` 追加画板）
   - `PATCH /api/projects/:projectId/artifacts/:artifactId/editmode`（受每项目异步互斥锁与原子写保护）
