@@ -1002,7 +1002,8 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
         projectId: z.string().min(1),
         jobId: z.string().min(1).describe('jobId returned by prepare_font_grid'),
         familyName: z.string().min(1).describe('Original CSS font-family name for the compiled typeface (never reuse a commercial trademark or upstream OFL reserved font name)'),
-        styleName: z.string().optional().describe('Optional style subfamily name (default: "Regular")'),
+        styleName: z.string().optional().describe('Optional style subfamily name (e.g. "Regular", "Medium", "Bold", "Bold Italic"; default: "Regular")'),
+        weightClass: z.number().int().min(100).max(900).optional().describe('Optional explicit OpenType weight class (100..900; inferred from styleName when omitted)'),
         gridImagePath: z
           .string()
           .optional()
@@ -1017,6 +1018,10 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
           .describe('Workspace injection scope (default: "project", shared across Antigravity and Codex)'),
         artifactId: z.string().optional().describe('Required when scope is "artifact"'),
         fontId: z.string().optional().describe('Optional stable fontId for in-place refinement updates'),
+        mergeMode: z
+          .enum(['auto', 'merge', 'replace'])
+          .optional()
+          .describe('Multi-batch behavior: "auto" (default) merges disjoint character batches into the existing forged font with the same family/style while replacing when refining the same jobId; "merge" always merges; "replace" starts fresh'),
         label: z.string().optional().describe('Optional short badge/label shown in FontPicker'),
         fallback: z
           .enum(['sans-serif', 'serif', 'monospace', 'cursive', 'fantasy', 'system-ui'])
@@ -1043,11 +1048,13 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
       jobId,
       familyName,
       styleName,
+      weightClass,
       gridImagePath,
       gridImageBase64,
       scope,
       artifactId,
       fontId,
+      mergeMode,
       label,
       fallback,
       note,
@@ -1061,11 +1068,13 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
           jobId,
           familyName,
           styleName,
+          weightClass,
           gridImagePath,
           gridImageBase64,
           scope,
           artifactId,
           fontId,
+          mergeMode,
           label,
           fallback,
           note,
@@ -1076,8 +1085,9 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
         });
         const warnNote =
           result.warnings.length > 0 ? ` Warnings: ${result.warnings.join(' | ')}` : '';
+        const mergeNote = result.mergedWithPrevious ? ', merged with previous batch' : '';
         return toolSuccess(
-          `Compiled "${result.familyName}" (${result.coveredChars.length} glyphs, TTF ${Math.round(result.ttfBytes / 1024)} KB, WOFF2 ${Math.round(result.woff2Bytes / 1024)} KB, alignment: ${result.alignmentMethod}, maxDrift: ${result.maxLineDriftPx}px)${result.autoInjected ? ` and injected into ${result.scope ?? 'project'} workspace` : ''}.${warnNote}`,
+          `Compiled "${result.familyName} ${result.styleName}" (${result.coveredChars.length} glyphs${mergeNote}, TTF ${Math.round(result.ttfBytes / 1024)} KB, WOFF2 ${Math.round(result.woff2Bytes / 1024)} KB, alignment: ${result.alignmentMethod}, maxDrift: ${result.maxLineDriftPx}px)${result.autoInjected ? ` and injected into ${result.scope ?? 'project'} workspace` : ''}.${warnNote}`,
           { ...result },
         );
       }),

@@ -67,6 +67,13 @@ declare module 'fontkit' {
     getVariation(coords: Record<string, number>): FontkitFont;
     hasGlyphForCodePoint(codePoint: number): boolean;
     glyphForCodePoint(codePoint: number): FontGlyph;
+    layout(
+      text: string,
+      features?: Record<string, boolean> | string[],
+    ): {
+      glyphs: FontGlyph[];
+      positions: Array<{ xAdvance: number; yAdvance: number; xOffset: number; yOffset: number }>;
+    };
   }
 
   export interface FontkitCollection {
@@ -80,6 +87,10 @@ declare module 'fontkit' {
 
 declare module 'svg2ttf' {
   export interface Svg2TtfOptions {
+    id?: string;
+    familyname?: string;
+    subfamilyname?: string;
+    fullname?: string;
     copyright?: string;
     description?: string;
     ts?: number;

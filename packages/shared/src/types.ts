@@ -762,6 +762,7 @@ export type WorkspaceFontFallback =
 
 export interface WorkspaceFontForgeMeta {
   jobId: string;
+  revision?: string;
   mode: 'latin' | 'cjk';
   coveredChars: string[];
   charsetSummary: string;
@@ -770,6 +771,7 @@ export interface WorkspaceFontForgeMeta {
   generatedByHost?: AiHostId;
   ttfFile?: string;
   licenseFile?: string;
+  glyphsFile?: string;
   styleSummary?: string;
 }
 
@@ -889,11 +891,13 @@ export interface CompileFontFromGridRequest {
   jobId: string;
   familyName: string;
   styleName?: string;
+  weightClass?: number;
   gridImagePath?: string;
   gridImageBase64?: string;
   scope?: 'project' | 'artifact';
   artifactId?: string;
   fontId?: string;
+  mergeMode?: 'auto' | 'merge' | 'replace';
   label?: string;
   fallback?: WorkspaceFontFallback;
   note?: string;
@@ -906,15 +910,21 @@ export interface CompileFontFromGridRequest {
 export interface CompileFontFromGridResult {
   projectId: string;
   jobId: string;
+  revision: string;
   familyName: string;
   styleName: string;
+  postscriptName: string;
+  weightClass: number;
+  cssStyle: 'normal' | 'italic';
   ttfPath: string;
   woff2Path: string;
   licensePath: string;
   ttfBytes: number;
   woff2Bytes: number;
   coveredChars: string[];
+  missingChars: string[];
   charsetSummary: string;
+  mergedWithPrevious: boolean;
   alignmentMethod: 'guide-lines' | 'projection-fallback';
   maxLineDriftPx: number;
   warnings: string[];

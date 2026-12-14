@@ -633,24 +633,32 @@ function attachFontFileUrls(
       return font;
     }
     const encFile = encodeURIComponent(font.file);
+    const versionTag = font.forge?.revision || font.updatedAt || '';
+    const vParam = versionTag ? `v=${encodeURIComponent(versionTag)}` : '';
     if (font.scope === 'artifact') {
       const targetArt = font.artifactId ?? artifactId;
       if (!targetArt) return font;
+      const qs = vParam ? `?${vParam}` : '';
       return {
         ...font,
-        fileUrl: `${baseUrl}/api/projects/${encProj}/artifacts/${encodeURIComponent(targetArt)}/fonts/files/${encFile}`,
+        fileUrl: `${baseUrl}/api/projects/${encProj}/artifacts/${encodeURIComponent(targetArt)}/fonts/files/${encFile}${qs}`,
       };
     }
     if (font.scope === 'design-system') {
-      const qs = artifactId ? `?artifactId=${encodeURIComponent(artifactId)}` : '';
+      const params = new URLSearchParams();
+      if (artifactId) params.set('artifactId', artifactId);
+      if (versionTag) params.set('v', versionTag);
+      const qStr = params.toString();
+      const qs = qStr ? `?${qStr}` : '';
       return {
         ...font,
         fileUrl: `${baseUrl}/api/projects/${encProj}/design-system/fonts/files/${encFile}${qs}`,
       };
     }
+    const qs = vParam ? `?${vParam}` : '';
     return {
       ...font,
-      fileUrl: `${baseUrl}/api/projects/${encProj}/fonts/files/${encFile}`,
+      fileUrl: `${baseUrl}/api/projects/${encProj}/fonts/files/${encFile}${qs}`,
     };
   });
 }

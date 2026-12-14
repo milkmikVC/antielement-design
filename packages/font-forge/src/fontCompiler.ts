@@ -1,10 +1,15 @@
+import crypto from 'node:crypto';
+import * as fontkit from 'fontkit';
+import type { FontkitFont } from 'fontkit';
 import svg2ttf from 'svg2ttf';
 import wawoff2 from 'wawoff2';
 import { detectGridLayout } from './gridDetector.js';
 import { decodeImageBuffer, extractGuideFreeInkChannel } from './imageCodec.js';
 import { buildDerivedLicenseText } from './licenseAudit.js';
+import { patchTtfBinary, type BinaryKernPair } from './ttfPatch.js';
 import type {
   CompiledFontResult,
+  CompiledGlyphRecord,
   CompileFontOptions,
   GlyphCompileMetric,
   Point2D,
@@ -40,7 +45,7 @@ const LATIN_SIDEBEARINGS: Record<string, [number, number]> = {
 const LATIN_FLAT_BOTTOM = new Set([...'ABDEFHIKLMNPRTXYZ']);
 
 const DISPLAY_KERN_PAIRS: Array<[string, string, number]> = [
-  // Positive `k` in SVG <hkern> pulls glyphs closer together (i.e. negative TrueType kern)
+  // Positive `k` pulls glyphs closer together (written as `-k` in TrueType `kern` table)
   ['A', 'V', 55], ['V', 'A', 55], ['A', 'W', 45], ['W', 'A', 45],
   ['A', 'Y', 60], ['Y', 'A', 60], ['A', 'T', 50], ['T', 'A', 50],
   ['L', 'T', 55], ['L', 'V', 55], ['L', 'W', 45], ['L', 'Y', 60],
@@ -51,6 +56,47 @@ const DISPLAY_KERN_PAIRS: Array<[string, string, number]> = [
   ['N', 'A', 22], ['A', 'N', 18], ['E', 'L', 10], ['L', 'E', 12],
   ['A', 'F', 15], ['F', 'O', 25], ['R', 'M', 10], ['M', 'A', 20],
 ];
+
+export function inferStyleMetrics(
+  styleName: string,
+  explicitWeight?: number,
+): { weightClass: number; cssStyle: 'normal' | 'italic'; isItalic: boolean } {
+  const lower = styleName.trim().toLowerCase();
+  const isItalic = /\b(italic|oblique)\b/.test(lower);
+  let weightClass = explicitWeight;
+  if (typeof weightClass !== 'number' || !Number.isFinite(weightClass)) {
+    if (/thin|hairline/.test(lower)) weightClass = 100;
+    else if (/extra[\s-]?light|ultra[\s-]?light/.test(lower)) weightClass = 200;
+    else if (/\blight\b/.test(lower)) weightClass = 300;
+    else if (/semi[\s-]?bold|demi[\s-]?bold/.test(lower)) weightClass = 600;
+    else if (/extra[\s-]?bold|ultra[\s-]?bold/.test(lower)) weightClass = 800;
+    else if (/black|heavy/.test(lower)) weightClass = 900;
+    else if (/\bbold\b/.test(lower)) weightClass = 700;
+    else if (/medium/.test(lower)) weightClass = 500;
+    else weightClass = 400;
+  }
+  weightClass = Math.max(100, Math.min(900, Math.round(weightClass)));
+  return {
+    weightClass,
+    cssStyle: isItalic ? 'italic' : 'normal',
+    isItalic,
+  };
+}
+
+export function buildPostscriptName(familyName: string, styleName: string): string {
+  const asciiFamily = familyName.replace(/[^A-Za-z0-9]/g, '').slice(0, 36);
+  const asciiStyle = styleName.replace(/[^A-Za-z0-9]/g, '').slice(0, 16) || 'Regular';
+  const hasNonAscii = /[^\x20-\x7e]/.test(familyName) || /[^\x20-\x7e]/.test(styleName);
+  if (!asciiFamily || hasNonAscii) {
+    const hash = crypto
+      .createHash('sha256')
+      .update(`${familyName}\0${styleName}`)
+      .digest('hex')
+      .slice(0, 8);
+    return `${asciiFamily || 'NanoFont'}_${hash}-${asciiStyle}`.slice(0, 62);
+  }
+  return `${asciiFamily}-${asciiStyle}`.slice(0, 62);
+}
 
 function escapeXmlAttr(value: string): string {
   return value
@@ -96,7 +142,6 @@ function normalizeWindingForTrueType(contours: VectorContour[]): {
   normalized: VectorContour[];
   holeCount: number;
 } {
-  // Determine containment depth for each contour in y-up font coordinates.
   // Outer contours (even depth) -> CW (signedArea < 0 in y-up).
   // Inner holes (odd depth)     -> CCW (signedArea > 0 in y-up).
   const normalized: VectorContour[] = [];
@@ -148,12 +193,10 @@ function computeContoursBBox(contours: VectorContour[]): {
 }
 
 function diamondPath(cx: number, cy: number, rx: number, ry: number): string {
-  // CW in y-up
   return `M${cx} ${cy + ry}L${cx + rx} ${cy}L${cx} ${cy - ry}L${cx - rx} ${cy}Z`;
 }
 
 function rectPath(x0: number, y0: number, x1: number, y1: number): string {
-  // CW in y-up
   return `M${x0} ${y0}L${x0} ${y1}L${x1} ${y1}L${x1} ${y0}Z`;
 }
 
@@ -167,15 +210,19 @@ interface BuiltSvgGlyph {
 /**
  * Compiles a Nano Banana 3 (or any image-editor) grid image into real binary `.ttf` + `.woff2`
  * font files with automatic guide detection, fallback alignment, sub-pixel Bezier vectorization,
- * TrueType winding verification, optical metrics, and kerning.
+ * TrueType winding verification, style/weight metadata, real binary `kern` table, and optional
+ * multi-batch glyph merging.
  */
 export async function compileFontFromGrid(options: CompileFontOptions): Promise<CompiledFontResult> {
   const { gridSpec } = options;
   const familyName = options.familyName.trim();
-  const styleName = (options.styleName ?? 'Regular').trim();
+  const styleName = (options.styleName ?? 'Regular').trim() || 'Regular';
   if (!familyName) {
     throw new Error('familyName is required.');
   }
+
+  const { weightClass, cssStyle, isItalic } = inferStyleMetrics(styleName, options.weightClass);
+  const postscriptName = buildPostscriptName(familyName, styleName);
 
   const image = decodeImageBuffer(options.gridImageBuffer);
   const alignment = detectGridLayout(image, gridSpec);
@@ -231,7 +278,6 @@ export async function compileFontFromGrid(options: CompileFontOptions): Promise<
   // Calibrate font-unit scale from detected metrics
   let scale: number;
   if (!isCjk) {
-    // Prefer 'H' height; fallback to median height of flat uppercase letters or cap-to-base guide distance
     const flatCaps = extractions.filter((e) => /^[EFHILMNTZ]$/.test(e.char) && e.contours.length > 0);
     const hCell = extractions.find((e) => e.char === 'H' && e.contours.length > 0);
     let refHeightUp = 0;
@@ -268,9 +314,16 @@ export async function compileFontFromGrid(options: CompileFontOptions): Promise<
     scale = CJK_EM_VISUAL / emPxUp;
   }
 
-  const builtGlyphs: BuiltSvgGlyph[] = [];
+  // Seed with any non-synthesized base glyphs from previous batches (multi-batch merge)
+  const realGlyphsByChar = new Map<string, CompiledGlyphRecord>();
+  for (const bg of options.baseGlyphs ?? []) {
+    if (!bg || bg.synthesized || !bg.d || !bg.char) continue;
+    realGlyphsByChar.set(bg.char, { ...bg, synthesized: false });
+  }
+
   const glyphMetrics: GlyphCompileMetric[] = [];
-  const presentChars = new Set<string>();
+  const missingChars: string[] = [];
+  let newValidCount = 0;
 
   for (const item of extractions) {
     const cellWarnings: string[] = [];
@@ -278,16 +331,18 @@ export async function compileFontFromGrid(options: CompileFontOptions): Promise<
     const cp = item.char.codePointAt(0) ?? 0;
 
     if (item.contours.length === 0) {
-      cellWarnings.push(`Glyph "${item.char}" produced 0 contours (empty or faint cell).`);
-      warnings.push(cellWarnings[0]!);
-      builtGlyphs.push({ char: item.char, glyphName: gname, advanceWidth: isCjk ? 1000 : 500, d: '' });
+      // Do NOT emit an invisible blank glyph into cmap — omit it so CSS falls back cleanly!
+      missingChars.push(item.char);
+      const msg = `Glyph "${item.char}" produced 0 contours (empty or faint cell) and was omitted from cmap so fallback fonts can render it.`;
+      cellWarnings.push(msg);
+      warnings.push(msg);
       glyphMetrics.push({
         char: item.char,
         unicode: cp,
         glyphName: gname,
         contourCount: 0,
         holeCount: 0,
-        advanceWidth: isCjk ? 1000 : 500,
+        advanceWidth: 0,
         bbox: { minX: 0, minY: 0, maxX: 0, maxY: 0 },
         warnings: cellWarnings,
       });
@@ -298,10 +353,9 @@ export async function compileFontFromGrid(options: CompileFontOptions): Promise<
     let advanceWidth: number;
 
     if (!isCjk) {
-      const basePx = alignment.baseLines?.[item.row] ?? item.cellCropY0 + item.heightUp / item.upscale * 0.78;
+      const basePx = alignment.baseLines?.[item.row] ?? item.cellCropY0 + (item.heightUp / item.upscale) * 0.78;
       const baseLocalUp = (basePx - item.cellCropY0) * item.upscale;
 
-      // Preliminary y-up transform to measure bbox and normalize x/baseline
       const rawFont = item.contours.map((c) =>
         mapContourPoints(c, (p): Point2D => ({
           x: p.x * scale,
@@ -335,13 +389,16 @@ export async function compileFontFromGrid(options: CompileFontOptions): Promise<
     const finalBb = computeContoursBBox(normalized);
     const pathD = normalized.map(contourToSvgPath).join(' ');
 
-    presentChars.add(item.char);
-    builtGlyphs.push({
+    newValidCount += 1;
+    realGlyphsByChar.set(item.char, {
       char: item.char,
       glyphName: gname,
       advanceWidth,
       d: pathD,
+      mode: gridSpec.mode,
+      synthesized: false,
     });
+
     glyphMetrics.push({
       char: item.char,
       unicode: cp,
@@ -359,16 +416,35 @@ export async function compileFontFromGrid(options: CompileFontOptions): Promise<
     });
   }
 
-  // Titling all-caps fallback: map lowercase a-z -> uppercase A-Z when lowercase wasn't generated
+  if (newValidCount === 0) {
+    throw new Error(
+      `No valid glyph contours were extracted from the grid image (${missingChars.length}/${gridSpec.chars.length} cells empty: ${missingChars.slice(0, 12).join('')}). ` +
+        'Check that the generated image contains crisp black glyphs aligned inside the cells before compiling.',
+    );
+  }
+
+  const compiledGlyphs = Array.from(realGlyphsByChar.values());
+  const coveredChars = compiledGlyphs.map((g) => g.char);
+  const hasAnyCjk = compiledGlyphs.some((g) => g.mode === 'cjk');
+  const hasAnyLatin = compiledGlyphs.some((g) => g.mode === 'latin');
+
+  // Assemble final SVG glyph list: real glyphs + optional lowercase fallback + matching punctuation
+  const builtGlyphs: BuiltSvgGlyph[] = compiledGlyphs.map((g) => ({
+    char: g.char,
+    glyphName: g.glyphName,
+    advanceWidth: g.advanceWidth,
+    d: g.d,
+  }));
+  const presentChars = new Set<string>(coveredChars);
+
   const hasAllUpper = [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].every((ch) => presentChars.has(ch));
-  const hasLower = [...'abcdefghijklmnopqrstuvwxyz'].some((ch) => presentChars.has(ch));
-  const mapLower = options.mapLowercaseToUppercase ?? (!isCjk && hasAllUpper && !hasLower);
+  const hasRealLower = [...'abcdefghijklmnopqrstuvwxyz'].some((ch) => presentChars.has(ch));
+  const mapLower = options.mapLowercaseToUppercase ?? (hasAnyLatin && hasAllUpper && !hasRealLower);
   if (mapLower) {
-    const upperLookup = new Map(builtGlyphs.map((g) => [g.char, g]));
     for (const upper of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') {
       const lower = upper.toLowerCase();
       if (presentChars.has(lower)) continue;
-      const src = upperLookup.get(upper);
+      const src = realGlyphsByChar.get(upper);
       if (!src) continue;
       presentChars.add(lower);
       builtGlyphs.push({
@@ -380,7 +456,6 @@ export async function compileFontFromGrid(options: CompileFontOptions): Promise<
     }
   }
 
-  // Space & matching editorial punctuation
   const synthPunct = options.synthesizePunctuation ?? true;
   const addGlyphIfMissing = (char: string, advanceWidth: number, d: string) => {
     if (presentChars.has(char)) return;
@@ -388,19 +463,19 @@ export async function compileFontFromGrid(options: CompileFontOptions): Promise<
     builtGlyphs.push({ char, glyphName: glyphNameForChar(char), advanceWidth, d });
   };
 
-  addGlyphIfMissing(' ', isCjk ? 330 : 260, '');
-  if (isCjk) {
+  addGlyphIfMissing(' ', hasAnyCjk && !hasAnyLatin ? 330 : 260, '');
+  if (hasAnyCjk) {
     addGlyphIfMissing('\u3000', 1000, '');
   }
   if (synthPunct) {
-    addGlyphIfMissing('·', isCjk ? 500 : 240, diamondPath(isCjk ? 250 : 120, isCjk ? 380 : 355, 50, 50));
-    if (!isCjk) {
+    addGlyphIfMissing(
+      '·',
+      hasAnyCjk && !hasAnyLatin ? 500 : 240,
+      diamondPath(hasAnyCjk && !hasAnyLatin ? 250 : 120, hasAnyCjk && !hasAnyLatin ? 380 : 355, 50, 50),
+    );
+    if (hasAnyLatin) {
       addGlyphIfMissing('.', 220, diamondPath(110, 56, 52, 54));
-      addGlyphIfMissing(
-        ',',
-        220,
-        'M110 112L160 56L95 -90L62 -72L92 16L60 56Z',
-      );
+      addGlyphIfMissing(',', 220, 'M110 112L160 56L95 -90L62 -72L92 16L60 56Z');
       addGlyphIfMissing(':', 220, `${diamondPath(110, 120, 50, 52)} ${diamondPath(110, 460, 50, 52)}`);
       addGlyphIfMissing('-', 360, rectPath(45, 330, 315, 382));
       addGlyphIfMissing('–', 560, rectPath(45, 332, 515, 380));
@@ -410,23 +485,23 @@ export async function compileFontFromGrid(options: CompileFontOptions): Promise<
     }
   }
 
-  // Build SVG Font XML
-  const ascent = isCjk ? CJK_ASCENT : LATIN_ASCENT;
-  const descent = isCjk ? CJK_DESCENT : LATIN_DESCENT;
-  const defaultAdv = isCjk ? 1000 : 650;
-  const fontId = familyName.replace(/[^A-Za-z0-9_-]/g, '') || 'NanoCustomFont';
+  const ascent = hasAnyCjk ? CJK_ASCENT : LATIN_ASCENT;
+  const descent = hasAnyCjk ? CJK_DESCENT : LATIN_DESCENT;
+  const defaultAdv = hasAnyCjk && !hasAnyLatin ? 1000 : 650;
+  const fullName = styleName.toLowerCase() === 'regular' ? familyName : `${familyName} ${styleName}`;
 
-  const notdefD = isCjk
-    ? 'M100 -40L100 800L900 800L900 -40ZM160 20L840 20L840 740L160 740Z'
-    : 'M60 0L60 700L440 700L440 0ZM110 50L390 50L390 650L110 650Z';
+  const notdefD =
+    hasAnyCjk && !hasAnyLatin
+      ? 'M100 -40L100 800L900 800L900 -40ZM160 20L840 20L840 740L160 740Z'
+      : 'M60 0L60 700L440 700L440 0ZM110 50L390 50L390 650L110 650Z';
 
   const xmlLines: string[] = [
     '<?xml version="1.0" standalone="no"?>',
     '<svg xmlns="http://www.w3.org/2000/svg">',
     '<defs>',
-    `<font id="${escapeXmlAttr(fontId)}" horiz-adv-x="${defaultAdv}">`,
-    `<font-face font-family="${escapeXmlAttr(familyName)}" font-weight="600" font-stretch="normal" units-per-em="${UPM}" ascent="${ascent}" descent="${descent}" cap-height="${isCjk ? 760 : LATIN_CAP_UPM}" x-height="${isCjk ? 760 : LATIN_CAP_UPM}" />`,
-    `<missing-glyph horiz-adv-x="${isCjk ? 1000 : 500}" d="${notdefD}" />`,
+    `<font id="${escapeXmlAttr(postscriptName)}" horiz-adv-x="${defaultAdv}">`,
+    `<font-face font-family="${escapeXmlAttr(familyName)}" font-style="${escapeXmlAttr(styleName)}" font-weight="${weightClass}" font-stretch="normal" units-per-em="${UPM}" ascent="${ascent}" descent="${descent}" cap-height="${hasAnyCjk && !hasAnyLatin ? 760 : LATIN_CAP_UPM}" x-height="${hasAnyCjk && !hasAnyLatin ? 760 : LATIN_CAP_UPM}" />`,
+    `<missing-glyph horiz-adv-x="${hasAnyCjk && !hasAnyLatin ? 1000 : 500}" d="${notdefD}" />`,
   ];
 
   for (const g of builtGlyphs) {
@@ -435,20 +510,24 @@ export async function compileFontFromGrid(options: CompileFontOptions): Promise<
     );
   }
 
-  // Add curated display kerning pairs for Latin (including lowercase mirrors if mapped)
-  if (!isCjk) {
+  // Keep <hkern> in SVG source for readability AND write real binary `kern` table below
+  const resolvedKernChars: Array<[string, string, number]> = [];
+  if (hasAnyLatin) {
     for (const [u1, u2, k] of DISPLAY_KERN_PAIRS) {
       if (presentChars.has(u1) && presentChars.has(u2)) {
         xmlLines.push(`<hkern u1="${encodeUnicodeAttr(u1)}" u2="${encodeUnicodeAttr(u2)}" k="${k}" />`);
+        resolvedKernChars.push([u1, u2, -k]);
       }
       if (mapLower) {
         const l1 = u1.toLowerCase();
         const l2 = u2.toLowerCase();
         if (presentChars.has(l1) && presentChars.has(l2)) {
           xmlLines.push(`<hkern u1="${encodeUnicodeAttr(l1)}" u2="${encodeUnicodeAttr(l2)}" k="${k}" />`);
+          resolvedKernChars.push([l1, l2, -k]);
         }
         if (presentChars.has(u1) && presentChars.has(l2)) {
           xmlLines.push(`<hkern u1="${encodeUnicodeAttr(u1)}" u2="${encodeUnicodeAttr(l2)}" k="${k}" />`);
+          resolvedKernChars.push([u1, l2, -k]);
         }
       }
     }
@@ -461,29 +540,63 @@ export async function compileFontFromGrid(options: CompileFontOptions): Promise<
     familyName,
     skeletonFamily: gridSpec.skeleton.fontFamily,
     skeletonAudit: gridSpec.skeleton.licenseAudit,
-    coveredChars: gridSpec.chars,
+    coveredChars,
     generatedByHost: options.generatedByHost,
     styleSummary: options.styleSummary,
   });
 
-  const ttfOut = svg2ttf(svgFontString, {
-    copyright: `Derived via Antielement Font Forge from ${gridSpec.skeleton.fullName} (${gridSpec.skeleton.licenseAudit.status})`,
-    description: `Custom display font "${familyName}" compiled by @antielement/font-forge.`,
-    version: options.version ?? 'Version 1.0',
+  const rawTtf = Buffer.from(
+    svg2ttf(svgFontString, {
+      id: postscriptName,
+      familyname: familyName,
+      subfamilyname: styleName,
+      fullname: fullName,
+      copyright: `Derived via Antielement Font Forge from ${gridSpec.skeleton.fullName} (${gridSpec.skeleton.licenseAudit.status})`,
+      description: `Custom display font "${fullName}" compiled by @antielement/font-forge.`,
+      version: options.version ?? 'Version 1.0',
+    }).buffer,
+  );
+
+  // Resolve exact glyph IDs from the compiled TTF to write a real binary TrueType `kern` Format 0 table
+  const binaryKernPairs: BinaryKernPair[] = [];
+  if (resolvedKernChars.length > 0) {
+    const parsed = fontkit.create(rawTtf) as FontkitFont;
+    for (const [c1, c2, value] of resolvedKernChars) {
+      const cp1 = c1.codePointAt(0);
+      const cp2 = c2.codePointAt(0);
+      if (cp1 === undefined || cp2 === undefined) continue;
+      if (!parsed.hasGlyphForCodePoint(cp1) || !parsed.hasGlyphForCodePoint(cp2)) continue;
+      const g1 = parsed.glyphForCodePoint(cp1).id;
+      const g2 = parsed.glyphForCodePoint(cp2).id;
+      if (g1 > 0 && g2 > 0) {
+        binaryKernPairs.push({ leftGid: g1, rightGid: g2, value });
+      }
+    }
+  }
+
+  const ttfBuffer = patchTtfBinary(rawTtf, {
+    postscriptName,
+    weightClass,
+    isItalic,
+    kernPairs: binaryKernPairs,
   });
-  const ttfBuffer = Buffer.from(ttfOut.buffer);
   const woff2Buffer = Buffer.from(await wawoff2.compress(ttfBuffer));
 
   return {
     familyName,
     styleName,
+    postscriptName,
+    weightClass,
+    cssStyle,
     ttfBuffer,
     woff2Buffer,
     svgFontString,
     licenseText,
     alignment,
     glyphMetrics,
+    compiledGlyphs,
     warnings,
-    coveredChars: [...gridSpec.chars],
+    coveredChars,
+    missingChars,
   };
 }

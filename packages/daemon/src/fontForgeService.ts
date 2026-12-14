@@ -4,7 +4,9 @@ import path from 'node:path';
 import { zipSync, strToU8 } from 'fflate';
 import {
   compileFontFromGrid,
+  inferStyleMetrics,
   prepareFontGrid,
+  type CompiledGlyphRecord,
   type GridSpec,
 } from '@antielement/font-forge';
 import {
@@ -27,25 +29,53 @@ import {
   StoreError,
 } from './store.js';
 
-function slugifyFontName(raw: string): string {
-  const cleaned = raw
-    .trim()
+/**
+ * Generates an ASCII-safe, collision-free file stem that uniquely distinguishes
+ * non-ASCII / Chinese font names (e.g. "晨雾" vs "山海") and style variants.
+ */
+function slugifyFontName(familyName: string, styleName?: string): string {
+  const famTrim = familyName.trim();
+  const styleTrim = styleName?.trim() ?? '';
+  const combined =
+    styleTrim && styleTrim.toLowerCase() !== 'regular' ? `${famTrim}-${styleTrim}` : famTrim;
+  const ascii = combined
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
-    .slice(0, 48);
-  return cleaned || 'custom-font';
+    .slice(0, 44);
+  const hasNonAscii = /[^\x20-\x7e]/.test(combined);
+  if (!ascii || hasNonAscii) {
+    const hash = crypto
+      .createHash('sha256')
+      .update(`${famTrim.toLowerCase()}\0${styleTrim.toLowerCase() || 'regular'}`)
+      .digest('hex')
+      .slice(0, 8);
+    return ascii ? `${ascii}-${hash}` : `font-${hash}`;
+  }
+  return ascii;
 }
 
-function summarizeCharset(mode: 'latin' | 'cjk', chars: string[]): string {
+function summarizeCharset(
+  mode: 'latin' | 'cjk',
+  chars: string[],
+  hasMixedCjkAndLatin = false,
+): string {
+  if (hasMixedCjkAndLatin) {
+    return `${chars.length} glyphs`;
+  }
   if (mode === 'cjk') {
     return `${chars.length} CJK`;
   }
-  const joined = chars.join('');
-  if (joined.startsWith('ABCDEFGHIJKLMNOPQRSTUVWXYZ')) {
+  const set = new Set(chars);
+  const hasUpper = [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].every((c) => set.has(c));
+  const hasLower = [...'abcdefghijklmnopqrstuvwxyz'].every((c) => set.has(c));
+  if (hasUpper && hasLower) {
+    return `A–z (${chars.length})`;
+  }
+  if (hasUpper) {
     return chars.length > 26 ? `A–Z (${chars.length})` : 'A–Z';
   }
-  if (joined.startsWith('abcdefghijklmnopqrstuvwxyz')) {
+  if (hasLower) {
     return chars.length > 26 ? `a–z (${chars.length})` : 'a–z';
   }
   return `${chars.length} glyphs`;
@@ -135,9 +165,32 @@ export async function prepareProjectFontGrid(
   };
 }
 
+async function loadSavedForgeGlyphs(
+  projectId: string,
+  entry: WorkspaceFontEntry,
+  homeDir?: string,
+): Promise<CompiledGlyphRecord[] | null> {
+  if (!entry.forge?.jobId || !entry.forge?.glyphsFile) {
+    return null;
+  }
+  if (path.posix.basename(entry.forge.glyphsFile) !== entry.forge.glyphsFile) {
+    return null;
+  }
+  try {
+    const prevJobDir = getFontForgeJobDir(projectId, entry.forge.jobId, homeDir);
+    const raw = await fs.readFile(path.join(prevJobDir, entry.forge.glyphsFile), 'utf8');
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? (parsed as CompiledGlyphRecord[]) : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Compiles a generated grid image (PNG/JPEG) into `.ttf` + `.woff2` + `LICENSE-OFL-DERIVED.txt`
- * inside the forge job directory and optionally injects the `.woff2` into the workspace immediately.
+ * Compiles a generated grid image (PNG/JPEG) into immutable revisioned `.ttf` + `.woff2` +
+ * `LICENSE-OFL-DERIVED.txt` + `glyphs.json` inside the forge job directory.
+ * Supports automatic multi-batch merging (e.g. `latin-upper` then `latin-lower`, or CJK 16 + 16)
+ * and hot-reloading workspace injection with content-hashed filenames & URLs.
  */
 export async function compileProjectFontFromGrid(
   projectId: string,
@@ -161,6 +214,8 @@ export async function compileProjectFontFromGrid(
   if (!familyName) {
     throw new StoreError(400, 'familyName is required.');
   }
+  const styleName = (input.styleName ?? 'Regular').trim() || 'Regular';
+  const styleMetrics = inferStyleMetrics(styleName, input.weightClass);
 
   const jobDir = getFontForgeJobDir(projectId, jobId, homeDir);
   const gridSpecPath = path.join(jobDir, 'grid_spec.json');
@@ -196,17 +251,54 @@ export async function compileProjectFontFromGrid(
     throw new StoreError(400, 'Either gridImagePath or gridImageBase64 is required.');
   }
 
-  const outImgExt = inferImageExt(gridImageBuffer, imagePathInput);
-  const savedOutputImgPath = path.join(jobDir, `grid_output${outImgExt}`);
-  await writeAtomic(savedOutputImgPath, gridImageBuffer);
+  // Determine whether an existing forged font in the target scope should be merged with this batch
+  const scope: 'project' | 'artifact' = input.scope === 'artifact' ? 'artifact' : 'project';
+  const mergeMode = input.mergeMode ?? 'auto';
+  const explicitFontId = input.fontId?.trim() || undefined;
+  let baseGlyphs: CompiledGlyphRecord[] | undefined;
+  let mergedWithPrevious = false;
+  let matchedExistingId: string | undefined;
+
+  if (mergeMode !== 'replace') {
+    const listed = await listWorkspaceFonts(projectId, input.artifactId, homeDir).catch(() => null);
+    const candidates = (listed?.fonts ?? []).filter(
+      (f) => f.scope === scope && Boolean(f.forge?.glyphsFile),
+    );
+    const existing = explicitFontId
+      ? candidates.find((f) => f.id === explicitFontId)
+      : candidates.find(
+          (f) =>
+            f.family.toLowerCase() === familyName.toLowerCase() &&
+            (f.weight ?? '400') === String(styleMetrics.weightClass) &&
+            (f.style ?? 'normal') === styleMetrics.cssStyle,
+        );
+
+    if (existing?.forge) {
+      const existingSet = new Set(existing.forge.coveredChars);
+      const introducesNewChars = gridSpec.chars.some((ch) => !existingSet.has(ch));
+      const shouldMerge =
+        mergeMode === 'merge' ||
+        (mergeMode === 'auto' && existing.forge.jobId !== jobId && introducesNewChars);
+      if (shouldMerge) {
+        const prevGlyphs = await loadSavedForgeGlyphs(projectId, existing, homeDir);
+        if (prevGlyphs && prevGlyphs.length > 0) {
+          baseGlyphs = prevGlyphs;
+          mergedWithPrevious = true;
+          matchedExistingId = existing.id;
+        }
+      }
+    }
+  }
 
   let compiled;
   try {
     compiled = await compileFontFromGrid({
       familyName,
-      styleName: input.styleName,
+      styleName,
+      weightClass: input.weightClass,
       gridSpec,
       gridImageBuffer,
+      baseGlyphs,
       mapLowercaseToUppercase: input.mapLowercaseToUppercase,
       synthesizePunctuation: input.synthesizePunctuation,
       generatedByHost: opts?.host,
@@ -216,36 +308,62 @@ export async function compileProjectFontFromGrid(
     throw new StoreError(400, err instanceof Error ? err.message : String(err));
   }
 
-  const slug = slugifyFontName(familyName);
-  const ttfFileName = `${slug}.ttf`;
-  const woff2FileName = `${slug}.woff2`;
-  const licenseFileName = 'LICENSE-OFL-DERIVED.txt';
+  // Immutable content-addressed revision so draft/parallel compiles never mutate an already-injected export pack
+  const slug = slugifyFontName(familyName, compiled.styleName);
+  const revision = crypto
+    .createHash('sha256')
+    .update(compiled.ttfBuffer)
+    .update(compiled.licenseText)
+    .digest('hex')
+    .slice(0, 8);
+
+  const outImgExt = inferImageExt(gridImageBuffer, imagePathInput);
+  const savedOutputImgPath = path.join(jobDir, `grid_output-${revision}${outImgExt}`);
+  const ttfFileName = `${slug}-${revision}.ttf`;
+  const woff2FileName = `${slug}-${revision}.woff2`;
+  const licenseFileName = `LICENSE-${slug}-${revision}.txt`;
+  const glyphsFileName = `glyphs-${slug}-${revision}.json`;
+  const reportFileName = `compile_report-${slug}-${revision}.json`;
+
   const ttfPath = path.join(jobDir, ttfFileName);
   const woff2Path = path.join(jobDir, woff2FileName);
   const licensePath = path.join(jobDir, licenseFileName);
-  const reportPath = path.join(jobDir, 'compile_report.json');
+  const glyphsPath = path.join(jobDir, glyphsFileName);
+  const reportPath = path.join(jobDir, reportFileName);
 
-  const charsetSummary = summarizeCharset(gridSpec.mode, compiled.coveredChars);
+  const hasCjk = compiled.compiledGlyphs.some((g) => g.mode === 'cjk');
+  const hasLatin = compiled.compiledGlyphs.some((g) => g.mode === 'latin');
+  const effectiveMode: 'latin' | 'cjk' = hasCjk && !hasLatin ? 'cjk' : gridSpec.mode;
+  const charsetSummary = summarizeCharset(effectiveMode, compiled.coveredChars, hasCjk && hasLatin);
   const now = new Date().toISOString();
 
   await Promise.all([
+    writeAtomic(savedOutputImgPath, gridImageBuffer),
     writeAtomic(ttfPath, compiled.ttfBuffer),
     writeAtomic(woff2Path, compiled.woff2Buffer),
     writeAtomic(licensePath, compiled.licenseText),
+    writeAtomic(glyphsPath, JSON.stringify(compiled.compiledGlyphs) + '\n'),
     writeAtomic(
       reportPath,
       JSON.stringify(
         {
           jobId,
+          revision,
           familyName: compiled.familyName,
           styleName: compiled.styleName,
+          postscriptName: compiled.postscriptName,
+          weightClass: compiled.weightClass,
+          cssStyle: compiled.cssStyle,
           ttfFile: ttfFileName,
           woff2File: woff2FileName,
           licenseFile: licenseFileName,
+          glyphsFile: glyphsFileName,
           ttfBytes: compiled.ttfBuffer.byteLength,
           woff2Bytes: compiled.woff2Buffer.byteLength,
           coveredChars: compiled.coveredChars,
+          missingChars: compiled.missingChars,
           charsetSummary,
+          mergedWithPrevious,
           alignment: compiled.alignment,
           warnings: compiled.warnings,
           generatedByHost: opts?.host,
@@ -262,15 +380,21 @@ export async function compileProjectFontFromGrid(
     return {
       projectId,
       jobId,
+      revision,
       familyName: compiled.familyName,
       styleName: compiled.styleName,
+      postscriptName: compiled.postscriptName,
+      weightClass: compiled.weightClass,
+      cssStyle: compiled.cssStyle,
       ttfPath,
       woff2Path,
       licensePath,
       ttfBytes: compiled.ttfBuffer.byteLength,
       woff2Bytes: compiled.woff2Buffer.byteLength,
       coveredChars: compiled.coveredChars,
+      missingChars: compiled.missingChars,
       charsetSummary,
+      mergedWithPrevious,
       alignmentMethod: compiled.alignment.method,
       maxLineDriftPx: compiled.alignment.maxLineDriftPx,
       warnings: compiled.warnings,
@@ -281,7 +405,8 @@ export async function compileProjectFontFromGrid(
 
   const forgeMeta: WorkspaceFontForgeMeta = {
     jobId,
-    mode: gridSpec.mode,
+    revision,
+    mode: effectiveMode,
     coveredChars: compiled.coveredChars,
     charsetSummary,
     skeletonFamily: gridSpec.skeleton.fontFamily,
@@ -289,10 +414,11 @@ export async function compileProjectFontFromGrid(
     ...(opts?.host ? { generatedByHost: opts.host } : {}),
     ttfFile: ttfFileName,
     licenseFile: licenseFileName,
+    glyphsFile: glyphsFileName,
     ...(input.styleSummary?.trim() ? { styleSummary: input.styleSummary.trim() } : {}),
   };
 
-  const scope: 'project' | 'artifact' = input.scope === 'artifact' ? 'artifact' : 'project';
+  const targetFontId = explicitFontId ?? matchedExistingId;
   const injectRes = await injectWorkspaceFonts(
     projectId,
     {
@@ -300,15 +426,17 @@ export async function compileProjectFontFromGrid(
       ...(input.artifactId ? { artifactId: input.artifactId } : {}),
       fonts: [
         {
-          ...(input.fontId?.trim() ? { id: input.fontId.trim() } : {}),
+          ...(targetFontId ? { id: targetFontId } : {}),
           family: compiled.familyName,
           label: input.label?.trim() || `AI · ${charsetSummary}`,
-          fallback: input.fallback ?? (gridSpec.mode === 'cjk' ? 'serif' : 'serif'),
+          fallback: input.fallback ?? 'serif',
           note:
             input.note?.trim() ||
             `Custom AI font (${charsetSummary}, base: ${gridSpec.skeleton.fontFamily})`,
           sourcePath: woff2Path,
           file: woff2FileName,
+          weight: String(compiled.weightClass),
+          style: compiled.cssStyle,
           forge: forgeMeta,
         },
       ],
@@ -319,15 +447,21 @@ export async function compileProjectFontFromGrid(
   return {
     projectId,
     jobId,
+    revision,
     familyName: compiled.familyName,
     styleName: compiled.styleName,
+    postscriptName: compiled.postscriptName,
+    weightClass: compiled.weightClass,
+    cssStyle: compiled.cssStyle,
     ttfPath,
     woff2Path,
     licensePath,
     ttfBytes: compiled.ttfBuffer.byteLength,
     woff2Bytes: compiled.woff2Buffer.byteLength,
     coveredChars: compiled.coveredChars,
+    missingChars: compiled.missingChars,
     charsetSummary,
+    mergedWithPrevious,
     alignmentMethod: compiled.alignment.method,
     maxLineDriftPx: compiled.alignment.maxLineDriftPx,
     warnings: compiled.warnings,
@@ -341,8 +475,8 @@ export async function compileProjectFontFromGrid(
 }
 
 /**
- * Packages a workspace font (including `.ttf`, `.woff2`, and `LICENSE-OFL-DERIVED.txt` when
- * forged via `@antielement/font-forge`) into a ready-to-download ZIP archive.
+ * Packages a workspace font (including `.ttf`, `.woff2`, and `LICENSE-OFL-DERIVED.txt` from the
+ * exact pinned compile revision when forged via `@antielement/font-forge`) into a ZIP archive.
  */
 export async function buildWorkspaceFontExportZip(
   projectId: string,
@@ -364,10 +498,10 @@ export async function buildWorkspaceFontExportZip(
     );
   }
 
-  const slug = slugifyFontName(entry.family);
+  const slug = slugifyFontName(entry.family, entry.weight && entry.weight !== '400' ? `w${entry.weight}` : undefined);
   const files: Record<string, Uint8Array> = {};
 
-  // Always include the active injected workspace font binary (typically .woff2)
+  // Always include the active injected workspace font binary (clean name inside ZIP)
   const primary = await readWorkspaceFontBinary(
     projectId,
     entry.scope,
@@ -375,10 +509,12 @@ export async function buildWorkspaceFontExportZip(
     entry.artifactId ?? opts?.artifactId,
     homeDir,
   );
-  files[entry.file] = new Uint8Array(primary.buffer);
+  const primaryExt = path.posix.extname(entry.file).toLowerCase() || '.woff2';
+  const primaryZipName = entry.forge ? `${slug}${primaryExt}` : entry.file;
+  files[primaryZipName] = new Uint8Array(primary.buffer);
 
-  // When created by Font Forge, also bundle companion .ttf + LICENSE-OFL-DERIVED.txt
-  let hasTtf = entry.file.toLowerCase().endsWith('.ttf');
+  // When created by Font Forge, bundle the exact pinned revision's .ttf + LICENSE-OFL-DERIVED.txt
+  let hasTtf = primaryExt === '.ttf';
   let hasLicense = false;
   if (entry.forge?.jobId) {
     try {
@@ -386,7 +522,7 @@ export async function buildWorkspaceFontExportZip(
       if (entry.forge.ttfFile && path.posix.basename(entry.forge.ttfFile) === entry.forge.ttfFile) {
         const ttfBuf = await fs.readFile(path.join(jobDir, entry.forge.ttfFile)).catch(() => null);
         if (ttfBuf) {
-          files[entry.forge.ttfFile] = new Uint8Array(ttfBuf);
+          files[`${slug}.ttf`] = new Uint8Array(ttfBuf);
           hasTtf = true;
         }
       }
@@ -396,7 +532,7 @@ export async function buildWorkspaceFontExportZip(
       ) {
         const licBuf = await fs.readFile(path.join(jobDir, entry.forge.licenseFile)).catch(() => null);
         if (licBuf) {
-          files[entry.forge.licenseFile] = new Uint8Array(licBuf);
+          files['LICENSE-OFL-DERIVED.txt'] = new Uint8Array(licBuf);
           hasLicense = true;
         }
       }
@@ -410,10 +546,13 @@ export async function buildWorkspaceFontExportZip(
     '=================================================',
     '',
     `Family: ${entry.family}`,
+    ...(entry.weight ? [`Weight: ${entry.weight}`] : []),
+    ...(entry.style ? [`Style: ${entry.style}`] : []),
     `Scope: ${entry.scope}`,
     ...(entry.forge
       ? [
           `Mode: ${entry.forge.mode}`,
+          ...(entry.forge.revision ? [`Revision: ${entry.forge.revision}`] : []),
           `Coverage (${entry.forge.coveredChars.length}): ${entry.forge.coveredChars.join(' ')}`,
           `Skeleton Base: ${entry.forge.skeletonFamily} (${entry.forge.licenseStatus})`,
         ]
@@ -422,7 +561,9 @@ export async function buildWorkspaceFontExportZip(
     'CSS @font-face usage:',
     `@font-face {`,
     `  font-family: ${JSON.stringify(entry.family)};`,
-    `  src: url('./${entry.file}') format('${entry.file.endsWith('.ttf') ? 'truetype' : entry.file.endsWith('.otf') ? 'opentype' : 'woff2'}');`,
+    `  src: url('./${primaryZipName}') format('${primaryExt === '.ttf' ? 'truetype' : primaryExt === '.otf' ? 'opentype' : 'woff2'}');`,
+    ...(entry.weight ? [`  font-weight: ${entry.weight};`] : []),
+    ...(entry.style ? [`  font-style: ${entry.style};`] : []),
     `  font-display: swap;`,
     `}`,
     '',

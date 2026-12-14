@@ -140,13 +140,27 @@ export interface GlyphCompileMetric {
   warnings: string[];
 }
 
+export interface CompiledGlyphRecord {
+  char: string;
+  glyphName: string;
+  advanceWidth: number;
+  d: string;
+  mode: FontGridMode;
+  /** True for auto-synthesized lowercase fallback or punctuation (dropped on merge when real glyphs arrive). */
+  synthesized?: boolean;
+}
+
 export interface CompileFontOptions {
   familyName: string;
   styleName?: string;
+  /** Optional explicit OpenType weight class (100..900); inferred from styleName when omitted. */
+  weightClass?: number;
   gridSpec: GridSpec;
   /** Generated grid image buffer (JPEG or PNG) from Nano Banana 3 or another image model. */
   gridImageBuffer: Uint8Array;
-  /** For Latin uppercase display fonts, also map lowercase a-z -> A-Z (default true for latin-upper). */
+  /** Optional previously compiled real glyphs to merge with this batch (enables multi-batch A-Z + a-z or CJK 16+16). */
+  baseGlyphs?: CompiledGlyphRecord[];
+  /** For Latin uppercase display fonts, also map lowercase a-z -> A-Z (default true when A-Z present and no real lowercase). */
   mapLowercaseToUppercase?: boolean;
   /** Synthesize matching geometric punctuation (`. , : - – · '`) if not in grid (default true). */
   synthesizePunctuation?: boolean;
@@ -163,12 +177,20 @@ export interface CompileFontOptions {
 export interface CompiledFontResult {
   familyName: string;
   styleName: string;
+  postscriptName: string;
+  weightClass: number;
+  cssStyle: 'normal' | 'italic';
   ttfBuffer: Buffer;
   woff2Buffer: Buffer;
   svgFontString: string;
   licenseText: string;
   alignment: DetectedGridLayout;
   glyphMetrics: GlyphCompileMetric[];
+  /** All real (non-synthesized) compiled glyphs for subsequent multi-batch merging. */
+  compiledGlyphs: CompiledGlyphRecord[];
   warnings: string[];
+  /** Characters that actually compiled valid non-empty vector outlines (never includes blank cells). */
   coveredChars: string[];
+  /** Requested grid characters whose cells were empty and therefore omitted from cmap (so CSS fallback applies). */
+  missingChars: string[];
 }

@@ -47,6 +47,10 @@ function resolveResvgWasmPath(): string {
       return packaged;
     }
   }
+  const sibling = path.join(__dirname, 'resvg.wasm');
+  if (fs.existsSync(sibling)) {
+    return sibling;
+  }
   return require.resolve('@resvg/resvg-wasm/index_bg.wasm');
 }
 
@@ -397,6 +401,16 @@ export async function prepareFontGrid(options: PrepareFontGridOptions = {}): Pro
   }
 
   svgParts.push('</svg>');
+
+  if (missingSkeletonChars.length === chars.length) {
+    throw new Error(
+      `Skeleton font "${licenseAudit.fullName}" has no glyphs for any requested character (${chars.slice(0, 8).join('')}). ` +
+        (mode === 'cjk'
+          ? 'Built-in presets are Latin-only; pass an open-source CJK font (e.g. Noto Sans SC / MiSans) via fontPath.'
+          : 'Choose a skeleton preset or font file that covers the requested character set.'),
+    );
+  }
+
   const svgString = svgParts.join('\n');
 
   await ensureResvgInitialized();

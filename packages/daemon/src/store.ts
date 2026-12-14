@@ -2475,6 +2475,21 @@ interface WorkspaceFontsManifestFile {
   fonts: WorkspaceFontEntry[];
 }
 
+function stableFontSlug(raw: string): string {
+  const trimmed = raw.trim();
+  const ascii = trimmed
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  const hasNonAscii = /[^\x20-\x7e]/.test(trimmed);
+  if (!ascii || hasNonAscii) {
+    const hash = crypto.createHash('sha256').update(trimmed.toLowerCase()).digest('hex').slice(0, 8);
+    return ascii ? `${ascii}-${hash}` : `font-${hash}`;
+  }
+  return ascii;
+}
+
 function sanitizeSafeFontFileName(rawName: string, defaultExt = '.woff2'): string {
   const baseOnly = path.posix.basename(rawName.replace(/\\/g, '/'));
   const extRaw = path.posix.extname(baseOnly).toLowerCase();
@@ -2702,7 +2717,7 @@ async function resolveWorkspaceFontSource(
     }
     const inferredExt = inferFontExtFromBytesOrHeader(buffer, null, entry.file ?? '');
     const fileName = sanitizeSafeFontFileName(
-      entry.file?.trim() || `${sanitizeDesignSystemSlug(family)}${inferredExt}`,
+      entry.file?.trim() || `${stableFontSlug(family)}${inferredExt}`,
       inferredExt,
     );
     const finalExt = path.posix.extname(fileName).toLowerCase();
@@ -2749,7 +2764,7 @@ async function resolveWorkspaceFontSource(
       res.headers.get('content-type'),
       parsedUrl.pathname,
     );
-    const fallbackName = `${sanitizeDesignSystemSlug(family)}${ext}`;
+    const fallbackName = `${stableFontSlug(family)}${ext}`;
     const urlBase = path.posix.basename(parsedUrl.pathname || '') || fallbackName;
     const fileName = sanitizeSafeFontFileName(entry.file?.trim() || urlBase, ext);
     const finalExt = path.posix.extname(fileName).toLowerCase();
@@ -2831,7 +2846,7 @@ export async function injectWorkspaceFonts(
       const resolved = await resolveWorkspaceFontSource(rawEntry, family);
       const id =
         rawEntry.id?.trim() ||
-        `${sanitizeDesignSystemSlug(family)}-${sanitizeDesignSystemSlug(rawEntry.weight || 'any')}-${sanitizeDesignSystemSlug(rawEntry.style || 'normal')}`;
+        `${stableFontSlug(family)}-${sanitizeDesignSystemSlug(rawEntry.weight || 'any')}-${sanitizeDesignSystemSlug(rawEntry.style || 'normal')}`;
       const prev = byId.get(id);
       const fallback =
         rawEntry.fallback && VALID_FONT_FALLBACKS.has(rawEntry.fallback)
@@ -2858,7 +2873,7 @@ export async function injectWorkspaceFonts(
         ...(rawEntry.weight?.trim() ? { weight: rawEntry.weight.trim() } : {}),
         ...(rawEntry.style?.trim() ? { style: rawEntry.style.trim() } : {}),
         ...(rawEntry.unicodeRange?.trim() ? { unicodeRange: rawEntry.unicodeRange.trim() } : {}),
-        ...(rawEntry.forge ? { forge: rawEntry.forge } : prev?.forge ? { forge: prev.forge } : {}),
+        ...(rawEntry.forge ? { forge: rawEntry.forge } : {}),
         createdAt: prev?.createdAt ?? now,
         updatedAt: now,
       };
@@ -2866,12 +2881,23 @@ export async function injectWorkspaceFonts(
       injected.push(nextEntry);
     }
 
+    const nextEntries = Array.from(byId.values());
     const nextManifest: WorkspaceFontsManifestFile = {
       version: 1,
       updatedAt: now,
-      fonts: Array.from(byId.values()),
+      fonts: nextEntries,
     };
     await writeFileAtomic(manifestPath, JSON.stringify(nextManifest, null, 2) + '\n');
+
+    // Clean up replaced binary files no longer referenced by any entry in this manifest
+    const referencedFiles = new Set(
+      nextEntries.filter((f) => f.kind === 'file' && f.file).map((f) => f.file!),
+    );
+    for (const prevEntry of existing.fonts) {
+      if (prevEntry.kind === 'file' && prevEntry.file && !referencedFiles.has(prevEntry.file)) {
+        await fs.unlink(path.join(fontsDir, prevEntry.file)).catch(() => {});
+      }
+    }
 
     const listed = await listWorkspaceFonts(projectId, artifactId, homeDir);
     return {

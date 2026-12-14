@@ -26,4 +26,5 @@ export {
   type BezierSegment,
   type VectorContour,
 } from './vectorizer.js';
-export { compileFontFromGrid } from './fontCompiler.js';
+export { buildPostscriptName, compileFontFromGrid, inferStyleMetrics } from './fontCompiler.js';
+export { patchTtfBinary, type BinaryKernPair, type PatchTtfOptions } from './ttfPatch.js';

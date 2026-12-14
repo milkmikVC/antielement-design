@@ -48,9 +48,10 @@ Because Antielement Design runs symmetrically across **Antigravity** and **ChatG
 ### Step 3 — Compile & Hot-Inject (`compile_font_from_grid`)
 
 1. Call `set_canvas_activity` (`phase: "working"`) before compiling when actively updating an open canvas.
-2. Call `compile_font_from_grid` with `{ projectId, jobId, familyName, gridImagePath, scope: "project" | "artifact", artifactId?, styleSummary, autoInject: true }`.
+2. Call `compile_font_from_grid` with `{ projectId, jobId, familyName, styleName?, gridImagePath, scope: "project" | "artifact", artifactId?, mergeMode?: "auto" | "merge" | "replace", styleSummary, autoInject: true }`.
    - Prefer `scope: "project"` by default so both Antigravity and Codex can reuse the font across all canvases in the project.
-   - Check `warnings` and `alignmentMethod` in the response.
+   - **Multi-batch merging (`mergeMode: "auto"`, default)**: When compiling a second batch for the same `familyName` + `styleName` (e.g., `latin-lower` after `latin-upper`, or Chinese characters 17–32 after 1–16) with a new `jobId`, `compile_font_from_grid` automatically merges the new batch into the existing font so both batches live together in one unified `.ttf` + `.woff2`. Pass `mergeMode: "replace"` only when replacing the entire font from scratch.
+   - Check `warnings`, `missingChars`, and `alignmentMethod` in the response.
 3. Apply the new font immediately in CSS (`font-family: "<familyName>", serif`) inside the target Artifact (`patch_artifact_frame` / `upsert_artifact`) and call `open_artifact`.
    - **Direct workflow**: When designing a page, compile, inject, and apply directly to the Hero/display typography.
    - **Exploration workflow**: When the user asks to explore multiple bespoke brand font directions, forge 2–3 distinct candidate families and present them side by side as live editable specimen frames (`design-options` style) before syncing the winner into `DESIGN.md`.

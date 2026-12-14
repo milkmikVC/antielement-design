@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import * as fontkit from 'fontkit';
 import type { FontkitFont } from 'fontkit';
@@ -9,10 +12,15 @@ import {
   detectGridLayout,
   encodePngBuffer,
   extractUniqueChars,
+  loadFontkitFace,
   prepareFontGrid,
   signedArea,
   vectorizeInkCell,
+  type BuiltinSkeletonId,
 } from './index.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const BUNDLED_FONTS_DIR = path.resolve(__dirname, '../../../apps/desktop/src/renderer/src/assets/fonts');
 
 describe('@antielement/font-forge', () => {
   describe('licenseAudit', () => {
@@ -53,6 +61,38 @@ describe('@antielement/font-forge', () => {
       const audit = auditFontLicense(mockUnknown);
       expect(audit.status).toBe('unknown');
       expect(audit.warnings.length).toBeGreaterThan(0);
+    });
+
+    it('rejects explicit non-modifiable license even when the font name matches open-source keywords', () => {
+      const mockMisleading = {
+        familyName: 'Noto Sans Custom',
+        fullName: 'Noto Sans Custom Regular',
+        name: {
+          records: {
+            license: { en: 'Proprietary. This font may not be modified.' },
+          },
+        },
+      } as unknown as FontkitFont;
+
+      const audit = auditFontLicense(mockMisleading);
+      expect(audit.status).toBe('commercial-risk');
+      expect(audit.warnings.length).toBeGreaterThan(0);
+    });
+
+    it('classifies all 5 built-in bundled SIL OFL skeleton fonts as open-source', () => {
+      const files = [
+        'inter-latin.woff2',
+        'space-grotesk-latin.woff2',
+        'plus-jakarta-sans-latin.woff2',
+        'playfair-display-latin.woff2',
+        'instrument-serif-latin.woff2',
+      ];
+      for (const file of files) {
+        const face = loadFontkitFace(fs.readFileSync(path.join(BUNDLED_FONTS_DIR, file)));
+        const audit = auditFontLicense(face);
+        expect(audit.status, `Expected ${file} to be open-source`).toBe('open-source');
+        expect(audit.detectedLicense).toContain('SIL Open Font License');
+      }
     });
   });
 
@@ -191,6 +231,129 @@ describe('@antielement/font-forge', () => {
         allowCommercialRisk: true,
       });
       expect(overrideRes.gridSpec.skeleton.licenseAudit.status).toBe('commercial-risk');
+    });
+
+    it('writes styleName, weightClass, distinct non-ASCII PostScript names, and real binary kern table', async () => {
+      const prepared = await prepareFontGrid({
+        skeletonPreset: 'inter-bold' as BuiltinSkeletonId,
+        charsetPreset: 'latin-upper',
+      });
+
+      const boldCompiled = await compileFontFromGrid({
+        familyName: 'Studio Editorial',
+        styleName: 'Bold',
+        gridSpec: prepared.gridSpec,
+        gridImageBuffer: prepared.pngBuffer,
+      });
+      expect(boldCompiled.weightClass).toBe(700);
+      expect(boldCompiled.cssStyle).toBe('normal');
+      expect(boldCompiled.postscriptName).toBe('StudioEditorial-Bold');
+
+      for (const buf of [boldCompiled.ttfBuffer, boldCompiled.woff2Buffer]) {
+        const parsed = fontkit.create(buf) as FontkitFont;
+        expect(parsed.familyName).toBe('Studio Editorial');
+        expect(parsed.subfamilyName).toBe('Bold');
+        expect(parsed.fullName).toBe('Studio Editorial Bold');
+        expect(parsed.postscriptName).toBe('StudioEditorial-Bold');
+
+        // Verify real binary TrueType kern table reduces 'AV' total advance width
+        const kerned = parsed.layout('AV');
+        const unkerned = parsed.layout('AV', { kern: false });
+        const kernedWidth = kerned.positions.reduce((acc, p) => acc + p.xAdvance, 0);
+        const unkernedWidth = unkerned.positions.reduce((acc, p) => acc + p.xAdvance, 0);
+        expect(kernedWidth).toBeLessThan(unkernedWidth);
+        expect(unkernedWidth - kernedWidth).toBe(55);
+      }
+
+      // Verify OS/2.usWeightClass in raw TTF binary equals 700
+      const numTables = boldCompiled.ttfBuffer.readUInt16BE(4);
+      let os2Weight = -1;
+      for (let i = 0; i < numTables; i += 1) {
+        const recOff = 12 + i * 16;
+        const tag = boldCompiled.ttfBuffer.subarray(recOff, recOff + 4).toString('ascii');
+        if (tag === 'OS/2') {
+          const tableOff = boldCompiled.ttfBuffer.readUInt32BE(recOff + 8);
+          os2Weight = boldCompiled.ttfBuffer.readUInt16BE(tableOff + 4);
+        }
+      }
+      expect(os2Weight).toBe(700);
+
+      // Distinct ASCII PostScript names for pure-Chinese family names
+      const cnA = await compileFontFromGrid({
+        familyName: '晨雾',
+        gridSpec: prepared.gridSpec,
+        gridImageBuffer: prepared.pngBuffer,
+      });
+      const cnB = await compileFontFromGrid({
+        familyName: '山海',
+        gridSpec: prepared.gridSpec,
+        gridImageBuffer: prepared.pngBuffer,
+      });
+      expect(cnA.postscriptName).not.toBe(cnB.postscriptName);
+      expect(cnA.postscriptName).not.toBe('NanoCustomFont');
+      expect((fontkit.create(cnA.ttfBuffer) as FontkitFont).postscriptName).toBe(cnA.postscriptName);
+      expect((fontkit.create(cnB.ttfBuffer) as FontkitFont).postscriptName).toBe(cnB.postscriptName);
+    });
+
+    it('rejects all-blank grids and omits empty cells from cmap and coveredChars', async () => {
+      // Latin built-in preset has no CJK glyphs -> prepareFontGrid fails fast
+      await expect(
+        prepareFontGrid({
+          skeletonPreset: 'inter-bold',
+          customText: '汉字测试',
+        }),
+      ).rejects.toThrow(/no glyphs for any requested character/i);
+
+      const prepared = await prepareFontGrid({
+        skeletonPreset: 'inter-bold',
+        charsetPreset: 'latin-upper',
+      });
+
+      // 100% blank image (all black pixels erased) -> compileFontFromGrid refuses to compile
+      const blankImg = decodeImageBuffer(prepared.pngBuffer);
+      for (let i = 0; i < blankImg.data.length; i += 4) {
+        if (Math.max(blankImg.data[i]!, blankImg.data[i + 1]!, blankImg.data[i + 2]!) < 160) {
+          blankImg.data[i] = 255;
+          blankImg.data[i + 1] = 255;
+          blankImg.data[i + 2] = 255;
+        }
+      }
+      await expect(
+        compileFontFromGrid({
+          familyName: 'Empty Grid Test',
+          gridSpec: prepared.gridSpec,
+          gridImageBuffer: encodePngBuffer(blankImg),
+        }),
+      ).rejects.toThrow(/No valid glyph contours/i);
+
+      // Erase ONLY cell 'Q' (row 2, col 2) -> 'Q' must be omitted from cmap & coveredChars
+      const partialImg = decodeImageBuffer(prepared.pngBuffer);
+      const g = prepared.gridSpec.geometry;
+      const qx0 = g.marginX + 2 * g.cellWidth + 4;
+      const qy0 = g.marginY + 2 * g.cellHeight + 4;
+      const qx1 = g.marginX + 3 * g.cellWidth - 4;
+      const qy1 = g.marginY + 3 * g.cellHeight - 4;
+      for (let y = qy0; y < qy1; y += 1) {
+        for (let x = qx0; x < qx1; x += 1) {
+          const idx = (y * partialImg.width + x) * 4;
+          partialImg.data[idx] = 255;
+          partialImg.data[idx + 1] = 255;
+          partialImg.data[idx + 2] = 255;
+        }
+      }
+
+      const partialRes = await compileFontFromGrid({
+        familyName: 'Partial Grid Test',
+        gridSpec: prepared.gridSpec,
+        gridImageBuffer: encodePngBuffer(partialImg),
+      });
+      expect(partialRes.missingChars).toEqual(['Q']);
+      expect(partialRes.coveredChars).not.toContain('Q');
+      expect(partialRes.coveredChars).toHaveLength(27);
+      expect(partialRes.licenseText).not.toContain(' Q ');
+      const parsedPartial = fontkit.create(partialRes.ttfBuffer) as FontkitFont;
+      expect(parsedPartial.hasGlyphForCodePoint('Q'.codePointAt(0)!)).toBe(false);
+      expect(parsedPartial.hasGlyphForCodePoint('A'.codePointAt(0)!)).toBe(true);
     });
 
     it('falls back gracefully to whitespace projection when a host image model omits cyan guide lines', async () => {
