@@ -7,6 +7,7 @@ import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   buildStandaloneCaptureClientScript,
+  deriveCdpBrowserLockKey,
   detectAuthWall,
   findChromeExecutable,
   findMatchingMockRoute,
@@ -23,6 +24,7 @@ import {
   getArtifactLocks,
   getArtifactOutline,
   patchArtifactElement,
+  patchArtifactFrame,
   setWorkspaceTrust,
   updateProject,
   upsertArtifact,
@@ -1304,6 +1306,347 @@ describe('live page capture + outline inspect + surgical element patch', () => {
       // Unlocked proposal receives freshly compiled workspace Tailwind (16px gap-4 + newly added grid-cols-3!)
       expect(computedCheck.proposalGap4).toBe('16px');
       expect(computedCheck.proposalNewGridDisplay).toBe('grid');
+
+      // 5. R5 #3: Concurrent cdpUrl captures via `http://localhost:<cdpPort>` vs `http://127.0.0.1:<cdpPort>`
+      //    against the SAME Chrome instance MUST serialize through one browser lock key and keep `session_pref='keep-me'`
+      const cdpPort = new URL(browserWsUrl).port;
+      expect(deriveCdpBrowserLockKey(`ws://localhost:${cdpPort}/devtools/browser/abc-123`)).toBe(
+        deriveCdpBrowserLockKey(`ws://127.0.0.1:${cdpPort}/devtools/browser/abc-123`),
+      );
+      expect(deriveCdpBrowserLockKey(`ws://[::1]:${cdpPort}/custom-cdp`)).toBe(
+        deriveCdpBrowserLockKey(`ws://localhost:${cdpPort}/custom-cdp`),
+      );
+      await Promise.all([
+        captureLivePageIntoArtifact(
+          'cdp-proj',
+          'cdp-alias-localhost',
+          {
+            url: `http://127.0.0.1:${port}/slow-a`,
+            cdpUrl: `http://localhost:${cdpPort}`,
+            cookies: [
+              { name: 'session_pref', value: 'temp-localhost', url: `http://127.0.0.1:${port}/slow-a` },
+            ],
+            waitMs: 40,
+          },
+          tmpHome,
+        ),
+        captureLivePageIntoArtifact(
+          'cdp-proj',
+          'cdp-alias-ip',
+          {
+            url: `http://127.0.0.1:${portB}/fast-b`,
+            cdpUrl: `http://127.0.0.1:${cdpPort}`,
+            cookies: [
+              { name: 'session_pref', value: 'temp-ip', url: `http://127.0.0.1:${portB}/fast-b` },
+            ],
+            waitMs: 40,
+          },
+          tmpHome,
+        ),
+      ]);
+      const afterAliasConcurrent = await inspectOriginState();
+      expect(
+        afterAliasConcurrent.cookies.find((c) => c.name === 'session_pref' && c.path === '/')?.value,
+      ).toBe('keep-me');
+
+      // 6. R5 #2: Parent CSS entry importing a revoked subdirectory (`@import "../apps/web/src/theme.css"`)
+      //    MUST be blocked both on fresh compile AND on v4 cache hit after later revocation!
+      await fs.mkdir(path.join(parentWs, 'src'), { recursive: true });
+      await fs.symlink(
+        desktopNodeModules,
+        path.join(parentWs, 'node_modules'),
+        process.platform === 'win32' ? 'junction' : 'dir',
+      );
+      await fs.writeFile(
+        path.join(parentWs, 'package.json'),
+        JSON.stringify({ name: 'parent-app', devDependencies: { tailwindcss: '^4.0.0' } }),
+      );
+      await fs.writeFile(
+        path.join(childWs, 'src/theme.css'),
+        '@theme { --color-revoked-secret: #ff00aa; }\n',
+      );
+      await fs.writeFile(
+        path.join(parentWs, 'src/index.css'),
+        '@import "tailwindcss";\n@import "../apps/web/src/theme.css";\n',
+      );
+
+      // Revoke childWs while parentWs stays trusted -> compiling parentWs MUST be skipped (no #ff00aa leak)
+      await setWorkspaceTrust(parentWs, true, tmpHome);
+      await setWorkspaceTrust(childWs, false, tmpHome);
+      await createProject({ id: 'r5-transitive-proj', name: 'R5 Transitive', workspacePath: parentWs }, tmpHome);
+      const r5TransitiveHtml =
+        '<!doctype html><html><head><meta name="ae-tailwind" content="workspace"></head><body><section data-ae-frame="main"><div class="text-revoked-secret p-4">Hello</div></section></body></html>';
+      const blockedTransitive = await upsertArtifact(
+        'r5-transitive-proj',
+        'blocked-import',
+        { html: r5TransitiveHtml, compileTailwind: true },
+        tmpHome,
+      );
+      expect(blockedTransitive.tailwindCompiled).toBe(false);
+      expect((await getArtifact('r5-transitive-proj', 'blocked-import', tmpHome)).html).not.toContain(
+        '#ff00aa',
+      );
+
+      // Now trust childWs -> compiles cleanly and populates v4OutputCache
+      await setWorkspaceTrust(childWs, true, tmpHome);
+      const allowedTransitive = await upsertArtifact(
+        'r5-transitive-proj',
+        'allowed-import',
+        { html: r5TransitiveHtml, compileTailwind: true },
+        tmpHome,
+      );
+      expect(allowedTransitive.tailwindCompiled).toBe(true);
+      expect((await getArtifact('r5-transitive-proj', 'allowed-import', tmpHome)).html).toContain(
+        '#ff00aa',
+      );
+
+      // Revoke childWs again and re-save IDENTICAL HTML/candidates -> v4OutputCache MUST NOT bypass trust check!
+      await setWorkspaceTrust(childWs, false, tmpHome);
+      const revokedAfterCache = await upsertArtifact(
+        'r5-transitive-proj',
+        'revoked-after-cache',
+        { html: r5TransitiveHtml, compileTailwind: true },
+        tmpHome,
+      );
+      expect(revokedAfterCache.tailwindCompiled).toBe(false);
+      expect((await getArtifact('r5-transitive-proj', 'revoked-after-cache', tmpHome)).html).not.toContain(
+        '#ff00aa',
+      );
+
+      // Re-trust childWs for R5 #1 and R5 #4 Chrome visual checks
+      await setWorkspaceTrust(childWs, true, tmpHome);
+
+      // 7. R5 #1: Locking an edited proposal frame MUST preserve its compiled Tailwind styles
+      //    across identical upsertArtifact re-saves AND adding a new sibling frame!
+      const proposalEditRes = await patchArtifactElement(
+        'r3-proj',
+        'baseline-drift-check',
+        'proposal',
+        'hero-title',
+        {
+          mode: 'replace_inner',
+          html: '<div data-dc-id="r5-grid" class="grid grid-cols-3 p-4 gap-4 bg-red-500"><span>1</span><span>2</span><span>3</span></div>',
+        },
+        tmpHome,
+      );
+      expect(proposalEditRes.tailwindCompiled).toBe(true);
+
+      // Lock BOTH baseline and proposal
+      await upsertArtifactLocks(
+        'r3-proj',
+        'baseline-drift-check',
+        { frames: ['baseline', 'proposal'], elements: [] },
+        tmpHome,
+      );
+
+      // Case 7a: Identical upsertArtifact re-save
+      const htmlBeforeResave = (await getArtifact('r3-proj', 'baseline-drift-check', tmpHome)).html;
+      const resaveRes = await upsertArtifact(
+        'r3-proj',
+        'baseline-drift-check',
+        { html: htmlBeforeResave, compileTailwind: true },
+        tmpHome,
+      );
+      expect(resaveRes.tailwindCompiled).toBe(true);
+
+      // Case 7b: Adding a brand new frame `proposal-2`
+      const addFrameRes = await patchArtifactFrame(
+        'r3-proj',
+        'baseline-drift-check',
+        'proposal-2',
+        {
+          html: '<section data-ae-frame="proposal-2" data-title="Proposal 2"><div data-dc-id="p2-box" class="p-8 bg-blue-500">New Frame</div></section>',
+          createIfMissing: true,
+          compileTailwind: true,
+        },
+        tmpHome,
+      );
+      expect(addFrameRes.tailwindCompiled).toBe(true);
+      const lockedProposalHtml = (await getArtifact('r3-proj', 'baseline-drift-check', tmpHome)).html;
+      expect(lockedProposalHtml).toContain('data-ae-tailwind-frozen-frame="proposal"');
+
+      let r5TargetId = '';
+      let r5FrameCheck = {
+        proposalDisplay: '',
+        proposalPaddingTop: '',
+        proposalGap: '',
+        proposalBg: '',
+        baselineGap4: '',
+        p2PaddingTop: '',
+      };
+      await cdpCall(browserWsUrl, async (send) => {
+        const created = await send('Target.createTarget', { url: 'about:blank' });
+        r5TargetId = String(created.targetId);
+      });
+      try {
+        await cdpCall(`ws://${hostPort}/devtools/page/${r5TargetId}`, async (send) => {
+          await send('Page.enable');
+          const frameTree = await send('Page.getFrameTree');
+          const frameId = ((frameTree.frameTree as { frame?: { id?: string } })?.frame?.id) ?? '';
+          await send('Page.setDocumentContent', { frameId, html: lockedProposalHtml });
+          await new Promise((r) => setTimeout(r, 100));
+          const evalRes = await send('Runtime.evaluate', {
+            expression: `(() => {
+              const grid = document.querySelector('[data-ae-frame="proposal"] [data-dc-id="r5-grid"]');
+              const baseGap = document.querySelector('[data-ae-frame="baseline"] [data-dc-id="gap-box"]');
+              const p2Box = document.querySelector('[data-ae-frame="proposal-2"] [data-dc-id="p2-box"]');
+              const csGrid = getComputedStyle(grid);
+              return {
+                proposalDisplay: csGrid.display,
+                proposalPaddingTop: csGrid.paddingTop,
+                proposalGap: csGrid.gap,
+                proposalBg: csGrid.backgroundColor,
+                baselineGap4: getComputedStyle(baseGap).gap,
+                p2PaddingTop: getComputedStyle(p2Box).paddingTop,
+              };
+            })()`,
+            returnByValue: true,
+          });
+          r5FrameCheck =
+            (evalRes.result as { value?: typeof r5FrameCheck })?.value ?? r5FrameCheck;
+        });
+      } finally {
+        await cdpCall(browserWsUrl, async (send) => {
+          await send('Target.closeTarget', { targetId: r5TargetId });
+        }).catch(() => {});
+      }
+      expect(r5FrameCheck.proposalDisplay).toBe('grid');
+      expect(r5FrameCheck.proposalPaddingTop).toBe('16px');
+      expect(r5FrameCheck.proposalGap).toBe('16px');
+      expect(r5FrameCheck.proposalBg).not.toBe('rgba(0, 0, 0, 0)');
+      expect(r5FrameCheck.baselineGap4).toBe('28px');
+      expect(r5FrameCheck.p2PaddingTop).toBe('32px');
+
+      // Unlock `proposal` and edit it -> frozen style tag for `proposal` is cleanly removed
+      await upsertArtifactLocks(
+        'r3-proj',
+        'baseline-drift-check',
+        { frames: ['baseline'], elements: [] },
+        tmpHome,
+      );
+      await patchArtifactElement(
+        'r3-proj',
+        'baseline-drift-check',
+        'proposal',
+        'hero-title',
+        {
+          mode: 'replace_inner',
+          html: '<div data-dc-id="r5-grid" class="grid grid-cols-2 p-6 gap-4 bg-red-500"><span>1</span><span>2</span></div>',
+        },
+        tmpHome,
+      );
+      const afterUnlockHtml = (await getArtifact('r3-proj', 'baseline-drift-check', tmpHome)).html;
+      expect(afterUnlockHtml).not.toContain('data-ae-tailwind-frozen-frame="proposal"');
+
+      // 8. R5 #4: Locking an element inside an editable frame MUST protect both direct utility rules
+      //    (`.gap-4 { gap: 28px }`) AND inherited `:root` CSS variables (`--spacing: 7px` -> `p-4` = 28px)
+      //    when editing a sibling heading!
+      const elLockCss = [
+        '/* __AE_SHEET_START__ */',
+        '@layer theme{:root{--spacing:7px}}',
+        '@layer utilities{.flex{display:flex}.gap-4{gap:28px}.p-4{padding:calc(var(--spacing) * 4)}}',
+        '/* __AE_SHEET_END__ */',
+      ].join('\n');
+      await captureSnapshotIntoArtifact(
+        'r3-proj',
+        'el-lock-drift-check',
+        {
+          compileTailwind: false,
+          createProposalFrame: true,
+          lockBaseline: true,
+          snapshot: {
+            pageTitle: 'Element Lock Drift',
+            finalUrl: 'http://127.0.0.1:3000/el-lock',
+            viewportWidth: 1200,
+            viewportHeight: 800,
+            scrollHeight: 800,
+            capturedCss: elLockCss,
+            rootHtml:
+              '<main data-dc-id="board"><h1 data-dc-id="sibling-title" class="p-4">Old Heading</h1><div data-dc-id="locked-grid" class="flex gap-4 p-4"><span>Item 1</span><span>Item 2</span></div></main>',
+          },
+        },
+        tmpHome,
+      );
+      await upsertArtifactLocks(
+        'r3-proj',
+        'el-lock-drift-check',
+        {
+          frames: ['baseline'],
+          elements: [
+            {
+              frameId: 'proposal',
+              dcId: 'locked-grid',
+              selector: '[data-dc-id="locked-grid"]',
+            },
+          ],
+        },
+        tmpHome,
+      );
+      const siblingPatch = await patchArtifactElement(
+        'r3-proj',
+        'el-lock-drift-check',
+        'proposal',
+        'sibling-title',
+        {
+          mode: 'replace_outer',
+          html: '<h1 data-dc-id="sibling-title" class="p-4 text-soft-accent">Updated Heading</h1>',
+        },
+        tmpHome,
+      );
+      expect(siblingPatch.tailwindCompiled).toBe(true);
+      const elLockHtml = (await getArtifact('r3-proj', 'el-lock-drift-check', tmpHome)).html;
+
+      let elTargetId = '';
+      let elCheck = {
+        lockedGap: '',
+        lockedPaddingTop: '',
+        siblingPaddingTop: '',
+        baselineGap: '',
+        baselinePaddingTop: '',
+      };
+      await cdpCall(browserWsUrl, async (send) => {
+        const created = await send('Target.createTarget', { url: 'about:blank' });
+        elTargetId = String(created.targetId);
+      });
+      try {
+        await cdpCall(`ws://${hostPort}/devtools/page/${elTargetId}`, async (send) => {
+          await send('Page.enable');
+          const frameTree = await send('Page.getFrameTree');
+          const frameId = ((frameTree.frameTree as { frame?: { id?: string } })?.frame?.id) ?? '';
+          await send('Page.setDocumentContent', { frameId, html: elLockHtml });
+          await new Promise((r) => setTimeout(r, 100));
+          const evalRes = await send('Runtime.evaluate', {
+            expression: `(() => {
+              const lockedEl = document.querySelector('[data-ae-frame="proposal"] [data-dc-id="locked-grid"]');
+              const siblingEl = document.querySelector('[data-ae-frame="proposal"] [data-dc-id="sibling-title"]');
+              const baseEl = document.querySelector('[data-ae-frame="baseline"] [data-dc-id="locked-grid"]');
+              const csLocked = getComputedStyle(lockedEl);
+              const csBase = getComputedStyle(baseEl);
+              return {
+                lockedGap: csLocked.gap,
+                lockedPaddingTop: csLocked.paddingTop,
+                siblingPaddingTop: getComputedStyle(siblingEl).paddingTop,
+                baselineGap: csBase.gap,
+                baselinePaddingTop: csBase.paddingTop,
+              };
+            })()`,
+            returnByValue: true,
+          });
+          elCheck = (evalRes.result as { value?: typeof elCheck })?.value ?? elCheck;
+        });
+      } finally {
+        await cdpCall(browserWsUrl, async (send) => {
+          await send('Target.closeTarget', { targetId: elTargetId });
+        }).catch(() => {});
+      }
+      // Locked element keeps exact 28px gap & 28px padding (never overwritten to 16px!)
+      expect(elCheck.lockedGap).toBe('28px');
+      expect(elCheck.lockedPaddingTop).toBe('28px');
+      // Unlocked sibling receives freshly compiled workspace Tailwind (`p-4` = 16px)
+      expect(elCheck.siblingPaddingTop).toBe('16px');
+      // Locked baseline also stays 28px
+      expect(elCheck.baselineGap).toBe('28px');
+      expect(elCheck.baselinePaddingTop).toBe('28px');
     }
   }, 60_000);
 });

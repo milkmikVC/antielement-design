@@ -1096,6 +1096,32 @@ interface CdpCookieRecord {
 
 const cdpOriginLocks = new Map<string, Promise<void>>();
 
+/**
+ * Derive a canonical lock key for an external Chrome CDP browser session so
+ * concurrent captures pointing at the same Chrome instance via different loopback
+ * aliases (e.g. `http://localhost:9222` vs `http://127.0.0.1:9222` vs `ws://[::1]:9222/...`)
+ * still serialize through a single mutex queue.
+ */
+export function deriveCdpBrowserLockKey(browserWsUrl: string): string {
+  try {
+    const parsed = new URL(browserWsUrl);
+    const uuidMatch = parsed.pathname.match(/^\/devtools\/browser\/([^/?#]+)$/i);
+    if (uuidMatch?.[1]) {
+      return `cdp-browser:${uuidMatch[1].toLowerCase()}`;
+    }
+    const rawHost = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    const normalizedHost =
+      rawHost === 'localhost' || rawHost === '127.0.0.1' || rawHost === '::1'
+        ? 'loopback'
+        : rawHost;
+    const defaultPort = parsed.protocol === 'wss:' || parsed.protocol === 'https:' ? '443' : '80';
+    const port = parsed.port || defaultPort;
+    return `cdp-endpoint:${normalizedHost}:${port}${parsed.pathname}`;
+  } catch {
+    return browserWsUrl.trim().toLowerCase();
+  }
+}
+
 async function withCdpOriginLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
   const prev = cdpOriginLocks.get(key) ?? Promise.resolve();
   let release!: () => void;
@@ -1157,9 +1183,10 @@ export async function captureLivePageBundle(
   const targetOrigin = new URL(rawUrl).origin;
   if (input.cdpUrl?.trim()) {
     const resolvedCdpWsUrl = await resolveExternalCdpBrowserWsUrl(input.cdpUrl);
-    // Serialize external CDP captures per browser session (not per origin/port) because
-    // HTTP cookies are shared across ports and matching domains in the same Chrome profile.
-    return withCdpOriginLock(resolvedCdpWsUrl, () =>
+    // Serialize external CDP captures per Chrome browser instance (not per host alias or origin/port)
+    // because HTTP cookies are shared across ports and loopback aliases in the same Chrome profile.
+    const lockKey = deriveCdpBrowserLockKey(resolvedCdpWsUrl);
+    return withCdpOriginLock(lockKey, () =>
       captureLivePageBundleInternal(input, rawUrl, targetOrigin, resolvedCdpWsUrl),
     );
   }

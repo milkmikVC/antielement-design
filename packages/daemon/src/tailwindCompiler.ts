@@ -19,6 +19,17 @@ export interface DiscoveredTailwindProject {
   tailwindcssDir: string;
 }
 
+export interface WorkspaceTrustRules {
+  trustedPaths: string[];
+  deniedPaths: string[];
+}
+
+export interface LockedElementScopeTarget {
+  frameId: string;
+  dcId?: string;
+  selector?: string;
+}
+
 export interface TailwindCompileResult {
   html: string;
   compiled: boolean;
@@ -31,6 +42,7 @@ export interface TailwindCompileResult {
 interface CachedV4Output {
   css: string;
   deps: Array<{ path: string; mtimeMs: number; size: number }>;
+  localDeps: string[];
 }
 
 const MAX_V4_OUTPUT_CACHE = 48;
@@ -42,17 +54,57 @@ const path = require('node:path');
 const { createRequire } = require('node:module');
 
 function safeRealpath(p) {
+  const abs = path.resolve(p);
   try {
     return typeof fs.realpathSync.native === 'function'
-      ? fs.realpathSync.native(p)
-      : fs.realpathSync(p);
+      ? fs.realpathSync.native(abs)
+      : fs.realpathSync(abs);
   } catch {
     try {
-      return fs.realpathSync(p);
+      return fs.realpathSync(abs);
     } catch {
-      return path.resolve(p);
+      const trailing = [];
+      let cur = abs;
+      while (true) {
+        const parent = path.dirname(cur);
+        if (parent === cur) {
+          return abs;
+        }
+        trailing.unshift(path.basename(cur));
+        cur = parent;
+        try {
+          const realParent = typeof fs.realpathSync.native === 'function'
+            ? fs.realpathSync.native(cur)
+            : fs.realpathSync(cur);
+          return path.join(realParent, ...trailing);
+        } catch {
+          // continue walking up
+        }
+      }
     }
   }
+}
+
+function normalizeTrustPath(targetPath) {
+  const resolved = path.resolve(targetPath).replace(/[\\\\/]+$/, '');
+  return process.platform === 'darwin' || process.platform === 'win32'
+    ? resolved.toLowerCase()
+    : resolved;
+}
+
+function isSameOrDescendantNorm(candidateNorm, ancestorNorm) {
+  if (candidateNorm === ancestorNorm) return true;
+  return candidateNorm.startsWith(ancestorNorm + path.sep);
+}
+
+function longestMatchLen(candidateNorm, norms) {
+  let best = -1;
+  for (const n of norms) {
+    if (isSameOrDescendantNorm(candidateNorm, n) && n.length > best) {
+      best = n.length;
+    }
+  }
+  return best;
 }
 
 function isInsideDir(targetPath, rootDir) {
@@ -70,9 +122,54 @@ function isInsideDir(targetPath, rootDir) {
   const reqFile = process.argv[1];
   const payload = JSON.parse(fs.readFileSync(reqFile, 'utf8'));
   const workspaceRoot = payload.workspaceRoot || path.dirname(payload.packageJsonPath);
-  if (!isInsideDir(payload.cssEntryPath, workspaceRoot)) {
-    throw new Error('Tailwind CSS entry path escapes the trusted workspace root.');
+  const trustRules =
+    payload.trustRules && typeof payload.trustRules === 'object' ? payload.trustRules : null;
+  const trustedNorms =
+    trustRules && Array.isArray(trustRules.trustedPaths)
+      ? trustRules.trustedPaths.map(normalizeTrustPath)
+      : [];
+  const deniedNorms =
+    trustRules && Array.isArray(trustRules.deniedPaths)
+      ? trustRules.deniedPaths.map(normalizeTrustPath)
+      : [];
+
+  function checkTrustStatus(candidatePath) {
+    if (!trustRules) {
+      return { allowed: true, explicitlyDenied: false };
+    }
+    const rawNorm = normalizeTrustPath(candidatePath);
+    const canonNorm = normalizeTrustPath(safeRealpath(candidatePath));
+    const bestTrusted = Math.max(
+      longestMatchLen(rawNorm, trustedNorms),
+      longestMatchLen(canonNorm, trustedNorms),
+    );
+    const bestDenied = Math.max(
+      longestMatchLen(rawNorm, deniedNorms),
+      longestMatchLen(canonNorm, deniedNorms),
+    );
+    const explicitlyDenied = bestDenied >= 0 && bestDenied >= bestTrusted;
+    const allowed = bestTrusted >= 0 && bestTrusted > bestDenied;
+    return { allowed, explicitlyDenied };
   }
+
+  function assertAllowedLocalPath(candidatePath, label) {
+    if (!isInsideDir(candidatePath, workspaceRoot)) {
+      throw new Error(label + ' escapes workspace root.');
+    }
+    if (trustRules && !checkTrustStatus(candidatePath).allowed) {
+      throw new Error(label + ' resolves to a revoked or untrusted directory.');
+    }
+  }
+
+  function assertNotDeniedPackagePath(candidatePath, label) {
+    if (!trustRules) return;
+    const status = checkTrustStatus(candidatePath);
+    if (status.explicitlyDenied || (isInsideDir(candidatePath, workspaceRoot) && !status.allowed)) {
+      throw new Error(label + ' resolves to a revoked or untrusted directory.');
+    }
+  }
+
+  assertAllowedLocalPath(payload.cssEntryPath, 'Tailwind CSS entry path');
   const req = createRequire(safeRealpath(payload.packageJsonPath));
   const tw = req(payload.tailwindcssPath);
   if (typeof tw?.compile !== 'function') {
@@ -82,6 +179,7 @@ function isInsideDir(targetPath, rootDir) {
     ? safeRealpath(payload.tailwindcssDir)
     : path.dirname(req.resolve('tailwindcss/package.json'));
   const loadedPaths = new Set([payload.cssEntryPath]);
+  const localLoadedPaths = new Set([payload.cssEntryPath]);
   const rawCss = fs.readFileSync(payload.cssEntryPath, 'utf8');
   const compiler = await tw.compile(rawCss, {
     base: path.dirname(payload.cssEntryPath),
@@ -100,9 +198,8 @@ function isInsideDir(targetPath, rootDir) {
       }
       if (id.startsWith('.') || path.isAbsolute(id)) {
         const resolved = path.resolve(base, id);
-        if (!isInsideDir(resolved, workspaceRoot)) {
-          throw new Error('Stylesheet import "' + id + '" escapes workspace root.');
-        }
+        assertAllowedLocalPath(resolved, 'Stylesheet import "' + id + '"');
+        localLoadedPaths.add(resolved);
         try {
           const content = fs.readFileSync(resolved, 'utf8');
           loadedPaths.add(resolved);
@@ -114,22 +211,33 @@ function isInsideDir(targetPath, rootDir) {
       if (id.startsWith('@fontsource')) {
         return { path: id, base, content: '' };
       }
+      let p;
       try {
-        const p = req.resolve(id);
-        if (p.endsWith('.css')) {
-          loadedPaths.add(p);
-          return { path: p, base: path.dirname(p), content: fs.readFileSync(p, 'utf8') };
-        }
-        return { path: p, base: path.dirname(p), content: '' };
+        p = req.resolve(id);
       } catch {
         return { path: id, base, content: '' };
       }
+      assertNotDeniedPackagePath(p, 'Stylesheet import "' + id + '"');
+      if (isInsideDir(p, workspaceRoot)) {
+        localLoadedPaths.add(p);
+      }
+      if (p.endsWith('.css')) {
+        loadedPaths.add(p);
+        return { path: p, base: path.dirname(p), content: fs.readFileSync(p, 'utf8') };
+      }
+      return { path: p, base: path.dirname(p), content: '' };
     },
     async loadModule(id, base) {
       const isFileRef = id.startsWith('.') || path.isAbsolute(id);
       const resolved = isFileRef ? path.resolve(base, id) : req.resolve(id);
-      if (isFileRef && !isInsideDir(resolved, workspaceRoot)) {
-        throw new Error('Tailwind module "' + id + '" escapes workspace root.');
+      if (isFileRef) {
+        assertAllowedLocalPath(resolved, 'Tailwind module "' + id + '"');
+        localLoadedPaths.add(resolved);
+      } else {
+        assertNotDeniedPackagePath(resolved, 'Tailwind module "' + id + '"');
+        if (isInsideDir(resolved, workspaceRoot)) {
+          localLoadedPaths.add(resolved);
+        }
       }
       loadedPaths.add(resolved);
       const mod = req(resolved);
@@ -141,7 +249,13 @@ function isInsideDir(targetPath, rootDir) {
     },
   });
   const css = compiler.build(Array.isArray(payload.candidates) ? payload.candidates : []);
-  process.stdout.write(JSON.stringify({ css, loadedPaths: Array.from(loadedPaths) }));
+  process.stdout.write(
+    JSON.stringify({
+      css,
+      loadedPaths: Array.from(loadedPaths),
+      localLoadedPaths: Array.from(localLoadedPaths),
+    }),
+  );
 })().catch((err) => {
   process.stderr.write(err instanceof Error ? (err.stack || err.message) : String(err));
   process.exit(1);
@@ -560,6 +674,10 @@ export function shouldCompileWorkspaceTailwind(
 async function compileTailwindV4Isolated(
   discovered: DiscoveredTailwindProject,
   candidates: string[],
+  options: {
+    isPathAllowed?: (candidatePath: string) => Promise<boolean>;
+    trustRules?: WorkspaceTrustRules;
+  } = {},
 ): Promise<string> {
   const sortedCandidates = Array.from(new Set(candidates)).sort();
   const candidatesHash = crypto
@@ -584,6 +702,16 @@ async function compileTailwindV4Isolated(
       }
     }
     if (allFresh) {
+      if (options.isPathAllowed) {
+        for (const localDep of cached.localDeps) {
+          if (!(await options.isPathAllowed(localDep))) {
+            v4OutputCache.delete(cacheKey);
+            throw new Error(
+              `Tailwind dependency "${localDep}" resolves to a revoked or untrusted directory.`,
+            );
+          }
+        }
+      }
       return cached.css;
     }
     v4OutputCache.delete(cacheKey);
@@ -601,6 +729,7 @@ async function compileTailwindV4Isolated(
         tailwindcssDir: discovered.tailwindcssDir,
         cssEntryPath: discovered.cssEntryPath,
         candidates: sortedCandidates,
+        ...(options.trustRules ? { trustRules: options.trustRules } : {}),
       }),
       'utf8',
     );
@@ -617,10 +746,17 @@ async function compileTailwindV4Isolated(
         ELECTRON_RUN_AS_NODE: '1',
       },
     });
-    const parsed = JSON.parse(stdout) as { css?: string; loadedPaths?: string[] };
+    const parsed = JSON.parse(stdout) as {
+      css?: string;
+      loadedPaths?: string[];
+      localLoadedPaths?: string[];
+    };
     const css = typeof parsed.css === 'string' ? parsed.css : '';
     const loadedPaths = Array.isArray(parsed.loadedPaths)
       ? parsed.loadedPaths.filter((p): p is string => typeof p === 'string')
+      : [discovered.cssEntryPath];
+    const localDeps = Array.isArray(parsed.localLoadedPaths)
+      ? parsed.localLoadedPaths.filter((p): p is string => typeof p === 'string')
       : [discovered.cssEntryPath];
 
     const deps: Array<{ path: string; mtimeMs: number; size: number }> = [];
@@ -639,17 +775,57 @@ async function compileTailwindV4Isolated(
         v4OutputCache.delete(oldestKey);
       }
     }
-    v4OutputCache.set(cacheKey, { css, deps });
+    v4OutputCache.set(cacheKey, { css, deps, localDeps });
     return css;
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
   }
 }
 
+async function assertCssImportsAllowed(
+  entryCssPath: string,
+  workspaceRoot: string,
+  isPathAllowed?: (candidatePath: string) => Promise<boolean>,
+): Promise<void> {
+  if (!isPathAllowed) return;
+  const visited = new Set<string>();
+  const queue: string[] = [entryCssPath];
+  const importRe = /@import\s+(?:url\(\s*)?(?:['"]([^'"]+)['"]|([^)\s;]+))(?:\s*\))?/gi;
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    const key = await safeRealpath(cur);
+    if (visited.has(key)) continue;
+    visited.add(key);
+    if (!(await isPathAllowed(cur))) {
+      throw new Error(`Stylesheet "${cur}" resolves to a revoked or untrusted directory.`);
+    }
+    const text = await fs.readFile(cur, 'utf8').catch(() => '');
+    if (!text) continue;
+    let m: RegExpExecArray | null;
+    importRe.lastIndex = 0;
+    while ((m = importRe.exec(text)) !== null) {
+      const target = (m[1] ?? m[2] ?? '').trim();
+      if (!target || (!target.startsWith('.') && !path.isAbsolute(target))) continue;
+      const resolved = path.resolve(path.dirname(cur), target);
+      if (!(await isPathInsideDir(resolved, workspaceRoot))) {
+        throw new Error(`Stylesheet import "${target}" escapes workspace root.`);
+      }
+      if (!(await isPathAllowed(resolved))) {
+        throw new Error(`Stylesheet import "${target}" resolves to a revoked or untrusted directory.`);
+      }
+      if (await fileExists(resolved)) {
+        queue.push(resolved);
+      }
+    }
+  }
+}
+
 async function compileTailwindV3(
   discovered: DiscoveredTailwindProject,
   html: string,
+  isPathAllowed?: (candidatePath: string) => Promise<boolean>,
 ): Promise<string> {
+  await assertCssImportsAllowed(discovered.cssEntryPath, discovered.workspaceRoot, isPathAllowed);
   const binName = process.platform === 'win32' ? 'tailwindcss.cmd' : 'tailwindcss';
   const binCandidates = [
     path.join(discovered.packageDir, 'node_modules', '.bin', binName),
@@ -1462,6 +1638,417 @@ function escapeCssAttrSelectorValue(value: string): string {
   return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
+function buildLockedElementTargetSelector(el: LockedElementScopeTarget): string | null {
+  const frameId = el.frameId.trim();
+  if (!frameId) return null;
+  const framePart = `[data-ae-frame="${escapeCssAttrSelectorValue(frameId)}"]`;
+  const dcId = el.dcId?.trim();
+  if (dcId) {
+    return `${framePart} [data-dc-id="${escapeCssAttrSelectorValue(dcId)}"]`;
+  }
+  const rawSel = el.selector?.trim();
+  if (!rawSel) return null;
+  const parts = rawSel
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((s) => (s.includes('[data-ae-frame=') ? s : `${framePart} ${s}`));
+  return parts.length > 0 ? parts.join(', ') : null;
+}
+
+/**
+ * Build a `<scope-end>` selector for `@scope ([data-ae-frame]...) to (...)`.
+ * In CSS Scoping Level 1, `<scope-end>` selectors without `:scope` are implicitly
+ * prepended with `:scope ` (searching descendants of the scope root), so we must
+ * anchor `:scope[data-ae-frame="..."]` directly onto the artboard scope root.
+ */
+function buildLockedElementScopeLimitSelector(el: LockedElementScopeTarget): string | null {
+  const frameId = el.frameId.trim();
+  if (!frameId) return null;
+  const framePart = `:scope[data-ae-frame="${escapeCssAttrSelectorValue(frameId)}"]`;
+  const dcId = el.dcId?.trim();
+  if (dcId) {
+    return `${framePart} [data-dc-id="${escapeCssAttrSelectorValue(dcId)}"]`;
+  }
+  const rawSel = el.selector?.trim();
+  if (!rawSel) return null;
+  const parts = rawSel
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((s) =>
+      s.includes('[data-ae-frame=')
+        ? s.replace(/\[data-ae-frame=/, ':scope[data-ae-frame=')
+        : `${framePart} ${s}`,
+    );
+  return parts.length > 0 ? parts.join(', ') : null;
+}
+
+function lockedFrameFrozenAttrKey(frameId: string): string {
+  return encodeURIComponent(frameId.trim());
+}
+
+function lockedElementFrozenAttrKey(el: LockedElementScopeTarget): string {
+  const framePart = encodeURIComponent(el.frameId.trim());
+  const elKey = el.dcId?.trim() ? `dc:${el.dcId.trim()}` : `sel:${(el.selector ?? '').trim()}`;
+  const hash = crypto.createHash('sha256').update(elKey).digest('hex').slice(0, 12);
+  return `${framePart}--${hash}`;
+}
+
+function extractExistingCompiledTailwindCss(html: string): string | null {
+  const match = html.match(/<style\b[^>]*\bdata-ae-tailwind=["']1["'][^>]*>([\s\S]*?)<\/style>/i);
+  if (!match) return null;
+  const css = (match[1] ?? '').trim();
+  return css.length > 0 ? css : null;
+}
+
+function wasFrameExcludedInTailwindCss(css: string, frameId: string): boolean {
+  return css.includes(`:not([data-ae-frame="${escapeCssAttrSelectorValue(frameId)}"])`);
+}
+
+function wasElementExcludedInTailwindCss(css: string, elSelector: string): boolean {
+  const check = (chunk: string): boolean => {
+    for (const node of scanCssTopLevelBlocks(chunk)) {
+      if (node.isStatement) continue;
+      if (/^@scope\b/i.test(node.prelude)) {
+        if (/\bto\s*\(/i.test(node.prelude) && node.prelude.includes(elSelector)) {
+          return true;
+        }
+        continue;
+      }
+      if (/^@layer\b/i.test(node.prelude)) {
+        if (check(node.body)) return true;
+      }
+    }
+    return false;
+  };
+  return check(css);
+}
+
+function hasScopeAtRule(css: string): boolean {
+  const check = (chunk: string): boolean => {
+    for (const node of scanCssTopLevelBlocks(chunk)) {
+      if (node.isStatement) continue;
+      if (/^@scope\b/i.test(node.prelude)) return true;
+      if (/^@layer\b/i.test(node.prelude) && check(node.body)) return true;
+    }
+    return false;
+  };
+  return check(css);
+}
+
+function replaceScopePreludeRoot(scopePrelude: string, newRoot: string): string {
+  const startParen = scopePrelude.indexOf('(');
+  if (startParen === -1) return `@scope (${newRoot})`;
+  let depth = 0;
+  let quote: string | null = null;
+  let endParen = -1;
+  for (let i = startParen; i < scopePrelude.length; i += 1) {
+    const ch = scopePrelude[i]!;
+    if (quote) {
+      if (ch === '\\') {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === '(') {
+      depth += 1;
+    } else if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) {
+        endParen = i;
+        break;
+      }
+    }
+  }
+  if (endParen === -1) return `@scope (${newRoot})`;
+  const suffix = scopePrelude.slice(endParen + 1).trim();
+  return suffix ? `@scope (${newRoot}) ${suffix}` : `@scope (${newRoot})`;
+}
+
+function rescopeCompiledCssForFrozenTarget(prevCss: string, targetRootSelector: string): string {
+  if (!hasScopeAtRule(prevCss)) {
+    return scopeCompiledTailwindCssWithRoot(prevCss, targetRootSelector, []);
+  }
+
+  const rewriteScopeNodes = (chunk: string): string => {
+    const out: string[] = [];
+    for (const node of scanCssTopLevelBlocks(chunk)) {
+      if (node.isStatement) {
+        out.push(`${node.prelude};`);
+        continue;
+      }
+      if (/^@scope\b/i.test(node.prelude)) {
+        out.push(`${replaceScopePreludeRoot(node.prelude, targetRootSelector)} {\n${node.body}\n}`);
+        continue;
+      }
+      if (/^@(?:property|keyframes|font-face|counter-style)\b/i.test(node.prelude)) {
+        out.push(`${node.prelude} {\n${node.body}\n}`);
+        continue;
+      }
+      if (/^@layer\s+\S+/i.test(node.prelude)) {
+        out.push(`${node.prelude} {\n${rewriteScopeNodes(node.body)}\n}`);
+        continue;
+      }
+      out.push(`@scope (${targetRootSelector}) {\n${node.prelude} {${node.body}}\n}`);
+    }
+    return out.join('\n');
+  };
+
+  return rewriteScopeNodes(prevCss);
+}
+
+function isRootLikeSelector(selectorPrelude: string): boolean {
+  return splitCssSelectorList(selectorPrelude).some(
+    (part) => part === ':root' || part === ':host' || part === 'html' || part === ':scope',
+  );
+}
+
+function extractRootCustomPropsFromCss(css: string): Map<string, string> {
+  const props = new Map<string, string>();
+  const walk = (chunk: string) => {
+    for (const node of scanCssTopLevelBlocks(chunk)) {
+      if (node.isStatement) continue;
+      if (node.prelude.startsWith('@')) {
+        if (/^@(?:layer|scope)\b/i.test(node.prelude)) {
+          walk(node.body);
+        }
+        continue;
+      }
+      if (!isRootLikeSelector(node.prelude)) continue;
+      const directNodes = scanCssTopLevelBlocks(node.body);
+      const directDeclText = directNodes
+        .filter((n) => n.isStatement)
+        .map((n) => `${n.prelude};`)
+        .join('');
+      const decls = parseCssDeclarations(
+        directDeclText || (node.body.includes('{') ? '' : node.body),
+      );
+      for (const { prop, value } of decls) {
+        if (prop.startsWith('--')) {
+          props.set(prop, value);
+        }
+      }
+    }
+  };
+  walk(css);
+  return props;
+}
+
+function extractCapturedRootCustomProps(html: string): Map<string, string> {
+  const merged = new Map<string, string>();
+  const capturedRe = /<style\b[^>]*\bdata-ae-captured-css=["']1["'][^>]*>([\s\S]*?)<\/style>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = capturedRe.exec(html)) !== null) {
+    const css = match[1] ?? '';
+    for (const [k, v] of extractRootCustomPropsFromCss(css).entries()) {
+      merged.set(k, v);
+    }
+  }
+  return merged;
+}
+
+function buildCapturedElementThemeResetCss(
+  elTargetSelector: string,
+  compiledRootPropNames: Iterable<string>,
+  capturedRootProps: Map<string, string>,
+): string {
+  const decls: string[] = [];
+  for (const prop of compiledRootPropNames) {
+    const capturedVal = capturedRootProps.get(prop);
+    decls.push(`  ${prop}: ${capturedVal ?? 'initial'};`);
+  }
+  if (decls.length === 0) return '';
+  return `@layer theme {\n${elTargetSelector} {\n${decls.join('\n')}\n}\n}`;
+}
+
+function insertBeforeTailwindOrOverrides(html: string, block: string): string {
+  if (!block.trim()) return html;
+  const twIdx = html.search(/<style\b[^>]*\bdata-ae-tailwind=["']1["'][^>]*>/i);
+  if (twIdx !== -1) {
+    return `${html.slice(0, twIdx)}${block}\n${html.slice(twIdx)}`;
+  }
+  const ovIdx = html.search(/<style\b[^>]*\bdata-ae-overrides=["']1["'][^>]*>/i);
+  if (ovIdx !== -1) {
+    return `${html.slice(0, ovIdx)}${block}\n${html.slice(ovIdx)}`;
+  }
+  const closeHeadIdx = html.search(/<\/head>/i);
+  if (closeHeadIdx !== -1) {
+    return `${html.slice(0, closeHeadIdx)}${block}\n${html.slice(closeHeadIdx)}`;
+  }
+  return `${block}\n${html}`;
+}
+
+/**
+ * Preserve frozen Tailwind style tags from `oldHtml` into `newHtml` for any locked frame/element
+ * whose frozen style tag was omitted during a full-document `upsert_artifact` write.
+ */
+export function preserveFrozenTailwindStylesInHtml(
+  oldHtml: string,
+  newHtml: string,
+  locks: { frames: string[]; elements: LockedElementScopeTarget[] },
+): string {
+  const wantedFrameKeys = new Set(locks.frames.map(lockedFrameFrozenAttrKey));
+  const wantedElKeys = new Set(locks.elements.map(lockedElementFrozenAttrKey));
+  if (wantedFrameKeys.size === 0 && wantedElKeys.size === 0) {
+    return newHtml;
+  }
+
+  const missingTags: string[] = [];
+  const frameTagRe =
+    /<style\b[^>]*\bdata-ae-tailwind-frozen-frame=["']([^"']+)["'][^>]*>[\s\S]*?<\/style>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = frameTagRe.exec(oldHtml)) !== null) {
+    const key = m[1] ?? '';
+    if (
+      wantedFrameKeys.has(key) &&
+      !newHtml.includes(`data-ae-tailwind-frozen-frame="${key}"`) &&
+      !newHtml.includes(`data-ae-tailwind-frozen-frame='${key}'`)
+    ) {
+      missingTags.push(m[0]);
+    }
+  }
+
+  const elTagRe =
+    /<style\b[^>]*\bdata-ae-tailwind-frozen-el=["']([^"']+)["'][^>]*>[\s\S]*?<\/style>/gi;
+  while ((m = elTagRe.exec(oldHtml)) !== null) {
+    const key = m[1] ?? '';
+    if (
+      wantedElKeys.has(key) &&
+      !newHtml.includes(`data-ae-tailwind-frozen-el="${key}"`) &&
+      !newHtml.includes(`data-ae-tailwind-frozen-el='${key}'`)
+    ) {
+      missingTags.push(m[0]);
+    }
+  }
+
+  if (missingTags.length === 0) {
+    return newHtml;
+  }
+  return insertBeforeTailwindOrOverrides(newHtml, missingTags.join('\n'));
+}
+
+function syncFrozenTailwindStyles(options: {
+  html: string;
+  prevTailwindCss: string | null;
+  unscopedCompiledCss: string;
+  excludeFrames: string[];
+  allLockedElements: LockedElementScopeTarget[];
+}): string {
+  const { prevTailwindCss, unscopedCompiledCss, excludeFrames, allLockedElements } = options;
+  const excludeFrameSet = new Set(excludeFrames);
+  const activeFrameKeys = new Set(excludeFrames.map(lockedFrameFrozenAttrKey));
+  const activeElKeys = new Set(allLockedElements.map(lockedElementFrozenAttrKey));
+
+  // 1. Prune frozen <style> tags for frames/elements that have since been unlocked,
+  //    and catalog surviving frozen tags.
+  const existingFrameKeys = new Set<string>();
+  let updatedHtml = options.html.replace(
+    /<style\b[^>]*\bdata-ae-tailwind-frozen-frame=["']([^"']+)["'][^>]*>[\s\S]*?<\/style>\n?/gi,
+    (full, key: string) => {
+      if (!activeFrameKeys.has(key)) {
+        return '';
+      }
+      existingFrameKeys.add(key);
+      return full;
+    },
+  );
+
+  const existingSnapshotElKeys = new Set<string>();
+  updatedHtml = updatedHtml.replace(
+    /<style\b[^>]*\bdata-ae-tailwind-frozen-el=["']([^"']+)["'][^>]*>[\s\S]*?<\/style>\n?/gi,
+    (full, key: string) => {
+      if (!activeElKeys.has(key)) {
+        return '';
+      }
+      if (/data-ae-tailwind-frozen-mode=["']captured-reset["']/i.test(full)) {
+        // Refresh captured-reset tags against the latest compiled theme variables below
+        return '';
+      }
+      existingSnapshotElKeys.add(key);
+      return full;
+    },
+  );
+
+  const newFrozenTags: string[] = [];
+
+  // 2. Freeze previously active workspace Tailwind styles for newly locked frames
+  //    (skip frames like captured `baseline` that were already excluded from prevTailwindCss).
+  for (const frameId of excludeFrames) {
+    const key = lockedFrameFrozenAttrKey(frameId);
+    if (existingFrameKeys.has(key)) continue;
+    if (!prevTailwindCss || wasFrameExcludedInTailwindCss(prevTailwindCss, frameId)) {
+      continue;
+    }
+    const targetRoot = `[data-ae-frame="${escapeCssAttrSelectorValue(frameId)}"]`;
+    const frozenCss = sanitizeCompiledTailwindCss(
+      rescopeCompiledCssForFrozenTarget(prevTailwindCss, targetRoot),
+    );
+    if (frozenCss) {
+      newFrozenTags.push(
+        `<style data-ae-tailwind-frozen-frame="${key}">\n${frozenCss}\n</style>`,
+      );
+      existingFrameKeys.add(key);
+    }
+  }
+
+  // 3. Preserve styles & isolate inherited theme variables for locked elements inside unlocked frames.
+  const activeLockedElements = allLockedElements.filter(
+    (el) => el.frameId && !excludeFrameSet.has(el.frameId.trim()),
+  );
+  let compiledRootProps: Map<string, string> | null = null;
+  let capturedRootProps: Map<string, string> | null = null;
+
+  for (const el of activeLockedElements) {
+    const key = lockedElementFrozenAttrKey(el);
+    if (existingSnapshotElKeys.has(key)) continue;
+    const elSelector = buildLockedElementTargetSelector(el);
+    const elScopeLimit = buildLockedElementScopeLimitSelector(el);
+    if (!elSelector || !elScopeLimit) continue;
+
+    const wasStyledByPrev =
+      Boolean(prevTailwindCss) &&
+      !wasFrameExcludedInTailwindCss(prevTailwindCss!, el.frameId.trim()) &&
+      !wasElementExcludedInTailwindCss(prevTailwindCss!, elScopeLimit) &&
+      !wasElementExcludedInTailwindCss(prevTailwindCss!, elSelector);
+
+    if (wasStyledByPrev) {
+      const frozenCss = sanitizeCompiledTailwindCss(
+        rescopeCompiledCssForFrozenTarget(prevTailwindCss!, elSelector),
+      );
+      if (frozenCss) {
+        newFrozenTags.push(
+          `<style data-ae-tailwind-frozen-el="${key}" data-ae-tailwind-frozen-mode="snapshot">\n${frozenCss}\n</style>`,
+        );
+        existingSnapshotElKeys.add(key);
+      }
+    } else {
+      compiledRootProps ??= extractRootCustomPropsFromCss(unscopedCompiledCss);
+      capturedRootProps ??= extractCapturedRootCustomProps(updatedHtml);
+      const resetCss = sanitizeCompiledTailwindCss(
+        buildCapturedElementThemeResetCss(elSelector, compiledRootProps.keys(), capturedRootProps),
+      );
+      if (resetCss) {
+        newFrozenTags.push(
+          `<style data-ae-tailwind-frozen-el="${key}" data-ae-tailwind-frozen-mode="captured-reset">\n${resetCss}\n</style>`,
+        );
+        existingSnapshotElKeys.add(key);
+      }
+    }
+  }
+
+  if (newFrozenTags.length === 0) {
+    return updatedHtml;
+  }
+  return insertBeforeTailwindOrOverrides(updatedHtml, newFrozenTags.join('\n'));
+}
+
 function rewriteRootSelectorsToScope(css: string): string {
   const nodes = scanCssTopLevelBlocks(css);
   const parts: string[] = [];
@@ -1486,25 +2073,15 @@ function rewriteRootSelectorsToScope(css: string): string {
   return parts.join('\n');
 }
 
-/**
- * Scope freshly compiled workspace Tailwind rules & theme variables away from locked frames
- * (such as locked 1:1 captured `baseline` artboards) using zero-specificity CSS `@scope`,
- * while keeping global at-rules (`@layer` order statements, `@property`, `@keyframes`) at top level.
- */
-export function scopeCompiledTailwindCssExcludingFrames(
+function scopeCompiledTailwindCssWithRoot(
   compiledCss: string,
-  excludeFrameIds: string[],
+  scopeRoot: string,
+  scopeLimits: string[],
 ): string {
-  const cleanIds = Array.from(
-    new Set(excludeFrameIds.map((id) => id.trim()).filter(Boolean)),
-  );
-  if (cleanIds.length === 0) {
-    return compiledCss;
-  }
-
-  const scopeRoot = `[data-ae-frame]${cleanIds
-    .map((id) => `:not([data-ae-frame="${escapeCssAttrSelectorValue(id)}"])`)
-    .join('')}`;
+  const scopePrelude =
+    scopeLimits.length > 0
+      ? `@scope (${scopeRoot}) to (${scopeLimits.join(', ')})`
+      : `@scope (${scopeRoot})`;
 
   const out: string[] = [];
   const topNodes = scanCssTopLevelBlocks(compiledCss);
@@ -1519,16 +2096,66 @@ export function scopeCompiledTailwindCssExcludingFrames(
     }
     if (/^@layer\s+\S+/i.test(node.prelude)) {
       const scopedInner = rewriteRootSelectorsToScope(node.body);
-      out.push(`${node.prelude} {\n@scope (${scopeRoot}) {\n${scopedInner}\n}\n}`);
+      out.push(`${node.prelude} {\n${scopePrelude} {\n${scopedInner}\n}\n}`);
       continue;
     }
     // Top-level unlayered rules (e.g. Tailwind v3) or conditional rules (@media/@container/@supports)
     const rewrittenRule = node.prelude.startsWith('@')
       ? `${node.prelude} {\n${rewriteRootSelectorsToScope(node.body)}\n}`
       : `${node.prelude.replace(/:root\b/gi, ':scope').replace(/:host\b/gi, ':scope')} {${node.body}}`;
-    out.push(`@scope (${scopeRoot}) {\n${rewrittenRule}\n}`);
+    out.push(`${scopePrelude} {\n${rewrittenRule}\n}`);
   }
   return out.join('\n');
+}
+
+/**
+ * Scope freshly compiled workspace Tailwind rules & theme variables away from locked frames
+ * and locked elements using CSS `@scope (root) [to (limits)]`, while keeping global at-rules
+ * (`@layer` order statements, `@property`, `@keyframes`) at top level.
+ */
+export function scopeCompiledTailwindCssExcludingTargets(
+  compiledCss: string,
+  options: {
+    excludeFrameIds?: string[];
+    lockedElements?: LockedElementScopeTarget[];
+  },
+): string {
+  const cleanIds = Array.from(
+    new Set((options.excludeFrameIds ?? []).map((id) => id.trim()).filter(Boolean)),
+  );
+  const excludeFrameSet = new Set(cleanIds);
+  const lockedElSelectors = Array.from(
+    new Set(
+      (options.lockedElements ?? [])
+        .filter((el) => el.frameId && !excludeFrameSet.has(el.frameId.trim()))
+        .map((el) => buildLockedElementScopeLimitSelector(el))
+        .filter((sel): sel is string => Boolean(sel)),
+    ),
+  );
+  if (cleanIds.length === 0 && lockedElSelectors.length === 0) {
+    return compiledCss;
+  }
+
+  const scopeRoot =
+    cleanIds.length > 0
+      ? `[data-ae-frame]${cleanIds
+          .map((id) => `:not([data-ae-frame="${escapeCssAttrSelectorValue(id)}"])`)
+          .join('')}`
+      : '[data-ae-frame]';
+
+  return scopeCompiledTailwindCssWithRoot(compiledCss, scopeRoot, lockedElSelectors);
+}
+
+/**
+ * Scope freshly compiled workspace Tailwind rules & theme variables away from locked frames
+ * (such as locked 1:1 captured `baseline` artboards) using zero-specificity CSS `@scope`,
+ * while keeping global at-rules (`@layer` order statements, `@property`, `@keyframes`) at top level.
+ */
+export function scopeCompiledTailwindCssExcludingFrames(
+  compiledCss: string,
+  excludeFrameIds: string[],
+): string {
+  return scopeCompiledTailwindCssExcludingTargets(compiledCss, { excludeFrameIds });
 }
 
 /**
@@ -1542,8 +2169,12 @@ export async function compileAndInlineWorkspaceTailwind(options: {
   tailwindCssPath?: string;
   compileTailwind?: boolean;
   isPathAllowed?: (candidatePath: string) => Promise<boolean>;
-  /** Locked frame IDs (e.g. locked captured `baseline`) that must remain 100% isolated from newly compiled Tailwind CSS. */
+  /** Normalized workspace trust/deny rules passed into the isolated Tailwind subprocess. */
+  trustRules?: WorkspaceTrustRules;
+  /** Locked frame IDs (e.g. locked captured `baseline` or locked `proposal`) that must remain 100% isolated from newly compiled Tailwind CSS. */
   excludeFrameIds?: string[];
+  /** Locked elements inside unlocked frames that must keep their exact styles and inherited variables. */
+  lockedElements?: LockedElementScopeTarget[];
 }): Promise<TailwindCompileResult> {
   const candidateWorkspaceDirs = [
     ...(Array.isArray(options.workspacePaths) ? options.workspacePaths : []),
@@ -1618,9 +2249,12 @@ export async function compileAndInlineWorkspaceTailwind(options: {
   try {
     let compiledCss: string;
     if (discovered.version === 4) {
-      compiledCss = await compileTailwindV4Isolated(discovered, candidates);
+      compiledCss = await compileTailwindV4Isolated(discovered, candidates, {
+        isPathAllowed: options.isPathAllowed,
+        trustRules: options.trustRules,
+      });
     } else {
-      compiledCss = await compileTailwindV3(discovered, options.html);
+      compiledCss = await compileTailwindV3(discovered, options.html, options.isPathAllowed);
     }
 
     // For captured artboards (e.g. 390px mobile frame inside a 1440px canvas viewport),
@@ -1631,16 +2265,48 @@ export async function compileAndInlineWorkspaceTailwind(options: {
       compiledCss = rewriteViewportMediaQueriesToContainer(compiledCss);
     }
 
-    const excludeFrames = (options.excludeFrameIds ?? []).map((id) => id.trim()).filter(Boolean);
-    const shouldScopeAwayFromLockedFrames = isCapturedArtifact && excludeFrames.length > 0;
+    const unscopedCompiledCss = compiledCss;
+    const prevTailwindCss = extractExistingCompiledTailwindCss(options.html);
+    const excludeFrames = Array.from(
+      new Set((options.excludeFrameIds ?? []).map((id) => id.trim()).filter(Boolean)),
+    );
+    const allLockedElements = Array.isArray(options.lockedElements)
+      ? options.lockedElements.filter((el) => Boolean(el?.frameId?.trim()))
+      : [];
+    const hasLocksToIsolate = excludeFrames.length > 0 || allLockedElements.length > 0;
 
-    let baseHtml = options.html;
-    if (shouldScopeAwayFromLockedFrames) {
-      // Keep <style data-ae-captured-css="1"> 100% intact for locked baseline frames and scope
-      // the newly compiled Tailwind CSS strictly to unlocked/editable frames.
-      compiledCss = scopeCompiledTailwindCssExcludingFrames(compiledCss, excludeFrames);
+    let baseHtml = syncFrozenTailwindStyles({
+      html: options.html,
+      prevTailwindCss,
+      unscopedCompiledCss,
+      excludeFrames,
+      allLockedElements,
+    });
+
+    // Ensure standard Tailwind layer precedence (`properties < theme < base < components < utilities`)
+    // is registered before `<style data-ae-captured-css="1">` when captured CSS uses `@layer` without
+    // declaring `@layer base`, so workspace Tailwind's `@layer base` never overrides `@layer utilities`.
+    if (
+      /@layer\s+theme\s*,\s*base\s*,\s*components\s*,\s*utilities\s*;/i.test(unscopedCompiledCss) &&
+      !/<style\b[^>]*\bdata-ae-layer-order=["']1["']/i.test(baseHtml)
+    ) {
+      const capturedIdx = baseHtml.search(/<style\b[^>]*\bdata-ae-captured-css=["']1["'][^>]*>/i);
+      if (capturedIdx !== -1) {
+        const layerOrderTag =
+          '<style data-ae-layer-order="1">@layer properties, theme, base, components, utilities;</style>\n';
+        baseHtml = `${baseHtml.slice(0, capturedIdx)}${layerOrderTag}${baseHtml.slice(capturedIdx)}`;
+      }
+    }
+
+    if (hasLocksToIsolate) {
+      // Keep <style data-ae-captured-css="1"> and frozen locked-frame/element styles 100% intact,
+      // and scope newly compiled Tailwind CSS strictly to unlocked frames & unlocked elements.
+      compiledCss = scopeCompiledTailwindCssExcludingTargets(unscopedCompiledCss, {
+        excludeFrameIds: excludeFrames,
+        lockedElements: allLockedElements,
+      });
     } else {
-      baseHtml = deduplicateCapturedTailwindCss(options.html, compiledCss);
+      baseHtml = deduplicateCapturedTailwindCss(baseHtml, unscopedCompiledCss);
     }
 
     const updatedHtml = injectCompiledTailwindStyle(baseHtml, compiledCss);

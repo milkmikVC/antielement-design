@@ -103,6 +103,8 @@ import {
 import {
   compileAndInlineWorkspaceTailwind,
   discoverWorkspaceTailwindAcrossDirs,
+  preserveFrozenTailwindStylesInHtml,
+  type WorkspaceTrustRules,
 } from './tailwindCompiler.js';
 
 export class StoreError extends Error {
@@ -932,10 +934,12 @@ export async function upsertArtifact(
     let finalHtml = input.html;
     let preservedStyleOverridesCount = 0;
     let existingLockedFrameIds: string[] = [];
+    let existingLockedElements: LockedElementEntry[] = [];
 
     if (existing) {
       const locks = await readArtifactLocks(projectId, artifactId, homeDir);
       existingLockedFrameIds = locks.frames;
+      existingLockedElements = locks.elements;
       const shouldPreserveOverrides = input.preserveStyleOverrides === true;
       const needsOldHtml =
         shouldPreserveOverrides || locks.frames.length > 0 || locks.elements.length > 0;
@@ -956,6 +960,7 @@ export async function upsertArtifact(
                 `Cannot update artifact "${artifactId}": ${check.violations.join('; ')}. Ask the user to unlock in Antielement Design or use patch_artifact_frame on an unlocked frame.`,
               );
             }
+            finalHtml = preserveFrozenTailwindStylesInHtml(oldHtml, finalHtml, locks);
           }
         }
       }
@@ -1000,14 +1005,19 @@ export async function upsertArtifact(
 
     const effectiveWorkspaceDirs = await resolveEffectiveWorkspaceDirs(manifest);
     const trustedWorkspaceDirs = await filterTrustedWorkspaceDirs(effectiveWorkspaceDirs, homeDir);
-    const isPathAllowed = await createWorkspacePathTrustChecker(homeDir);
+    const [isPathAllowed, trustRules] = await Promise.all([
+      createWorkspacePathTrustChecker(homeDir),
+      getNormalizedWorkspaceTrustRules(homeDir),
+    ]);
     const twResult = await compileAndInlineWorkspaceTailwind({
       html: finalHtml,
       workspacePaths: trustedWorkspaceDirs,
       tailwindCssPath: manifest.tailwindCssPath,
       compileTailwind: input.compileTailwind,
       isPathAllowed,
+      trustRules,
       excludeFrameIds: existingLockedFrameIds,
+      lockedElements: existingLockedElements,
     });
     finalHtml = twResult.html;
 
@@ -1289,14 +1299,19 @@ export async function patchArtifactFrame(
 
     const effectiveWorkspaceDirs = await resolveEffectiveWorkspaceDirs(manifest);
     const trustedWorkspaceDirs = await filterTrustedWorkspaceDirs(effectiveWorkspaceDirs, homeDir);
-    const isPathAllowed = await createWorkspacePathTrustChecker(homeDir);
+    const [isPathAllowed, trustRules] = await Promise.all([
+      createWorkspacePathTrustChecker(homeDir),
+      getNormalizedWorkspaceTrustRules(homeDir),
+    ]);
     const twResult = await compileAndInlineWorkspaceTailwind({
       html: finalHtml,
       workspacePaths: trustedWorkspaceDirs,
       tailwindCssPath: manifest.tailwindCssPath,
       compileTailwind: input.compileTailwind,
       isPathAllowed,
+      trustRules,
       excludeFrameIds: locks.frames,
+      lockedElements: locks.elements,
     });
     finalHtml = twResult.html;
 
@@ -1485,14 +1500,19 @@ export async function patchArtifactElement(
 
     const effectiveWorkspaceDirs = await resolveEffectiveWorkspaceDirs(manifest);
     const trustedWorkspaceDirs = await filterTrustedWorkspaceDirs(effectiveWorkspaceDirs, homeDir);
-    const isPathAllowed = await createWorkspacePathTrustChecker(homeDir);
+    const [isPathAllowed, trustRules] = await Promise.all([
+      createWorkspacePathTrustChecker(homeDir),
+      getNormalizedWorkspaceTrustRules(homeDir),
+    ]);
     const twResult = await compileAndInlineWorkspaceTailwind({
       html: finalHtml,
       workspacePaths: trustedWorkspaceDirs,
       tailwindCssPath: manifest.tailwindCssPath,
       compileTailwind: input.compileTailwind,
       isPathAllowed,
+      trustRules,
       excludeFrameIds: locks.frames,
+      lockedElements: locks.elements,
     });
     finalHtml = twResult.html;
 
@@ -1616,14 +1636,19 @@ async function persistCapturedBundleToArtifact(options: {
 
     const effectiveWorkspaceDirs = await resolveEffectiveWorkspaceDirs(manifest);
     const trustedWorkspaceDirs = await filterTrustedWorkspaceDirs(effectiveWorkspaceDirs, homeDir);
-    const isPathAllowed = await createWorkspacePathTrustChecker(homeDir);
+    const [isPathAllowed, trustRules] = await Promise.all([
+      createWorkspacePathTrustChecker(homeDir),
+      getNormalizedWorkspaceTrustRules(homeDir),
+    ]);
     const twResult = await compileAndInlineWorkspaceTailwind({
       html: rawHtml,
       workspacePaths: trustedWorkspaceDirs,
       tailwindCssPath: manifest.tailwindCssPath,
       compileTailwind: options.compileTailwind ?? true,
       isPathAllowed,
+      trustRules,
       excludeFrameIds: createProposalFrame && lockBaseline ? [baselineFrameId] : [],
+      lockedElements: [],
     });
     let finalHtml = twResult.html;
     const untrustedTwWarning =
@@ -3308,6 +3333,27 @@ export async function setWorkspaceTrust(
   return {
     trustedWorkspaces: saved.trustedWorkspaces ?? [],
     deniedWorkspaces: saved.deniedWorkspaces ?? [],
+  };
+}
+
+export async function getNormalizedWorkspaceTrustRules(
+  homeDir?: string,
+): Promise<WorkspaceTrustRules> {
+  const { trustedWorkspaces: trustedRaw, deniedWorkspaces: deniedRaw } =
+    await getWorkspaceTrustState(homeDir);
+  const trustedSet = new Set<string>();
+  for (const tPath of trustedRaw) {
+    trustedSet.add(path.resolve(tPath));
+    trustedSet.add(await canonicalizeTrustPath(tPath));
+  }
+  const deniedSet = new Set<string>();
+  for (const dPath of deniedRaw) {
+    deniedSet.add(path.resolve(dPath));
+    deniedSet.add(await canonicalizeTrustPath(dPath));
+  }
+  return {
+    trustedPaths: Array.from(trustedSet),
+    deniedPaths: Array.from(deniedSet),
   };
 }
 
