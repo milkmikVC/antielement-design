@@ -49,6 +49,7 @@ interface HomeViewProps {
   daemonBaseUrl?: string;
   daemonSessionToken?: string;
   trustedWorkspaces?: string[];
+  deniedWorkspaces?: string[];
   antigravityStatus: AntigravityIntegrationStatus | null;
   agentActivity?: AgentActivityState | null;
   updateState?: AppUpdateState | null;
@@ -71,11 +72,7 @@ interface HomeViewProps {
   ) => Promise<void>;
   onDeleteArtifact: (projectId: string, artifact: ArtifactMeta) => Promise<void>;
   onCreateProject: (name: string) => Promise<void>;
-  onUpdateProjectWorkspaces: (
-    projectId: string,
-    workspacePaths: string[],
-    addedPath?: string,
-  ) => Promise<boolean>;
+  onUpdateProjectWorkspaces: (projectId: string, workspacePaths: string[]) => Promise<boolean>;
   onToggleWorkspaceTrust?: (workspacePath: string, trusted: boolean) => Promise<void>;
   onCreateStarterArtifact: (projectId: string, kind: ArtifactKind, title?: string) => Promise<void>;
   onOpenImport: (droppedFile?: File) => void;
@@ -601,6 +598,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   daemonBaseUrl,
   daemonSessionToken,
   trustedWorkspaces = [],
+  deniedWorkspaces = [],
   antigravityStatus,
   agentActivity = null,
   updateState,
@@ -1363,12 +1361,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
                               showToast(t('home.toastDuplicated', { title: artifact.title }));
                             }}
                             onCopyId={() => handleCopyArtifactId(project, artifact)}
-                            onUpdateProjectWorkspaces={async (nextPaths, action, changedPath) => {
-                              const ok = await onUpdateProjectWorkspaces(
-                                project.id,
-                                nextPaths,
-                                action === 'add' ? changedPath : undefined,
-                              );
+                            onUpdateProjectWorkspaces={async (nextPaths, action) => {
+                              const ok = await onUpdateProjectWorkspaces(project.id, nextPaths);
                               if (ok) {
                                 showToast(
                                   action === 'add'
@@ -1378,6 +1372,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                               }
                             }}
                             trustedWorkspaces={trustedWorkspaces}
+                            deniedWorkspaces={deniedWorkspaces}
                             onToggleWorkspaceTrust={onToggleWorkspaceTrust}
                             onMoveToProject={async (targetProjectId) => {
                               const targetName =
@@ -1555,12 +1550,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
                             showToast(t('home.toastDuplicated', { title: artifact.title }));
                           }}
                           onCopyId={() => handleCopyArtifactId(project, artifact)}
-                          onUpdateProjectWorkspaces={async (nextPaths, action, changedPath) => {
-                            const ok = await onUpdateProjectWorkspaces(
-                              project.id,
-                              nextPaths,
-                              action === 'add' ? changedPath : undefined,
-                            );
+                          onUpdateProjectWorkspaces={async (nextPaths, action) => {
+                            const ok = await onUpdateProjectWorkspaces(project.id, nextPaths);
                             if (ok) {
                               showToast(
                                 action === 'add'
@@ -1570,6 +1561,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                             }
                           }}
                           trustedWorkspaces={trustedWorkspaces}
+                          deniedWorkspaces={deniedWorkspaces}
                           onToggleWorkspaceTrust={onToggleWorkspaceTrust}
                           onMoveToProject={async (targetProjectId) => {
                             const targetName =

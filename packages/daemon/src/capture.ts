@@ -1082,6 +1082,67 @@ export function sanitizeCapturedCssForCanvas(css: string): string {
   return sanitizeSafeCssForInlineStyle(cleaned);
 }
 
+interface CdpCookieRecord {
+  name: string;
+  value: string;
+  domain?: string;
+  path?: string;
+  secure?: boolean;
+  httpOnly?: boolean;
+  sameSite?: string;
+  expires?: number;
+  partitionKey?: unknown;
+}
+
+const cdpOriginLocks = new Map<string, Promise<void>>();
+
+async function withCdpOriginLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = cdpOriginLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = prev.then(() => current);
+  cdpOriginLocks.set(key, tail);
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (cdpOriginLocks.get(key) === tail) {
+      cdpOriginLocks.delete(key);
+    }
+  }
+}
+
+function deriveDefaultCookiePath(rawCookieUrl: string): string {
+  try {
+    const pathname = new URL(rawCookieUrl).pathname;
+    if (!pathname || !pathname.startsWith('/')) {
+      return '/';
+    }
+    const lastSlash = pathname.lastIndexOf('/');
+    if (lastSlash <= 0) {
+      return '/';
+    }
+    return pathname.slice(0, lastSlash);
+  } catch {
+    return '/';
+  }
+}
+
+function cookieIdentityKey(c: {
+  name: string;
+  domain?: string;
+  path?: string;
+  partitionKey?: unknown;
+}): string {
+  const dom = (c.domain ?? '').toLowerCase();
+  const p = c.path || '/';
+  const pk = c.partitionKey ? JSON.stringify(c.partitionKey) : '';
+  return `${c.name}\u0000${dom}\u0000${p}\u0000${pk}`;
+}
+
 /**
  * Capture a live running web page via Chrome DevTools Protocol into a self-contained bundle.
  */
@@ -1093,6 +1154,22 @@ export async function captureLivePageBundle(
     throw new Error('Capture URL must start with http:// or https://');
   }
 
+  const targetOrigin = new URL(rawUrl).origin;
+  if (input.cdpUrl?.trim()) {
+    const resolvedCdpWsUrl = await resolveExternalCdpBrowserWsUrl(input.cdpUrl);
+    return withCdpOriginLock(`${resolvedCdpWsUrl}::${targetOrigin}`, () =>
+      captureLivePageBundleInternal(input, rawUrl, targetOrigin, resolvedCdpWsUrl),
+    );
+  }
+  return captureLivePageBundleInternal(input, rawUrl, targetOrigin, null);
+}
+
+async function captureLivePageBundleInternal(
+  input: CaptureLivePageInput,
+  rawUrl: string,
+  targetOrigin: string,
+  resolvedExternalCdpWsUrl: string | null,
+): Promise<CapturedPageBundle> {
   const width = Math.max(320, Math.min(3840, Math.round(input.width ?? 1440)));
   const height = Math.max(400, Math.min(4000, Math.round(input.height ?? (width <= 480 ? 844 : 900))));
   const waitMs = Math.max(0, Math.min(15_000, Math.round(input.waitMs ?? 600)));
@@ -1104,28 +1181,18 @@ export async function captureLivePageBundle(
   let lsScriptIdentifier: string | null = null;
   let offLsBinding: (() => void) | null = null;
   const originalLocalStorage = new Map<string, { existed: boolean; value: string | null }>();
-  const savedCdpCookies: Array<{
-    name: string;
-    value: string;
-    domain?: string;
-    path?: string;
-    secure?: boolean;
-    httpOnly?: boolean;
-    sameSite?: string;
-    expires?: number;
-  }> = [];
+  const savedCdpCookies = new Map<string, CdpCookieRecord>();
   const injectedCdpCookies: Array<{
     name: string;
-    url?: string;
-    domain?: string;
-    path?: string;
+    domain: string;
+    path: string;
+    partitionKey?: unknown;
   }> = [];
-  const targetOrigin = new URL(rawUrl).origin;
 
   try {
     let browserWsUrl: string;
-    if (input.cdpUrl?.trim()) {
-      browserWsUrl = await resolveExternalCdpBrowserWsUrl(input.cdpUrl);
+    if (resolvedExternalCdpWsUrl) {
+      browserWsUrl = resolvedExternalCdpWsUrl;
     } else {
       const chromePath = await findChromeExecutable();
       if (!chromePath) {
@@ -1165,50 +1232,82 @@ export async function captureLivePageBundle(
     const customHeaderNamesLower = new Set(customHeaders.map(([k]) => k.toLowerCase()));
 
     if (input.cookies && input.cookies.length > 0) {
+      let beforeCookiesByKey: Map<string, CdpCookieRecord> | null = null;
       if (input.cdpUrl) {
-        const cookieUrls = Array.from(
-          new Set([
-            rawUrl,
-            ...(input.cookies as CaptureCookieInput[])
-              .map((c) => c.url)
-              .filter((u): u is string => Boolean(u && u.trim())),
-          ]),
-        );
-        const existingResp = await pageClient
-          .send<{
-            cookies?: Array<{
-              name: string;
-              value: string;
-              domain?: string;
-              path?: string;
-              secure?: boolean;
-              httpOnly?: boolean;
-              sameSite?: string;
-              expires?: number;
-            }>;
-          }>('Network.getCookies', { urls: cookieUrls })
-          .catch(() => ({ cookies: [] }));
-        const injectedNames = new Set((input.cookies as CaptureCookieInput[]).map((c) => c.name));
-        for (const existing of existingResp.cookies ?? []) {
-          if (injectedNames.has(existing.name)) {
-            savedCdpCookies.push(existing);
+        let allCookiesResp: { cookies?: CdpCookieRecord[] };
+        try {
+          allCookiesResp = await pageClient.send<{ cookies?: CdpCookieRecord[] }>(
+            'Storage.getCookies',
+          );
+        } catch {
+          try {
+            allCookiesResp = await pageClient.send<{ cookies?: CdpCookieRecord[] }>(
+              'Network.getAllCookies',
+            );
+          } catch (err) {
+            throw new Error(
+              `Failed to snapshot existing browser cookies before injecting temporary cookies: ${err instanceof Error ? err.message : String(err)}`,
+            );
           }
+        }
+        beforeCookiesByKey = new Map<string, CdpCookieRecord>();
+        for (const existing of allCookiesResp.cookies ?? []) {
+          beforeCookiesByKey.set(cookieIdentityKey(existing), existing);
         }
       }
       for (const cookie of input.cookies as CaptureCookieInput[]) {
+        const cookieUrl = cookie.url ?? rawUrl;
+        const effectivePath = cookie.path ?? deriveDefaultCookiePath(cookieUrl);
+        let effectiveDomain = cookie.domain?.trim() || '';
+        if (!effectiveDomain) {
+          try {
+            effectiveDomain = new URL(cookieUrl).hostname;
+          } catch {
+            effectiveDomain = new URL(rawUrl).hostname;
+          }
+        }
+        if (input.cdpUrl && beforeCookiesByKey) {
+          const exactKey = cookieIdentityKey({
+            name: cookie.name,
+            domain: effectiveDomain,
+            path: effectivePath,
+          });
+          const dotKey = effectiveDomain.startsWith('.')
+            ? cookieIdentityKey({
+                name: cookie.name,
+                domain: effectiveDomain.slice(1),
+                path: effectivePath,
+              })
+            : cookieIdentityKey({
+                name: cookie.name,
+                domain: `.${effectiveDomain}`,
+                path: effectivePath,
+              });
+          const existingExact = beforeCookiesByKey.get(exactKey);
+          if (existingExact && !savedCdpCookies.has(exactKey)) {
+            savedCdpCookies.set(exactKey, existingExact);
+          }
+          const existingDot = cookie.domain ? beforeCookiesByKey.get(dotKey) : undefined;
+          if (existingDot && !savedCdpCookies.has(dotKey)) {
+            savedCdpCookies.set(dotKey, existingDot);
+          }
+        }
         await pageClient.send('Network.setCookie', {
           name: cookie.name,
           value: cookie.value,
-          url: cookie.url ?? rawUrl,
+          url: cookieUrl,
           ...(cookie.domain ? { domain: cookie.domain } : {}),
-          ...(cookie.path ? { path: cookie.path } : {}),
+          path: effectivePath,
         });
         if (input.cdpUrl) {
+          // Record the exact (name, domain, path) tuple so cleanup NEVER deletes same-name cookies on other paths
+          const domainToDelete = cookie.domain
+            ? cookie.domain.trim()
+            : effectiveDomain;
           injectedCdpCookies.push({
             name: cookie.name,
-            url: cookie.url ?? rawUrl,
-            ...(cookie.domain ? { domain: cookie.domain } : {}),
-            ...(cookie.path ? { path: cookie.path } : {}),
+            domain: domainToDelete,
+            path: effectivePath,
           });
         }
       }
@@ -1758,24 +1857,26 @@ export async function captureLivePageBundle(
             await pageClient
               .send('Network.deleteCookies', {
                 name: injected.name,
-                ...(injected.domain ? { domain: injected.domain } : { url: injected.url ?? rawUrl }),
-                ...(injected.path ? { path: injected.path } : {}),
+                domain: injected.domain,
+                path: injected.path,
+                ...(injected.partitionKey ? { partitionKey: injected.partitionKey } : {}),
               })
               .catch(() => {});
           }
-          for (const orig of savedCdpCookies) {
+          for (const orig of savedCdpCookies.values()) {
             await pageClient
               .send('Network.setCookie', {
                 name: orig.name,
                 value: orig.value,
                 ...(orig.domain ? { domain: orig.domain } : { url: rawUrl }),
-                ...(orig.path ? { path: orig.path } : {}),
+                path: orig.path || '/',
                 ...(typeof orig.secure === 'boolean' ? { secure: orig.secure } : {}),
                 ...(typeof orig.httpOnly === 'boolean' ? { httpOnly: orig.httpOnly } : {}),
                 ...(orig.sameSite ? { sameSite: orig.sameSite } : {}),
                 ...(typeof orig.expires === 'number' && orig.expires > 0
                   ? { expires: orig.expires }
                   : {}),
+                ...(orig.partitionKey ? { partitionKey: orig.partitionKey } : {}),
               })
               .catch(() => {});
           }

@@ -229,6 +229,7 @@ export const App: React.FC = () => {
 
   const [busyAction, setBusyAction] = useState(false);
   const [trustedWorkspaces, setTrustedWorkspaces] = useState<string[]>([]);
+  const [deniedWorkspaces, setDeniedWorkspaces] = useState<string[]>([]);
   const [dialogError, setDialogError] = useState<DialogErrorState | null>(null);
   const [exporting, setExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState<ExportProgressEvent | null>(null);
@@ -1143,14 +1144,16 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!client) {
       setTrustedWorkspaces([]);
+      setDeniedWorkspaces([]);
       return;
     }
     let cancelled = false;
     void client
       .getTrustedWorkspaces()
-      .then((list) => {
+      .then((state) => {
         if (!cancelled) {
-          setTrustedWorkspaces(list);
+          setTrustedWorkspaces(state.trustedWorkspaces);
+          setDeniedWorkspaces(state.deniedWorkspaces);
         }
       })
       .catch(() => {});
@@ -1162,17 +1165,12 @@ export const App: React.FC = () => {
   const handleUpdateProjectWorkspaces = async (
     projectId: string,
     workspacePaths: string[],
-    addedPath?: string,
   ): Promise<boolean> => {
     if (!client) {
       return false;
     }
     try {
       await client.updateProject(projectId, { workspacePaths });
-      if (addedPath) {
-        const nextTrusted = await client.setWorkspaceTrust(addedPath, true);
-        setTrustedWorkspaces(nextTrusted);
-      }
       await refreshProjects(client);
       return true;
     } catch (err) {
@@ -1190,8 +1188,9 @@ export const App: React.FC = () => {
       return;
     }
     try {
-      const nextTrusted = await client.setWorkspaceTrust(workspacePath, trusted);
-      setTrustedWorkspaces(nextTrusted);
+      const nextState = await client.setWorkspaceTrust(workspacePath, trusted);
+      setTrustedWorkspaces(nextState.trustedWorkspaces);
+      setDeniedWorkspaces(nextState.deniedWorkspaces);
     } catch (err) {
       console.error('Failed to update workspace trust:', err);
       setDialogError(sanitizeErrorForUser(err, 'save', locale));
@@ -3247,6 +3246,7 @@ export const App: React.FC = () => {
           daemonBaseUrl={client?.baseUrl}
           daemonSessionToken={client?.sessionToken}
           trustedWorkspaces={trustedWorkspaces}
+          deniedWorkspaces={deniedWorkspaces}
           antigravityStatus={antigravityStatus}
           agentActivity={visibleAgentActivity}
           updateState={updateState}

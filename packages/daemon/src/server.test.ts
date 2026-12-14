@@ -2249,6 +2249,39 @@ describe('local daemon server', () => {
       });
       expect(nullOriginWithToken.status).toBe(200);
 
+      // R3 #3: Ordinary local dev webpage Origin (http://localhost:3000) WITHOUT Desktop sessionToken is rejected (403)
+      const localhostNoTokenPut = await fetch(`${baseUrl}/api/studio/trusted-workspaces`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'http://localhost:3000',
+        },
+        body: JSON.stringify({ workspacePath: '/tmp/untrusted-local', trusted: true }),
+      });
+      expect(localhostNoTokenPut.status).toBe(403);
+      const localhostNoTokenGet = await fetch(`${baseUrl}/api/studio/trusted-workspaces`, {
+        headers: { Origin: 'http://localhost:3000' },
+      });
+      expect(localhostNoTokenGet.status).toBe(403);
+
+      // R3 #3: Revoking a child directory under a trusted parent records it in deniedWorkspaces
+      const childDir = path.join(homeDir, 'untrusted-child');
+      const revokeChildRes = await fetch(`${baseUrl}/api/studio/trusted-workspaces`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'http://localhost:5173',
+          'X-Antielement-Token': daemon.info.sessionToken!,
+        },
+        body: JSON.stringify({ workspacePath: childDir, trusted: false }),
+      });
+      expect(revokeChildRes.status).toBe(200);
+      const revokeChildJson = (await revokeChildRes.json()) as {
+        trustedWorkspaces: string[];
+        deniedWorkspaces: string[];
+      };
+      expect(revokeChildJson.deniedWorkspaces.length).toBe(1);
+
       // MCP client cannot modify workspace trust (403)
       const mcpTrustRes = await fetch(`${baseUrl}/api/studio/trusted-workspaces`, {
         method: 'PUT',
@@ -2298,71 +2331,6 @@ describe('local daemon server', () => {
       const crossOriginSnapJson = (await crossOriginOverwriteRes.json()) as { artifactId: string };
       expect(crossOriginSnapJson.artifactId).toBe('from-picker-2');
 
-      // R2 #4: POST /capture with onConflict: 'unique' on a locked existing artifact succeeds with plain-2
-      //        and broadcasts artifact.updated / locks.updated for 'plain-2' (not 'plain')
-      const { findChromeExecutable } = await import('./capture.js');
-      if (await findChromeExecutable()) {
-        const plainUpsert = await fetch(`${baseUrl}/api/projects/picker-proj/artifacts/plain`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            title: 'Locked Plain',
-            html: '<!doctype html><html><body><section data-ae-frame="main"><p>Locked original</p></section></body></html>',
-          }),
-        });
-        expect(plainUpsert.status).toBe(200);
-        const lockPlain = await fetch(`${baseUrl}/api/projects/picker-proj/artifacts/plain`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ locked: true }),
-        });
-        expect(lockPlain.status).toBe(200);
-
-        const httpMod = await import('node:http');
-        const fixtureSrv = httpMod.createServer((_req, res) => {
-          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-          res.end('<!doctype html><html><head><title>Plain 2</title></head><body><main id="p2">Unique capture</main></body></html>');
-        });
-        await new Promise<void>((resolve) => fixtureSrv.listen(0, '127.0.0.1', resolve));
-        const fixturePort = (fixtureSrv.address() as { port: number }).port;
-        try {
-          const capUniqueRes = await fetch(
-            `${baseUrl}/api/projects/picker-proj/artifacts/plain/capture`,
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                url: `http://127.0.0.1:${fixturePort}/`,
-                onConflict: 'unique',
-                waitMs: 50,
-              }),
-            },
-          );
-          expect(capUniqueRes.status).toBe(200);
-          const capUniqueJson = (await capUniqueRes.json()) as { artifactId: string };
-          expect(capUniqueJson.artifactId).toBe('plain-2');
-
-          const updatedEv = await waitForEvent(
-            events,
-            (e) =>
-              e.type === 'artifact.updated' &&
-              e.projectId === 'picker-proj' &&
-              e.artifactId === 'plain-2',
-          );
-          expect(updatedEv.artifactId).toBe('plain-2');
-          const locksEv = await waitForEvent(
-            events,
-            (e) =>
-              e.type === 'locks.updated' &&
-              e.projectId === 'picker-proj' &&
-              e.artifactId === 'plain-2',
-          );
-          expect(locksEv.artifactId).toBe('plain-2');
-        } finally {
-          await new Promise<void>((resolve) => fixtureSrv.close(() => resolve()));
-        }
-      }
-
       // #6 Large 5.5 MiB snapshot imported as dual-frame (~11 MiB) can still be saved back without 413
       const bigInlinePayload = 'A'.repeat(5_500_000);
       const bigSnapRes = await fetch(
@@ -2403,5 +2371,85 @@ describe('local daemon server', () => {
     } finally {
       ws.close();
     }
-  });
+  }, 15_000);
+
+  it('allocates a unique artifactId on POST /capture with onConflict: unique when existing artifact is locked and broadcasts the new artifactId', async () => {
+    const { findChromeExecutable } = await import('./capture.js');
+    if (!(await findChromeExecutable())) {
+      return;
+    }
+    const { baseUrl } = await setupTestDaemon();
+    const { ws, events } = await connectWs(baseUrl);
+    try {
+      const createProj = await fetch(`${baseUrl}/api/projects`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'cap-uniq-proj', name: 'Capture Unique Project' }),
+      });
+      expect(createProj.status).toBe(201);
+
+      const plainUpsert = await fetch(`${baseUrl}/api/projects/cap-uniq-proj/artifacts/plain`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Locked Plain',
+          html: '<!doctype html><html><body><section data-ae-frame="main"><p>Locked original</p></section></body></html>',
+        }),
+      });
+      expect(plainUpsert.status).toBe(200);
+      const lockPlain = await fetch(`${baseUrl}/api/projects/cap-uniq-proj/artifacts/plain`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ locked: true }),
+      });
+      expect(lockPlain.status).toBe(200);
+
+      const httpMod = await import('node:http');
+      const fixtureSrv = httpMod.createServer((_req, res) => {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end('<!doctype html><html><head><title>Plain 2</title></head><body><main id="p2">Unique capture</main></body></html>');
+      });
+      await new Promise<void>((resolve) => fixtureSrv.listen(0, '127.0.0.1', resolve));
+      const fixturePort = (fixtureSrv.address() as { port: number }).port;
+      try {
+        const capUniqueRes = await fetch(
+          `${baseUrl}/api/projects/cap-uniq-proj/artifacts/plain/capture`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              url: `http://127.0.0.1:${fixturePort}/`,
+              onConflict: 'unique',
+              waitMs: 50,
+            }),
+          },
+        );
+        const capUniqueRaw = await capUniqueRes.text();
+        expect(capUniqueRes.status, `capture response: ${capUniqueRaw}`).toBe(200);
+        const capUniqueJson = JSON.parse(capUniqueRaw) as { artifactId: string };
+        expect(capUniqueJson.artifactId).toBe('plain-2');
+
+        const updatedEv = await waitForEvent(
+          events,
+          (e) =>
+            e.type === 'artifact.updated' &&
+            e.projectId === 'cap-uniq-proj' &&
+            e.artifactId === 'plain-2',
+        );
+        expect(updatedEv.artifactId).toBe('plain-2');
+        const locksEv = await waitForEvent(
+          events,
+          (e) =>
+            e.type === 'locks.updated' &&
+            e.projectId === 'cap-uniq-proj' &&
+            e.artifactId === 'plain-2',
+        );
+        expect(locksEv.artifactId).toBe('plain-2');
+      } finally {
+        await new Promise<void>((resolve) => fixtureSrv.close(() => resolve()));
+      }
+    } finally {
+      ws.close();
+    }
+  }, 30_000);
 });

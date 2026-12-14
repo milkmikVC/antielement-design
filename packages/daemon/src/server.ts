@@ -58,7 +58,7 @@ import {
   getProjectDesignSystemPackage,
   getProjectManifest,
   getProjectSnapshot,
-  getTrustedWorkspaces,
+  getWorkspaceTrustState,
   injectWorkspaceFonts,
   isProjectDesignSystemLocked,
   listComments,
@@ -217,31 +217,17 @@ function isTrustedStudioOrigin(originHeader: string | undefined): boolean {
   }
 }
 
-function isLocalDesktopOrCliOrigin(
+function isTrustedWorkspaceControlCaller(
   originHeader: string | undefined,
   hasValidSessionToken: boolean,
 ): boolean {
   if (hasValidSessionToken) {
     return true;
   }
-  if (!originHeader || !originHeader.trim()) {
-    return true;
-  }
-  const trimmed = originHeader.trim();
-  if (trimmed.startsWith('file://')) {
-    return true;
-  }
-  try {
-    const parsed = new URL(trimmed);
-    return (
-      parsed.protocol === 'http:' &&
-      (parsed.hostname === '127.0.0.1' ||
-        parsed.hostname === 'localhost' ||
-        parsed.hostname === '[::1]')
-    );
-  } catch {
-    return false;
-  }
+  // Browser requests (including ordinary local dev servers on http://localhost:*) MUST present
+  // the Desktop session token (`X-Antielement-Token`) to read or change workspace trust.
+  // Only non-browser local clients with no Origin header (CLI/tests) may omit it; MCP is separately blocked on PUT.
+  return !originHeader || !originHeader.trim();
 }
 
 function isPublicCrossOriginCaptureEndpoint(method: string, pathname: string): boolean {
@@ -799,15 +785,15 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
     }
 
     if (pathname === '/api/studio/trusted-workspaces') {
-      if (!isLocalDesktopOrCliOrigin(rawOrigin, hasValidSessionToken)) {
+      if (!isTrustedWorkspaceControlCaller(rawOrigin, hasValidSessionToken)) {
         throw new HttpRequestError(
           403,
-          'Workspace trust settings can only be accessed by Antielement Design.',
+          'Workspace trust settings require Antielement Design desktop authentication.',
         );
       }
       if (method === 'GET') {
-        const trustedWorkspaces = await getTrustedWorkspaces(homeDir);
-        sendJson(res, 200, { trustedWorkspaces });
+        const trustState = await getWorkspaceTrustState(homeDir);
+        sendJson(res, 200, trustState);
         return;
       }
       if (method === 'PUT') {
@@ -826,8 +812,8 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
             '"workspacePath" (string) and "trusted" (boolean) are required.',
           );
         }
-        const trustedWorkspaces = await setWorkspaceTrust(workspacePath, body.trusted, homeDir);
-        sendJson(res, 200, { trustedWorkspaces });
+        const trustState = await setWorkspaceTrust(workspacePath, body.trusted, homeDir);
+        sendJson(res, 200, trustState);
         return;
       }
     }

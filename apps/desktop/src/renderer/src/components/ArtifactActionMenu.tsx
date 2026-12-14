@@ -30,6 +30,7 @@ interface ArtifactActionMenuProps {
     changedPath?: string,
   ) => Promise<void>;
   trustedWorkspaces?: string[];
+  deniedWorkspaces?: string[];
   onToggleWorkspaceTrust?: (workspacePath: string, trusted: boolean) => Promise<void>;
   onMoveToProject: (targetProjectId: string) => Promise<void> | void;
   onOpenDelete: () => void;
@@ -49,6 +50,7 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
   onCopyId,
   onUpdateProjectWorkspaces,
   trustedWorkspaces = [],
+  deniedWorkspaces = [],
   onToggleWorkspaceTrust,
   onMoveToProject,
   onOpenDelete,
@@ -57,6 +59,7 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
   const [open, setOpen] = useState(false);
   const [menuView, setMenuView] = useState<'main' | 'move' | 'repos'>('main');
   const [updatingRepos, setUpdatingRepos] = useState(false);
+  const [pendingTrustPath, setPendingTrustPath] = useState<string | null>(null);
   const isArchived = Boolean(artifact.archived);
 
   const linkedWorkspaces: LinkedWorkspaceEntry[] =
@@ -81,16 +84,39 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
     return `…/${parts.slice(-2).join('/')}`;
   };
 
-  const isPathTrusted = (rawPath: string): boolean => {
-    const norm = rawPath.replace(/[\\/]+$/, '');
-    return trustedWorkspaces.some((tPath) => {
-      const normTrusted = tPath.replace(/[\\/]+$/, '');
-      return (
-        norm === normTrusted ||
-        norm.startsWith(`${normTrusted}/`) ||
-        norm.startsWith(`${normTrusted}\\`)
-      );
-    });
+  const getPathTrustInfo = (rawPath: string): { trusted: boolean; inheritedFrom?: string } => {
+    const norm = rawPath.replace(/[\\/]+$/, '').toLowerCase();
+    const matchLongest = (list: string[]): { len: number; entry?: string } => {
+      let bestLen = -1;
+      let bestEntry: string | undefined;
+      for (const item of list) {
+        const normItem = item.replace(/[\\/]+$/, '').toLowerCase();
+        if (
+          norm === normItem ||
+          norm.startsWith(`${normItem}/`) ||
+          norm.startsWith(`${normItem}\\`)
+        ) {
+          if (normItem.length > bestLen) {
+            bestLen = normItem.length;
+            bestEntry = item;
+          }
+        }
+      }
+      return { len: bestLen, entry: bestEntry };
+    };
+    const bestTrusted = matchLongest(trustedWorkspaces);
+    if (bestTrusted.len < 0) {
+      return { trusted: false };
+    }
+    const bestDenied = matchLongest(deniedWorkspaces);
+    if (bestTrusted.len <= bestDenied.len) {
+      return { trusted: false };
+    }
+    const inheritedFrom =
+      bestTrusted.entry && bestTrusted.entry.replace(/[\\/]+$/, '').toLowerCase() !== norm
+        ? bestTrusted.entry
+        : undefined;
+    return { trusted: true, ...(inheritedFrom ? { inheritedFrom } : {}) };
   };
 
   const handleAddWorkspaceRepo = async () => {
@@ -133,6 +159,7 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
     setUpdatingRepos(true);
     try {
       await onToggleWorkspaceTrust(workspacePath, nextTrusted);
+      setPendingTrustPath(null);
     } finally {
       setUpdatingRepos(false);
     }
@@ -142,6 +169,7 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
     setOpen(nextOpen);
     if (!nextOpen) {
       setMenuView('main');
+      setPendingTrustPath(null);
     }
   };
 
@@ -499,13 +527,49 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
               </button>
 
               <div className="max-h-52 space-y-1 overflow-y-auto px-0.5 pt-0.5">
-                {linkedWorkspaces.length === 0 ? (
+                {pendingTrustPath ? (
+                  <div className="space-y-2 rounded-[10px] border border-amber-500/35 bg-amber-500/[0.06] p-2.5">
+                    <div className="text-[12px] font-semibold text-foreground">
+                      {t('actionMenu.repoTrustConfirmTitle')}
+                    </div>
+                    <div
+                      title={pendingTrustPath}
+                      className="truncate font-mono text-[11px] text-muted-foreground"
+                    >
+                      {formatCompactPath(pendingTrustPath)}
+                    </div>
+                    <p className="text-[11px] leading-[1.45] text-muted-foreground">
+                      {t('actionMenu.repoTrustConfirmDesc')}
+                    </p>
+                    <div className="flex items-center justify-end gap-1.5 pt-0.5">
+                      <button
+                        type="button"
+                        disabled={updatingRepos}
+                        onClick={() => setPendingTrustPath(null)}
+                        className="cursor-pointer rounded-md border border-border bg-surface px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground disabled:opacity-45"
+                      >
+                        {t('common.cancel')}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={updatingRepos}
+                        onClick={() => void handleToggleTrust(pendingTrustPath, true)}
+                        className="cursor-pointer rounded-md bg-foreground px-2 py-1 text-[11px] font-medium text-surface transition-opacity hover:opacity-90 disabled:opacity-45"
+                      >
+                        {updatingRepos
+                          ? t('common.saving')
+                          : t('actionMenu.repoTrustConfirmAction')}
+                      </button>
+                    </div>
+                  </div>
+                ) : linkedWorkspaces.length === 0 ? (
                   <div className="px-2 py-2 text-[12px] text-muted-foreground">
                     {t('actionMenu.noLinkedRepos')}
                   </div>
                 ) : (
                   linkedWorkspaces.map((entry, idx) => {
-                    const trusted = isPathTrusted(entry.path);
+                    const trustInfo = getPathTrustInfo(entry.path);
+                    const trusted = trustInfo.trusted;
                     return (
                       <div
                         key={`${entry.path}-${idx}`}
@@ -528,10 +592,20 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
                               <button
                                 type="button"
                                 disabled={updatingRepos}
-                                onClick={() => void handleToggleTrust(entry.path, !trusted)}
+                                onClick={() => {
+                                  if (trusted) {
+                                    void handleToggleTrust(entry.path, false);
+                                  } else {
+                                    setPendingTrustPath(entry.path);
+                                  }
+                                }}
                                 title={
                                   trusted
-                                    ? t('actionMenu.repoRevokeHint')
+                                    ? trustInfo.inheritedFrom
+                                      ? t('actionMenu.repoInheritedRevokeHint', {
+                                          parent: formatCompactPath(trustInfo.inheritedFrom),
+                                        })
+                                      : t('actionMenu.repoRevokeHint')
                                     : t('actionMenu.repoTrustHint')
                                 }
                                 className={`inline-flex cursor-pointer items-center gap-0.5 rounded-full px-1.5 py-0.25 text-[10px] font-medium transition-colors disabled:opacity-45 ${

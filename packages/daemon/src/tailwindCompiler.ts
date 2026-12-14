@@ -42,15 +42,25 @@ const { createRequire } = require('node:module');
 
 function safeRealpath(p) {
   try {
-    return fs.realpathSync(p);
+    return typeof fs.realpathSync.native === 'function'
+      ? fs.realpathSync.native(p)
+      : fs.realpathSync(p);
   } catch {
-    return path.resolve(p);
+    try {
+      return fs.realpathSync(p);
+    } catch {
+      return path.resolve(p);
+    }
   }
 }
 
 function isInsideDir(targetPath, rootDir) {
-  const realTarget = safeRealpath(targetPath);
-  const realRoot = safeRealpath(rootDir);
+  let realTarget = safeRealpath(targetPath);
+  let realRoot = safeRealpath(rootDir);
+  if (process.platform === 'win32') {
+    realTarget = realTarget.toLowerCase();
+    realRoot = realRoot.toLowerCase();
+  }
   const rel = path.relative(realRoot, realTarget);
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
@@ -296,10 +306,14 @@ async function safeRealpath(targetPath: string): Promise<string> {
 }
 
 async function isPathInsideDir(targetPath: string, rootDir: string): Promise<boolean> {
-  const [realTarget, realRoot] = await Promise.all([
+  let [realTarget, realRoot] = await Promise.all([
     safeRealpath(targetPath),
     safeRealpath(rootDir),
   ]);
+  if (process.platform === 'win32') {
+    realTarget = realTarget.toLowerCase();
+    realRoot = realRoot.toLowerCase();
+  }
   const rel = path.relative(realRoot, realTarget);
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
@@ -778,7 +792,7 @@ function stripCssAttributeAndQuotedSegments(selector: string): string {
 
 function selectorHasClassOrId(selector: string): boolean {
   const cleaned = stripCssAttributeAndQuotedSegments(selector);
-  return /(?:^|[\s,>+~:(])(?:\\.|[.#])[a-zA-Z0-9_\\-]/.test(cleaned) && /[.#]/.test(cleaned);
+  return /[.#](?:\\.|[a-zA-Z_-])/.test(cleaned);
 }
 
 function extractClassNamesFromSelector(selector: string): string[] {
@@ -794,24 +808,329 @@ function extractClassNamesFromSelector(selector: string): string[] {
   return out;
 }
 
-function collectClassNamesFromCss(css: string): Set<string> {
-  const names = new Set<string>();
-  const walk = (chunk: string) => {
+function normalizeCssCondition(prelude: string): string {
+  return prelude
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/\s*([():,])\s*/g, '$1')
+    .trim()
+    .toLowerCase();
+}
+
+function normalizeCssSelectorPart(sel: string): string {
+  return sel
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/\s*([>+~,])\s*/g, '$1')
+    .trim();
+}
+
+function splitCssSelectorList(selector: string): string[] {
+  const parts: string[] = [];
+  let cur = '';
+  let quote: string | null = null;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  for (let i = 0; i < selector.length; i += 1) {
+    const ch = selector[i]!;
+    if (quote) {
+      cur += ch;
+      if (ch === '\\' && i + 1 < selector.length) {
+        cur += selector[i + 1]!;
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+    } else if (ch === '(') {
+      parenDepth += 1;
+      cur += ch;
+    } else if (ch === ')') {
+      parenDepth = Math.max(0, parenDepth - 1);
+      cur += ch;
+    } else if (ch === '[') {
+      bracketDepth += 1;
+      cur += ch;
+    } else if (ch === ']') {
+      bracketDepth = Math.max(0, bracketDepth - 1);
+      cur += ch;
+    } else if (ch === ',' && parenDepth === 0 && bracketDepth === 0) {
+      const n = normalizeCssSelectorPart(cur);
+      if (n) parts.push(n);
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  const tail = normalizeCssSelectorPart(cur);
+  if (tail) parts.push(tail);
+  return parts;
+}
+
+function normalizeCssValue(rawValue: string): string {
+  let val = rawValue
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  // Normalize 3-digit hex to 6-digit hex and rgb(r, g, b) to #rrggbb so CSSOM vs compiler formatting aligns
+  val = val.replace(/#([0-9a-f])([0-9a-f])([0-9a-f])\b/g, '#$1$1$2$2$3$3');
+  val = val.replace(
+    /rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)/g,
+    (_m, r: string, g: string, b: string) => {
+      const hex = (n: string) => Math.max(0, Math.min(255, Number(n))).toString(16).padStart(2, '0');
+      return `#${hex(r)}${hex(g)}${hex(b)}`;
+    },
+  );
+  // Normalize 0px/0rem/0em -> 0
+  val = val.replace(/\b0(?:px|rem|em|%)\b/g, '0');
+  val = val.replace(/\s*,\s*/g, ',').replace(/\(\s+/g, '(').replace(/\s+\)/g, ')');
+  return val;
+}
+
+function parseCssDeclarations(body: string): Array<{ prop: string; value: string }> {
+  const decls: Array<{ prop: string; value: string }> = [];
+  const cleaned = body.replace(/\/\*[\s\S]*?\*\//g, '');
+  let cur = '';
+  let quote: string | null = null;
+  let parenDepth = 0;
+  let braceDepth = 0;
+  const flush = (chunk: string) => {
+    const trimmed = chunk.trim();
+    if (!trimmed) return;
+    const colonIdx = trimmed.indexOf(':');
+    if (colonIdx <= 0) return;
+    const prop = trimmed.slice(0, colonIdx).trim().toLowerCase();
+    const rawVal = trimmed.slice(colonIdx + 1).trim();
+    if (prop && rawVal) {
+      decls.push({ prop, value: normalizeCssValue(rawVal) });
+    }
+  };
+  for (let i = 0; i < cleaned.length; i += 1) {
+    const ch = cleaned[i]!;
+    if (quote) {
+      cur += ch;
+      if (ch === '\\' && i + 1 < cleaned.length) {
+        cur += cleaned[i + 1]!;
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+    } else if (ch === '(') {
+      parenDepth += 1;
+      cur += ch;
+    } else if (ch === ')') {
+      parenDepth = Math.max(0, parenDepth - 1);
+      cur += ch;
+    } else if (ch === '{') {
+      braceDepth += 1;
+      cur += ch;
+    } else if (ch === '}') {
+      braceDepth = Math.max(0, braceDepth - 1);
+      cur += ch;
+    } else if (ch === ';' && parenDepth === 0 && braceDepth === 0) {
+      flush(cur);
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  if (braceDepth === 0) {
+    flush(cur);
+  }
+  return decls;
+}
+
+interface CompiledCssIndex {
+  themeVars: Map<string, Set<string>>;
+  ruleDeclsByKey: Map<string, Map<string, Set<string>>>;
+  keyframesNames: Set<string>;
+}
+
+function buildCompiledCssIndex(compiledCss: string): CompiledCssIndex {
+  const themeVars = new Map<string, Set<string>>();
+  const ruleDeclsByKey = new Map<string, Map<string, Set<string>>>();
+  const keyframesNames = new Set<string>();
+
+  const recordDecl = (key: string, prop: string, value: string) => {
+    let propMap = ruleDeclsByKey.get(key);
+    if (!propMap) {
+      propMap = new Map();
+      ruleDeclsByKey.set(key, propMap);
+    }
+    let valSet = propMap.get(prop);
+    if (!valSet) {
+      valSet = new Set();
+      propMap.set(prop, valSet);
+    }
+    valSet.add(value);
+  };
+
+  const walk = (chunk: string, condStack: string[], inThemeLayer: boolean) => {
     for (const node of scanCssTopLevelBlocks(chunk)) {
       if (node.isStatement) continue;
       if (node.prelude.startsWith('@')) {
+        const kfMatch = node.prelude.match(/^@keyframes\s+([^\s{]+)/i);
+        if (kfMatch?.[1]) {
+          keyframesNames.add(kfMatch[1].trim().toLowerCase());
+          continue;
+        }
         if (/^@(?:layer|media|container|supports|scope|starting-style)\b/i.test(node.prelude)) {
-          walk(node.body);
+          const isTheme = inThemeLayer || /^@layer\s+theme\b/i.test(node.prelude);
+          walk(node.body, [...condStack, normalizeCssCondition(node.prelude)], isTheme);
         }
         continue;
       }
-      for (const cls of extractClassNamesFromSelector(node.prelude)) {
-        names.add(cls);
+      const condSig = condStack.join('|');
+      const selectors = splitCssSelectorList(node.prelude);
+      // Extract only direct declarations (ignore nested rule blocks if any)
+      const directNodes = scanCssTopLevelBlocks(node.body);
+      const directDeclText = directNodes
+        .filter((n) => n.isStatement)
+        .map((n) => `${n.prelude};`)
+        .join('');
+      const decls = parseCssDeclarations(directDeclText || (node.body.includes('{') ? '' : node.body));
+
+      for (const sel of selectors) {
+        const key = `${condSig}@@${sel}`;
+        for (const { prop, value } of decls) {
+          recordDecl(key, prop, value);
+          if (inThemeLayer && prop.startsWith('--')) {
+            let set = themeVars.get(prop);
+            if (!set) {
+              set = new Set();
+              themeVars.set(prop, set);
+            }
+            set.add(value);
+          }
+        }
+      }
+      // Recurse into any CSS nesting blocks inside this selector (e.g. Tailwind v4 nested @media / &:hover)
+      for (const child of directNodes) {
+        if (!child.isStatement) {
+          if (child.prelude.startsWith('@')) {
+            walk(
+              `${node.prelude} { ${child.body} }`,
+              [...condStack, normalizeCssCondition(child.prelude)],
+              inThemeLayer,
+            );
+          } else {
+            walk(
+              `${child.prelude} { ${child.body} }`,
+              [...condStack, `parent:${normalizeCssSelectorPart(node.prelude)}`],
+              inThemeLayer,
+            );
+          }
+        }
       }
     }
   };
-  walk(css);
-  return names;
+
+  walk(compiledCss, [], false);
+  return { themeVars, ruleDeclsByKey, keyframesNames };
+}
+
+function isRuleCoveredByCompiledIndex(
+  condStack: string[],
+  selectorPrelude: string,
+  body: string,
+  compiledIndex: CompiledCssIndex,
+): boolean {
+  const condSig = condStack.join('|');
+  const selectors = splitCssSelectorList(selectorPrelude);
+  if (selectors.length === 0) return false;
+
+  const directNodes = scanCssTopLevelBlocks(body);
+  const directDeclText = directNodes
+    .filter((n) => n.isStatement)
+    .map((n) => `${n.prelude};`)
+    .join('');
+  const decls = parseCssDeclarations(directDeclText || (body.includes('{') ? '' : body));
+
+  for (const sel of selectors) {
+    const key = `${condSig}@@${sel}`;
+    const propMap = compiledIndex.ruleDeclsByKey.get(key);
+    if (!propMap) {
+      return false;
+    }
+    for (const { prop, value } of decls) {
+      const compiledVals = propMap.get(prop);
+      if (!compiledVals || !compiledVals.has(value)) {
+        return false;
+      }
+    }
+  }
+
+  for (const child of directNodes) {
+    if (!child.isStatement) {
+      if (child.prelude.startsWith('@')) {
+        if (
+          !isRuleCoveredByCompiledIndex(
+            [...condStack, normalizeCssCondition(child.prelude)],
+            selectorPrelude,
+            child.body,
+            compiledIndex,
+          )
+        ) {
+          return false;
+        }
+      } else if (
+        !isRuleCoveredByCompiledIndex(
+          [...condStack, `parent:${normalizeCssSelectorPart(selectorPrelude)}`],
+          child.prelude,
+          child.body,
+          compiledIndex,
+        )
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function isPureTailwindThemeLayer(
+  body: string,
+  compiledIndex: CompiledCssIndex | null,
+): boolean {
+  const walk = (chunk: string, condStack: string[]): boolean => {
+    for (const node of scanCssTopLevelBlocks(chunk)) {
+      if (node.isStatement) continue;
+      if (node.prelude.startsWith('@')) {
+        if (/^@(?:media|supports|container)\b/i.test(node.prelude)) {
+          if (!walk(node.body, [...condStack, normalizeCssCondition(node.prelude)])) return false;
+          continue;
+        }
+        return false;
+      }
+      if (selectorHasClassOrId(node.prelude)) {
+        return false;
+      }
+      const decls = parseCssDeclarations(node.body);
+      for (const { prop, value } of decls) {
+        if (!prop.startsWith('--')) {
+          return false;
+        }
+        if (compiledIndex) {
+          const vals = compiledIndex.themeVars.get(prop);
+          if (!vals || !vals.has(value)) {
+            return false;
+          }
+        }
+      }
+    }
+    return true;
+  };
+  return walk(body, ['@layer theme']);
 }
 
 function isPureTwPropertiesOnlyBody(body: string): boolean {
@@ -837,15 +1156,10 @@ function isPureTwPropertiesOnlyBody(body: string): boolean {
     if (selectorHasClassOrId(node.prelude)) {
       return false;
     }
-    // Check declarations inside selector block
-    const innerDecls = node.body
-      .replace(/\/\*[\s\S]*?\*\//g, '')
-      .split(';')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (innerDecls.length === 0) continue;
-    for (const decl of innerDecls) {
-      if (!/^--tw-[a-zA-Z0-9_-]+\s*:/.test(decl)) {
+    const decls = parseCssDeclarations(node.body);
+    if (decls.length === 0) continue;
+    for (const { prop } of decls) {
+      if (!prop.startsWith('--tw-')) {
         return false;
       }
       sawDecl = true;
@@ -854,13 +1168,16 @@ function isPureTwPropertiesOnlyBody(body: string): boolean {
   return sawDecl;
 }
 
-function isPureTailwindBaseLayer(body: string, compiledCss?: string): boolean {
-  const walk = (chunk: string): boolean => {
+function isPureTailwindBaseLayer(
+  body: string,
+  compiledIndex: CompiledCssIndex | null,
+): boolean {
+  const walk = (chunk: string, condStack: string[]): boolean => {
     for (const node of scanCssTopLevelBlocks(chunk)) {
       if (node.isStatement) continue;
       if (node.prelude.startsWith('@')) {
         if (/^@(?:media|supports|container|starting-style)\b/i.test(node.prelude)) {
-          if (!walk(node.body)) return false;
+          if (!walk(node.body, [...condStack, normalizeCssCondition(node.prelude)])) return false;
           continue;
         }
         return false;
@@ -869,24 +1186,23 @@ function isPureTailwindBaseLayer(body: string, compiledCss?: string): boolean {
       if (selectorHasClassOrId(node.prelude) || /\[data-/i.test(node.prelude)) {
         return false;
       }
-      // Reject custom literal colors (rgb/rgba/hsl/oklch/#hex outside color-mix) unless
-      // they are explicitly present in the freshly compiled workspace Tailwind CSS.
-      const declWithoutColorMix = node.body
-        .replace(/\/\*[\s\S]*?\*\//g, '')
-        .replace(/color-mix\([^)]*\)/gi, '');
-      const colorMatches = declWithoutColorMix.match(
-        /(?:rgba?|hsla?|oklch|oklab)\([^)]*\)|#[0-9a-fA-F]{3,8}\b/gi,
-      );
-      if (colorMatches) {
-        if (!compiledCss) return false;
-        for (const c of colorMatches) {
-          if (!compiledCss.includes(c)) return false;
+      if (compiledIndex) {
+        if (!isRuleCoveredByCompiledIndex(condStack, node.prelude, node.body, compiledIndex)) {
+          return false;
+        }
+      } else {
+        // Without compiledCss reference, fail closed on literal colors or custom spacing/layout rules
+        const declWithoutColorMix = node.body
+          .replace(/\/\*[\s\S]*?\*\//g, '')
+          .replace(/color-mix\([^)]*\)/gi, '');
+        if (/(?:rgba?|hsla?|oklch|oklab)\([^)]*\)|#[0-9a-fA-F]{3,8}\b/i.test(declWithoutColorMix)) {
+          return false;
         }
       }
     }
     return true;
   };
-  return walk(body);
+  return walk(body, ['@layer base']);
 }
 
 const LIKELY_TAILWIND_UTILITY_RE =
@@ -902,15 +1218,15 @@ function isLikelyTailwindUtilityClass(cls: string): boolean {
 
 function isPureTailwindUtilitiesLayer(
   body: string,
-  compiledClasses: Set<string> | null,
+  compiledIndex: CompiledCssIndex | null,
   usedClasses: Set<string>,
 ): boolean {
-  const walk = (chunk: string): boolean => {
+  const walk = (chunk: string, condStack: string[]): boolean => {
     for (const node of scanCssTopLevelBlocks(chunk)) {
       if (node.isStatement) continue;
       if (node.prelude.startsWith('@')) {
         if (/^@(?:media|container|supports|starting-style|layer)\b/i.test(node.prelude)) {
-          if (!walk(node.body)) return false;
+          if (!walk(node.body, [...condStack, normalizeCssCondition(node.prelude)])) return false;
           continue;
         }
         return false;
@@ -923,39 +1239,54 @@ function isPureTailwindUtilitiesLayer(
       if (classes.length === 0) {
         return false;
       }
-      for (const cls of classes) {
-        if (compiledClasses) {
-          if (compiledClasses.has(cls)) {
-            continue;
-          }
-          // Class is NOT in freshly compiled workspace Tailwind CSS:
-          // if it is actively used in HTML OR does not look like a standard Tailwind utility,
-          // preserve the stylesheet so custom business CSS inside @layer utilities is never dropped.
-          if (usedClasses.has(cls) || !isLikelyTailwindUtilityClass(cls)) {
+      if (compiledIndex) {
+        const covered = isRuleCoveredByCompiledIndex(
+          condStack,
+          node.prelude,
+          node.body,
+          compiledIndex,
+        );
+        if (covered) {
+          continue;
+        }
+        // Rule is NOT identically covered by compiledCss:
+        // If ANY class in the selector is used in HTML, OR the selector already exists in compiledCss
+        // with different declarations (e.g. `.flex { display: flex; gap: 12px }` vs `.flex { display: flex }`),
+        // OR any class is not a standard Tailwind utility, fail closed and preserve the stylesheet!
+        const condSig = condStack.join('|');
+        const selectors = splitCssSelectorList(node.prelude);
+        const existsWithDifferentDecls = selectors.some((sel) =>
+          compiledIndex.ruleDeclsByKey.has(`${condSig}@@${sel}`),
+        );
+        if (
+          existsWithDifferentDecls ||
+          classes.some((cls) => usedClasses.has(cls) || !isLikelyTailwindUtilityClass(cls))
+        ) {
+          return false;
+        }
+      } else {
+        for (const cls of classes) {
+          if (!isLikelyTailwindUtilityClass(cls)) {
             return false;
           }
-        } else if (!isLikelyTailwindUtilityClass(cls)) {
-          return false;
         }
       }
     }
     return true;
   };
-  return walk(body);
+  return walk(body, ['@layer utilities']);
 }
 
 /**
- * Checks whether a captured stylesheet chunk consists strictly of Tailwind v4/v3 layers
- * (`@layer theme`, `@layer base`, `@layer utilities`, `@layer properties`, `@property --tw-*`,
- * `@keyframes`, `@layer ...;`) without any custom unlayered business selectors, `@layer components`,
- * custom selectors in `@layer base`/`@layer utilities`, or non-Tailwind `@supports` blocks.
- * Mixed Vite/Next bundles containing custom rules (e.g. `.custom-card`) return `false` and are
- * preserved intact so business styles are never stripped.
+ * Checks whether a captured stylesheet chunk is provably redundant with the freshly compiled
+ * workspace Tailwind CSS (`compiledCss`) without losing ANY custom theme variables, compound
+ * selectors (e.g. `h1.custom-card`), extra utility declarations (e.g. `.flex { gap: 12px }`),
+ * custom keyframes, or non-Tailwind `@supports` rules. Fails closed (returns `false`) whenever
+ * equivalence cannot be proven so locked baselines never drift.
  */
 function isPureTailwindStylesheet(
   css: string,
-  compiledCss?: string,
-  compiledClasses?: Set<string> | null,
+  compiledIndex: CompiledCssIndex | null,
   usedClasses?: Set<string>,
 ): boolean {
   const hasTwMarkers =
@@ -968,12 +1299,6 @@ function isPureTailwindStylesheet(
   const nodes = scanCssTopLevelBlocks(css);
   let sawAnyRule = false;
   const effectiveUsed = usedClasses ?? new Set<string>();
-  const effectiveCompiledClasses =
-    compiledClasses !== undefined
-      ? compiledClasses
-      : compiledCss
-        ? collectClassNamesFromCss(compiledCss)
-        : null;
 
   for (const node of nodes) {
     if (node.isStatement) {
@@ -986,6 +1311,9 @@ function isPureTailwindStylesheet(
     sawAnyRule = true;
     const prelude = node.prelude;
     if (/^@layer\s+theme\b/i.test(prelude)) {
+      if (!isPureTailwindThemeLayer(node.body, compiledIndex)) {
+        return false;
+      }
       continue;
     }
     if (/^@layer\s+properties\b/i.test(prelude)) {
@@ -995,13 +1323,13 @@ function isPureTailwindStylesheet(
       continue;
     }
     if (/^@layer\s+base\b/i.test(prelude)) {
-      if (!isPureTailwindBaseLayer(node.body, compiledCss)) {
+      if (!isPureTailwindBaseLayer(node.body, compiledIndex)) {
         return false;
       }
       continue;
     }
     if (/^@layer\s+utilities\b/i.test(prelude)) {
-      if (!isPureTailwindUtilitiesLayer(node.body, effectiveCompiledClasses, effectiveUsed)) {
+      if (!isPureTailwindUtilitiesLayer(node.body, compiledIndex, effectiveUsed)) {
         return false;
       }
       continue;
@@ -1010,6 +1338,13 @@ function isPureTailwindStylesheet(
       continue;
     }
     if (/^@keyframes\b/i.test(prelude)) {
+      if (compiledIndex) {
+        const kfMatch = prelude.match(/^@keyframes\s+([^\s{]+)/i);
+        const name = kfMatch?.[1]?.trim().toLowerCase() ?? '';
+        if (!name || !compiledIndex.keyframesNames.has(name)) {
+          return false;
+        }
+      }
       continue;
     }
     if (/^@supports\b/i.test(prelude)) {
@@ -1025,9 +1360,9 @@ function isPureTailwindStylesheet(
 }
 
 /**
- * Strip strictly pure Tailwind v4/v3 stylesheet chunks from `<style data-ae-captured-css="1">`
+ * Strip strictly provably-equivalent Tailwind v4/v3 stylesheet chunks from `<style data-ae-captured-css="1">`
  * once workspace Tailwind has been freshly compiled into `<style data-ae-tailwind="1">`,
- * while preserving all non-Tailwind or mixed page/module stylesheets (e.g. `.custom-card`, `venue-dashboard.css`).
+ * while preserving all non-Tailwind, mixed, or augmented stylesheets so locked baselines never drift.
  */
 export function deduplicateCapturedTailwindCss(html: string, compiledCss?: string): string {
   const capturedRe = /(<style\b[^>]*\bdata-ae-captured-css=["']1["'][^>]*>)([\s\S]*?)(<\/style>)/i;
@@ -1039,14 +1374,14 @@ export function deduplicateCapturedTailwindCss(html: string, compiledCss?: strin
   const chunks = Array.from(cssBody.matchAll(sheetRe));
   if (chunks.length === 0) return html;
 
-  const compiledClasses = compiledCss ? collectClassNamesFromCss(compiledCss) : null;
+  const compiledIndex = compiledCss ? buildCompiledCssIndex(compiledCss) : null;
   const usedClasses = new Set(extractTailwindCandidatesFromHtml(html));
 
   const kept: string[] = [];
   let strippedAny = false;
   for (const c of chunks) {
     const body = c[1] ?? '';
-    if (isPureTailwindStylesheet(body, compiledCss, compiledClasses, usedClasses)) {
+    if (isPureTailwindStylesheet(body, compiledIndex, usedClasses)) {
       strippedAny = true;
       continue;
     }

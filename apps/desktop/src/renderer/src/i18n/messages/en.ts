@@ -352,6 +352,11 @@ export const enMessages = {
   'actionMenu.repoAllowBuild': 'Allow Tailwind',
   'actionMenu.repoTrustHint': 'Allow local Tailwind compilation from this repo',
   'actionMenu.repoRevokeHint': 'Click to revoke Tailwind compilation trust',
+  'actionMenu.repoInheritedRevokeHint': 'Inherited from {parent}. Click to revoke for this folder.',
+  'actionMenu.repoTrustConfirmTitle': 'Authorize local Tailwind compilation?',
+  'actionMenu.repoTrustConfirmDesc':
+    'Saving or capturing canvases will execute this repository’s local Tailwind/PostCSS dependencies and plugins. Only authorize codebases you trust.',
+  'actionMenu.repoTrustConfirmAction': 'Authorize',
   'actionMenu.archive': 'Archive',
   'actionMenu.unarchive': 'Unarchive',
   'actionMenu.moveToProject': 'Move to project',

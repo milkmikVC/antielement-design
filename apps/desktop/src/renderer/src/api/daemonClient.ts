@@ -25,6 +25,7 @@ import type {
   UpdateProjectInput,
   UpsertArtifactInput,
   WorkspaceFontsResponse,
+  WorkspaceTrustState,
 } from '@antielement/shared';
 
 export interface MutationOptions {
@@ -35,8 +36,8 @@ export interface DaemonClient {
   baseUrl: string;
   sessionToken?: string;
   setStudioContext: (input: SetStudioContextInput) => Promise<{ context: ActiveStudioContext }>;
-  getTrustedWorkspaces: () => Promise<string[]>;
-  setWorkspaceTrust: (workspacePath: string, trusted: boolean) => Promise<string[]>;
+  getTrustedWorkspaces: () => Promise<WorkspaceTrustState>;
+  setWorkspaceTrust: (workspacePath: string, trusted: boolean) => Promise<WorkspaceTrustState>;
   listProjects: () => Promise<ProjectManifest[]>;
   createProject: (input: CreateProjectInput) => Promise<ProjectManifest>;
   updateProject: (projectId: string, input: UpdateProjectInput) => Promise<ProjectManifest>;
@@ -157,20 +158,26 @@ export function createDaemonClient(daemonInfo: DaemonInfo): DaemonClient {
       });
     },
     async getTrustedWorkspaces() {
-      const data = await authedRequestJson<{ trustedWorkspaces: string[] }>(
+      const data = await authedRequestJson<Partial<WorkspaceTrustState>>(
         `${baseUrl}/api/studio/trusted-workspaces`,
       );
-      return Array.isArray(data.trustedWorkspaces) ? data.trustedWorkspaces : [];
+      return {
+        trustedWorkspaces: Array.isArray(data.trustedWorkspaces) ? data.trustedWorkspaces : [],
+        deniedWorkspaces: Array.isArray(data.deniedWorkspaces) ? data.deniedWorkspaces : [],
+      };
     },
     async setWorkspaceTrust(workspacePath, trusted) {
-      const data = await authedRequestJson<{ trustedWorkspaces: string[] }>(
+      const data = await authedRequestJson<Partial<WorkspaceTrustState>>(
         `${baseUrl}/api/studio/trusted-workspaces`,
         {
           method: 'PUT',
           body: JSON.stringify({ workspacePath, trusted }),
         },
       );
-      return Array.isArray(data.trustedWorkspaces) ? data.trustedWorkspaces : [];
+      return {
+        trustedWorkspaces: Array.isArray(data.trustedWorkspaces) ? data.trustedWorkspaces : [],
+        deniedWorkspaces: Array.isArray(data.deniedWorkspaces) ? data.deniedWorkspaces : [],
+      };
     },
     async listProjects() {
       const data = await authedRequestJson<{ projects: ProjectManifest[] }>(`${baseUrl}/api/projects`);

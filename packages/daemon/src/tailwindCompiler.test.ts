@@ -159,7 +159,7 @@ describe('tailwindCompiler', () => {
       '.custom-grid { display: grid; gap: 16px; }',
     );
 
-    // Pure Tailwind @supports (--tw-* fallback only) IS safely stripped
+    // Pure Tailwind @supports (--tw-* fallback only) IS safely stripped when theme + utilities match compiledCss
     const pureTwSupportsHtml = `<!doctype html><html><head>
       <style id="ae-captured-css" data-ae-captured-css="1">
 /* __AE_SHEET_START__ */
@@ -170,8 +170,57 @@ describe('tailwindCompiler', () => {
       </style>
     </head><body><div class="flex"></div></body></html>`;
     expect(
-      deduplicateCapturedTailwindCss(pureTwSupportsHtml, '@layer utilities { .flex { display: flex; } }'),
+      deduplicateCapturedTailwindCss(
+        pureTwSupportsHtml,
+        '@layer theme { :root { --color-white: #fff; } }\n@layer utilities { .flex { display: flex; } }',
+      ),
     ).not.toContain('--tw-translate-x');
+
+    // R3 #4: Custom @layer theme variables, compound tag.class selectors in @layer base (h1.custom-card),
+    //        and augmented declarations on standard utility classes (.flex { display: flex; gap: 12px })
+    //        must NEVER be stripped when not identically present in compiledCss
+    const compiledBaseline =
+      '@layer theme { :root { --color-white: #fff; } }\n@layer utilities { .flex { display: flex; } }';
+
+    const customThemeVarHtml = `<!doctype html><html><head>
+      <style id="ae-captured-css" data-ae-captured-css="1">
+/* __AE_SHEET_START__ */
+@layer theme { :root { --color-white: #fff; --tracking-hero: 7px; } }
+@layer utilities { .flex { display: flex; } }
+/* __AE_SHEET_END__ */
+      </style>
+    </head><body><div class="flex"></div></body></html>`;
+    expect(deduplicateCapturedTailwindCss(customThemeVarHtml, compiledBaseline)).toContain(
+      '--tracking-hero: 7px',
+    );
+
+    const compoundBaseSelectorHtml = `<!doctype html><html><head>
+      <style id="ae-captured-css" data-ae-captured-css="1">
+/* __AE_SHEET_START__ */
+@layer theme { :root { --color-white: #fff; } }
+@layer base { h1.custom-card { padding-left: 17px; } }
+@layer utilities { .flex { display: flex; } }
+/* __AE_SHEET_END__ */
+      </style>
+    </head><body><h1 class="custom-card flex">Title</h1></body></html>`;
+    expect(deduplicateCapturedTailwindCss(compoundBaseSelectorHtml, compiledBaseline)).toContain(
+      'h1.custom-card { padding-left: 17px; }',
+    );
+    expect(deduplicateCapturedTailwindCss(compoundBaseSelectorHtml)).toContain(
+      'h1.custom-card { padding-left: 17px; }',
+    );
+
+    const augmentedUtilHtml = `<!doctype html><html><head>
+      <style id="ae-captured-css" data-ae-captured-css="1">
+/* __AE_SHEET_START__ */
+@layer theme { :root { --color-white: #fff; } }
+@layer utilities { .flex { display: flex; gap: 12px; } }
+/* __AE_SHEET_END__ */
+      </style>
+    </head><body><div class="flex"></div></body></html>`;
+    expect(deduplicateCapturedTailwindCss(augmentedUtilHtml, compiledBaseline)).toContain(
+      'gap: 12px',
+    );
   });
 
   it('isolates Tailwind v4 compilation across artifacts, invalidates on imported theme.css edits, and respects explicit tailwindCssPath across multiple repos', async () => {
@@ -191,8 +240,8 @@ describe('tailwindCompiler', () => {
     const mobileRepo = path.join(tmpRoot, 'mobile-repo');
     await fs.mkdir(path.join(webRepo, 'src'), { recursive: true });
     await fs.mkdir(path.join(mobileRepo, 'src'), { recursive: true });
-    await fs.symlink(desktopNodeModules, path.join(webRepo, 'node_modules'));
-    await fs.symlink(desktopNodeModules, path.join(mobileRepo, 'node_modules'));
+    await fs.symlink(desktopNodeModules, path.join(webRepo, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+    await fs.symlink(desktopNodeModules, path.join(mobileRepo, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
 
     await fs.writeFile(
       path.join(webRepo, 'package.json'),
@@ -221,7 +270,7 @@ describe('tailwindCompiler', () => {
       html: '<section data-ae-captured="1"><div class="flex bg-accent-test">A</div></section>',
       workspacePath: webRepo,
     });
-    expect(resA.compiled).toBe(true);
+    expect(resA.compiled, `resA failed: warning=${resA.warning ?? 'none'}, entry=${resA.cssEntryPath}`).toBe(true);
     expect(resA.html).toContain('.flex');
     expect(resA.html).toContain('#112233');
 
@@ -229,7 +278,7 @@ describe('tailwindCompiler', () => {
       html: '<section data-ae-captured="1"><div class="grid bg-accent-test">B</div></section>',
       workspacePath: webRepo,
     });
-    expect(resB.compiled).toBe(true);
+    expect(resB.compiled, `resB failed: warning=${resB.warning ?? 'none'}, entry=${resB.cssEntryPath}`).toBe(true);
     expect(resB.html).toContain('.grid');
     expect(resB.html).not.toContain('.flex');
 
@@ -303,7 +352,7 @@ describe('tailwindCompiler', () => {
     tempDirs.push(tmpRoot);
     const webDir = path.join(tmpRoot, 'apps/web');
     await fs.mkdir(path.join(webDir, 'src'), { recursive: true });
-    await fs.symlink(desktopNodeModules, path.join(webDir, 'node_modules'));
+    await fs.symlink(desktopNodeModules, path.join(webDir, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
     await fs.writeFile(
       path.join(webDir, 'package.json'),
       JSON.stringify({ name: 'fixture-web', devDependencies: { tailwindcss: '^4.0.0' } }),
@@ -336,7 +385,7 @@ describe('tailwindCompiler', () => {
       workspacePath: tmpRoot,
     });
 
-    expect(res.compiled).toBe(true);
+    expect(res.compiled, `monorepo tw failed: warning=${res.warning ?? 'none'}, entry=${res.cssEntryPath}`).toBe(true);
     expect(res.warning).toBeUndefined();
     expect(res.html).toContain('data-ae-tailwind="1"');
     expect(res.html).toContain('--color-soft-surface');

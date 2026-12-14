@@ -576,7 +576,14 @@ export interface StudioSettings {
   locale?: SupportedLocale;
   /** Canonical workspace directories explicitly authorized by the user in Desktop to run workspace Tailwind CSS compilation. */
   trustedWorkspaces?: string[];
+  /** Canonical workspace subdirectories explicitly revoked/denied by the user (overrides inherited parent trust). */
+  deniedWorkspaces?: string[];
   updatedAt?: string;
+}
+
+export interface WorkspaceTrustState {
+  trustedWorkspaces: string[];
+  deniedWorkspaces: string[];
 }
 
 export interface ActiveStudioContext {

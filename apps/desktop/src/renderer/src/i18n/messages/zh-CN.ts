@@ -350,6 +350,11 @@ export const zhCNMessages: DesktopMessages = {
   'actionMenu.repoAllowBuild': '授权编译样式',
   'actionMenu.repoTrustHint': '允许从该代码库编译 Tailwind 样式',
   'actionMenu.repoRevokeHint': '点击取消该代码库的样式编译授权',
+  'actionMenu.repoInheritedRevokeHint': '继承自上级目录 {parent}，点击可单独撤销此目录授权',
+  'actionMenu.repoTrustConfirmTitle': '授权运行本地 Tailwind 编译？',
+  'actionMenu.repoTrustConfirmDesc':
+    '授权后，捕获或保存画布时将运行该仓库中的本地 Tailwind/PostCSS 依赖与插件。请仅授权你信任的代码库。',
+  'actionMenu.repoTrustConfirmAction': '确认授权',
   'actionMenu.archive': '归档',
   'actionMenu.unarchive': '取消归档',
   'actionMenu.moveToProject': '移动到项目',

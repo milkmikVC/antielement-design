@@ -2843,6 +2843,14 @@ export async function readStudioSettings(homeDir?: string): Promise<StudioSettin
         out.trustedWorkspaces = Array.from(new Set(cleanList));
       }
     }
+    if (Array.isArray(parsed.deniedWorkspaces)) {
+      const cleanDenied = parsed.deniedWorkspaces
+        .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+        .map((v) => v.trim());
+      if (cleanDenied.length > 0) {
+        out.deniedWorkspaces = Array.from(new Set(cleanDenied));
+      }
+    }
     if (typeof parsed.updatedAt === 'string') {
       out.updatedAt = parsed.updatedAt;
     }
@@ -2853,7 +2861,11 @@ export async function readStudioSettings(homeDir?: string): Promise<StudioSettin
 }
 
 export async function writeStudioSettings(
-  patch: { locale?: SupportedLocale; trustedWorkspaces?: string[] },
+  patch: {
+    locale?: SupportedLocale;
+    trustedWorkspaces?: string[];
+    deniedWorkspaces?: string[];
+  },
   homeDir?: string,
 ): Promise<StudioSettings> {
   await ensureGlobalDirs(homeDir);
@@ -2862,7 +2874,18 @@ export async function writeStudioSettings(
     ...existing,
     ...(patch.locale !== undefined ? { locale: patch.locale } : {}),
     ...(patch.trustedWorkspaces !== undefined
-      ? { trustedWorkspaces: Array.from(new Set(patch.trustedWorkspaces.map((p) => p.trim()).filter(Boolean))) }
+      ? {
+          trustedWorkspaces: Array.from(
+            new Set(patch.trustedWorkspaces.map((p) => p.trim()).filter(Boolean)),
+          ),
+        }
+      : {}),
+    ...(patch.deniedWorkspaces !== undefined
+      ? {
+          deniedWorkspaces: Array.from(
+            new Set(patch.deniedWorkspaces.map((p) => p.trim()).filter(Boolean)),
+          ),
+        }
       : {}),
     updatedAt: new Date().toISOString(),
   };
@@ -2878,23 +2901,59 @@ function normalizeTrustPath(targetPath: string): string {
 }
 
 async function canonicalizeTrustPath(targetPath: string): Promise<string> {
+  const abs = path.resolve(targetPath);
   try {
-    return await fs.realpath(path.resolve(targetPath));
+    return await fs.realpath(abs);
   } catch {
-    return path.resolve(targetPath);
+    // Walk up until an existing ancestor is found so symlinks like macOS `/var` -> `/private/var`
+    // are still canonicalized even when the leaf directory does not exist yet.
+    const trailing: string[] = [];
+    let cur = abs;
+    while (true) {
+      const parent = path.dirname(cur);
+      if (parent === cur) {
+        return abs;
+      }
+      trailing.unshift(path.basename(cur));
+      cur = parent;
+      try {
+        const realParent = await fs.realpath(cur);
+        return path.join(realParent, ...trailing);
+      } catch {
+        // continue walking up
+      }
+    }
   }
 }
 
-export async function getTrustedWorkspaces(homeDir?: string): Promise<string[]> {
+function isSameOrDescendantNorm(candidateNorm: string, ancestorNorm: string): boolean {
+  if (candidateNorm === ancestorNorm) {
+    return true;
+  }
+  const sep = path.sep;
+  return candidateNorm.startsWith(`${ancestorNorm}${sep}`);
+}
+
+export async function getWorkspaceTrustState(
+  homeDir?: string,
+): Promise<{ trustedWorkspaces: string[]; deniedWorkspaces: string[] }> {
   const settings = await readStudioSettings(homeDir);
-  return settings?.trustedWorkspaces ?? [];
+  return {
+    trustedWorkspaces: settings?.trustedWorkspaces ?? [],
+    deniedWorkspaces: settings?.deniedWorkspaces ?? [],
+  };
+}
+
+export async function getTrustedWorkspaces(homeDir?: string): Promise<string[]> {
+  const state = await getWorkspaceTrustState(homeDir);
+  return state.trustedWorkspaces;
 }
 
 export async function setWorkspaceTrust(
   workspacePath: string,
   trusted: boolean,
   homeDir?: string,
-): Promise<string[]> {
+): Promise<{ trustedWorkspaces: string[]; deniedWorkspaces: string[] }> {
   const trimmed = workspacePath.trim();
   if (!trimmed) {
     throw new StoreError(400, 'workspacePath is required.');
@@ -2902,14 +2961,60 @@ export async function setWorkspaceTrust(
   const canonical = await canonicalizeTrustPath(trimmed);
   const normCanonical = normalizeTrustPath(canonical);
   const normRaw = normalizeTrustPath(trimmed);
-  const existing = await getTrustedWorkspaces(homeDir);
-  const filtered = existing.filter((p) => {
-    const np = normalizeTrustPath(p);
-    return np !== normCanonical && np !== normRaw;
-  });
-  const next = trusted ? [...filtered, canonical] : filtered;
-  const saved = await writeStudioSettings({ trustedWorkspaces: next }, homeDir);
-  return saved.trustedWorkspaces ?? [];
+  const current = await getWorkspaceTrustState(homeDir);
+
+  const removeMatch = (list: string[]) =>
+    list.filter((p) => {
+      const np = normalizeTrustPath(p);
+      return np !== normCanonical && np !== normRaw;
+    });
+
+  let nextTrusted = removeMatch(current.trustedWorkspaces);
+  let nextDenied = removeMatch(current.deniedWorkspaces);
+
+  if (trusted) {
+    nextTrusted = [...nextTrusted, canonical];
+  } else {
+    // Check whether any remaining trusted ancestor still covers this path;
+    // if so, record an explicit deny entry so revoking a child directory takes effect immediately.
+    const trustedAncestorNorms: string[] = [];
+    for (const tPath of nextTrusted) {
+      trustedAncestorNorms.push(normalizeTrustPath(tPath));
+      trustedAncestorNorms.push(normalizeTrustPath(await canonicalizeTrustPath(tPath)));
+    }
+    const stillCoveredByAncestor = trustedAncestorNorms.some(
+      (ancNorm) =>
+        isSameOrDescendantNorm(normCanonical, ancNorm) ||
+        isSameOrDescendantNorm(normRaw, ancNorm),
+    );
+    if (stillCoveredByAncestor) {
+      nextDenied = [...nextDenied, canonical];
+    }
+    // Prune stale deny entries that no longer have any trusted ancestor
+    const keptDenied: string[] = [];
+    for (const dPath of nextDenied) {
+      const dRawNorm = normalizeTrustPath(dPath);
+      const dCanonNorm = normalizeTrustPath(await canonicalizeTrustPath(dPath));
+      const hasTrustedAnc = trustedAncestorNorms.some(
+        (ancNorm) =>
+          isSameOrDescendantNorm(dCanonNorm, ancNorm) ||
+          isSameOrDescendantNorm(dRawNorm, ancNorm),
+      );
+      if (hasTrustedAnc) {
+        keptDenied.push(dPath);
+      }
+    }
+    nextDenied = keptDenied;
+  }
+
+  const saved = await writeStudioSettings(
+    { trustedWorkspaces: nextTrusted, deniedWorkspaces: nextDenied },
+    homeDir,
+  );
+  return {
+    trustedWorkspaces: saved.trustedWorkspaces ?? [],
+    deniedWorkspaces: saved.deniedWorkspaces ?? [],
+  };
 }
 
 export async function filterTrustedWorkspaceDirs(
@@ -2919,7 +3024,8 @@ export async function filterTrustedWorkspaceDirs(
   if (workspaceDirs.length === 0) {
     return [];
   }
-  const trustedRaw = await getTrustedWorkspaces(homeDir);
+  const { trustedWorkspaces: trustedRaw, deniedWorkspaces: deniedRaw } =
+    await getWorkspaceTrustState(homeDir);
   if (trustedRaw.length === 0) {
     return [];
   }
@@ -2928,22 +3034,43 @@ export async function filterTrustedWorkspaceDirs(
     trustedNorms.add(normalizeTrustPath(tPath));
     trustedNorms.add(normalizeTrustPath(await canonicalizeTrustPath(tPath)));
   }
+  const deniedNorms = new Set<string>();
+  for (const dPath of deniedRaw) {
+    deniedNorms.add(normalizeTrustPath(dPath));
+    deniedNorms.add(normalizeTrustPath(await canonicalizeTrustPath(dPath)));
+  }
 
-  const sep = path.sep;
-  const isTrustedNorm = (candidateNorm: string): boolean => {
-    for (const tNorm of trustedNorms) {
-      if (candidateNorm === tNorm || candidateNorm.startsWith(`${tNorm}${sep}`)) {
-        return true;
+  const longestMatchLen = (candidateNorm: string, norms: Set<string>): number => {
+    let best = -1;
+    for (const n of norms) {
+      if (isSameOrDescendantNorm(candidateNorm, n) && n.length > best) {
+        best = n.length;
       }
     }
-    return false;
+    return best;
+  };
+
+  const isEffectiveTrusted = (rawNorm: string, canonNorm: string): boolean => {
+    const bestTrusted = Math.max(
+      longestMatchLen(rawNorm, trustedNorms),
+      longestMatchLen(canonNorm, trustedNorms),
+    );
+    if (bestTrusted < 0) {
+      return false;
+    }
+    const bestDenied = Math.max(
+      longestMatchLen(rawNorm, deniedNorms),
+      longestMatchLen(canonNorm, deniedNorms),
+    );
+    // Most-specific rule wins; ties fail closed (denied)
+    return bestTrusted > bestDenied;
   };
 
   const result: string[] = [];
   for (const dir of workspaceDirs) {
     const rawNorm = normalizeTrustPath(dir);
     const canonNorm = normalizeTrustPath(await canonicalizeTrustPath(dir));
-    if (isTrustedNorm(rawNorm) || isTrustedNorm(canonNorm)) {
+    if (isEffectiveTrusted(rawNorm, canonNorm)) {
       result.push(dir);
     }
   }
