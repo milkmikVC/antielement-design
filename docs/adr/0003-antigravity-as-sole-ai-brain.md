@@ -6,7 +6,7 @@
 
 ## Status
 
-Accepted
+Accepted（已由 [ADR-0005](./0005-multi-ai-host-and-codex-plugin-architecture.md) 扩展为多外部 AI 宿主平级架构：桌面端仍不内置 LLM 对话框，外部宿主扩展支持 Antigravity 与 ChatGPT / Codex）
 
 ## Context
 
