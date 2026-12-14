@@ -1,6 +1,6 @@
 # Antielement Design Plugin Rules
 
-- Route all UI/UX exploration, design system extraction, prototyping, and canvas comment iteration requests through `design-orchestrator` (or `design-comments` when the user invokes `/design-comments` or asks to handle open comments on the current Artifact).
+- Route all UI/UX exploration, design system extraction, prototyping, and canvas comment iteration requests through `design-orchestrator` (or `design-comments` when the user invokes `/design-comments`, `$design-comments`, or asks to handle open comments on the current Artifact).
 - Keep all generated design artifacts under the global studio directory (`~/.antielement-design/projects/<project-id>/artifacts/<artifact-id>/`) via the `studio` MCP server; never scatter temporary prototype HTML files inside the user's code repository.
 - Before generating high-fidelity artifacts, verify a dual-layer `DESIGN.md` contract exists (`get_design_system`; and when `hasStructuredPackage` is true, read `get_design_system_package` / `get_design_system_file` for exact CSS tokens, `bundle.css`, and SVG assets) or extract/upgrade one with `design-system-extract` (`upsert_design_system_package`).
 - Every artifact written via `upsert_artifact` represents **one single-layer canvas** containing one or more `<section data-ae-frame="..." data-title="..." data-note="..." data-width="1440">` frames at real web resolution (`1440px` desktop / `390px` mobile, full natural height—never nested studio chrome or cramped fixed boxes).

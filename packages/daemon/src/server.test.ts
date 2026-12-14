@@ -9,6 +9,7 @@ import {
   getArtifactArchivePath,
   getArtifactDir,
   getDaemonInfoPath,
+  getDaemonLockPath,
   getThumbnailArtifactPrefix,
   getThumbnailCacheDir,
   type ArchiveArtifactResult,
@@ -18,10 +19,14 @@ import {
   type ProjectManifest,
 } from '@antielement/shared';
 import {
+  acquireDaemonStartupLock,
   buildPortCandidates,
   isAntielementDaemonHealthPayload,
   isPortConflictError,
   readDaemonInfo,
+  removeDaemonInfo,
+  requestDaemonShutdown,
+  shouldTakeOverDaemon,
   startDaemon,
   type DaemonInstance,
 } from './index.js';
@@ -2147,5 +2152,282 @@ describe('local daemon server', () => {
     } finally {
       ws.close();
     }
+  });
+
+  it('tracks Antigravity and Codex MCP hosts independently, tags activity host, and enforces lock guards for Codex', async () => {
+    const { baseUrl } = await setupTestDaemon();
+    const { ws, events } = await connectWs(baseUrl);
+    try {
+      // Create a project + artifact so we can verify activity host + lock guard enforcement.
+      const projRes = await fetch(`${baseUrl}/api/projects`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'codex-proj', name: 'Codex Project' }),
+      });
+      expect(projRes.status).toBe(201);
+
+      // Connect both Antigravity and Codex MCP clients concurrently.
+      const agyHb = await fetch(`${baseUrl}/healthz`, {
+        headers: {
+          'X-Antielement-Client': 'antigravity-mcp',
+          'X-Antielement-Host': 'antigravity',
+          'X-Antielement-Mcp-Pid': String(process.pid),
+        },
+      });
+      expect(agyHb.status).toBe(200);
+
+      const codexHb = await fetch(`${baseUrl}/healthz`, {
+        headers: {
+          'X-Antielement-Client': 'codex-mcp',
+          'X-Antielement-Host': 'codex',
+          'X-Antielement-Mcp-Pid': String(process.pid),
+        },
+      });
+      expect(codexHb.status).toBe(200);
+      const codexHealth = (await codexHb.json()) as {
+        mcpActiveCount: number;
+        mcpHosts: Record<'antigravity' | 'codex', { connected: boolean; activeCount: number }>;
+      };
+      expect(codexHealth.mcpActiveCount).toBe(2);
+      expect(codexHealth.mcpHosts.antigravity.connected).toBe(true);
+      expect(codexHealth.mcpHosts.codex.connected).toBe(true);
+
+      const codexConnectedEv = await waitForEvent(
+        events,
+        (e) => e.type === 'mcp.connected' && e.host === 'codex',
+      );
+      expect(codexConnectedEv.type).toBe('mcp.connected');
+
+      // Codex activity tags host = 'codex'.
+      const actRes = await fetch(`${baseUrl}/api/studio/activity`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Antielement-Client': 'codex-mcp',
+          'X-Antielement-Host': 'codex',
+        },
+        body: JSON.stringify({
+          projectId: 'codex-proj',
+          phase: 'working',
+          message: 'Designing with Codex',
+        }),
+      });
+      expect(actRes.status).toBe(200);
+      const actJson = (await actRes.json()) as { activity: { host?: string } | null };
+      expect(actJson.activity?.host).toBe('codex');
+
+      // Codex MCP client must also be blocked (403) from mutating project designSystemLocked.
+      const lockAttempt = await fetch(`${baseUrl}/api/projects/codex-proj`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Antielement-Client': 'codex-mcp',
+          'X-Antielement-Host': 'codex',
+        },
+        body: JSON.stringify({ designSystemLocked: false }),
+      });
+      expect(lockAttempt.status).toBe(403);
+
+      // Disconnecting Codex leaves Antigravity connected.
+      const discCodex = await fetch(`${baseUrl}/api/mcp/disconnect`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Antielement-Client': 'codex-mcp',
+          'X-Antielement-Host': 'codex',
+        },
+        body: JSON.stringify({}),
+      });
+      expect(discCodex.status).toBe(200);
+    } finally {
+      ws.close();
+    }
+  });
+
+  it('serializes startup via daemon.lock and recovers stale dead-PID lock files', async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'antielement-lock-test-'));
+    tempDirs.push(homeDir);
+
+    // Pre-plant a stale lock from a guaranteed non-existent PID.
+    const lockPath = getDaemonLockPath(homeDir);
+    await fs.writeFile(
+      lockPath,
+      JSON.stringify({ pid: 99999999, token: 'dead', startedAt: new Date().toISOString() }),
+      'utf8',
+    );
+
+    const releaseFirst = await acquireDaemonStartupLock(homeDir, {
+      timeoutMs: 1500,
+      pollIntervalMs: 25,
+    });
+
+    // Second concurrent acquirer must wait until the first releases.
+    let secondAcquired = false;
+    const secondPromise = acquireDaemonStartupLock(homeDir, {
+      timeoutMs: 1500,
+      pollIntervalMs: 25,
+    }).then((rel) => {
+      secondAcquired = true;
+      return rel;
+    });
+
+    await new Promise((r) => setTimeout(r, 90));
+    expect(secondAcquired).toBe(false);
+
+    await releaseFirst();
+    const releaseSecond = await secondPromise;
+    expect(secondAcquired).toBe(true);
+    await releaseSecond();
+  });
+
+  it('evaluates takeover decisions, enforces controlToken on graceful shutdown, and guards instanceId on cleanup', async () => {
+    expect(
+      shouldTakeOverDaemon({ protocolVersion: 1, version: '0.1.6' }, { protocolVersion: 2, version: '0.1.6' }),
+    ).toEqual({ takeover: true, reason: 'protocol-outdated' });
+    expect(
+      shouldTakeOverDaemon({ protocolVersion: 2, version: '0.1.5' }, { protocolVersion: 2, version: '0.1.6' }),
+    ).toEqual({ takeover: true, reason: 'version-outdated' });
+    expect(
+      shouldTakeOverDaemon({ protocolVersion: 2, version: '0.1.6' }, { protocolVersion: 2, version: '0.1.6' }),
+    ).toEqual({ takeover: false });
+
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'antielement-shutdown-test-'));
+    tempDirs.push(homeDir);
+    const daemonA = await startDaemon({ port: 0, homeDir, mode: 'desktop-dev' });
+    daemons.push(daemonA);
+    const baseUrl = `http://${daemonA.info.host}:${daemonA.info.port}`;
+    expect(typeof daemonA.info.instanceId).toBe('string');
+    expect(typeof daemonA.info.controlToken).toBe('string');
+    expect(daemonA.info.protocolVersion).toBe(2);
+
+    const { ws, events } = await connectWs(baseUrl);
+    try {
+      // Unauthorized shutdown attempt is rejected with 403.
+      const unauth = await fetch(`${baseUrl}/api/daemon/shutdown`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Antielement-Control-Token': 'wrong-token',
+        },
+        body: JSON.stringify({ reason: 'test' }),
+      });
+      expect(unauth.status).toBe(403);
+
+      // Authorized graceful takeover broadcasts daemon.replacing and stops cleanly.
+      const shutdownRes = await requestDaemonShutdown(daemonA.info, {
+        reason: 'upgrade-takeover',
+        replacedByVersion: '0.2.0',
+        timeoutMs: 2500,
+      });
+      expect(shutdownRes.stopped).toBe(true);
+      expect(shutdownRes.method).toBe('http-shutdown');
+
+      const replacingEv = await waitForEvent(events, (e) => e.type === 'daemon.replacing');
+      expect(replacingEv.type).toBe('daemon.replacing');
+
+      // Instance-guarded removeDaemonInfo never deletes a newer daemon's daemon.json.
+      const daemonB = await startDaemon({ port: 0, homeDir, mode: 'desktop-dev' });
+      daemons.push(daemonB);
+      await removeDaemonInfo(daemonA.info.pid, homeDir, daemonA.info.instanceId);
+      const stillPresent = await readDaemonInfo(homeDir);
+      expect(stillPresent?.instanceId).toBe(daemonB.info.instanceId);
+    } finally {
+      ws.close();
+    }
+  });
+
+  it('tracks multi-instance MCP clients with heartbeat TTL expiry and isolates concurrent host activities', async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'antielement-ttl-test-'));
+    tempDirs.push(homeDir);
+    const daemon = await startDaemon({ port: 0, homeDir, mcpClientTtlMs: 550 });
+    daemons.push(daemon);
+    const baseUrl = `http://${daemon.info.host}:${daemon.info.port}`;
+
+    // Register 2 concurrent Codex MCP instances sharing the same PID.
+    await fetch(`${baseUrl}/healthz`, {
+      headers: {
+        'X-Antielement-Client': 'codex-mcp',
+        'X-Antielement-Host': 'codex',
+        'X-Antielement-Mcp-Pid': String(process.pid),
+        'X-Antielement-Mcp-Instance': 'codex-thread-1',
+      },
+    });
+    const secondHb = await fetch(`${baseUrl}/healthz`, {
+      headers: {
+        'X-Antielement-Client': 'codex-mcp',
+        'X-Antielement-Host': 'codex',
+        'X-Antielement-Mcp-Pid': String(process.pid),
+        'X-Antielement-Mcp-Instance': 'codex-thread-2',
+      },
+    });
+    const hbJson = (await secondHb.json()) as {
+      mcpActiveCount: number;
+      mcpHosts: Record<'antigravity' | 'codex', { activeCount: number }>;
+      mcpClients: Array<{ host: string; instanceId: string }>;
+    };
+    expect(hbJson.mcpActiveCount).toBe(2);
+    expect(hbJson.mcpHosts.codex.activeCount).toBe(2);
+    expect(hbJson.mcpClients.map((c) => c.instanceId).sort()).toEqual([
+      'codex-thread-1',
+      'codex-thread-2',
+    ]);
+
+    // Disconnecting thread-1 keeps thread-2 connected.
+    await fetch(`${baseUrl}/api/mcp/disconnect`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Antielement-Client': 'codex-mcp',
+        'X-Antielement-Host': 'codex',
+        'X-Antielement-Mcp-Instance': 'codex-thread-1',
+      },
+      body: JSON.stringify({ instanceId: 'codex-thread-1' }),
+    });
+    const afterOne = (await (await fetch(`${baseUrl}/healthz`)).json()) as {
+      mcpHosts: Record<'antigravity' | 'codex', { activeCount: number }>;
+    };
+    expect(afterOne.mcpHosts.codex.activeCount).toBe(1);
+
+    // Concurrent host activities remain isolated: Codex finishing does not wipe Antigravity working.
+    await fetch(`${baseUrl}/api/studio/activity`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Antielement-Client': 'antigravity-mcp',
+        'X-Antielement-Host': 'antigravity',
+      },
+      body: JSON.stringify({ projectId: 'p1', artifactId: 'a1', phase: 'working', message: 'AGY' }),
+    });
+    await fetch(`${baseUrl}/api/studio/activity`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Antielement-Client': 'codex-mcp',
+        'X-Antielement-Host': 'codex',
+      },
+      body: JSON.stringify({ projectId: 'p2', artifactId: 'a2', phase: 'working', message: 'Codex' }),
+    });
+    await fetch(`${baseUrl}/api/studio/activity`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Antielement-Client': 'codex-mcp',
+        'X-Antielement-Host': 'codex',
+      },
+      body: JSON.stringify({ projectId: 'p2', artifactId: 'a2', phase: 'idle' }),
+    });
+    const liveAct = (await (await fetch(`${baseUrl}/api/studio/activity`)).json()) as {
+      activity: { host?: string; projectId: string; phase: string } | null;
+    };
+    expect(liveAct.activity).toMatchObject({ host: 'antigravity', projectId: 'p1', phase: 'working' });
+
+    // Wait past mcpClientTtlMs so thread-2 expires automatically even though process.pid is alive.
+    await new Promise((r) => setTimeout(r, 650));
+    const afterTtl = (await (await fetch(`${baseUrl}/healthz`)).json()) as {
+      mcpActiveCount: number;
+      mcpHosts: Record<'antigravity' | 'codex', { connected: boolean }>;
+    };
+    expect(afterTtl.mcpActiveCount).toBe(0);
+    expect(afterTtl.mcpHosts.codex.connected).toBe(false);
   });
 });

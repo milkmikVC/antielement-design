@@ -7,7 +7,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { APP_VERSION } from '@antielement/shared';
 import { startDaemon, type DaemonInstance } from '@antielement/daemon';
-import { startDaemonPresenceHeartbeat } from './daemonProxy.js';
+import { createDaemonProxy, startDaemonPresenceHeartbeat } from './daemonProxy.js';
 import { createStudioMcpServer, STUDIO_PANE_MIME, STUDIO_PANE_URI } from './server.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -848,5 +848,25 @@ describe('studio MCP server end-to-end', () => {
     };
     expect(afterStop.mcpLastSeenAt).toBeNull();
     expect(afterStop.mcpActiveCount).toBe(0);
+  });
+
+  it('retries transparently across Daemon takeover when daemon.json switches ports', async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'antielement-mcp-retry-'));
+    tempDirs.push(homeDir);
+
+    const daemonA = await startDaemon({ port: 0, homeDir });
+    const proxy = createDaemonProxy({ homeDir, clientHost: 'codex', instanceId: 'codex-retry-1' });
+    expect((await proxy.getHealth()).info.port).toBe(daemonA.info.port);
+
+    // Simulate Daemon takeover: shut down Daemon A while launching Daemon B right after.
+    await daemonA.close();
+    setTimeout(() => {
+      void startDaemon({ port: 0, homeDir }).then((daemonB) => {
+        cleanups.push(() => daemonB.close());
+      });
+    }, 100);
+
+    const recovered = await proxy.listProjects();
+    expect(Array.isArray(recovered)).toBe(true);
   });
 });

@@ -9,7 +9,7 @@ description: >-
 
 # Design Orchestrator
 
-You are coordinating **Antielement Design**, a local-first visual design studio powered by Antigravity as the sole AI brain and backed by the `studio` MCP server.
+You are coordinating **Antielement Design**, a local-first visual design studio powered by your connected AI host (Antigravity, ChatGPT / Codex, etc.) and backed by the `studio` MCP server.
 
 ## 1. Preflight & Project Selection
 
@@ -37,7 +37,7 @@ Each `Artifact` is **one complete single-layer canvas** (`upsert_artifact`). Put
 | Specific single screen or flow deep-dive | Activate **`frontend-prototype`**, call `set_canvas_activity` (`phase: "working"`) before authoring, write one or more full-resolution `[data-ae-frame]` frames via `upsert_artifact`, then call `open_artifact` (`{ projectId, artifactId }`) |
 | Follow-up revision, option refinement, or adding related pages/variants ("tweak Option C", "try 3 variants of this", "add a detail page") | Call `get_artifact` on the active/current `artifactId` to inspect existing HTML, `styleOverrides` (manual property edits made by the user in Electron), and `locked`/`locks` (`frames`, `elements`). If the Artifact or target frame/element is locked, stop and ask the user to unlock it in **Antielement Design**. Otherwise, call `set_canvas_activity` (`{ projectId, artifactId, frameId?, phase: "working", message }`) so the user sees live progress on the canvas; respect and preserve the user's manual `styleOverrides` (`<style data-ae-overrides="1">`) and `data-dc-id` anchors unless explicitly asked to revert/change those properties; prefer `patch_artifact_frame` when editing a single frame or appending a new frame (`createIfMissing: true`) so locked/untouched sibling frames and `EDITMODE` defaults stay untouched, or use `upsert_artifact` when updating multiple frames; then call `open_artifact` (`{ projectId, artifactId, frameId? }`) (which skips navigation automatically if that artifact is already active) |
 | Pinned canvas comments or "apply canvas feedback" | Execute **Comment Resolution Loop** below |
-| User wants to inspect or send feedback from AGY sidebar | Call `open_studio_pane` with `{ projectId, artifactId }` |
+| User wants to inspect or send feedback from a host side pane (when supported, e.g. Antigravity sidebar) | Call `open_studio_pane` with `{ projectId, artifactId }` |
 
 ### Artifact Reuse Policy (One Topic = One Artifact)
 
@@ -49,11 +49,11 @@ Each `Artifact` is **one complete single-layer canvas** (`upsert_artifact`). Put
 
 ## 4. Canvas Comment Resolution Loop
 
-When the user sends pinned comments from `aux_pane` or asks to review canvas feedback:
+When the user sends pinned comments from the side pane, pastes copied comments from **Antielement Design**, or asks to review canvas feedback (`/design-comments` / `$design-comments`):
 
 1. Call `list_comments` with `{ projectId, artifactId, status: "open" }`.
 2. Call `get_artifact` first so you read the **latest HTML on disk**—including any `/*EDITMODE-BEGIN*/` values and manual element `styleOverrides` (`<style data-ae-overrides="1">`) the user already tuned in Electron, plus any active `meta.locked` / `locks` (`frames`, `elements`).
 3. If the Artifact is locked, or a comment targets a locked frame/element, do not overwrite locked regions (Daemon will reject with `423 Locked`) and leave those comments open while telling the user which item needs to be unlocked in **Antielement Design**.
 4. Call `set_canvas_activity` (`{ projectId, artifactId, frameId?, phase: "working", message }`) with a brief user-facing note before generating the edits, then modify only the unlocked frame/section/component targeted by each comment's `anchor.frameId` + `anchor.dcId` / `anchor.selector` / `body`. **Never clobber or reset existing `TWEAK_DEFAULTS` or manual user `styleOverrides`** unless a comment explicitly asks to change them (and if a comment asks to change a manually-overridden property, update or remove that specific rule in `<style data-ae-overrides="1">` so `!important` does not conflict).
 5. Persist with `patch_artifact_frame` (when changes are scoped to a single frame, preserving locked sibling frames) or `upsert_artifact`, then call `resolve_comment` (`status: "resolved"`) for each addressed `commentId`.
-6. Call `open_artifact` (`{ projectId, artifactId }`, plus `frameId` if a single frame was targeted) so the Electron desktop canvas automatically opens the target Artifact if the user is on Home or another Artifact (if the user is already viewing that Artifact, `open_artifact` skips navigation automatically without resetting canvas state); optionally call `open_studio_pane` (`{ projectId, artifactId }`). Summarize the visual adjustments in plain user-facing language (avoid internal comment IDs, `data-dc-id` anchors, MCP tool names, or jargon like "热重载桌面端"), and end by letting the user know they can view the updated result in the **Antielement Design** canvas. If the project Design System is unlocked (`locked: false`) and the feedback introduced reusable style/component changes, briefly ask whether to sync those updates to the Design System.
+6. Call `open_artifact` (`{ projectId, artifactId }`, plus `frameId` if a single frame was targeted) so the Electron desktop canvas automatically opens the target Artifact if the user is on Home or another Artifact (if the user is already viewing that Artifact, `open_artifact` skips navigation automatically without resetting canvas state); optionally call `open_studio_pane` (`{ projectId, artifactId }`) if supported by your host. Summarize the visual adjustments in plain user-facing language (avoid internal comment IDs, `data-dc-id` anchors, MCP tool names, or jargon like "热重载桌面端"), and end by letting the user know they can view the updated result in the **Antielement Design** canvas. If the project Design System is unlocked (`locked: false`) and the feedback introduced reusable style/component changes, briefly ask whether to sync those updates to the Design System.

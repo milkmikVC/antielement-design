@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { watch as fsWatch, type FSWatcher } from 'node:fs';
 import fs from 'node:fs/promises';
 import {
@@ -8,6 +9,7 @@ import {
   SUPPORTED_LOCALES,
   type ActiveStudioContext,
   type AgentActivityState,
+  type AiHostId,
   type ArtifactDesignSystemResponse,
   type ArtifactDetail,
   type ArtifactMeta,
@@ -110,7 +112,33 @@ export interface ActiveArtifactResolution {
   }>;
 }
 
-export function createDaemonProxy(homeDir?: string) {
+export function normalizeClientHost(raw?: string | null): AiHostId {
+  const normalized = (raw ?? '').trim().toLowerCase();
+  if (normalized === 'codex' || normalized === 'codex-mcp' || normalized === 'chatgpt') {
+    return 'codex';
+  }
+  return 'antigravity';
+}
+
+export interface DaemonProxyOptions {
+  homeDir?: string;
+  clientHost?: AiHostId;
+  instanceId?: string;
+}
+
+export function createDaemonProxy(homeDirOrOptions?: string | DaemonProxyOptions) {
+  const homeDir =
+    typeof homeDirOrOptions === 'string' ? homeDirOrOptions : homeDirOrOptions?.homeDir;
+  const clientHost: AiHostId =
+    typeof homeDirOrOptions === 'string'
+      ? 'antigravity'
+      : normalizeClientHost(homeDirOrOptions?.clientHost ?? process.env.ANTIELEMENT_CLIENT);
+  const clientInstanceId =
+    typeof homeDirOrOptions === 'string'
+      ? crypto.randomUUID()
+      : homeDirOrOptions?.instanceId?.trim() || crypto.randomUUID();
+  const clientHeader = clientHost === 'codex' ? 'codex-mcp' : 'antigravity-mcp';
+
   const readDiscovery = async (): Promise<{ info: DaemonInfo; baseUrl: string }> => {
     const infoPath = getDaemonInfoPath(homeDir);
     let info: DaemonInfo;
@@ -138,47 +166,85 @@ export function createDaemonProxy(homeDir?: string) {
     pathName: string,
     init?: RequestInit,
     timeoutMs = 3000,
+    retryOnReconnect = true,
   ): Promise<{ info: DaemonInfo; data: T }> => {
-    const { info, baseUrl } = await readDiscovery();
-    let response: Response;
-    try {
-      response = await fetch(`${baseUrl}${pathName}`, {
-        ...init,
-        signal: AbortSignal.timeout(timeoutMs),
-        headers: {
-          'X-Antielement-Client': 'antigravity-mcp',
-          'X-Antielement-Mcp-Pid': String(process.pid),
-          'X-Antielement-Mcp-Version': APP_VERSION,
-          ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
-          ...init?.headers,
-        },
-      });
-    } catch (error) {
-      throw new DaemonUnavailableError(
-        `Local Daemon at ${baseUrl} is unreachable: ${error instanceof Error ? error.message : String(error)}`,
-        info,
-      );
-    }
+    const retryDelays = retryOnReconnect ? [180, 380] : [];
+    let lastError: unknown;
 
-    if (!response.ok) {
-      let message = `Daemon ${pathName} returned HTTP ${response.status}.`;
-      try {
-        const body = (await response.json()) as { error?: string };
-        if (body.error) {
-          message = body.error;
-        }
-      } catch {
-        // Ignore non-JSON error payloads.
+    for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
+      if (attempt > 0) {
+        await new Promise((resolve) => setTimeout(resolve, retryDelays[attempt - 1]!));
       }
-      throw new DaemonHttpError(response.status, message);
+
+      let discovery: { info: DaemonInfo; baseUrl: string };
+      try {
+        discovery = await readDiscovery();
+      } catch (err) {
+        lastError = err;
+        continue;
+      }
+
+      const { info, baseUrl } = discovery;
+      let response: Response;
+      try {
+        response = await fetch(`${baseUrl}${pathName}`, {
+          ...init,
+          signal: AbortSignal.timeout(timeoutMs),
+          headers: {
+            'X-Antielement-Client': clientHeader,
+            'X-Antielement-Host': clientHost,
+            'X-Antielement-Mcp-Pid': String(process.pid),
+            'X-Antielement-Mcp-Instance': clientInstanceId,
+            'X-Antielement-Mcp-Version': APP_VERSION,
+            ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+            ...init?.headers,
+          },
+        });
+      } catch (error) {
+        lastError = new DaemonUnavailableError(
+          `Local Daemon at ${baseUrl} is unreachable: ${error instanceof Error ? error.message : String(error)}`,
+          info,
+        );
+        continue;
+      }
+
+      if (response.status === 503 && attempt < retryDelays.length) {
+        lastError = new DaemonUnavailableError(
+          `Local Daemon at ${baseUrl} is restarting for replacement.`,
+          info,
+        );
+        continue;
+      }
+
+      if (!response.ok) {
+        let message = `Daemon ${pathName} returned HTTP ${response.status}.`;
+        try {
+          const body = (await response.json()) as { error?: string };
+          if (body.error) {
+            message = body.error;
+          }
+        } catch {
+          // Ignore non-JSON error payloads.
+        }
+        throw new DaemonHttpError(response.status, message);
+      }
+
+      return { info, data: (await response.json()) as T };
     }
 
-    return { info, data: (await response.json()) as T };
+    throw lastError instanceof Error
+      ? lastError
+      : new DaemonUnavailableError('Local Daemon is unavailable.');
   };
 
   return {
-    async getHealth(): Promise<{ info: DaemonInfo; health: DaemonHealth }> {
-      const { info, data } = await requestJson<DaemonHealth>('/healthz', undefined, 2000);
+    async getHealth(opts?: { retryOnReconnect?: boolean }): Promise<{ info: DaemonInfo; health: DaemonHealth }> {
+      const { info, data } = await requestJson<DaemonHealth>(
+        '/healthz',
+        undefined,
+        2000,
+        opts?.retryOnReconnect ?? true,
+      );
       return { info, health: data };
     },
 
@@ -188,9 +254,10 @@ export function createDaemonProxy(homeDir?: string) {
           '/api/mcp/disconnect',
           {
             method: 'POST',
-            body: JSON.stringify({ pid: process.pid }),
+            body: JSON.stringify({ pid: process.pid, instanceId: clientInstanceId }),
           },
           300,
+          false,
         );
       } catch {
         // Best-effort disconnect notification; ignore if Daemon already closed.
@@ -653,6 +720,8 @@ export function createDaemonProxy(homeDir?: string) {
 
 export interface DaemonPresenceOptions {
   homeDir?: string;
+  clientHost?: AiHostId;
+  instanceId?: string;
   /** Interval between pings while waiting for the Local Daemon to come online. Defaults to 3000ms. */
   disconnectedIntervalMs?: number;
   /** Interval between keep-alive pings while connected to the Local Daemon. Defaults to 10000ms. */
@@ -665,14 +734,18 @@ export interface DaemonPresenceHandle {
 }
 
 /**
- * Maintains lightweight, non-blocking presence heartbeats from the Antigravity MCP server
- * to the Local Daemon, watching `daemon.json` for immediate reconnection whenever the desktop
- * app starts or changes ports. All timers and watchers are unref'd so stdio shutdown stays clean.
+ * Maintains lightweight, non-blocking presence heartbeats from the MCP server
+ * (Antigravity or Codex) to the Local Daemon, watching `daemon.json` for immediate reconnection
+ * whenever the desktop app starts or changes ports. All timers and watchers are unref'd so stdio shutdown stays clean.
  */
 export function startDaemonPresenceHeartbeat(
   options: DaemonPresenceOptions = {},
 ): DaemonPresenceHandle {
-  const proxy = createDaemonProxy(options.homeDir);
+  const proxy = createDaemonProxy({
+    homeDir: options.homeDir,
+    clientHost: options.clientHost,
+    instanceId: options.instanceId,
+  });
   const watchDir = getGlobalHomeDir(options.homeDir);
   const disconnectedIntervalMs = Math.max(200, options.disconnectedIntervalMs ?? 3000);
   const connectedIntervalMs = Math.max(500, options.connectedIntervalMs ?? 10000);
@@ -748,7 +821,7 @@ export function startDaemonPresenceHeartbeat(
     ensureWatcher();
     inFlight = (async () => {
       try {
-        await proxy.getHealth();
+        await proxy.getHealth({ retryOnReconnect: false });
         connected = true;
         return true;
       } catch {

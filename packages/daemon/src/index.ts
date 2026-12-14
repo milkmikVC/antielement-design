@@ -2,9 +2,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_DAEMON_PORT } from '@antielement/shared';
-import { isAntielementDaemonHealthPayload, startDaemon } from './server.js';
-import { readDaemonInfo } from './store.js';
+import { DAEMON_PROTOCOL_VERSION, DEFAULT_DAEMON_PORT } from '@antielement/shared';
+import {
+  DAEMON_VERSION,
+  isAntielementDaemonHealthPayload,
+  requestDaemonShutdown,
+  shouldTakeOverDaemon,
+  startDaemon,
+  type DaemonHealthPayload,
+} from './server.js';
+import { acquireDaemonStartupLock, readDaemonInfo } from './store.js';
 
 export * from './designSystemBuilder.js';
 export * from './importer.js';
@@ -23,7 +30,11 @@ function isMainModule(): boolean {
   }
 }
 
-async function probeExistingDaemon(): Promise<{ pid: number; url: string } | null> {
+async function probeExistingDaemon(): Promise<{
+  info: NonNullable<Awaited<ReturnType<typeof readDaemonInfo>>>;
+  url: string;
+  health: DaemonHealthPayload;
+} | null> {
   const existing = await readDaemonInfo();
   if (!existing) {
     return null;
@@ -36,9 +47,9 @@ async function probeExistingDaemon(): Promise<{ pid: number; url: string } | nul
     if (!response.ok) {
       return null;
     }
-    const payload = (await response.json()) as unknown;
+    const payload = (await response.json()) as DaemonHealthPayload;
     if (isAntielementDaemonHealthPayload(payload)) {
-      return { pid: existing.pid, url };
+      return { info: existing, url, health: payload };
     }
     return null;
   } catch {
@@ -47,28 +58,53 @@ async function probeExistingDaemon(): Promise<{ pid: number; url: string } | nul
 }
 
 if (isMainModule()) {
-  const running = await probeExistingDaemon();
-  if (running) {
-    console.log(
-      `[antielement-daemon] already running at ${running.url} (pid=${running.pid}); exiting cleanly.`,
-    );
-    process.exit(0);
+  const releaseLock = await acquireDaemonStartupLock();
+  let daemon: Awaited<ReturnType<typeof startDaemon>> | null = null;
+  try {
+    const running = await probeExistingDaemon();
+    if (running) {
+      const decision = shouldTakeOverDaemon(running.health, {
+        protocolVersion: DAEMON_PROTOCOL_VERSION,
+        version: DAEMON_VERSION,
+      });
+      if (!decision.takeover) {
+        console.log(
+          `[antielement-daemon] already running at ${running.url} (pid=${running.info.pid}, v${running.health.version ?? '?'}); exiting cleanly.`,
+        );
+        await releaseLock();
+        process.exit(0);
+      }
+      console.log(
+        `[antielement-daemon] replacing older daemon at ${running.url} (pid=${running.info.pid}, reason=${decision.reason})...`,
+      );
+      await requestDaemonShutdown(running.info, {
+        reason: decision.reason,
+        replacedByVersion: DAEMON_VERSION,
+        allowLegacySigterm: true,
+      });
+    }
+
+    const portEnv = process.env.ANTIELEMENT_DAEMON_PORT;
+    const parsedPort = portEnv ? Number.parseInt(portEnv, 10) : NaN;
+    const port =
+      Number.isInteger(parsedPort) && parsedPort >= 0 && parsedPort <= 65535
+        ? parsedPort
+        : DEFAULT_DAEMON_PORT;
+    daemon = await startDaemon({
+      port,
+      mode: 'standalone',
+      onExternalShutdown: () => process.exit(0),
+    });
+  } finally {
+    await releaseLock();
   }
 
-  const portEnv = process.env.ANTIELEMENT_DAEMON_PORT;
-  const parsedPort = portEnv ? Number.parseInt(portEnv, 10) : NaN;
-  const port =
-    Number.isInteger(parsedPort) && parsedPort >= 0 && parsedPort <= 65535
-      ? parsedPort
-      : DEFAULT_DAEMON_PORT;
-  const daemon = await startDaemon({ port });
-
   console.log(
-    `[antielement-daemon] listening on http://${daemon.info.host}:${daemon.info.port} (pid=${daemon.info.pid})`,
+    `[antielement-daemon] listening on http://${daemon.info.host}:${daemon.info.port} (pid=${daemon.info.pid}, proto=v${daemon.info.protocolVersion})`,
   );
 
   const shutdown = async () => {
-    await daemon.close();
+    await daemon?.close();
     process.exit(0);
   };
 

@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { APP_VERSION, BUILTIN_CURATED_FONTS } from '@antielement/shared';
+import { APP_VERSION, BUILTIN_CURATED_FONTS, type AiHostId } from '@antielement/shared';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
@@ -15,6 +15,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export interface StudioMcpServerOptions {
   homeDir?: string;
   uiHtmlPath?: string;
+  clientHost?: AiHostId;
+  instanceId?: string;
 }
 
 function toolError(error: unknown): CallToolResult {
@@ -41,7 +43,11 @@ async function runTool(fn: () => Promise<CallToolResult>): Promise<CallToolResul
 }
 
 export function createStudioMcpServer(options: StudioMcpServerOptions = {}): McpServer {
-  const proxy = createDaemonProxy(options.homeDir);
+  const proxy = createDaemonProxy({
+    homeDir: options.homeDir,
+    clientHost: options.clientHost,
+    instanceId: options.instanceId,
+  });
 
   const server = new McpServer({
     name: 'antielement-design-studio',
@@ -885,7 +891,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     {
       title: 'Antielement Studio',
       description:
-        'Open the Antielement Studio side pane to preview artifacts and send open canvas comments directly back into the active conversation.',
+        'Optional (when supported by the host UI, e.g. Antigravity sidebar): open the Antielement Studio side pane to preview artifacts and send open canvas comments directly back into the active conversation. In hosts without MCP App side panes (such as Codex CLI), use open_artifact and get_active_artifact / list_comments directly.',
       inputSchema: {
         projectId: z.string().optional(),
         artifactId: z.string().optional(),
