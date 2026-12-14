@@ -201,10 +201,21 @@ export function getProjectWorkspaces(
  * Resolves and deduplicates an array of workspace directory paths into
  * `LinkedWorkspaceEntry[]` records (deduplicating identical canonical paths as
  * well as sibling worktrees pointing to the same `gitCommonDir`).
+ * For retained paths that temporarily do not exist on disk (e.g. a deleted Git
+ * worktree), preserves any previously stored `gitCommonDir` / `gitRepoRoot`
+ * from `existingEntries` so main-repo matching survives adding/removing other repos.
  */
 export async function normalizeLinkedWorkspaces(
   rawPaths: string[],
+  existingEntries: LinkedWorkspaceEntry[] = [],
 ): Promise<LinkedWorkspaceEntry[]> {
+  const existingByNormPath = new Map<string, LinkedWorkspaceEntry>();
+  for (const prev of existingEntries) {
+    if (typeof prev?.path === 'string' && prev.path.trim()) {
+      existingByNormPath.set(normalizePathForCompare(prev.path), prev);
+    }
+  }
+
   const entries: LinkedWorkspaceEntry[] = [];
   const seenPaths = new Set<string>();
   const seenCommonDirs = new Set<string>();
@@ -219,9 +230,12 @@ export async function normalizeLinkedWorkspaces(
     }
     const identity = await resolveGitWorkspaceIdentity(trimmed).catch(() => null);
     const normPath = normalizePathForCompare(identity?.resolvedPath ?? trimmed);
-    const normCommon = identity?.gitCommonDir
-      ? normalizePathForCompare(identity.gitCommonDir)
-      : null;
+    const fallbackPrev = !identity?.exists
+      ? existingByNormPath.get(normalizePathForCompare(trimmed)) ?? existingByNormPath.get(normPath)
+      : undefined;
+    const gitCommonDir = identity?.gitCommonDir ?? fallbackPrev?.gitCommonDir;
+    const gitRepoRoot = identity?.gitRepoRoot ?? fallbackPrev?.gitRepoRoot;
+    const normCommon = gitCommonDir ? normalizePathForCompare(gitCommonDir) : null;
 
     if (seenPaths.has(normPath) || (normCommon && seenCommonDirs.has(normCommon))) {
       continue;
@@ -232,8 +246,8 @@ export async function normalizeLinkedWorkspaces(
     }
     entries.push({
       path: trimmed,
-      ...(identity?.gitCommonDir ? { gitCommonDir: identity.gitCommonDir } : {}),
-      ...(identity?.gitRepoRoot ? { gitRepoRoot: identity.gitRepoRoot } : {}),
+      ...(gitCommonDir ? { gitCommonDir } : {}),
+      ...(gitRepoRoot ? { gitRepoRoot } : {}),
     });
   }
 

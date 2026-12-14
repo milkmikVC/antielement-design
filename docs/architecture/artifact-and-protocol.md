@@ -138,7 +138,7 @@ Daemon 默认绑定 `127.0.0.1:47821`（端口冲突或被系统保留触发 `EA
 - **现有 UI 捕获、大纲检索、元素级局部修改与浏览器回环推送**：
   - `POST /api/projects/:projectId/artifacts/:artifactId/capture`（隔离无头 CDP 或 `cdpUrl` 捕获，支持 `mockRoutes` / `localStorage` / `cookies` / `allowAuthPage`，生成锁定 `baseline` + 可编辑 `proposal` 并静态编译内联 `workspacePath` Tailwind CSS；检测到登录墙默认中止并返回 `authRequired: true` 与 `networkDiagnostics.unmockedApiRequests`）
   - `POST /api/projects/:projectId/artifacts/:artifactId/capture-snapshot`（接收浏览器回环推送的已序列化快照，可选 `openInStudio: true` 推送后自动广播 `studio.openArtifact` 打开桌面画布）
-  - `GET /capture-client.js`（DevTools Console 轻量回环捕获辅助脚本 `window.__antielementCapture(...)`）与 `GET /capture-picker.js`（一键书签 Shadow-DOM 浮动选择面板脚本，带 `[data-ae-ignore="1"]` 防自捕获）
+  - `GET /capture-client.js`（DevTools Console 轻量回环捕获辅助脚本 `window.__aeCaptureToStudio(...)` / 别名 `window.__antielementCapture(...)`，默认传 `openInStudio: true`）与 `GET /capture-picker.js`（一键书签 Shadow-DOM 浮动选择面板脚本，带 `[data-ae-ignore="1"]` 防自捕获并默认 `onConflict: "unique"`）
   - `GET /api/projects/:projectId/artifacts/:artifactId/outline`（支持 `?frameId=&dcId=&query=&maxDepth=` 低 Token 大纲与单元素外层 HTML 检索）
   - `PATCH /api/projects/:projectId/artifacts/:artifactId/frames/:frameId/elements/:dcId`（受每项目异步互斥锁与四层 Lock 校验保护的元素级局部修改，写入前自动解码 HTML 实体类名并静态编译内联 `<style id="ae-workspace-tailwind" data-ae-tailwind="1">`）
   - **配套最小权限开源浏览器扩展**（`packages/browser-extension/`）：MV3 架构，仅申请 `["activeTab", "scripting"]` 与 `host_permissions: ["http://127.0.0.1/*"]`，支持绕过 HTTPS 混合内容与严格页面 CSP 将任意已登录标签页 1:1 推送到本机 Daemon。

@@ -11,7 +11,12 @@
     .dot { width: 8px; height: 8px; border-radius: 999px; background: #9ca3af; }
     .dot.ok { background: #10b981; }
     .dot.err { background: #ef4444; }
-    .port { font-size: 11px; color: #6b7280; font-family: ui-monospace, SFMono-Regular, monospace; }
+    .port { font-size: 11px; color: #6b7280; font-family: ui-monospace, SFMono-Regular, monospace; background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 2px 6px; cursor: pointer; }
+    .port:hover { border-color: #d1d5db; color: #111827; }
+    .port-bar { display: none; gap: 6px; padding: 8px 14px; border-bottom: 1px solid #e5e7eb; background: #f9fafb; align-items: center; }
+    .port-bar.open { display: flex; }
+    .port-bar input { flex: 1; height: 28px; padding: 0 8px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 12px; font-family: ui-monospace, SFMono-Regular, monospace; }
+    .port-bar button { height: 28px; padding: 0 10px; border: 1px solid #d1d5db; border-radius: 6px; background: #fff; font-size: 11.5px; cursor: pointer; }
     .body { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
     label { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: #4b5563; font-weight: 500; }
     select, input[type="text"] { width: 100%; height: 32px; padding: 0 10px; border: 1px solid #d1d5db; border-radius: 8px; font-size: 12.5px; color: #111827; background: #fff; outline: none; }
@@ -29,7 +34,11 @@
 <body>
   <div class="head">
     <div class="title"><span class="dot" id="dot"></span>Antielement Capture</div>
-    <span class="port" id="port">probing…</span>
+    <button type="button" class="port" id="port" title="Click to set custom local Daemon port">probing…</button>
+  </div>
+  <div class="port-bar" id="port-bar">
+    <input id="custom-port" type="number" min="1024" max="65535" placeholder="Daemon port (e.g. 47821)" />
+    <button type="button" id="apply-port">Connect</button>
   </div>
   <div class="body">
     <label>

@@ -2158,6 +2158,8 @@ describe('local daemon server', () => {
       expect(clientRes.headers.get('content-type')).toContain('javascript');
       const clientJs = await clientRes.text();
       expect(clientJs).toContain('window.__aeCaptureToStudio');
+      expect(clientJs).toContain('window.__antielementCapture');
+      expect(clientJs).toContain('openInStudio');
       expect(clientJs).toContain(baseUrl);
 
       const pickerRes = await fetch(`${baseUrl}/capture-picker.js`);
@@ -2213,6 +2215,55 @@ describe('local daemon server', () => {
           e.artifactId === 'from-picker',
       );
       expect(openEv.type).toBe('studio.openArtifact');
+
+      // #5 Cross-origin untrusted website cannot mutate project workspacePath (403)
+      const csrfRes = await fetch(`${baseUrl}/api/projects/picker-proj`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'https://evil.example',
+        },
+        body: JSON.stringify({ workspacePath: '/tmp/untrusted' }),
+      });
+      expect(csrfRes.status).toBe(403);
+
+      // #6 Large 5.5 MiB snapshot imported as dual-frame (~11 MiB) can still be saved back without 413
+      const bigInlinePayload = 'A'.repeat(5_500_000);
+      const bigSnapRes = await fetch(
+        `${baseUrl}/api/projects/picker-proj/artifacts/large-snap/capture-snapshot`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: 'Large Snap',
+            createProposalFrame: true,
+            lockBaseline: false,
+            snapshot: {
+              pageTitle: 'Big Page',
+              finalUrl: 'http://localhost:3000/big',
+              viewportWidth: 1440,
+              viewportHeight: 900,
+              scrollHeight: 900,
+              capturedCss: '',
+              rootHtml: `<main data-dc-id="big-root"><div data-blob="${bigInlinePayload}">Big</div></main>`,
+            },
+          }),
+        },
+      );
+      expect(bigSnapRes.status).toBe(200);
+      const fetchedBig = (await (
+        await fetch(`${baseUrl}/api/projects/picker-proj/artifacts/large-snap`)
+      ).json()) as ArtifactDetail;
+      expect(Buffer.byteLength(fetchedBig.html, 'utf8')).toBeGreaterThan(10_500_000);
+      const saveBackRes = await fetch(
+        `${baseUrl}/api/projects/picker-proj/artifacts/large-snap`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ html: fetchedBig.html }),
+        },
+      );
+      expect(saveBackRes.status).toBe(200);
     } finally {
       ws.close();
     }

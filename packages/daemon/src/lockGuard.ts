@@ -1153,17 +1153,34 @@ function collectVisibleTextPreview(node: HtmlNode, maxChars = 90): string {
   return joined.length > maxChars ? `${joined.slice(0, maxChars - 1)}…` : joined;
 }
 
-function findElementByDcIdInNode(root: HtmlElementNode, dcId: string): HtmlElementNode | null {
+function findAllElementsByDcIdInNode(
+  root: HtmlElementNode,
+  dcId: string,
+  acc: HtmlElementNode[] = [],
+): HtmlElementNode[] {
   if (root.attrs['data-dc-id']?.trim() === dcId) {
-    return root;
+    acc.push(root);
   }
   for (const child of root.children) {
     if (child.kind === 'element') {
-      const found = findElementByDcIdInNode(child, dcId);
-      if (found) return found;
+      findAllElementsByDcIdInNode(child, dcId, acc);
     }
   }
-  return null;
+  return acc;
+}
+
+function findElementByDcIdInNode(root: HtmlElementNode, dcId: string): HtmlElementNode | null {
+  return findAllElementsByDcIdInNode(root, dcId)[0] ?? null;
+}
+
+export class ElementPatchError extends Error {
+  readonly statusCode: 400 | 409;
+
+  constructor(statusCode: 400 | 409, message: string) {
+    super(message);
+    this.name = 'ElementPatchError';
+    this.statusCode = statusCode;
+  }
 }
 
 /**
@@ -1390,12 +1407,44 @@ function patchElementInRawHtml(
   mode: ElementPatchMode,
   input: PatchArtifactElementInput,
 ): string | null {
-  const target = findElementByDcIdInNode(searchRoot, dcId);
-  if (!target) {
+  const matches = findAllElementsByDcIdInNode(searchRoot, dcId);
+  if (matches.length === 0) {
     return null;
   }
+  if (matches.length > 1) {
+    throw new ElementPatchError(
+      409,
+      `Ambiguous element target: found ${matches.length} elements with data-dc-id="${dcId}" in the target frame. Disambiguate duplicate data-dc-id values before patching.`,
+    );
+  }
+  const target = matches[0]!;
 
-  const snippet = input.html ?? '';
+  const rawHtml = input.html;
+  const trimmedHtml = typeof rawHtml === 'string' ? rawHtml.trim() : '';
+
+  if (
+    mode === 'replace_outer' ||
+    mode === 'insert_before' ||
+    mode === 'insert_after' ||
+    mode === 'append' ||
+    mode === 'prepend'
+  ) {
+    if (!trimmedHtml) {
+      throw new ElementPatchError(
+        400,
+        `Mode "${mode}" requires a non-empty "html" fragment (use mode "remove" to delete an element).`,
+      );
+    }
+  } else if (mode === 'replace_inner') {
+    if (rawHtml === undefined && input.className === undefined) {
+      throw new ElementPatchError(
+        400,
+        'Mode "replace_inner" requires "html" and/or "className".',
+      );
+    }
+  }
+
+  const snippet = rawHtml ?? '';
 
   if (mode === 'remove') {
     return sourceHtml.slice(0, target.startOffset) + sourceHtml.slice(target.endOffset);
@@ -1410,7 +1459,7 @@ function patchElementInRawHtml(
   }
 
   if (mode === 'replace_outer') {
-    let replacement = snippet.trim();
+    let replacement = trimmedHtml;
     // Auto-preserve data-dc-id on the replacement root element if caller omitted it
     if (replacement) {
       const frag = parseHtmlFragment(replacement);

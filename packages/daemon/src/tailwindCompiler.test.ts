@@ -103,7 +103,115 @@ describe('tailwindCompiler', () => {
     const deduped = deduplicateCapturedTailwindCss(html);
     expect(deduped).not.toContain('@layer utilities');
     expect(deduped).toContain('.vd-card { border-radius: 20px; }');
+
+    // #8 Mixed stylesheet containing both Tailwind layers and custom business CSS is preserved intact
+    const mixedHtml = `<!doctype html><html><head>
+      <style id="ae-captured-css" data-ae-captured-css="1">
+/* __AE_SHEET_START__ */
+@layer theme { :root { --color-white: #fff; } }
+@layer utilities { .flex { display: flex; } }
+.custom-card { border: 2px solid #339cff; }
+/* __AE_SHEET_END__ */
+      </style>
+    </head><body></body></html>`;
+    const keptMixed = deduplicateCapturedTailwindCss(mixedHtml);
+    expect(keptMixed).toContain('.custom-card { border: 2px solid #339cff; }');
   });
+
+  it('isolates Tailwind v4 compilation across artifacts, invalidates on imported theme.css edits, and respects explicit tailwindCssPath across multiple repos', async () => {
+    const desktopNodeModules = path.resolve(process.cwd(), 'apps/desktop/node_modules');
+    const hasDesktopTw = await fs
+      .access(path.join(desktopNodeModules, 'tailwindcss/package.json'))
+      .then(() => true)
+      .catch(() => false);
+    if (!hasDesktopTw) {
+      return;
+    }
+
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'ae-tw-iso-'));
+    tempDirs.push(tmpRoot);
+
+    const webRepo = path.join(tmpRoot, 'web-repo');
+    const mobileRepo = path.join(tmpRoot, 'mobile-repo');
+    await fs.mkdir(path.join(webRepo, 'src'), { recursive: true });
+    await fs.mkdir(path.join(mobileRepo, 'src'), { recursive: true });
+    await fs.symlink(desktopNodeModules, path.join(webRepo, 'node_modules'));
+    await fs.symlink(desktopNodeModules, path.join(mobileRepo, 'node_modules'));
+
+    await fs.writeFile(
+      path.join(webRepo, 'package.json'),
+      JSON.stringify({ name: 'web-repo', devDependencies: { tailwindcss: '^4.0.0' } }),
+    );
+    await fs.writeFile(
+      path.join(webRepo, 'src/theme.css'),
+      '@theme { --color-accent-test: #112233; }\n',
+    );
+    await fs.writeFile(
+      path.join(webRepo, 'src/index.css'),
+      '@import "tailwindcss";\n@import "./theme.css";\n',
+    );
+
+    await fs.writeFile(
+      path.join(mobileRepo, 'package.json'),
+      JSON.stringify({ name: 'mobile-repo', devDependencies: { tailwindcss: '^4.0.0' } }),
+    );
+    await fs.writeFile(
+      path.join(mobileRepo, 'src/mobile.css'),
+      '@import "tailwindcss";\n@theme { --color-mobile-brand: #ff5500; }\n',
+    );
+
+    // #9 Cross-artifact isolation: Artifact A has `flex`, Artifact B only has `grid`
+    const resA = await compileAndInlineWorkspaceTailwind({
+      html: '<section data-ae-captured="1"><div class="flex bg-accent-test">A</div></section>',
+      workspacePath: webRepo,
+    });
+    expect(resA.compiled).toBe(true);
+    expect(resA.html).toContain('.flex');
+    expect(resA.html).toContain('#112233');
+
+    const resB = await compileAndInlineWorkspaceTailwind({
+      html: '<section data-ae-captured="1"><div class="grid bg-accent-test">B</div></section>',
+      workspacePath: webRepo,
+    });
+    expect(resB.compiled).toBe(true);
+    expect(resB.html).toContain('.grid');
+    expect(resB.html).not.toContain('.flex');
+
+    // #9 Imported theme.css edit invalidates cache immediately
+    await new Promise((r) => setTimeout(r, 25));
+    await fs.writeFile(
+      path.join(webRepo, 'src/theme.css'),
+      '@theme { --color-accent-test: #44aa55; }\n',
+    );
+    const resBUpdated = await compileAndInlineWorkspaceTailwind({
+      html: '<section data-ae-captured="1"><div class="grid bg-accent-test">B</div></section>',
+      workspacePath: webRepo,
+    });
+    expect(resBUpdated.compiled).toBe(true);
+    expect(resBUpdated.html).toContain('#44aa55');
+    expect(resBUpdated.html).not.toContain('#112233');
+
+    // #10 Explicit relative tailwindCssPath finds mobileRepo/src/mobile.css instead of webRepo/src/index.css
+    const resMobile = await compileAndInlineWorkspaceTailwind({
+      html: '<section data-ae-captured="1"><div class="md:flex bg-mobile-brand">M</div></section>',
+      workspacePaths: [webRepo, mobileRepo],
+      tailwindCssPath: 'src/mobile.css',
+    });
+    expect(resMobile.compiled).toBe(true);
+    expect(resMobile.cssEntryPath).toBe(path.join(mobileRepo, 'src/mobile.css'));
+    expect(resMobile.html).toContain('#ff5500');
+    // #7 Recompiled responsive utility rewritten to @container for captured artboards
+    expect(resMobile.html).toContain('@container');
+
+    // #10 Missing explicit tailwindCssPath returns warning and does NOT fall back to webRepo/src/index.css
+    const resMissing = await compileAndInlineWorkspaceTailwind({
+      html: '<section data-ae-captured="1"><div class="flex">X</div></section>',
+      workspacePaths: [webRepo, mobileRepo],
+      tailwindCssPath: 'src/nonexistent.css',
+    });
+    expect(resMissing.compiled).toBe(false);
+    expect(resMissing.warning).toContain('nonexistent.css');
+  }, 30_000);
 
   it('discovers and compiles Tailwind v4 with custom @theme tokens from a linked monorepo workspace', async () => {
     // Reuse the workspace's own installed Tailwind v4 package if present in apps/desktop

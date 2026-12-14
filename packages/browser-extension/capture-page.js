@@ -201,18 +201,27 @@
   var maxExpandedScrollHeight = 0;
   var hasVisiblePasswordInput = false;
 
+  // Pre-collect existing data-dc-id values so derived IDs never collide with them
+  for (var p = 0; p < liveNodes.length; p++) {
+    var preDcId = liveNodes[p].getAttribute('data-dc-id');
+    if (preDcId) usedDcIds.add(preDcId);
+  }
+
   for (var i = 0; i < liveNodes.length; i++) {
     var liveEl = liveNodes[i];
     var tag = liveEl.tagName.toLowerCase();
     var meta = {};
 
     if (tag === 'input') {
-      meta.inputValue = liveEl.value;
-      meta.inputChecked = liveEl.checked;
-      if ((liveEl.getAttribute('type') || '').toLowerCase() === 'password') {
+      var inputType = (liveEl.getAttribute('type') || liveEl.type || '').toLowerCase();
+      if (inputType === 'password') {
+        meta.isPasswordInput = true;
         var pwRect = liveEl.getBoundingClientRect();
         if (pwRect.width > 10 && pwRect.height > 10) hasVisiblePasswordInput = true;
+      } else {
+        meta.inputValue = liveEl.value;
       }
+      meta.inputChecked = liveEl.checked;
     } else if (tag === 'textarea') {
       meta.textareaValue = liveEl.value;
     } else if (tag === 'select') {
@@ -379,7 +388,12 @@
       if (m.scrollExpand) el.setAttribute('data-ae-scroll-expand', '1');
       if (m.preserveHeight) el.style.minHeight = m.preserveHeight;
       if (cTag === 'input') {
-        if (typeof m.inputValue === 'string') el.setAttribute('value', m.inputValue);
+        var clonedInputType = (el.getAttribute('type') || '').toLowerCase();
+        if (m.isPasswordInput || clonedInputType === 'password') {
+          el.removeAttribute('value');
+        } else if (typeof m.inputValue === 'string') {
+          el.setAttribute('value', m.inputValue);
+        }
         if (m.inputChecked) el.setAttribute('checked', '');
         else el.removeAttribute('checked');
       } else if (cTag === 'textarea' && typeof m.textareaValue === 'string') {

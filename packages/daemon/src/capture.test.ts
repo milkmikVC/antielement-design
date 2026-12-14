@@ -8,6 +8,8 @@ import {
   detectAuthWall,
   findChromeExecutable,
   findMatchingMockRoute,
+  redactPasswordInputsInHtml,
+  rewriteViewportMediaQueriesToContainer,
 } from './capture.js';
 import {
   StoreError,
@@ -15,8 +17,12 @@ import {
   captureSnapshotIntoArtifact,
   createProject,
   getArtifact,
+  getArtifactLocks,
   getArtifactOutline,
   patchArtifactElement,
+  updateProject,
+  upsertArtifact,
+  upsertArtifactLocks,
 } from './store.js';
 
 const cleanupFns: Array<() => Promise<void>> = [];
@@ -386,4 +392,276 @@ describe('live page capture + outline inspect + surgical element patch', () => {
     expect(builderYml).toContain('../../packages/browser-extension');
     expect(builderYml).toContain('to: browser-extension');
   });
+
+  it('enforces lock preservation on repeat capture, project designSystemLocked, password redaction, container queries, and strict element patch validation', async () => {
+    const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'ae-reg-home-'));
+    cleanupFns.push(() => fs.rm(tmpHome, { recursive: true, force: true }));
+    await createProject({ id: 'reg-proj', name: 'Reg Project' }, tmpHome);
+
+    // #3 Password redaction (direct snapshot + HTML defense-in-depth)
+    const pwSnap = await captureSnapshotIntoArtifact(
+      'reg-proj',
+      'pw-check',
+      {
+        snapshot: {
+          pageTitle: 'Form Page',
+          finalUrl: 'http://127.0.0.1:3000/settings',
+          viewportWidth: 390,
+          viewportHeight: 844,
+          scrollHeight: 844,
+          capturedCss:
+            '@media (min-width: 768px) { .desktop-nav { display: flex; } }\n@media print { .no-print { display: none; } }',
+          rootHtml:
+            '<main data-dc-id="form-root"><input type="password" value="super-secret-123" /><input type="text" value="alice" /></main>',
+        },
+      },
+      tmpHome,
+    );
+    expect(pwSnap.result.artifactId).toBe('pw-check');
+    const pwArt = await getArtifact('reg-proj', 'pw-check', tmpHome);
+    expect(pwArt.html).not.toContain('super-secret-123');
+    expect(pwArt.html).toContain('value="alice"');
+    // #7 Mobile media query rewritten to @container + container-type: inline-size present
+    expect(pwArt.html).toContain('@container (min-width: 768px)');
+    expect(pwArt.html).toContain('@media print');
+    expect(pwArt.html).toContain('container-type: inline-size');
+    expect(redactPasswordInputsInHtml('<input value="abc" type="password">')).not.toContain('abc');
+    expect(
+      rewriteViewportMediaQueriesToContainer('@media (width >= 48rem) { .x { display: block; } }'),
+    ).toContain('@container (width >= 48rem)');
+
+    // #1 Repeat capture into artifact with locked baseline + locked element must fail 423 without mutating HTML/locks
+    await upsertArtifactLocks(
+      'reg-proj',
+      'pw-check',
+      {
+        frames: ['baseline'],
+        elements: [{ frameId: 'proposal', dcId: 'form-root', selector: '[data-dc-id="form-root"]', lockedAt: new Date().toISOString() }],
+      },
+      tmpHome,
+    );
+    const beforeHtml = (await getArtifact('reg-proj', 'pw-check', tmpHome)).html;
+    await expect(
+      captureSnapshotIntoArtifact(
+        'reg-proj',
+        'pw-check',
+        {
+          snapshot: {
+            pageTitle: 'Other Page',
+            finalUrl: 'http://127.0.0.1:3000/other',
+            viewportWidth: 1440,
+            viewportHeight: 900,
+            scrollHeight: 900,
+            capturedCss: '',
+            rootHtml: '<main data-dc-id="other-root">Replaced!</main>',
+          },
+        },
+        tmpHome,
+      ),
+    ).rejects.toSatisfy((err: unknown) => err instanceof StoreError && err.statusCode === 423);
+    expect((await getArtifact('reg-proj', 'pw-check', tmpHome)).html).toBe(beforeHtml);
+    expect((await getArtifactLocks('reg-proj', 'pw-check', tmpHome)).frames).toContain('baseline');
+
+    // #1 onConflict: 'unique' allocates pw-check-2 cleanly without touching locked pw-check
+    const uniqueSnap = await captureSnapshotIntoArtifact(
+      'reg-proj',
+      'pw-check',
+      {
+        onConflict: 'unique',
+        snapshot: {
+          pageTitle: 'Second Page',
+          finalUrl: 'http://127.0.0.1:3000/second',
+          viewportWidth: 1440,
+          viewportHeight: 900,
+          scrollHeight: 900,
+          capturedCss: '',
+          rootHtml: '<main data-dc-id="second-root">Second</main>',
+        },
+      },
+      tmpHome,
+    );
+    expect(uniqueSnap.result.artifactId).toBe('pw-check-2');
+    expect((await getArtifact('reg-proj', 'pw-check', tmpHome)).html).toBe(beforeHtml);
+
+    // #2 Project-level designSystemLocked blocks patchArtifactElement AND capture overwrite on kind: 'design-system'
+    await upsertArtifact(
+      'reg-proj',
+      'ds-canvas',
+      {
+        title: 'DS Canvas',
+        kind: 'design-system',
+        html: '<!doctype html><html><body><section data-ae-frame="main"><h1 data-dc-id="ds-title">Tokens</h1></section></body></html>',
+      },
+      tmpHome,
+    );
+    await updateProject('reg-proj', { designSystemLocked: true }, tmpHome);
+    await expect(
+      patchArtifactElement(
+        'reg-proj',
+        'ds-canvas',
+        'main',
+        'ds-title',
+        { mode: 'replace_inner', html: 'Hacked' },
+        tmpHome,
+      ),
+    ).rejects.toSatisfy((err: unknown) => err instanceof StoreError && err.statusCode === 423);
+    await expect(
+      captureSnapshotIntoArtifact(
+        'reg-proj',
+        'ds-canvas',
+        {
+          snapshot: {
+            pageTitle: 'Overwrite DS',
+            finalUrl: 'http://127.0.0.1:3000/ds',
+            viewportWidth: 1440,
+            viewportHeight: 900,
+            scrollHeight: 900,
+            capturedCss: '',
+            rootHtml: '<main data-dc-id="x">Overwrite</main>',
+          },
+        },
+        tmpHome,
+      ),
+    ).rejects.toSatisfy((err: unknown) => err instanceof StoreError && err.statusCode === 423);
+
+    // #12 Duplicate data-dc-id returns 409 ambiguity error; #13 replace_outer without html returns 400
+    await upsertArtifact(
+      'reg-proj',
+      'dup-test',
+      {
+        title: 'Dup Test',
+        html: '<!doctype html><html><body><section data-ae-frame="main"><div data-dc-id="dup">A</div><div data-dc-id="dup">B</div><div data-dc-id="single">Solo</div></section></body></html>',
+      },
+      tmpHome,
+    );
+    await expect(
+      patchArtifactElement(
+        'reg-proj',
+        'dup-test',
+        'main',
+        'dup',
+        { mode: 'replace_inner', html: 'Edited' },
+        tmpHome,
+      ),
+    ).rejects.toSatisfy((err: unknown) => err instanceof StoreError && err.statusCode === 409);
+    await expect(
+      patchArtifactElement(
+        'reg-proj',
+        'dup-test',
+        'main',
+        'single',
+        { mode: 'replace_outer', className: 'text-red-500' },
+        tmpHome,
+      ),
+    ).rejects.toSatisfy((err: unknown) => err instanceof StoreError && err.statusCode === 400);
+    expect((await getArtifact('reg-proj', 'dup-test', tmpHome)).html).toContain('Solo');
+  });
+
+  it('isolates headers and localStorage to target origin, redacts live password values, disambiguates data-dc-id, and detects auth walls even when waitForSelector times out', async () => {
+    const chromePath = await findChromeExecutable();
+    if (!chromePath) return;
+
+    const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'ae-sec-home-'));
+    cleanupFns.push(() => fs.rm(tmpHome, { recursive: true, force: true }));
+    await createProject({ id: 'sec-proj', name: 'Sec Project' }, tmpHome);
+
+    let mainAuthHeader: string | undefined;
+    let thirdPartyAuthHeader: string | undefined;
+    let thirdPartySawSecretLs = false;
+
+    const thirdPartySrv = http.createServer((req, res) => {
+      if (req.url === '/embed') {
+        thirdPartyAuthHeader = req.headers.authorization;
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(`<!doctype html><html><body>
+          <script>
+            if (window.localStorage.getItem('ae_secret_token')) {
+              fetch('/leaked-ls');
+            }
+          </script>
+          <p>Third Party Frame</p>
+        </body></html>`);
+        return;
+      }
+      if (req.url === '/leaked-ls') {
+        thirdPartySawSecretLs = true;
+      }
+      res.writeHead(204);
+      res.end();
+    });
+    await new Promise<void>((resolve) => thirdPartySrv.listen(0, '127.0.0.1', resolve));
+    const tpPort = (thirdPartySrv.address() as AddressInfo).port;
+    cleanupFns.push(() => new Promise<void>((resolve) => thirdPartySrv.close(() => resolve())));
+
+    const mainSrv = http.createServer((req, res) => {
+      if (req.url === '/app') {
+        mainAuthHeader = req.headers.authorization;
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(`<!doctype html><html><head><title>Sec App</title></head><body>
+          <div data-testid="card" style="width:240px;height:60px;">First Card</div>
+          <div data-dc-id="card" style="width:240px;height:60px;">Existing Explicit Card</div>
+          <input id="pw-live" type="password" value="init-pw-secret" />
+          <iframe src="http://127.0.0.1:${tpPort}/embed" width="200" height="60"></iframe>
+          <script>
+            document.getElementById('pw-live').value = 'runtime-pw-secret';
+          </script>
+        </body></html>`);
+        return;
+      }
+      if (req.url === '/protected') {
+        res.writeHead(302, { Location: '/login' });
+        res.end();
+        return;
+      }
+      if (req.url === '/login') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end('<!doctype html><html><body><form><input type="password" /></form></body></html>');
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => mainSrv.listen(0, '127.0.0.1', resolve));
+    const mainPort = (mainSrv.address() as AddressInfo).port;
+    cleanupFns.push(() => new Promise<void>((resolve) => mainSrv.close(() => resolve())));
+
+    // 1. Origin isolation + password redaction + pre-existing data-dc-id collision prevention
+    await captureLivePageIntoArtifact(
+      'sec-proj',
+      'isolated-app',
+      {
+        url: `http://127.0.0.1:${mainPort}/app`,
+        headers: { Authorization: 'Bearer target-only-token' },
+        localStorage: { ae_secret_token: 'target-only-ls' },
+        allowAuthPage: true,
+        waitMs: 300,
+      },
+      tmpHome,
+    );
+    expect(mainAuthHeader).toBe('Bearer target-only-token');
+    expect(thirdPartyAuthHeader).toBeUndefined();
+    expect(thirdPartySawSecretLs).toBe(false);
+
+    const savedApp = await getArtifact('sec-proj', 'isolated-app', tmpHome);
+    expect(savedApp.html).not.toContain('init-pw-secret');
+    expect(savedApp.html).not.toContain('runtime-pw-secret');
+    // Existing explicit data-dc-id="card" stays unique (first testid node gets "card-2")
+    const proposalSlice = savedApp.html.split('data-ae-frame="proposal"')[1] ?? '';
+    expect(proposalSlice.match(/data-dc-id="card"/g)?.length).toBe(1);
+    expect(proposalSlice).toContain('data-dc-id="card-2"');
+
+    // 2. #14 waitForSelector timeout on login redirect returns authRequired: true instead of throwing
+    const redirected = await captureLivePageIntoArtifact(
+      'sec-proj',
+      'redirect-app',
+      {
+        url: `http://127.0.0.1:${mainPort}/protected`,
+        waitForSelector: '[data-testid="dashboard-only-element"]',
+        waitMs: 50,
+      },
+      tmpHome,
+    );
+    expect(redirected.result.authRequired).toBe(true);
+    expect(redirected.manifest).toBeNull();
+  }, 45_000);
 });

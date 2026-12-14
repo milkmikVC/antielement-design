@@ -165,5 +165,22 @@ describe('Git worktree-aware workspace binding', () => {
     );
     expect(updated.workspaces).toHaveLength(1);
     expect(updated.workspacePath).toBe(repoMobile);
+
+    // #11 Adding another repo preserves gitCommonDir/gitRepoRoot for a previously-deleted worktree
+    await updateProject('multi-repo-proj', { workspacePaths: [repoWebWt] }, homeDir);
+    await git(repoWeb, ['worktree', 'remove', '--force', repoWebWt]);
+    const afterAddOther = await updateProject(
+      'multi-repo-proj',
+      { workspacePaths: [repoWebWt, repoMobile] },
+      homeDir,
+    );
+    expect(afterAddOther.workspaces).toHaveLength(2);
+    expect(afterAddOther.workspaces?.[0]?.gitCommonDir).toBeDefined();
+    expect(afterAddOther.workspaces?.[0]?.gitRepoRoot).toBeDefined();
+    const afterList = await listProjects(homeDir);
+    expect(await matchProjectForWorkspace(afterList, repoWeb)).toMatchObject({
+      projectId: 'multi-repo-proj',
+      reason: 'git-worktree',
+    });
   });
 });

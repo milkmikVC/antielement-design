@@ -1137,16 +1137,21 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleUpdateProjectWorkspaces = async (projectId: string, workspacePaths: string[]) => {
+  const handleUpdateProjectWorkspaces = async (
+    projectId: string,
+    workspacePaths: string[],
+  ): Promise<boolean> => {
     if (!client) {
-      return;
+      return false;
     }
     try {
       await client.updateProject(projectId, { workspacePaths });
       await refreshProjects(client);
+      return true;
     } catch (err) {
       console.error('Failed to update project workspaces:', err);
       setDialogError(sanitizeErrorForUser(err, 'save', locale));
+      return false;
     }
   };
 

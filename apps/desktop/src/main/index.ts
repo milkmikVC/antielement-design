@@ -446,6 +446,15 @@ async function installAntigravityPlugin(): Promise<PluginInstallResult> {
       await fs.copyFile(cmdLauncherSrc, path.join(stagingPath, 'bin', 'start-mcp.cmd'));
     }
 
+    const studioCliSrc = path.join(sourcePath, 'bin', 'studio-cli.mjs');
+    if (await fileExists(studioCliSrc)) {
+      const studioCliDest = path.join(stagingPath, 'bin', 'studio-cli.mjs');
+      await fs.copyFile(studioCliSrc, studioCliDest);
+      if (process.platform !== 'win32') {
+        await fs.chmod(studioCliDest, 0o755).catch(() => {});
+      }
+    }
+
     if (process.platform === 'win32') {
       const winMcpConfig = {
         mcpServers: {

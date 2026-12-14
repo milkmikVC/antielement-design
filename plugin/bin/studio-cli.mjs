@@ -9,7 +9,10 @@ import os from 'node:os';
 import path from 'node:path';
 
 function getDaemonInfoPath() {
-  const homeDir = process.env.ANTIELEMENT_DESIGN_HOME || path.join(os.homedir(), '.antielement-design');
+  const homeDir =
+    process.env.ANTIELEMENT_HOME ||
+    process.env.ANTIELEMENT_DESIGN_HOME ||
+    path.join(os.homedir(), '.antielement-design');
   return path.join(homeDir, 'daemon.json');
 }
 

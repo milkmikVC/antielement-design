@@ -1,7 +1,11 @@
-const CANDIDATE_PORTS = [47821, 47822, 47823, 47824, 47825];
+const CANDIDATE_PORTS = Array.from({ length: 21 }, (_, idx) => 47821 + idx);
+const CUSTOM_PORT_STORAGE_KEY = 'ae_ext_custom_port';
 
 const dotEl = document.getElementById('dot');
 const portEl = document.getElementById('port');
+const portBarEl = document.getElementById('port-bar');
+const customPortInput = document.getElementById('custom-port');
+const applyPortBtn = document.getElementById('apply-port');
 const projectSel = document.getElementById('project');
 const artifactInput = document.getElementById('artifact');
 const titleInput = document.getElementById('title');
@@ -27,52 +31,71 @@ function showMsg(kind, text) {
   msgEl.textContent = text;
 }
 
-async function discoverDaemon() {
-  for (const port of CANDIDATE_PORTS) {
-    const base = `http://127.0.0.1:${port}`;
-    try {
-      const res = await fetch(`${base}/healthz`, { cache: 'no-store' });
-      if (!res.ok) continue;
-      const data = await res.json();
-      if (data && data.ok === true) {
-        return { base, port };
-      }
-    } catch {
-      // Try next port
+async function probeSinglePort(port) {
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 700);
+    const res = await fetch(`${base}/healthz`, { cache: 'no-store', signal: controller.signal });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (data && data.ok === true && data.service === 'antielement-daemon') {
+      return { base, port };
     }
+  } catch {
+    // Port unreachable or not Antielement Daemon
   }
   return null;
 }
 
-async function init() {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  activeTab = tab || null;
-
-  if (activeTab?.url) {
-    try {
-      const u = new URL(activeTab.url);
-      const lastSeg = u.pathname.split('/').filter(Boolean).pop() || u.hostname;
-      artifactInput.value = toSlug(lastSeg, 'live-capture');
-    } catch {
-      artifactInput.value = 'live-capture';
-    }
-  } else {
-    artifactInput.value = 'live-capture';
+async function discoverDaemon(preferredPort) {
+  const ports = [];
+  if (Number.isInteger(preferredPort) && preferredPort >= 1024 && preferredPort <= 65535) {
+    ports.push(preferredPort);
   }
-  titleInput.value = (activeTab?.title || 'Captured Page').trim().slice(0, 80);
+  for (const p of CANDIDATE_PORTS) {
+    if (!ports.includes(p)) ports.push(p);
+  }
 
-  const found = await discoverDaemon();
+  // Probe preferred/default port first for instant hit, then scan remaining range in parallel batches
+  const firstHit = await probeSinglePort(ports[0]);
+  if (firstHit) return firstHit;
+
+  const rest = ports.slice(1);
+  for (let i = 0; i < rest.length; i += 7) {
+    const batch = rest.slice(i, i + 7);
+    const results = await Promise.all(batch.map((p) => probeSinglePort(p)));
+    const found = results.find(Boolean);
+    if (found) return found;
+  }
+  return null;
+}
+
+async function connectAndLoadProjects(preferredPort) {
+  activeDaemonBase = null;
+  captureBtn.disabled = true;
+  portEl.textContent = 'probing…';
+  dotEl.className = 'dot';
+
+  const found = await discoverDaemon(preferredPort);
   if (!found) {
     dotEl.className = 'dot err';
     portEl.textContent = 'offline';
     projectSel.innerHTML = '<option value="">Daemon offline</option>';
-    showMsg('err', 'Antielement Design Daemon is not running. Open the desktop app first.');
+    portBarEl?.classList.add('open');
+    showMsg(
+      'err',
+      'Antielement Design Daemon not found on 47821–47841. Open the desktop app or enter its port above.',
+    );
     return;
   }
 
   activeDaemonBase = found.base;
   dotEl.className = 'dot ok';
   portEl.textContent = `:${found.port}`;
+  msgEl.className = 'msg';
+  portBarEl?.classList.remove('open');
 
   try {
     const res = await fetch(`${activeDaemonBase}/api/projects`, { cache: 'no-store' });
@@ -99,6 +122,48 @@ async function init() {
   }
 }
 
+async function init() {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  activeTab = tab || null;
+
+  if (activeTab?.url) {
+    try {
+      const u = new URL(activeTab.url);
+      const lastSeg = u.pathname.split('/').filter(Boolean).pop() || u.hostname;
+      artifactInput.value = toSlug(lastSeg, 'live-capture');
+    } catch {
+      artifactInput.value = 'live-capture';
+    }
+  } else {
+    artifactInput.value = 'live-capture';
+  }
+  titleInput.value = (activeTab?.title || 'Captured Page').trim().slice(0, 80);
+
+  const savedPort = Number.parseInt(localStorage.getItem(CUSTOM_PORT_STORAGE_KEY) || '', 10);
+  if (Number.isInteger(savedPort) && customPortInput) {
+    customPortInput.value = String(savedPort);
+  }
+  await connectAndLoadProjects(Number.isInteger(savedPort) ? savedPort : undefined);
+}
+
+portEl?.addEventListener('click', () => {
+  portBarEl?.classList.toggle('open');
+  if (portBarEl?.classList.contains('open')) {
+    customPortInput?.focus();
+  }
+});
+
+applyPortBtn?.addEventListener('click', () => {
+  const parsed = Number.parseInt(customPortInput?.value || '', 10);
+  if (Number.isInteger(parsed) && parsed >= 1024 && parsed <= 65535) {
+    localStorage.setItem(CUSTOM_PORT_STORAGE_KEY, String(parsed));
+    void connectAndLoadProjects(parsed);
+  } else {
+    localStorage.removeItem(CUSTOM_PORT_STORAGE_KEY);
+    void connectAndLoadProjects(undefined);
+  }
+});
+
 captureBtn.addEventListener('click', async () => {
   if (busy || !activeDaemonBase || !activeTab?.id) return;
   const projectId = projectSel.value;
@@ -124,13 +189,15 @@ captureBtn.addEventListener('click', async () => {
       title: titleInput.value.trim() || activeTab.title || 'Captured Page',
       createProposalFrame: Boolean(proposalCheck.checked),
       lockBaseline: Boolean(proposalCheck.checked),
+      onConflict: 'unique',
     });
 
     if (!resp || !resp.ok) {
       throw new Error(resp?.error || 'Capture failed.');
     }
+    const savedId = resp.result?.artifactId || artifactId;
     const twNote = resp.result?.tailwindCompiled ? ' (Tailwind compiled)' : '';
-    showMsg('ok', `Captured to ${projectId} / ${artifactId}${twNote}. Opened in Antielement Design.`);
+    showMsg('ok', `Captured to ${projectId} / ${savedId}${twNote}. Opened in Antielement Design.`);
     captureBtn.textContent = 'Captured ✓';
   } catch (err) {
     showMsg('err', err instanceof Error ? err.message : String(err));

@@ -87,10 +87,12 @@ import {
   rebuildDesignSystemFromFiles,
 } from './designSystemBuilder.js';
 import {
+  getProjectWorkspaces,
   normalizeLinkedWorkspaces,
   resolveEffectiveWorkspaceDirs,
 } from './gitWorkspace.js';
 import {
+  ElementPatchError,
   assertLocksPreserved,
   inspectArtifactHtmlOutline,
   patchElementInArtifactHtml,
@@ -98,7 +100,7 @@ import {
 } from './lockGuard.js';
 import {
   compileAndInlineWorkspaceTailwind,
-  discoverWorkspaceTailwind,
+  discoverWorkspaceTailwindAcrossDirs,
 } from './tailwindCompiler.js';
 
 export class StoreError extends Error {
@@ -490,7 +492,10 @@ async function applyWorkspacesToManifest(
   manifest: ProjectManifest,
   rawPaths: string[],
 ): Promise<void> {
-  const entries: LinkedWorkspaceEntry[] = await normalizeLinkedWorkspaces(rawPaths);
+  const entries: LinkedWorkspaceEntry[] = await normalizeLinkedWorkspaces(
+    rawPaths,
+    getProjectWorkspaces(manifest),
+  );
   if (entries.length === 0) {
     delete manifest.workspaces;
     delete manifest.workspacePath;
@@ -511,20 +516,6 @@ async function applyWorkspacesToManifest(
   } else {
     delete manifest.gitRepoRoot;
   }
-}
-
-async function resolveTailwindWorkspaceDir(manifest: ProjectManifest): Promise<string | undefined> {
-  const dirs = await resolveEffectiveWorkspaceDirs(manifest);
-  if (dirs.length <= 1) {
-    return dirs[0];
-  }
-  for (const dir of dirs) {
-    const found = await discoverWorkspaceTailwind(dir, manifest.tailwindCssPath).catch(() => null);
-    if (found) {
-      return dir;
-    }
-  }
-  return dirs[0];
 }
 
 export async function createProject(
@@ -926,10 +917,10 @@ export async function upsertArtifact(
       updatedAt: now,
     };
 
-    const effectiveWorkspacePath = await resolveTailwindWorkspaceDir(manifest);
+    const effectiveWorkspaceDirs = await resolveEffectiveWorkspaceDirs(manifest);
     const twResult = await compileAndInlineWorkspaceTailwind({
       html: finalHtml,
-      workspacePath: effectiveWorkspacePath,
+      workspacePaths: effectiveWorkspaceDirs,
       tailwindCssPath: manifest.tailwindCssPath,
       compileTailwind: input.compileTailwind,
     });
@@ -1211,10 +1202,10 @@ export async function patchArtifactFrame(
       }
     }
 
-    const effectiveWorkspacePath = await resolveTailwindWorkspaceDir(manifest);
+    const effectiveWorkspaceDirs = await resolveEffectiveWorkspaceDirs(manifest);
     const twResult = await compileAndInlineWorkspaceTailwind({
       html: finalHtml,
-      workspacePath: effectiveWorkspacePath,
+      workspacePaths: effectiveWorkspaceDirs,
       tailwindCssPath: manifest.tailwindCssPath,
       compileTailwind: input.compileTailwind,
     });
@@ -1273,12 +1264,16 @@ export async function getArtifactOutline(
 
   const locks = await readArtifactLocks(projectId, artifactId, homeDir);
   const inspected = inspectArtifactHtmlOutline(html, locks, options);
-  const effectiveWorkspacePath = await resolveTailwindWorkspaceDir(manifest);
-  const discoveredTw = effectiveWorkspacePath
-    ? await discoverWorkspaceTailwind(effectiveWorkspacePath, manifest.tailwindCssPath).catch(
-        () => null,
-      )
-    : null;
+  const effectiveWorkspaceDirs = await resolveEffectiveWorkspaceDirs(manifest);
+  const discoveredTw =
+    effectiveWorkspaceDirs.length > 0
+      ? (
+          await discoverWorkspaceTailwindAcrossDirs(
+            effectiveWorkspaceDirs,
+            manifest.tailwindCssPath,
+          ).catch(() => ({ discovered: null }))
+        ).discovered
+      : null;
 
   return {
     projectId,
@@ -1328,10 +1323,12 @@ export async function patchArtifactElement(
     }
     const meta = manifest.artifacts[index]!;
     assertArtifactNotArchived(meta, 'edit element');
-    if (meta.locked) {
+    if (meta.locked || (meta.kind === 'design-system' && manifest.designSystemLocked)) {
       throw new StoreError(
         423,
-        `Artifact "${artifactId}" is locked by the user. Ask the user to unlock it in Antielement Design before editing.`,
+        meta.kind === 'design-system' && manifest.designSystemLocked
+          ? `Design System "${artifactId}" is locked at the project level. Ask the user to unlock it in Antielement Design before editing.`
+          : `Artifact "${artifactId}" is locked by the user. Ask the user to unlock it in Antielement Design before editing.`,
       );
     }
 
@@ -1354,7 +1351,15 @@ export async function patchArtifactElement(
       throw error;
     }
 
-    const patched = patchElementInArtifactHtml(oldHtml, cleanFrameId, cleanDcId, input);
+    let patched: ReturnType<typeof patchElementInArtifactHtml>;
+    try {
+      patched = patchElementInArtifactHtml(oldHtml, cleanFrameId, cleanDcId, input);
+    } catch (error) {
+      if (error instanceof ElementPatchError) {
+        throw new StoreError(error.statusCode, error.message);
+      }
+      throw error;
+    }
     if (!patched) {
       throw new StoreError(
         404,
@@ -1386,10 +1391,10 @@ export async function patchArtifactElement(
       }
     }
 
-    const effectiveWorkspacePath = await resolveTailwindWorkspaceDir(manifest);
+    const effectiveWorkspaceDirs = await resolveEffectiveWorkspaceDirs(manifest);
     const twResult = await compileAndInlineWorkspaceTailwind({
       html: finalHtml,
-      workspacePath: effectiveWorkspacePath,
+      workspacePaths: effectiveWorkspaceDirs,
       tailwindCssPath: manifest.tailwindCssPath,
       compileTailwind: input.compileTailwind,
     });
@@ -1431,13 +1436,16 @@ async function persistCapturedBundleToArtifact(options: {
   width: number;
   height: number;
   compileTailwind?: boolean;
+  onConflict?: 'overwrite' | 'unique' | 'error';
   homeDir?: string;
 }): Promise<{
   result: CaptureLivePageResult;
   locks: ArtifactLocks;
   manifest: ProjectManifest;
 }> {
-  const { projectId, artifactId, bundle, homeDir } = options;
+  const { projectId, bundle, homeDir } = options;
+  const requestedArtifactId = options.artifactId;
+  const onConflict = options.onConflict ?? 'overwrite';
   const baselineFrameId = options.frameId?.trim() || 'baseline';
   const createProposalFrame = options.createProposalFrame !== false;
   const proposalFrameId = options.proposalFrameId?.trim() || 'proposal';
@@ -1453,15 +1461,39 @@ async function persistCapturedBundleToArtifact(options: {
 
   return withProjectLock(projectId, homeDir, async () => {
     const manifest = await readManifestOrThrow(projectId, homeDir);
-    const existingIndex = manifest.artifacts.findIndex((a) => a.id === artifactId);
-    const existing = existingIndex >= 0 ? manifest.artifacts[existingIndex] : undefined;
+    let artifactId = requestedArtifactId;
+    let existingIndex = manifest.artifacts.findIndex((a) => a.id === artifactId);
+    let existing = existingIndex >= 0 ? manifest.artifacts[existingIndex] : undefined;
+
+    if (existing && onConflict === 'error') {
+      throw new StoreError(
+        409,
+        `Artifact "${artifactId}" already exists in project "${projectId}".`,
+      );
+    }
+    if (existing && onConflict === 'unique') {
+      const usedIds = new Set(manifest.artifacts.map((a) => a.id));
+      let suffix = 2;
+      while (usedIds.has(`${requestedArtifactId}-${suffix}`)) {
+        suffix += 1;
+      }
+      artifactId = `${requestedArtifactId}-${suffix}`;
+      existingIndex = -1;
+      existing = undefined;
+    }
+
     if (existing?.archived) {
       assertArtifactNotArchived(existing, 'capture into');
     }
-    if (existing?.locked) {
+    if (
+      existing &&
+      (existing.locked || (existing.kind === 'design-system' && manifest.designSystemLocked))
+    ) {
       throw new StoreError(
         423,
-        `Artifact "${artifactId}" is locked by the user. Ask the user to unlock it in Antielement Design before editing.`,
+        existing.kind === 'design-system' && manifest.designSystemLocked
+          ? `Design System "${artifactId}" is locked at the project level. Ask the user to unlock it in Antielement Design before editing.`
+          : `Artifact "${artifactId}" is locked by the user. Ask the user to unlock it in Antielement Design before editing.`,
       );
     }
 
@@ -1486,21 +1518,59 @@ async function persistCapturedBundleToArtifact(options: {
       height: options.height,
     });
 
-    const effectiveWorkspacePath = await resolveTailwindWorkspaceDir(manifest);
+    const effectiveWorkspaceDirs = await resolveEffectiveWorkspaceDirs(manifest);
     const twResult = await compileAndInlineWorkspaceTailwind({
       html: rawHtml,
-      workspacePath: effectiveWorkspacePath,
+      workspacePaths: effectiveWorkspaceDirs,
       tailwindCssPath: manifest.tailwindCssPath,
       compileTailwind: options.compileTailwind ?? true,
     });
-    const finalHtml = twResult.html;
+    let finalHtml = twResult.html;
     const warnings = [...bundle.warnings, ...(twResult.warning ? [twResult.warning] : [])];
+
+    const existingLocks = existing
+      ? await readArtifactLocks(projectId, artifactId, homeDir)
+      : { frames: [], elements: [] };
+
+    // When overwriting an existing artifact, preserve user style overrides and enforce all
+    // existing frame/element locks BEFORE writing any file or metadata to disk.
+    if (existing) {
+      const oldHtml = await fs
+        .readFile(getArtifactHtmlPath(projectId, artifactId, homeDir), 'utf8')
+        .catch(() => '');
+      if (oldHtml) {
+        finalHtml = preserveStyleOverridesInHtml(oldHtml, finalHtml).html;
+        if (existingLocks.frames.length > 0 || existingLocks.elements.length > 0) {
+          const check = assertLocksPreserved(oldHtml, finalHtml, existingLocks);
+          if (!check.ok) {
+            throw new StoreError(
+              423,
+              `Cannot overwrite artifact "${artifactId}" because locked content would be modified: ${check.violations.join('; ')}. Ask the user to unlock in Antielement Design or capture into a new artifact ID.`,
+            );
+          }
+        }
+      }
+    }
+
+    // Ensure the assembled dual-frame HTML always remains safely saveable by Desktop
+    const MAX_CAPTURED_HTML_BYTES = 20 * 1024 * 1024;
+    if (Buffer.byteLength(finalHtml, 'utf8') > MAX_CAPTURED_HTML_BYTES) {
+      throw new StoreError(
+        400,
+        `Captured canvas HTML (${Math.round(Buffer.byteLength(finalHtml, 'utf8') / (1024 * 1024))} MiB) exceeds the 20 MiB saveable artifact limit. Capture a narrower CSS selector or disable createProposalFrame.`,
+      );
+    }
 
     const now = new Date().toISOString();
     const meta: ArtifactMeta = {
       id: artifactId,
       title: artifactTitle,
       kind: existing?.kind ?? 'design',
+      ...(existing?.pinned !== undefined ? { pinned: existing.pinned } : {}),
+      ...(existing?.designSystemId ? { designSystemId: existing.designSystemId } : {}),
+      ...(existing?.designSystemVersion !== undefined
+        ? { designSystemVersion: existing.designSystemVersion }
+        : {}),
       ...(options.description?.trim()
         ? { description: options.description.trim() }
         : existing?.description
@@ -1521,7 +1591,6 @@ async function persistCapturedBundleToArtifact(options: {
       await writeArtifactComments(projectId, artifactId, [], homeDir);
     }
 
-    const existingLocks = await readArtifactLocks(projectId, artifactId, homeDir);
     const nextLocks: ArtifactLocks = {
       frames: lockBaseline
         ? Array.from(new Set([...existingLocks.frames, baselineFrameId]))
@@ -1600,11 +1669,24 @@ export async function captureLivePageIntoArtifact(
   if (preExisting?.archived) {
     assertArtifactNotArchived(preExisting, 'capture into');
   }
-  if (preExisting?.locked) {
+  if (
+    preExisting &&
+    (preExisting.locked ||
+      (preExisting.kind === 'design-system' && preManifest.designSystemLocked))
+  ) {
     throw new StoreError(
       423,
       `Artifact "${artifactId}" is locked by the user. Ask the user to unlock it in Antielement Design before capturing into it.`,
     );
+  }
+  if (preExisting) {
+    const preLocks = await readArtifactLocks(projectId, artifactId, homeDir);
+    if (preLocks.frames.length > 0 || preLocks.elements.length > 0) {
+      throw new StoreError(
+        423,
+        `Artifact "${artifactId}" contains locked frames or elements. Ask the user to unlock them in Antielement Design or capture into a new artifact ID.`,
+      );
+    }
   }
 
   const width = Math.max(320, Math.min(3840, Math.round(input.width ?? 1440)));
@@ -1653,6 +1735,7 @@ export async function captureLivePageIntoArtifact(
     width,
     height,
     compileTailwind: input.compileTailwind,
+    onConflict: input.onConflict,
     homeDir,
   });
 }
@@ -1698,6 +1781,7 @@ export async function captureSnapshotIntoArtifact(
     width,
     height,
     compileTailwind: input.compileTailwind,
+    onConflict: input.onConflict,
     homeDir,
   });
 }

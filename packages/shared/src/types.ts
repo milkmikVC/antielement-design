@@ -836,6 +836,7 @@ export interface CaptureLivePageInput {
   allowAuthPage?: boolean;
   excludeSelectors?: string[];
   compileTailwind?: boolean;
+  onConflict?: 'overwrite' | 'unique' | 'error';
 }
 
 export interface CaptureSnapshotPayload {
@@ -880,6 +881,8 @@ export interface CaptureSnapshotInput {
   height?: number;
   compileTailwind?: boolean;
   openInStudio?: boolean;
+  /** How to handle an existing artifact with the same ID: 'overwrite' (default, enforces locks), 'unique' (auto-suffix -2, -3), or 'error' (409). */
+  onConflict?: 'overwrite' | 'unique' | 'error';
 }
 
 export interface ArtifactOutlineNode {

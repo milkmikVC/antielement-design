@@ -86,7 +86,8 @@ import {
 export const DAEMON_VERSION = APP_VERSION;
 export const DAEMON_SERVICE_NAME = 'antielement-daemon';
 
-const MAX_JSON_BODY_BYTES = 10 * 1024 * 1024;
+const MAX_JSON_BODY_BYTES = 24 * 1024 * 1024;
+const MAX_CAPTURE_SNAPSHOT_BODY_BYTES = 8 * 1024 * 1024;
 const MAX_TCP_PORT = 65535;
 const MCP_PRUNE_INTERVAL_MS = 15_000;
 const ARTIFACT_RAW_CSP =
@@ -187,8 +188,59 @@ class HttpRequestError extends Error {
   }
 }
 
-function setCorsHeaders(res: http.ServerResponse): void {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+function isTrustedStudioOrigin(originHeader: string | undefined): boolean {
+  if (!originHeader || !originHeader.trim()) {
+    return true; // Non-browser clients (MCP, Node CLI, curl) send no Origin header
+  }
+  const trimmed = originHeader.trim();
+  if (
+    trimmed === 'null' ||
+    trimmed.startsWith('file://') ||
+    trimmed.startsWith('chrome-extension://') ||
+    trimmed.startsWith('edge-extension://') ||
+    trimmed.startsWith('moz-extension://')
+  ) {
+    return true;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === '127.0.0.1' ||
+        parsed.hostname === 'localhost' ||
+        parsed.hostname === '[::1]')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isPublicCrossOriginCaptureEndpoint(method: string, pathname: string): boolean {
+  if (method === 'OPTIONS') return true;
+  if (method === 'GET') {
+    if (
+      pathname === '/healthz' ||
+      pathname === '/capture-client.js' ||
+      pathname === '/capture-picker.js' ||
+      pathname === '/api/projects' ||
+      /^\/api\/projects\/[^/]+\/(?:fonts|artifacts\/[^/]+\/fonts|design-system\/fonts)\/files\/[^/]+$/.test(
+        pathname,
+      )
+    ) {
+      return true;
+    }
+  }
+  if (
+    method === 'POST' &&
+    /^\/api\/projects\/[^/]+\/artifacts\/[^/]+\/capture-snapshot$/.test(pathname)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function setCorsHeaders(res: http.ServerResponse, allowOrigin = '*'): void {
+  res.setHeader('Access-Control-Allow-Origin', allowOrigin);
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
   res.setHeader(
     'Access-Control-Allow-Headers',
@@ -483,15 +535,34 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
     res: http.ServerResponse,
   ): Promise<void> => {
     const method = (req.method ?? 'GET').toUpperCase();
+    const url = new URL(req.url ?? '/', `http://${host}`);
+    const pathname = url.pathname;
+    const rawOrigin = Array.isArray(req.headers.origin)
+      ? req.headers.origin[0]
+      : req.headers.origin;
+
     if (method === 'OPTIONS') {
-      setCorsHeaders(res);
-      res.writeHead(204);
+      if (isTrustedStudioOrigin(rawOrigin) || isPublicCrossOriginCaptureEndpoint('POST', pathname) || isPublicCrossOriginCaptureEndpoint('GET', pathname)) {
+        setCorsHeaders(res, rawOrigin || '*');
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      res.writeHead(403);
       res.end();
       return;
     }
 
-    const url = new URL(req.url ?? '/', `http://${host}`);
-    const pathname = url.pathname;
+    if (
+      rawOrigin &&
+      !isTrustedStudioOrigin(rawOrigin) &&
+      !isPublicCrossOriginCaptureEndpoint(method, pathname)
+    ) {
+      throw new HttpRequestError(
+        403,
+        `Cross-origin request from "${rawOrigin}" is not permitted on ${method} ${pathname}.`,
+      );
+    }
     const rawMutationId = req.headers['x-antielement-mutation-id'];
     const mutationId =
       typeof rawMutationId === 'string' && rawMutationId.trim() ? rawMutationId.trim() : undefined;
@@ -1354,7 +1425,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
       }
 
       if (parts.length === 6 && parts[5] === 'capture-snapshot' && method === 'POST') {
-        const body = await readJsonBody(req);
+        const body = await readJsonBody(req, MAX_CAPTURE_SNAPSHOT_BODY_BYTES);
         const input = body as unknown as CaptureSnapshotInput;
         const { result, locks, manifest } = await captureSnapshotIntoArtifact(
           projectId,
@@ -1362,28 +1433,29 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
           input,
           homeDir,
         );
+        const savedArtifactId = result.artifactId;
         broadcast({
           type: 'artifact.updated',
           projectId,
-          artifactId,
+          artifactId: savedArtifactId,
           updatedAt: manifest.updatedAt,
           ...(mutationId ? { mutationId } : {}),
         });
         broadcast({ type: 'project.updated', projectId, manifest });
         if (result.baselineLocked) {
-          broadcast({ type: 'locks.updated', projectId, artifactId, locks });
+          broadcast({ type: 'locks.updated', projectId, artifactId: savedArtifactId, locks });
         }
         if (input.openInStudio === true) {
           const alreadyActive = Boolean(
             activeContext &&
               activeContext.projectId === projectId &&
-              activeContext.artifactId === artifactId &&
+              activeContext.artifactId === savedArtifactId &&
               (activeContext.view === 'canvas' || activeContext.view === 'full-window'),
           );
           broadcast({
             type: 'studio.openArtifact',
             projectId,
-            artifactId,
+            artifactId: savedArtifactId,
             frameId: result.proposalFrameId ?? result.baselineFrameId ?? null,
             focusWindow: true,
             alreadyActive,

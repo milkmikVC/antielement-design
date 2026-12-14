@@ -37,6 +37,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         createProposalFrame: Boolean(createProposalFrame),
         lockBaseline: Boolean(lockBaseline),
         openInStudio: true,
+        onConflict: message.onConflict || 'unique',
       }),
     });
 

@@ -757,6 +757,29 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     },
     ({ projectId, artifactId, frameId, dcId, ...input }) =>
       runTool(async () => {
+        const effectiveMode = input.mode ?? 'replace_inner';
+        const trimmedHtml = typeof input.html === 'string' ? input.html.trim() : '';
+        if (
+          (effectiveMode === 'replace_outer' ||
+            effectiveMode === 'insert_before' ||
+            effectiveMode === 'insert_after' ||
+            effectiveMode === 'append' ||
+            effectiveMode === 'prepend') &&
+          !trimmedHtml
+        ) {
+          throw new Error(
+            `patch_artifact_element mode "${effectiveMode}" requires a non-empty "html" fragment (use mode "remove" to delete an element).`,
+          );
+        }
+        if (
+          effectiveMode === 'replace_inner' &&
+          input.html === undefined &&
+          input.className === undefined
+        ) {
+          throw new Error(
+            'patch_artifact_element mode "replace_inner" requires "html" and/or "className".',
+          );
+        }
         const result = await proxy.patchArtifactElement(projectId, artifactId, frameId, dcId, input);
         const twNote = result.tailwindCompiled ? ' [Workspace Tailwind recompiled & inlined]' : '';
         return toolSuccess(

@@ -1,9 +1,11 @@
 import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { rewriteViewportMediaQueriesToContainer } from './capture.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -24,13 +26,85 @@ export interface TailwindCompileResult {
   warning?: string;
 }
 
-interface CachedV4Compiler {
-  mtimeMs: number;
-  cssEntryPath: string;
-  compiler: { build: (candidates: string[]) => string };
+interface CachedV4Output {
+  css: string;
+  deps: Array<{ path: string; mtimeMs: number; size: number }>;
 }
 
-const v4CompilerCache = new Map<string, CachedV4Compiler>();
+const MAX_V4_OUTPUT_CACHE = 48;
+const v4OutputCache = new Map<string, CachedV4Output>();
+
+const V4_SUBPROCESS_SCRIPT = `
+const fs = require('node:fs');
+const path = require('node:path');
+const { createRequire } = require('node:module');
+
+(async () => {
+  const reqFile = process.argv[1];
+  const payload = JSON.parse(fs.readFileSync(reqFile, 'utf8'));
+  const req = createRequire(payload.packageJsonPath);
+  const tw = req(payload.tailwindcssPath);
+  if (typeof tw?.compile !== 'function') {
+    throw new Error('Resolved Tailwind CSS module does not export compile().');
+  }
+  const loadedPaths = new Set([payload.cssEntryPath]);
+  const rawCss = fs.readFileSync(payload.cssEntryPath, 'utf8');
+  const compiler = await tw.compile(rawCss, {
+    base: path.dirname(payload.cssEntryPath),
+    async loadStylesheet(id, base) {
+      if (id === 'tailwindcss') {
+        const p = req.resolve('tailwindcss/index.css');
+        loadedPaths.add(p);
+        return { path: p, base: path.dirname(p), content: fs.readFileSync(p, 'utf8') };
+      }
+      if (id.startsWith('tailwindcss/')) {
+        const p = req.resolve(id);
+        loadedPaths.add(p);
+        return { path: p, base: path.dirname(p), content: fs.readFileSync(p, 'utf8') };
+      }
+      if (id.startsWith('.') || path.isAbsolute(id)) {
+        const resolved = path.resolve(base, id);
+        try {
+          const content = fs.readFileSync(resolved, 'utf8');
+          loadedPaths.add(resolved);
+          return { path: resolved, base: path.dirname(resolved), content };
+        } catch {
+          return { path: resolved, base: path.dirname(resolved), content: '' };
+        }
+      }
+      if (id.startsWith('@fontsource')) {
+        return { path: id, base, content: '' };
+      }
+      try {
+        const p = req.resolve(id);
+        if (p.endsWith('.css')) {
+          loadedPaths.add(p);
+          return { path: p, base: path.dirname(p), content: fs.readFileSync(p, 'utf8') };
+        }
+        return { path: p, base: path.dirname(p), content: '' };
+      } catch {
+        return { path: id, base, content: '' };
+      }
+    },
+    async loadModule(id, base) {
+      const resolved =
+        id.startsWith('.') || path.isAbsolute(id) ? path.resolve(base, id) : req.resolve(id);
+      loadedPaths.add(resolved);
+      const mod = req(resolved);
+      return {
+        path: resolved,
+        base: path.dirname(resolved),
+        module: mod && typeof mod === 'object' && 'default' in mod ? mod.default : mod,
+      };
+    },
+  });
+  const css = compiler.build(Array.isArray(payload.candidates) ? payload.candidates : []);
+  process.stdout.write(JSON.stringify({ css, loadedPaths: Array.from(loadedPaths) }));
+})().catch((err) => {
+  process.stderr.write(err instanceof Error ? (err.stack || err.message) : String(err));
+  process.exit(1);
+});
+`;
 
 const COMMON_CSS_RELATIVE_PATHS = [
   'src/index.css',
@@ -224,6 +298,9 @@ export async function discoverWorkspaceTailwind(
         cur = path.dirname(cur);
       }
     }
+    // When an explicit tailwindCssPath was requested, never silently fall back to auto-discovering
+    // an unrelated stylesheet in this workspace.
+    return null;
   }
 
   const dirs = await listCandidatePackageDirs(cleanWorkspace);
@@ -248,6 +325,36 @@ export async function discoverWorkspaceTailwind(
   }
 
   return null;
+}
+
+/**
+ * Discover Tailwind CSS across one or more linked workspace directories.
+ * When `explicitCssPath` is set, checks all workspaces strictly for that entry and returns a
+ * visible warning instead of silently falling back to another repository's default CSS.
+ */
+export async function discoverWorkspaceTailwindAcrossDirs(
+  workspacePaths: string[],
+  explicitCssPath?: string,
+): Promise<{ discovered: DiscoveredTailwindProject | null; warning?: string }> {
+  const dirs = workspacePaths.map((p) => p.trim()).filter(Boolean);
+  if (dirs.length === 0) {
+    return { discovered: null };
+  }
+
+  for (const dir of dirs) {
+    const found = await discoverWorkspaceTailwind(dir, explicitCssPath);
+    if (found) {
+      return { discovered: found };
+    }
+  }
+
+  if (explicitCssPath?.trim()) {
+    return {
+      discovered: null,
+      warning: `Explicit tailwindCssPath "${explicitCssPath.trim()}" was not found in any linked workspace.`,
+    };
+  }
+  return { discovered: null };
 }
 
 function decodeHtmlEntities(input: string): string {
@@ -327,96 +434,91 @@ export function shouldCompileWorkspaceTailwind(
   return false;
 }
 
-async function getOrCreateV4Compiler(
+async function compileTailwindV4Isolated(
   discovered: DiscoveredTailwindProject,
-): Promise<{ build: (candidates: string[]) => string }> {
-  const stat = await fs.stat(discovered.cssEntryPath);
-  const cached = v4CompilerCache.get(discovered.cssEntryPath);
-  if (cached && cached.mtimeMs === stat.mtimeMs) {
-    return cached.compiler;
-  }
+  candidates: string[],
+): Promise<string> {
+  const sortedCandidates = Array.from(new Set(candidates)).sort();
+  const candidatesHash = crypto
+    .createHash('sha256')
+    .update(sortedCandidates.join('\n'))
+    .digest('hex');
+  const cacheKey = `${discovered.cssEntryPath}::${candidatesHash}`;
 
-  const req = createRequire(discovered.packageJsonPath);
-  const tw = req(discovered.tailwindcssPath) as {
-    compile: (
-      css: string,
-      opts: {
-        base?: string;
-        loadStylesheet?: (
-          id: string,
-          base: string,
-        ) => Promise<{ path: string; base: string; content: string }>;
-        loadModule?: (
-          id: string,
-          base: string,
-        ) => Promise<{ path: string; base: string; module: unknown }>;
-      },
-    ) => Promise<{ build: (candidates: string[]) => string }>;
-  };
-
-  if (typeof tw?.compile !== 'function') {
-    throw new Error(`Resolved Tailwind CSS module at "${discovered.tailwindcssPath}" does not export compile().`);
-  }
-
-  const rawCss = await fs.readFile(discovered.cssEntryPath, 'utf8');
-  const compiler = await tw.compile(rawCss, {
-    base: path.dirname(discovered.cssEntryPath),
-    async loadStylesheet(id, base) {
-      if (id === 'tailwindcss') {
-        const p = req.resolve('tailwindcss/index.css');
-        return { path: p, base: path.dirname(p), content: await fs.readFile(p, 'utf8') };
-      }
-      if (id.startsWith('tailwindcss/')) {
-        const p = req.resolve(id);
-        return { path: p, base: path.dirname(p), content: await fs.readFile(p, 'utf8') };
-      }
-      if (id.startsWith('.') || path.isAbsolute(id)) {
-        const resolved = path.resolve(base, id);
-        try {
-          const content = await fs.readFile(resolved, 'utf8');
-          return { path: resolved, base: path.dirname(resolved), content };
-        } catch {
-          return { path: resolved, base: path.dirname(resolved), content: '' };
-        }
-      }
-      // Package CSS imports (e.g. @fontsource-variable/inconsolata): skip binary font packages safely
-      // so we don't emit broken relative woff2 URLs inside offline sandboxed HTML.
-      if (id.startsWith('@fontsource')) {
-        return { path: id, base, content: '' };
-      }
+  const cached = v4OutputCache.get(cacheKey);
+  if (cached) {
+    let allFresh = true;
+    for (const dep of cached.deps) {
       try {
-        const p = req.resolve(id);
-        if (p.endsWith('.css')) {
-          return { path: p, base: path.dirname(p), content: await fs.readFile(p, 'utf8') };
+        const st = await fs.stat(dep.path);
+        if (st.mtimeMs !== dep.mtimeMs || st.size !== dep.size) {
+          allFresh = false;
+          break;
         }
-        return { path: p, base: path.dirname(p), content: '' };
       } catch {
-        return { path: id, base, content: '' };
+        allFresh = false;
+        break;
       }
-    },
-    async loadModule(id, base) {
-      let resolved: string;
-      if (id.startsWith('.') || path.isAbsolute(id)) {
-        resolved = path.resolve(base, id);
-      } else {
-        resolved = req.resolve(id);
+    }
+    if (allFresh) {
+      return cached.css;
+    }
+    v4OutputCache.delete(cacheKey);
+  }
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ae-tw4-'));
+  const reqFile = path.join(tmpDir, 'request.json');
+  try {
+    await fs.writeFile(
+      reqFile,
+      JSON.stringify({
+        packageJsonPath: discovered.packageJsonPath,
+        tailwindcssPath: discovered.tailwindcssPath,
+        cssEntryPath: discovered.cssEntryPath,
+        candidates: sortedCandidates,
+      }),
+      'utf8',
+    );
+    const { stdout } = await execFileAsync(process.execPath, ['-e', V4_SUBPROCESS_SCRIPT, reqFile], {
+      cwd: discovered.packageDir,
+      timeout: 15_000,
+      maxBuffer: 16 * 1024 * 1024,
+      env: {
+        PATH: process.env.PATH ?? '',
+        HOME: process.env.HOME ?? '',
+        USERPROFILE: process.env.USERPROFILE ?? '',
+        SYSTEMROOT: process.env.SYSTEMROOT ?? '',
+        NODE_ENV: 'production',
+        ELECTRON_RUN_AS_NODE: '1',
+      },
+    });
+    const parsed = JSON.parse(stdout) as { css?: string; loadedPaths?: string[] };
+    const css = typeof parsed.css === 'string' ? parsed.css : '';
+    const loadedPaths = Array.isArray(parsed.loadedPaths)
+      ? parsed.loadedPaths.filter((p): p is string => typeof p === 'string')
+      : [discovered.cssEntryPath];
+
+    const deps: Array<{ path: string; mtimeMs: number; size: number }> = [];
+    for (const depPath of loadedPaths) {
+      try {
+        const st = await fs.stat(depPath);
+        deps.push({ path: depPath, mtimeMs: st.mtimeMs, size: st.size });
+      } catch {
+        // Ignore non-file virtual entries
       }
-      const mod = req(resolved) as { default?: unknown };
-      return {
-        path: resolved,
-        base: path.dirname(resolved),
-        module: mod && typeof mod === 'object' && 'default' in mod ? mod.default : mod,
-      };
-    },
-  });
+    }
 
-  v4CompilerCache.set(discovered.cssEntryPath, {
-    mtimeMs: stat.mtimeMs,
-    cssEntryPath: discovered.cssEntryPath,
-    compiler,
-  });
-
-  return compiler;
+    if (v4OutputCache.size >= MAX_V4_OUTPUT_CACHE) {
+      const oldestKey = v4OutputCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        v4OutputCache.delete(oldestKey);
+      }
+    }
+    v4OutputCache.set(cacheKey, { css, deps });
+    return css;
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 async function compileTailwindV3(
@@ -495,9 +597,130 @@ export function injectCompiledTailwindStyle(html: string, compiledCss: string): 
 }
 
 /**
- * Strip duplicate Tailwind v4/v3 stylesheet chunks from `<style data-ae-captured-css="1">`
+ * Checks whether a captured stylesheet chunk consists strictly of Tailwind v4/v3 layers
+ * (`@layer theme`, `@layer base`, `@layer utilities`, `@layer properties`, `@property --tw-*`,
+ * `@keyframes`, `@layer ...;`) without any custom unlayered business selectors or `@layer components`.
+ * Mixed Vite/Next bundles containing custom rules (e.g. `.custom-card`) return `false` and are
+ * preserved intact so business styles are never stripped.
+ */
+function isPureTailwindStylesheet(css: string): boolean {
+  const hasTwMarkers =
+    (/@layer\s+theme\b/.test(css) && /@layer\s+utilities\b/.test(css)) ||
+    (/@layer\s+properties\b/.test(css) && /--tw-/.test(css));
+  if (!hasTwMarkers) {
+    return false;
+  }
+
+  let i = 0;
+  const len = css.length;
+  let sawAnyRule = false;
+
+  const skipWsAndComments = () => {
+    while (i < len) {
+      if (/\s/.test(css[i]!)) {
+        i += 1;
+      } else if (css[i] === '/' && css[i + 1] === '*') {
+        const end = css.indexOf('*/', i + 2);
+        i = end === -1 ? len : end + 2;
+      } else {
+        break;
+      }
+    }
+  };
+
+  while (i < len) {
+    skipWsAndComments();
+    if (i >= len) break;
+
+    const preludeStart = i;
+    let quote: string | null = null;
+    while (i < len) {
+      const ch = css[i]!;
+      if (quote) {
+        if (ch === '\\') {
+          i += 2;
+          continue;
+        }
+        if (ch === quote) quote = null;
+        i += 1;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        i += 1;
+        continue;
+      }
+      if (ch === '/' && css[i + 1] === '*') {
+        const end = css.indexOf('*/', i + 2);
+        i = end === -1 ? len : end + 2;
+        continue;
+      }
+      if (ch === '{' || ch === ';') {
+        break;
+      }
+      i += 1;
+    }
+
+    const prelude = css.slice(preludeStart, i).trim();
+    const delim = css[i];
+    if (delim === ';') {
+      i += 1;
+      if (!/^@(?:layer|charset|import)\b/i.test(prelude)) {
+        return false;
+      }
+      continue;
+    }
+
+    if (delim === '{') {
+      let depth = 1;
+      i += 1;
+      quote = null;
+      while (i < len && depth > 0) {
+        const ch = css[i]!;
+        if (quote) {
+          if (ch === '\\') {
+            i += 2;
+            continue;
+          }
+          if (ch === quote) quote = null;
+          i += 1;
+          continue;
+        }
+        if (ch === '"' || ch === "'") {
+          quote = ch;
+        } else if (ch === '/' && css[i + 1] === '*') {
+          const end = css.indexOf('*/', i + 2);
+          i = end === -1 ? len : end + 2;
+          continue;
+        } else if (ch === '{') {
+          depth += 1;
+        } else if (ch === '}') {
+          depth -= 1;
+        }
+        i += 1;
+      }
+      sawAnyRule = true;
+
+      const isAllowedTwBlock =
+        /^@layer\s+(?:theme|base|utilities|properties)\b/i.test(prelude) ||
+        /^@property\s+--tw-/i.test(prelude) ||
+        /^@keyframes\b/i.test(prelude) ||
+        /^@supports\b/i.test(prelude);
+      if (!isAllowedTwBlock) {
+        return false;
+      }
+    } else {
+      break;
+    }
+  }
+
+  return sawAnyRule;
+}
+
+/**
+ * Strip strictly pure Tailwind v4/v3 stylesheet chunks from `<style data-ae-captured-css="1">`
  * once workspace Tailwind has been freshly compiled into `<style data-ae-tailwind="1">`,
- * while preserving all non-Tailwind page/module stylesheets (e.g. venue-dashboard.css).
+ * while preserving all non-Tailwind or mixed page/module stylesheets (e.g. `.custom-card`, `venue-dashboard.css`).
  */
 export function deduplicateCapturedTailwindCss(html: string): string {
   const capturedRe = /(<style\b[^>]*\bdata-ae-captured-css=["']1["'][^>]*>)([\s\S]*?)(<\/style>)/i;
@@ -513,10 +736,7 @@ export function deduplicateCapturedTailwindCss(html: string): string {
   let strippedAny = false;
   for (const c of chunks) {
     const body = c[1] ?? '';
-    const isTailwindBundle =
-      (/@layer\s+theme\b/.test(body) && /@layer\s+utilities\b/.test(body)) ||
-      (/@layer\s+properties\b/.test(body) && /--tw-/.test(body));
-    if (isTailwindBundle) {
+    if (isPureTailwindStylesheet(body)) {
       strippedAny = true;
       continue;
     }
@@ -529,16 +749,24 @@ export function deduplicateCapturedTailwindCss(html: string): string {
 }
 
 /**
- * Compile Tailwind CSS against the project's linked workspace and statically inline the result
+ * Compile Tailwind CSS against the project's linked workspace(s) and statically inline the result
  * into the Artifact HTML so the Artifact stays 100% self-contained offline.
  */
 export async function compileAndInlineWorkspaceTailwind(options: {
   html: string;
   workspacePath?: string;
+  workspacePaths?: string[];
   tailwindCssPath?: string;
   compileTailwind?: boolean;
 }): Promise<TailwindCompileResult> {
-  if (!options.workspacePath?.trim()) {
+  const candidateWorkspaceDirs = [
+    ...(Array.isArray(options.workspacePaths) ? options.workspacePaths : []),
+    ...(options.workspacePath?.trim() ? [options.workspacePath.trim()] : []),
+  ]
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  if (candidateWorkspaceDirs.length === 0) {
     return {
       html: options.html,
       compiled: false,
@@ -559,8 +787,14 @@ export async function compileAndInlineWorkspaceTailwind(options: {
   }
 
   let discovered: DiscoveredTailwindProject | null;
+  let discoveryWarning: string | undefined;
   try {
-    discovered = await discoverWorkspaceTailwind(options.workspacePath, options.tailwindCssPath);
+    const res = await discoverWorkspaceTailwindAcrossDirs(
+      candidateWorkspaceDirs,
+      options.tailwindCssPath,
+    );
+    discovered = res.discovered;
+    discoveryWarning = res.warning;
   } catch (error) {
     return {
       html: options.html,
@@ -579,6 +813,7 @@ export async function compileAndInlineWorkspaceTailwind(options: {
       cssEntryPath: null,
       candidateCount: 0,
       compiledBytes: 0,
+      ...(discoveryWarning ? { warning: discoveryWarning } : {}),
     };
   }
 
@@ -596,10 +831,16 @@ export async function compileAndInlineWorkspaceTailwind(options: {
   try {
     let compiledCss: string;
     if (discovered.version === 4) {
-      const compiler = await getOrCreateV4Compiler(discovered);
-      compiledCss = compiler.build(candidates);
+      compiledCss = await compileTailwindV4Isolated(discovered, candidates);
     } else {
       compiledCss = await compileTailwindV3(discovered, options.html);
+    }
+
+    // For captured artboards (e.g. 390px mobile frame inside a 1440px canvas viewport),
+    // rewrite viewport width breakpoints in compiled Tailwind CSS to @container queries
+    // so responsive utilities match the artboard width rather than the outer iframe window.
+    if (/data-ae-captured\s*=\s*["']1["']/i.test(options.html)) {
+      compiledCss = rewriteViewportMediaQueriesToContainer(compiledCss);
     }
 
     const dedupedHtml = deduplicateCapturedTailwindCss(options.html);

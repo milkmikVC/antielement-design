@@ -69,7 +69,7 @@ interface HomeViewProps {
   ) => Promise<void>;
   onDeleteArtifact: (projectId: string, artifact: ArtifactMeta) => Promise<void>;
   onCreateProject: (name: string) => Promise<void>;
-  onUpdateProjectWorkspaces: (projectId: string, workspacePaths: string[]) => Promise<void>;
+  onUpdateProjectWorkspaces: (projectId: string, workspacePaths: string[]) => Promise<boolean>;
   onCreateStarterArtifact: (projectId: string, kind: ArtifactKind, title?: string) => Promise<void>;
   onOpenImport: (droppedFile?: File) => void;
   onOpenCapture: () => void;
@@ -1337,12 +1337,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
                             }}
                             onCopyId={() => handleCopyArtifactId(project, artifact)}
                             onUpdateProjectWorkspaces={async (nextPaths, action) => {
-                              await onUpdateProjectWorkspaces(project.id, nextPaths);
-                              showToast(
-                                action === 'add'
-                                  ? t('actionMenu.repoToastAdded', { name: project.name })
-                                  : t('actionMenu.repoToastRemoved', { name: project.name }),
-                              );
+                              const ok = await onUpdateProjectWorkspaces(project.id, nextPaths);
+                              if (ok) {
+                                showToast(
+                                  action === 'add'
+                                    ? t('actionMenu.repoToastAdded', { name: project.name })
+                                    : t('actionMenu.repoToastRemoved', { name: project.name }),
+                                );
+                              }
                             }}
                             onMoveToProject={async (targetProjectId) => {
                               const targetName =
@@ -1520,12 +1522,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
                           }}
                           onCopyId={() => handleCopyArtifactId(project, artifact)}
                           onUpdateProjectWorkspaces={async (nextPaths, action) => {
-                            await onUpdateProjectWorkspaces(project.id, nextPaths);
-                            showToast(
-                              action === 'add'
-                                ? t('actionMenu.repoToastAdded', { name: project.name })
-                                : t('actionMenu.repoToastRemoved', { name: project.name }),
-                            );
+                            const ok = await onUpdateProjectWorkspaces(project.id, nextPaths);
+                            if (ok) {
+                              showToast(
+                                action === 'add'
+                                  ? t('actionMenu.repoToastAdded', { name: project.name })
+                                  : t('actionMenu.repoToastRemoved', { name: project.name }),
+                              );
+                            }
                           }}
                           onMoveToProject={async (targetProjectId) => {
                             const targetName =

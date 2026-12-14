@@ -392,20 +392,29 @@ export function buildCaptureBrowserScript(options: {
     var maxExpandedScrollHeight = 0;
     var hasVisiblePasswordInput = false;
 
+    // Pre-collect all pre-existing data-dc-id values so derived IDs never collide with them
+    for (var p = 0; p < liveNodes.length; p++) {
+      var preDcId = liveNodes[p].getAttribute('data-dc-id');
+      if (preDcId) usedDcIds.add(preDcId);
+    }
+
     for (var i = 0; i < liveNodes.length; i++) {
       var liveEl = liveNodes[i];
       var tag = liveEl.tagName.toLowerCase();
       var meta = {};
 
       if (tag === 'input') {
-        meta.inputValue = liveEl.value;
-        meta.inputChecked = liveEl.checked;
-        if ((liveEl.getAttribute('type') || '').toLowerCase() === 'password') {
+        var inputType = (liveEl.getAttribute('type') || liveEl.type || '').toLowerCase();
+        if (inputType === 'password') {
+          meta.isPasswordInput = true;
           var pwRect = liveEl.getBoundingClientRect();
           if (pwRect.width > 10 && pwRect.height > 10) {
             hasVisiblePasswordInput = true;
           }
+        } else {
+          meta.inputValue = liveEl.value;
         }
+        meta.inputChecked = liveEl.checked;
       } else if (tag === 'textarea') {
         meta.textareaValue = liveEl.value;
       } else if (tag === 'select') {
@@ -590,7 +599,12 @@ export function buildCaptureBrowserScript(options: {
           el.style.minHeight = m.preserveHeight;
         }
         if (cTag === 'input') {
-          if (typeof m.inputValue === 'string') el.setAttribute('value', m.inputValue);
+          var clonedInputType = (el.getAttribute('type') || '').toLowerCase();
+          if (m.isPasswordInput || clonedInputType === 'password') {
+            el.removeAttribute('value');
+          } else if (typeof m.inputValue === 'string') {
+            el.setAttribute('value', m.inputValue);
+          }
           if (m.inputChecked) el.setAttribute('checked', '');
           else el.removeAttribute('checked');
         } else if (cTag === 'textarea' && typeof m.textareaValue === 'string') {
@@ -934,7 +948,7 @@ async function inlineCssAssets(
       clearTimeout(timer);
       if (res.ok) {
         const text = await res.text();
-        parts.push(text);
+        parts.push(`/* __AE_SHEET_START__ */\n${text}\n/* __AE_SHEET_END__ */`);
       } else {
         warnings.push(`Failed to fetch external stylesheet (${res.status}): ${sheetUrl}`);
       }
@@ -973,14 +987,59 @@ async function inlineCssAssets(
 }
 
 /**
+ * Strip `value="..."` attributes from any `<input type="password">` tags in HTML
+ * as server-side defense-in-depth so plaintext secrets never enter saved artifacts.
+ */
+export function redactPasswordInputsInHtml(html: string): string {
+  return html.replace(/<input\b[^>]*>/gi, (tag) => {
+    if (!/\btype\s*=\s*(?:"password"|'password'|password(?=\s|\/|>))/i.test(tag)) {
+      return tag;
+    }
+    return tag.replace(/\s+\bvalue\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+)/gi, '');
+  });
+}
+
+/**
+ * Rewrite viewport-width `@media` breakpoints (e.g. `@media (min-width: 768px)`,
+ * `@media (width >= 48rem)`, `@media screen and (max-width: 640px)`) to CSS
+ * `@container` width queries so captured artboards (such as 390px mobile frames
+ * rendered inside a 1440px multi-frame canvas stage) evaluate breakpoints against
+ * the artboard's own width rather than the outer iframe window width.
+ */
+export function rewriteViewportMediaQueriesToContainer(css: string): string {
+  return css.replace(/@media\s+([^{;]+)\{/gi, (full, rawCondition: string) => {
+    const cond = rawCondition.trim();
+    // Skip print/speech/reduced-motion/hover/pointer/color-scheme-only media queries
+    if (/\b(print|speech)\b/i.test(cond)) {
+      return full;
+    }
+    if (!/\b(?:min-|max-)?width\b/i.test(cond)) {
+      return full;
+    }
+    // Only convert pure width/screen media queries (skip if combined with non-container features like hover/prefers-*/pointer/orientation)
+    if (/\b(hover|any-hover|pointer|any-pointer|prefers-|color-scheme|resolution|aspect-ratio|orientation|height|min-height|max-height)\b/i.test(cond)) {
+      return full;
+    }
+    const stripped = cond
+      .replace(/^(?:only\s+)?(?:screen|all)\s+and\s+/i, '')
+      .replace(/\s+and\s+(?:only\s+)?(?:screen|all)\b/gi, '')
+      .trim();
+    if (!stripped) {
+      return full;
+    }
+    return `@container ${stripped} {`;
+  });
+}
+
+/**
  * Neutralize global html/body viewport-lock rules in captured CSS so multi-artboard
  * single-layer canvas scrolling/zooming works cleanly while keeping all variables and component styles.
  */
 export function sanitizeCapturedCssForCanvas(css: string): string {
-  // Rewrite bare `body` / `html` overflow:hidden or fixed viewport height rules softly without touching variables
   let cleaned = css;
   // Remove `@import` statements that won't resolve offline inside strict CSP
   cleaned = cleaned.replace(/@import\s+(?:url\([^)]*\)|['"][^'"]*['"])[^;]*;/gi, '');
+  cleaned = rewriteViewportMediaQueriesToContainer(cleaned);
   return sanitizeSafeCssForInlineStyle(cleaned);
 }
 
@@ -1040,11 +1099,12 @@ export async function captureLivePageBundle(
       mobile: width <= 480,
     });
 
-    if (input.headers && Object.keys(input.headers).length > 0) {
-      await pageClient.send('Network.setExtraHTTPHeaders', {
-        headers: input.headers,
-      });
-    }
+    const targetOrigin = new URL(rawUrl).origin;
+    const customHeaders =
+      input.headers && Object.keys(input.headers).length > 0
+        ? Object.entries(input.headers).filter(([k]) => k.trim().length > 0)
+        : [];
+    const customHeaderNamesLower = new Set(customHeaders.map(([k]) => k.toLowerCase()));
 
     if (input.cookies && input.cookies.length > 0) {
       for (const cookie of input.cookies as CaptureCookieInput[]) {
@@ -1058,20 +1118,26 @@ export async function captureLivePageBundle(
       }
     }
 
-    if (input.localStorage && Object.keys(input.localStorage).length > 0) {
+    const injectedLocalStorageKeys =
+      input.localStorage && Object.keys(input.localStorage).length > 0
+        ? Object.keys(input.localStorage)
+        : [];
+    if (injectedLocalStorageKeys.length > 0) {
       const lsJson = JSON.stringify(input.localStorage);
+      const originJson = JSON.stringify(targetOrigin);
       await pageClient.send('Page.addScriptToEvaluateOnNewDocument', {
-        source: `try { const entries = ${lsJson}; for (const [k, v] of Object.entries(entries)) { window.localStorage.setItem(k, String(v)); } } catch (_) {}`,
+        source: `try { if (window.location.origin === ${originJson}) { const entries = ${lsJson}; for (const [k, v] of Object.entries(entries)) { window.localStorage.setItem(k, String(v)); } } } catch (_) {}`,
       });
     }
 
-    // Optional CDP Fetch network mock interception (supports real dev-DB payloads or synthetic mocks)
+    // Optional CDP Fetch network interception: handles mockRoutes AND target-origin-scoped custom headers
+    // (never leaks custom headers such as Authorization to third-party origins or cross-origin iframes).
     const mockRoutes = Array.isArray(input.mockRoutes) ? input.mockRoutes : [];
     let mockedRequestCount = 0;
     const mockedRequestUrls = new Set<string>();
     let offFetchPaused: (() => void) | null = null;
     let fetchEnabled = false;
-    if (mockRoutes.length > 0) {
+    if (mockRoutes.length > 0 || customHeaders.length > 0) {
       await pageClient.send('Fetch.enable', {
         patterns: [{ urlPattern: '*' }],
       });
@@ -1086,10 +1152,32 @@ export async function captureLivePageBundle(
         const reqUrl = String(reqObj.url ?? '');
         const reqMethod = String(reqObj.method ?? 'GET').toUpperCase();
         const reqOrigin = reqObj.headers?.Origin || reqObj.headers?.origin || '*';
-        const matched = findMatchingMockRoute(mockRoutes, reqUrl, reqMethod);
+        const matched =
+          mockRoutes.length > 0 ? findMatchingMockRoute(mockRoutes, reqUrl, reqMethod) : null;
 
         if (!matched) {
-          void pageClient?.send('Fetch.continueRequest', { requestId }).catch(() => {});
+          let isSameTargetOrigin = false;
+          if (customHeaders.length > 0) {
+            try {
+              isSameTargetOrigin = new URL(reqUrl).origin === targetOrigin;
+            } catch {
+              isSameTargetOrigin = false;
+            }
+          }
+          if (isSameTargetOrigin && customHeaders.length > 0) {
+            const existingHeaders = Object.entries(reqObj.headers ?? {}).filter(
+              ([k]) => !customHeaderNamesLower.has(k.toLowerCase()),
+            );
+            const mergedHeaders = [
+              ...existingHeaders.map(([name, value]) => ({ name, value: String(value) })),
+              ...customHeaders.map(([name, value]) => ({ name, value: String(value) })),
+            ];
+            void pageClient
+              ?.send('Fetch.continueRequest', { requestId, headers: mergedHeaders })
+              .catch(() => {});
+          } else {
+            void pageClient?.send('Fetch.continueRequest', { requestId }).catch(() => {});
+          }
           return;
         }
 
@@ -1305,6 +1393,8 @@ export async function captureLivePageBundle(
 
     // Optional waitForSelector — keep Fetch mock interception & network diagnostics active
     // so lazy-mounted components and secondary queries are still fulfilled cleanly!
+    // If waitForSelector times out, do NOT throw before checking whether the page hit an auth wall.
+    let waitForSelectorTimedOut = false;
     if (input.waitForSelector?.trim()) {
       const selJson = JSON.stringify(input.waitForSelector.trim());
       const waitSelResult = await pageClient.send<{
@@ -1324,9 +1414,7 @@ export async function captureLivePageBundle(
         returnByValue: true,
       });
       if (!waitSelResult.result?.value) {
-        throw new Error(
-          `waitForSelector "${input.waitForSelector}" did not appear on "${rawUrl}" within 10s.`,
-        );
+        waitForSelectorTimedOut = true;
       }
     }
 
@@ -1382,9 +1470,33 @@ export async function captureLivePageBundle(
       throw new Error(`Capture script returned an empty payload for "${rawUrl}".`);
     }
 
+    // Clean up injected localStorage keys when attached to a user's persistent CDP browser
+    if (input.cdpUrl && injectedLocalStorageKeys.length > 0) {
+      const keysJson = JSON.stringify(injectedLocalStorageKeys);
+      const originJson = JSON.stringify(targetOrigin);
+      await pageClient
+        .send('Runtime.evaluate', {
+          expression: `try { if (window.location.origin === ${originJson}) { for (const k of ${keysJson}) window.localStorage.removeItem(k); } } catch (_) {}`,
+          returnByValue: true,
+        })
+        .catch(() => {});
+    }
+
+    if (waitForSelectorTimedOut) {
+      const isAuthRedirect =
+        input.allowAuthPage !== true && detectAuthWall(rawUrl, payload).isAuthWall;
+      if (!isAuthRedirect) {
+        throw new Error(
+          `waitForSelector "${input.waitForSelector}" did not appear on "${rawUrl}" within 10s.`,
+        );
+      }
+    }
+
     const warnings = [...(payload.warnings || [])];
     const assetBudget = { bytes: MAX_TOTAL_INLINE_BYTES };
-    const inlinedRootHtml = await inlineImagesInHtml(payload.rootHtml, assetBudget, warnings);
+    const inlinedRootHtml = redactPasswordInputsInHtml(
+      await inlineImagesInHtml(payload.rootHtml, assetBudget, warnings),
+    );
     const inlinedCss = sanitizeCapturedCssForCanvas(
       await inlineCssAssets(payload.capturedCss, payload.externalStylesheetUrls || [], assetBudget, warnings),
     );
@@ -1515,6 +1627,7 @@ export function buildCapturedArtifactHtml(options: {
   position: relative;
   width: 100%;
   min-height: 100%;
+  container-type: inline-size;
   transform: translateZ(0);
   isolation: isolate;
   overflow-x: clip;
@@ -1687,7 +1800,9 @@ export async function processCapturedSnapshot(
 
   const warnings = [...normalized.warnings];
   const assetBudget = { bytes: MAX_TOTAL_INLINE_BYTES };
-  const inlinedRootHtml = await inlineImagesInHtml(normalized.rootHtml, assetBudget, warnings);
+  const inlinedRootHtml = redactPasswordInputsInHtml(
+    await inlineImagesInHtml(normalized.rootHtml, assetBudget, warnings),
+  );
   const inlinedCss = sanitizeCapturedCssForCanvas(
     await inlineCssAssets(
       normalized.capturedCss,
@@ -1742,6 +1857,8 @@ export function buildStandaloneCaptureClientScript(daemonBaseUrl: string): strin
         width: opts.width,
         height: opts.height,
         compileTailwind: opts.compileTailwind,
+        openInStudio: opts.openInStudio !== false,
+        onConflict: opts.onConflict,
       }),
     });
     var data = await res.json().catch(function () { return {}; });
@@ -1752,6 +1869,7 @@ export function buildStandaloneCaptureClientScript(daemonBaseUrl: string): strin
   }
   window.__aeCapturePageSnapshot = capturePageSnapshot;
   window.__aeCaptureToStudio = captureToStudio;
+  window.__antielementCapture = captureToStudio;
 })();
 `;
 }
@@ -1775,7 +1893,8 @@ export function buildCapturePickerScript(daemonBaseUrl: string): string {
   }
 
   var DEFAULT_BASE = ${baseJson};
-  var FALLBACK_PORTS = [47821, 47822, 47823, 47824, 47825];
+  var FALLBACK_PORTS = [];
+  for (var fp = 47821; fp <= 47841; fp++) FALLBACK_PORTS.push(fp);
 
   function toSlug(raw, fallback) {
     var s = String(raw || '')
@@ -1797,7 +1916,7 @@ export function buildCapturePickerScript(daemonBaseUrl: string): string {
         var r = await fetch(candidates[j] + '/healthz', { cache: 'no-store' });
         if (r.ok) {
           var d = await r.json();
-          if (d && d.ok === true) return candidates[j];
+          if (d && d.ok === true && d.service === 'antielement-daemon') return candidates[j];
         }
       } catch (_e) {}
     }
@@ -1940,13 +2059,15 @@ export function buildCapturePickerScript(daemonBaseUrl: string): string {
           createProposalFrame: Boolean(propCheck.checked),
           lockBaseline: Boolean(propCheck.checked),
           openInStudio: true,
+          onConflict: 'unique',
         }),
       });
       var data = await res.json().catch(function () { return {}; });
       if (!res.ok) {
         throw new Error(data.error || ('HTTP ' + res.status));
       }
-      showMsg('ok', 'Captured to ' + projectId + ' / ' + artifactId + (data.tailwindCompiled ? ' (Tailwind compiled)' : '') + '. Opened in Antielement Design.');
+      var savedId = data.artifactId || artifactId;
+      showMsg('ok', 'Captured to ' + projectId + ' / ' + savedId + (data.tailwindCompiled ? ' (Tailwind compiled)' : '') + '. Opened in Antielement Design.');
       goBtn.textContent = 'Captured ✓';
       setTimeout(cleanup, 1800);
     } catch (err) {
