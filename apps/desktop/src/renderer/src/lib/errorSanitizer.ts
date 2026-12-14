@@ -97,8 +97,8 @@ const CONTEXT_COPY_EN: Record<ErrorContext, UserFacingError> = {
   },
   setup: {
     title: 'Status check interrupted',
-    message: 'Could not verify the Antigravity connection status right now.',
-    suggestion: 'Make sure Antigravity is running and try checking again.',
+    message: 'Could not verify or update the AI host connection right now.',
+    suggestion: 'Make sure your AI host is installed and try checking again.',
   },
   general: {
     title: 'Something went wrong',
@@ -180,8 +180,8 @@ const CONTEXT_COPY_ZH_CN: Record<ErrorContext, UserFacingError> = {
   },
   setup: {
     title: '状态检查中断',
-    message: '暂时无法验证 Antigravity 连接状态。',
-    suggestion: '请确认 Antigravity 正在运行后重新检查。',
+    message: '暂时无法验证或更新 AI 宿主连接状态。',
+    suggestion: '请确认对应 AI 宿主已安装并重试。',
   },
   general: {
     title: '出现了一些问题',
@@ -211,6 +211,8 @@ interface LocalizedPatternCopy {
   networkSuggestion: string;
   importInvalidMessage: string;
   importInvalidSuggestion: string;
+  codexCliMissingMessage: string;
+  codexCliMissingSuggestion: string;
 }
 
 const PATTERN_COPY_BY_LOCALE: Record<SupportedLocale, LocalizedPatternCopy> = {
@@ -230,6 +232,9 @@ const PATTERN_COPY_BY_LOCALE: Record<SupportedLocale, LocalizedPatternCopy> = {
     networkSuggestion: 'Try reconnecting or reloading the studio window.',
     importInvalidMessage: 'This file format is not supported or the archive could not be read.',
     importInvalidSuggestion: 'Export a standard .html or .zip bundle and try importing again.',
+    codexCliMissingMessage: 'ChatGPT / Codex CLI was not detected on this machine.',
+    codexCliMissingSuggestion:
+      'Install the ChatGPT desktop app (with Codex) or @openai/codex CLI, then try installing again.',
   },
   'zh-CN': {
     timeoutMessage: '操作耗时超出预期，已自动中止。',
@@ -247,6 +252,9 @@ const PATTERN_COPY_BY_LOCALE: Record<SupportedLocale, LocalizedPatternCopy> = {
     networkSuggestion: '请尝试重新连接或重新加载工作室窗口。',
     importInvalidMessage: '不支持此文件格式，或无法读取该压缩包。',
     importInvalidSuggestion: '请导出标准的 .html 或 .zip 文件后重新导入。',
+    codexCliMissingMessage: '未在本机检测到 ChatGPT 桌面端或 Codex CLI。',
+    codexCliMissingSuggestion:
+      '请先安装包含 Codex 的 ChatGPT 桌面端或 @openai/codex CLI，然后重试安装。',
   },
 };
 
@@ -331,6 +339,14 @@ export function sanitizeErrorForUser(
       title: base.title,
       message: base.message,
       suggestion: patternCopy.networkSuggestion,
+    };
+  }
+
+  if (context === 'setup' && /codex cli|chatgpt desktop/.test(raw)) {
+    return {
+      title: base.title,
+      message: patternCopy.codexCliMissingMessage,
+      suggestion: patternCopy.codexCliMissingSuggestion,
     };
   }
 

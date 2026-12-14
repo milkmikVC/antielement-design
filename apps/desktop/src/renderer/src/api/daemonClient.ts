@@ -349,6 +349,7 @@ export function connectDaemonWs(
   daemonInfo: DaemonInfo,
   onEvent: (event: DaemonWsEvent) => void,
   onStatusChange?: (connected: boolean) => void,
+  onFailoverNeeded?: () => void,
 ): () => void {
   const wsUrl = `ws://${daemonInfo.host}:${daemonInfo.port}/ws`;
   let ws: WebSocket | null = null;
@@ -381,8 +382,12 @@ export function connectDaemonWs(
       if (disposed) {
         return;
       }
-      const delay = Math.min(5000, 400 * Math.pow(1.6, attempt));
       attempt += 1;
+      if (attempt >= 2) {
+        // Ask the desktop main process to rediscover daemon.json or take over as owner.
+        onFailoverNeeded?.();
+      }
+      const delay = Math.min(5000, 400 * Math.pow(1.6, Math.min(attempt - 1, 6)));
       reconnectTimer = window.setTimeout(connect, delay);
     };
 
