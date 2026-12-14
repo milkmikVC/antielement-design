@@ -57,4 +57,4 @@ When the user responds with feedback on an option or wants follow-up variations 
 
 ## 4. Present Comparison
 
-Call `open_artifact` (`{ projectId, artifactId }`) so the Electron desktop canvas opens this Artifact if it isn't active yet (already-active canvases are left untouched to preserve viewport state), call `open_studio_pane` if helpful, and give a concise 3-bullet comparison highlighting the tradeoff of each option so the user can inspect `1:1 Focus` in Electron or pin comments directly on any frame.
+Call `open_artifact` (`{ projectId, artifactId }`) so the Electron desktop canvas opens this Artifact if it isn't active yet (already-active canvases are left untouched to preserve viewport state), optionally call `open_studio_pane` when the user wants the side pane / thread tab open alongside the chat, and give a concise 3-bullet comparison highlighting the tradeoff of each option so the user can inspect `1:1 Focus` in Electron or pin comments directly on any frame.

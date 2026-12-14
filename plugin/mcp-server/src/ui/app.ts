@@ -3,7 +3,7 @@ import {
   applyDocumentTheme,
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
-import type { CommentItem, ProjectManifest, ProjectSnapshot } from '@antielement/shared';
+import type { AiHostId, CommentItem, ProjectManifest, ProjectSnapshot } from '@antielement/shared';
 import {
   resolveLocale,
   type SupportedLocale,
@@ -14,6 +14,7 @@ import { createPaneTranslator, type PaneMessageKey } from './i18n';
 interface StudioStatePayload {
   daemonOnline: boolean;
   daemonInfo?: { pid: number; port: number; host: string };
+  clientHost?: AiHostId;
   appLocale?: SupportedLocale;
   projects: ProjectManifest[];
   activeProjectId?: string;
@@ -38,6 +39,7 @@ let selectedArtifactId: string | undefined;
 let commentFilter: 'open' | 'all' = 'open';
 let isLoading = true;
 let isSending = false;
+let isOpeningDesktop = false;
 let isRefreshing = false;
 let statusFeedback: StatusFeedback = null;
 let quickDeliveryMode: QuickDeliveryMode = 'send';
@@ -185,21 +187,24 @@ function renderQuickCommandsCard(
       ? project.artifacts.find((a) => a.id === artifactId)?.title ?? artifactId
       : undefined;
 
+  const commentsCmdPrefix = state?.clientHost === 'codex' ? '$design-comments' : '/design-comments';
+
   const commands: QuickCommandSpec[] = [
     {
       id: 'comments',
-      tag: '/design-comments',
+      tag: commentsCmdPrefix,
       labelKey: 'pane.cmdCommentsLabel',
       hintKey: 'pane.cmdCommentsHint',
       badgeCount: openCommentsCount > 0 ? openCommentsCount : undefined,
       buildPrompt: (curT) =>
         project && artifactId
           ? curT('pane.cmdCommentsPromptTargeted', {
+              cmd: commentsCmdPrefix,
               projectId: project.id,
               artifactId,
               artifactTitle: activeArtifactTitle ?? artifactId,
             })
-          : curT('pane.cmdCommentsPromptGeneric'),
+          : curT('pane.cmdCommentsPromptGeneric', { cmd: commentsCmdPrefix }),
     },
     {
       id: 'options',
@@ -435,9 +440,47 @@ function clearAndRender(): void {
   // Project & Artifact selector card
   const projCard = document.createElement('section');
   projCard.className = 'card';
+  const projHead = document.createElement('div');
+  projHead.className = 'row';
+  projHead.style.marginBottom = '8px';
   const projLabel = document.createElement('p');
   projLabel.className = 'section-label';
+  projLabel.style.margin = '0';
   projLabel.textContent = t('pane.projectAndArtifact');
+  projHead.appendChild(projLabel);
+
+  if (snapshot && activeArtifactId) {
+    const openDesktopBtn = document.createElement('button');
+    openDesktopBtn.type = 'button';
+    openDesktopBtn.className = 'btn btn-sm';
+    openDesktopBtn.disabled = isOpeningDesktop;
+    openDesktopBtn.textContent = isOpeningDesktop
+      ? t('pane.openingDesktop')
+      : t('pane.openDesktopCanvas');
+    openDesktopBtn.addEventListener('click', () => {
+      if (isOpeningDesktop) return;
+      isOpeningDesktop = true;
+      statusFeedback = null;
+      clearAndRender();
+      void app
+        .callServerTool({
+          name: 'open_artifact',
+          arguments: {
+            projectId: snapshot.project.id,
+            artifactId: activeArtifactId,
+            focusWindow: true,
+          },
+        })
+        .catch(() => {
+          statusFeedback = { key: 'pane.openDesktopFailed' };
+        })
+        .finally(() => {
+          isOpeningDesktop = false;
+          clearAndRender();
+        });
+    });
+    projHead.appendChild(openDesktopBtn);
+  }
 
   const projSelect = document.createElement('select');
   projSelect.className = 'select';
@@ -457,7 +500,7 @@ function clearAndRender(): void {
     void refreshState();
   });
 
-  projCard.append(projLabel, projSelect);
+  projCard.append(projHead, projSelect);
 
   const activeSnapshotArtifacts = snapshot
     ? snapshot.project.artifacts.filter((a) => !a.archived)

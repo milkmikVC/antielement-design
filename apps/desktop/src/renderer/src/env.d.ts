@@ -1,13 +1,16 @@
 import type {
+  AiHostId,
   AppUpdateActionResult,
   AppUpdateState,
   CopyPngToClipboardRequest,
   CopyPngToClipboardResult,
+  DaemonInfo,
   DesktopStatusSnapshot,
   ExportArtifactRequest,
   ExportArtifactResult,
   ExportProgressEvent,
   PluginInstallResult,
+  PluginUninstallResult,
   ThumbnailLookupRequest,
   ThumbnailRenderRequest,
   ThumbnailResult,
@@ -19,7 +22,16 @@ declare global {
       platform?: NodeJS.Platform;
       getStatus: () => Promise<DesktopStatusSnapshot>;
       ensureDaemon: () => Promise<DesktopStatusSnapshot>;
-      installPlugin?: () => Promise<PluginInstallResult>;
+      restartDaemon?: () => Promise<DesktopStatusSnapshot>;
+      onDaemonChanged?: (cb: (info: DaemonInfo | null) => void) => () => void;
+      installPlugin?: (host?: AiHostId) => Promise<PluginInstallResult>;
+      uninstallPlugin?: (host: AiHostId) => Promise<PluginUninstallResult>;
+      prepareCodexMarketplace?: () => Promise<{
+        ok: boolean;
+        marketplacePath?: string;
+        pluginId?: string;
+        error?: string;
+      }>;
       getUpdateState?: () => Promise<AppUpdateState>;
       checkForUpdates?: (opts?: { silent?: boolean }) => Promise<AppUpdateActionResult>;
       downloadUpdate?: () => Promise<AppUpdateActionResult>;

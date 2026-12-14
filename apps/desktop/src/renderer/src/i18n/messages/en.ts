@@ -42,7 +42,17 @@ export const enMessages = {
   'home.updateBadgeUpdate': 'Update',
   'home.artifacts': 'Artifacts',
   'home.antigravity': 'Antigravity',
+  'home.codex': 'Codex',
+  'home.aiHosts': 'AI Hosts',
+  'home.connectAi': 'Connect AI',
   'home.startFromAntigravity': 'Start from Antigravity',
+  'home.hostsTooltip': 'Antigravity: {antigravity} · Codex: {codex}',
+  'home.hostStateConnected': 'Connected (:{port})',
+  'home.hostStateReady': 'Ready',
+  'home.hostStateNeedsRestart': 'Restart needed',
+  'home.hostStateDisabled': 'Disabled',
+  'home.hostStateNotInstalled': 'Not installed',
+  'home.hostUpdateAvailable': 'Update v{version}',
   'home.agyConnectedTooltip': 'Antigravity MCP connected (Daemon :{port})',
   'home.agyConnectedOutdatedTooltip': 'Antigravity connected — plugin update available (v{version})',
   'home.agyConnectedPortLive': 'live',
@@ -169,6 +179,11 @@ export const enMessages = {
     'Local plugin verified. Restart Antigravity to reload MCP tools.',
   'canvas.installNoticeCopied':
     'Plugin installed to ~/.gemini/config/plugins/antielement-design. Restart Antigravity to activate.',
+  'canvas.installNoticeCodexInstalled':
+    'Codex plugin installed and enabled. Start a new ChatGPT / Codex thread to use @Antielement Design.',
+  'canvas.installNoticeCodexUninstalled':
+    'Codex plugin removed from local Codex configuration and cache.',
+  'canvas.daemonRestartedNotice': 'Local studio service restarted (:{port}, PID {pid}).',
   'canvas.lockArtifactAria': 'Lock artifact',
   'canvas.unlockArtifactAria': 'Unlock artifact',
   'canvas.lockArtifactTooltip': 'Lock Artifact',
@@ -219,11 +234,17 @@ export const enMessages = {
   'agent.errorDefault': 'Agent update failed',
   'agent.dismissAria': 'Dismiss agent activity indicator',
   'agent.homeWorkingBadge': 'Agent editing…',
+  'agent.hostAntigravity': 'Antigravity',
+  'agent.hostCodex': 'Codex',
 
+  'setup.dialogTitle': 'AI Connections',
+  'setup.tabAntigravity': 'Antigravity',
+  'setup.tabCodex': 'ChatGPT (Codex)',
   'setup.titleConnect': 'Connect Antigravity',
   'setup.titleConnected': 'Antigravity',
-  'setup.closeAria': 'Close Antigravity dialog',
+  'setup.closeAria': 'Close AI connections dialog',
   'setup.badgeConnected': 'Connected',
+  'setup.badgeReady': 'Ready',
   'setup.badgeNeedsRestart': 'Restart needed',
   'setup.badgeDisabled': 'Disabled',
   'setup.badgeNotInstalled': 'Not installed',
@@ -276,6 +297,62 @@ export const enMessages = {
     'Help me verify and connect the Antielement Design plugin for Antigravity (macOS):\n1. Check if {pluginDir} is installed (containing plugin.json, mcp_config.json, bin/start-mcp.sh, and mcp-server/dist/index.mjs). If missing, copy the bundled plugin directory from "/Applications/Antielement Design.app/Contents/Resources/plugin" to "{pluginDir}" (or "~/Applications/Antielement Design.app/Contents/Resources/plugin"). Never hand-edit ~/.gemini/config/config.json.\n2. Verify "bash {pluginDir}/bin/start-mcp.sh" can start cleanly via stdio.\n3. Once installed, clearly instruct me to restart Antigravity so the new plugin and studio MCP tools load.\n4. After restarting, call get_daemon_status to confirm the desktop app is connected.',
   'setup.installPromptWin':
     'Help me verify and connect the Antielement Design plugin for Antigravity (Windows):\n1. Check if {pluginDir} is installed (containing plugin.json, mcp_config.json, bin\\start-mcp.cmd, and mcp-server\\dist\\index.mjs). If missing, copy the bundled plugin directory from "%ProgramFiles%\\Antielement Design\\resources\\plugin" (or "%LOCALAPPDATA%\\Programs\\Antielement Design\\resources\\plugin") to "{pluginDir}", and ensure mcp_config.json runs cmd.exe with ["/d", "/c", "${PLUGIN_ROOT}\\bin\\start-mcp.cmd"]. Never hand-edit %USERPROFILE%\\.gemini\\config\\config.json.\n2. Verify cmd /d /c "{pluginDir}\\bin\\start-mcp.cmd" can start cleanly via stdio.\n3. Once installed, clearly instruct me to restart Antigravity so the new plugin and studio MCP tools load.\n4. After restarting, call get_daemon_status to confirm the desktop app is connected.',
+  'setup.codexNotInstalledSubtitle':
+    'Install Antielement Design as a native Codex plugin — works across ChatGPT Desktop (Codex), Codex CLI, and IDE extensions.',
+  'setup.codexInstallStep1Title': '1. Install the Codex plugin',
+  'setup.codexInstallStep1Desc':
+    'Registers the local plugin marketplace and bundles Studio MCP + 5 design skills cleanly without modifying AGENTS.md.',
+  'setup.codexInstallStep2Title': '2. Start a new Codex thread',
+  'setup.codexInstallStep2Desc':
+    'Open a fresh thread in ChatGPT (Codex) or Codex CLI and mention @Antielement Design.',
+  'setup.codexCliDetected': 'Detected Codex CLI automatically',
+  'setup.codexCliMissingHint':
+    'Install the ChatGPT Desktop app (with Codex) or @openai/codex first, then click Install Plugin.',
+  'setup.codexManualCliLink': 'Need manual CLI commands? Copy commands',
+  'setup.codexManualCliPreparing': 'Preparing local marketplace files…',
+  'setup.codexManualCliCopied': 'Copied Codex CLI commands',
+  'setup.codexManualCliError':
+    'Could not prepare local plugin files. Try installing from the button above.',
+  'setup.codexDisabledStep1Title': '1. Enable Antielement Design in Codex',
+  'setup.codexDisabledStep1Desc':
+    'Turn on Antielement Design in ChatGPT / Codex → Plugins, or click Reinstall below.',
+  'setup.codexDisabledStep2Title': '2. Start a new thread, then check again',
+  'setup.codexDisabledStep2Desc':
+    'Codex connects to the Studio MCP server on demand as soon as a thread starts.',
+  'setup.codexReadyBanner':
+    'Codex plugin installed and ready — start any ChatGPT / Codex thread and paste a prompt below to connect live.',
+  'setup.codexConnectedBanner':
+    'Connected to an active Codex session. Your canvas updates live as Codex designs.',
+  'setup.codexAutoSyncedNotice':
+    'Codex plugin updated to v{version}. Start a new Codex thread if tools seem outdated.',
+  'setup.codexQuickPromptsHint': 'Click any prompt to copy, then paste it into ChatGPT (Codex):',
+  'setup.codexPresetExplorePreview':
+    'Use @Antielement Design to explore 2 contrasting 1440px layout directions.',
+  'setup.codexPresetExplorePrompt':
+    'Use @Antielement Design to verify the desktop app via get_daemon_status and list_projects, match or create a design project, and generate 2 contrasting 1440px layout directions inside one canvas artifact.',
+  'setup.codexPresetDsPreview':
+    'Use @Antielement Design to extract a Design System v2 from this codebase.',
+  'setup.codexPresetDsPrompt':
+    'Use @Antielement Design to verify the desktop app via get_daemon_status, then scan the current codebase styling tokens and components to extract and save a structured Design System v2 package.',
+  'setup.codexPresetCommentsPreview':
+    '$design-comments Inspect and resolve all open comments on the active Artifact.',
+  'setup.codexPresetCommentsPrompt':
+    '$design-comments Inspect and resolve all open pinned comments on my active Antielement Design canvas.',
+  'setup.uninstallPlugin': 'Uninstall',
+  'setup.uninstalling': 'Removing...',
+  'setup.diagnosticsToggle': 'Local service & connections',
+  'setup.diagnosticsLegacyBanner':
+    'An older local service (v{version}, protocol v{protocol}) is running. Restart to upgrade to protocol v{expected}.',
+  'setup.diagnosticsOwnershipOwned': 'Owned',
+  'setup.diagnosticsOwnershipShared': 'Shared',
+  'setup.diagnosticsOwnershipLegacy': 'Legacy',
+  'setup.diagnosticsOwnershipOffline': 'Offline',
+  'setup.diagnosticsDaemonLabel': 'Local Daemon',
+  'setup.diagnosticsProtocolLabel': 'Protocol v{protocol}',
+  'setup.diagnosticsActiveClients': 'Active MCP connections ({count})',
+  'setup.diagnosticsNoClients': 'No active MCP processes connected right now.',
+  'setup.restartDaemon': 'Restart service',
+  'setup.restartingDaemon': 'Restarting...',
 
   'import.title': 'Import from Claude Design',
   'import.subtitlePrefix': 'Supports exported standalone ',
@@ -481,6 +558,12 @@ export const enMessages = {
   'notes.reopen': 'Reopen',
   'notes.resolve': 'Resolve',
   'notes.deleteCommentAria': 'Delete comment',
+  'notes.copyForAi': 'Copy prompt for AI',
+  'notes.copiedForAi': 'Copied — paste into Codex or Antigravity',
+  'notes.copyForAiTooltip':
+    'Copy all open comments as a structured prompt for Codex ($design-comments) or Antigravity (/design-comments)',
+  'notes.copyPromptHeader':
+    'Please inspect and resolve the following open Antielement Design comments on project "{projectName}" (projectId="{projectId}", artifactId="{artifactId}"). Read the latest artifact via get_artifact (respecting locks, EDITMODE defaults, and manual styleOverrides), apply surgical visual edits, call resolve_comment for each addressed item, and open_artifact when done:',
 
   'properties.asideAria': 'Element Properties',
   'properties.title': 'Properties',

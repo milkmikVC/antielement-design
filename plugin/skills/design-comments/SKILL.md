@@ -1,15 +1,17 @@
 ---
 name: design-comments
 description: >-
-  Slash command (/design-comments): inspect and resolve open pinned comments on
-  the currently active Antielement Design Artifact (or the specified
-  projectId/artifactId), apply surgical visual/HTML updates while preserving
-  EDITMODE tweaks, hot-reload Electron, and mark addressed comments resolved.
+  Inspect and resolve open pinned comments on the currently active Antielement
+  Design Artifact (or the specified projectId/artifactId), apply surgical
+  visual/HTML updates while preserving EDITMODE tweaks and manual style
+  overrides, hot-reload Electron, and mark addressed comments resolved. Trigger
+  on `/design-comments`, `$design-comments`, or requests to apply canvas
+  comments.
 ---
 
-# Design Comments (`/design-comments`)
+# Design Comments (`/design-comments` · `$design-comments`)
 
-Use this workflow whenever the user invokes `/design-comments` or asks to inspect and handle comments on the currently open Artifact in Antielement Design.
+Use this workflow whenever the user invokes `/design-comments`, `$design-comments`, pastes copied comments from Antielement Design, or asks to inspect and handle comments on the currently open Artifact in Antielement Design.
 
 ## Procedure
 

@@ -2,7 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Icon } from '@iconify/react';
 import type {
   AgentActivityState,
-  AntigravityIntegrationStatus,
+  AiHostId,
+  AiHostsIntegrationStatus,
   AppUpdateState,
   ArchiveArtifactResult,
   ArtifactDesignSystemResponse,
@@ -12,6 +13,7 @@ import type {
   ArtifactMeta,
   CommentAnchor,
   CommentItem,
+  DaemonDiagnostics,
   DaemonInfo,
   DaemonWsEvent,
   DesignSystemDocEntry,
@@ -32,7 +34,7 @@ import {
   mergeStylesheetUrls,
   syncDocumentBuiltinFonts,
 } from './lib/builtinFontsRuntime';
-import { AntigravitySetupDialog } from './components/AntigravitySetupDialog';
+import { AiHostsSetupDialog } from './components/AiHostsSetupDialog';
 import { ArtifactExportPopover } from './components/ArtifactExportPopover';
 import {
   ArtifactViewport,
@@ -70,6 +72,7 @@ import {
   popRedo,
   popUndo,
   pushHistory,
+  rebaseHistoryAfterExternalUpdate,
   type ArtifactHistoryState,
 } from './lib/artifactHistory';
 import {
@@ -87,6 +90,13 @@ import {
   wrapFrameContentsInHtml,
   type CopiedFramePayload,
 } from './lib/artifactDomOps';
+import {
+  decideArtifactActionOnClientOrSelectionChange,
+  makeArtifactKey,
+  mergePendingStyleOps,
+  persistStyleEditsSafely,
+  type PendingStyleOp,
+} from './lib/daemonReconnect';
 import { sanitizeErrorForUser, type UserFacingError } from './lib/errorSanitizer';
 import { buildFullWindowHtml, buildFullWindowHtmlBatch } from './lib/singleCanvasRuntime';
 import {
@@ -211,9 +221,8 @@ export const App: React.FC = () => {
   const [importOpen, setImportOpen] = useState(false);
   const [droppedImportFile, setDroppedImportFile] = useState<File | null>(null);
 
-  const [antigravityStatus, setAntigravityStatus] = useState<AntigravityIntegrationStatus | null>(
-    null,
-  );
+  const [hostsStatus, setHostsStatus] = useState<AiHostsIntegrationStatus | null>(null);
+  const [daemonDiagnostics, setDaemonDiagnostics] = useState<DaemonDiagnostics | null>(null);
   const [agentActivity, setAgentActivity] = useState<AgentActivityState | null>(null);
   const [dismissedActivityKey, setDismissedActivityKey] = useState<string | null>(null);
   const [setupOpen, setSetupOpen] = useState(false);
@@ -221,9 +230,12 @@ export const App: React.FC = () => {
   const [updateState, setUpdateState] = useState<AppUpdateState | null>(null);
   const [setupChecking, setSetupChecking] = useState(false);
   const [setupCheckError, setSetupCheckError] = useState<string | null>(null);
-  const [installingPlugin, setInstallingPlugin] = useState(false);
+  const [installingHost, setInstallingHost] = useState<AiHostId | null>(null);
+  const [uninstallingHost, setUninstallingHost] = useState<AiHostId | null>(null);
+  const [restartingDaemon, setRestartingDaemon] = useState(false);
   const [installNotice, setInstallNotice] = useState<string | null>(null);
   const autoOpenedSetupRef = useRef(false);
+  const failoverInFlightRef = useRef(false);
 
   const [busyAction, setBusyAction] = useState(false);
   const [dialogError, setDialogError] = useState<DialogErrorState | null>(null);
@@ -254,20 +266,22 @@ export const App: React.FC = () => {
     artifactId: string;
     frameId: string;
   } | null>(null);
-  const pendingStyleOpsRef = useRef<
-    Map<
-      string,
-      {
-        projectId: string;
-        artifactId: string;
-        frameId: string;
-        selector: string;
-        patch: Record<string, string | null>;
-        reset: boolean;
-      }
-    >
-  >(new Map());
+  const pendingStyleOpsRef = useRef<Map<string, PendingStyleOp>>(new Map());
+  const unpersistedStyleOpsRef = useRef<Map<string, PendingStyleOp>>(new Map());
+  const styleEditSeqRef = useRef(0);
   const saveTimerRef = useRef<number | null>(null);
+  const loadedArtifactKeyRef = useRef<string | null>(null);
+  const hasUnsavedStyleEditsRef = useRef(false);
+  const persistSeqRef = useRef(0);
+  const lastSyncedDiskRef = useRef<{
+    projectId: string;
+    artifactId: string;
+    updatedAt: string;
+    html: string;
+  } | null>(null);
+  const persistLatestHtmlRef = useRef<
+    ((opts?: { rebaseFromServer?: boolean }) => Promise<void>) | null
+  >(null);
   const lastSelfSavedRef = useRef<{
     projectId: string;
     artifactId: string;
@@ -291,6 +305,8 @@ export const App: React.FC = () => {
     () => (daemonInfo ? createDaemonClient(daemonInfo) : null),
     [daemonInfo],
   );
+  const clientRef = useRef<DaemonClient | null>(client);
+  clientRef.current = client;
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', 'light');
@@ -366,12 +382,14 @@ export const App: React.FC = () => {
         throw new Error(snap.error || 'Local daemon did not become ready.');
       }
       setDaemonInfo(snap.daemonInfo);
-      if (snap.antigravity) {
-        setAntigravityStatus(snap.antigravity);
-        if (
-          !autoOpenedSetupRef.current &&
-          (snap.antigravity.state === 'not-installed' || snap.antigravity.state === 'disabled')
-        ) {
+      if (snap.diagnostics) {
+        setDaemonDiagnostics(snap.diagnostics);
+      }
+      if (snap.hosts) {
+        setHostsStatus(snap.hosts);
+        const neitherHostInstalled =
+          !snap.hosts.antigravity.pluginInstalled && !snap.hosts.codex.pluginInstalled;
+        if (!autoOpenedSetupRef.current && neitherHostInstalled) {
           autoOpenedSetupRef.current = true;
           setSetupOpen(true);
         }
@@ -397,19 +415,19 @@ export const App: React.FC = () => {
     }
   }, [refreshProjects]);
 
-  const antigravityRefreshInFlightRef = useRef(false);
-  const lastAntigravityRefreshAtRef = useRef(0);
+  const hostsRefreshInFlightRef = useRef(false);
+  const lastHostsRefreshAtRef = useRef(0);
 
-  const refreshAntigravityStatusSilent = useCallback(async (opts?: { force?: boolean }) => {
-    if (!window.antielement?.getStatus || antigravityRefreshInFlightRef.current) {
+  const refreshHostsStatusSilent = useCallback(async (opts?: { force?: boolean }) => {
+    if (!window.antielement?.getStatus || hostsRefreshInFlightRef.current) {
       return;
     }
     const now = Date.now();
-    if (!opts?.force && now - lastAntigravityRefreshAtRef.current < 3000) {
+    if (!opts?.force && now - lastHostsRefreshAtRef.current < 3000) {
       return;
     }
-    antigravityRefreshInFlightRef.current = true;
-    lastAntigravityRefreshAtRef.current = now;
+    hostsRefreshInFlightRef.current = true;
+    lastHostsRefreshAtRef.current = now;
     try {
       const snap = await window.antielement.getStatus();
       if (snap.daemonInfo) {
@@ -418,22 +436,127 @@ export const App: React.FC = () => {
           prev &&
           prev.host === nextInfo.host &&
           prev.port === nextInfo.port &&
-          prev.pid === nextInfo.pid
+          prev.pid === nextInfo.pid &&
+          (prev.instanceId ?? '') === (nextInfo.instanceId ?? '')
             ? prev
             : nextInfo,
         );
       }
-      if (snap.antigravity) {
-        setAntigravityStatus(snap.antigravity);
+      if (snap.diagnostics) {
+        setDaemonDiagnostics(snap.diagnostics);
+      }
+      if (snap.hosts) {
+        setHostsStatus(snap.hosts);
       }
     } catch {
       // Silent background verification — keep current UI state on transient failures.
     } finally {
-      antigravityRefreshInFlightRef.current = false;
+      hostsRefreshInFlightRef.current = false;
     }
   }, []);
 
-  const handleRecheckAntigravity = useCallback(async () => {
+  const handleDaemonFailover = useCallback(async () => {
+    if (!window.antielement?.ensureDaemon || failoverInFlightRef.current) {
+      return;
+    }
+    failoverInFlightRef.current = true;
+    try {
+      const snap = await window.antielement.ensureDaemon();
+      if (snap.state === 'connected' && snap.daemonInfo) {
+        const nextInfo = snap.daemonInfo;
+        setDaemonInfo((prev) =>
+          prev &&
+          prev.host === nextInfo.host &&
+          prev.port === nextInfo.port &&
+          prev.pid === nextInfo.pid &&
+          (prev.instanceId ?? '') === (nextInfo.instanceId ?? '')
+            ? prev
+            : nextInfo,
+        );
+        if (snap.diagnostics) {
+          setDaemonDiagnostics(snap.diagnostics);
+        }
+        if (snap.hosts) {
+          setHostsStatus(snap.hosts);
+        }
+        if (Array.isArray(snap.projects)) {
+          setProjects(snap.projects);
+        }
+      }
+    } catch {
+      // Failover retries again on subsequent WS close events.
+    } finally {
+      window.setTimeout(() => {
+        failoverInFlightRef.current = false;
+      }, 1200);
+    }
+  }, []);
+
+  const handleRestartDaemon = useCallback(async () => {
+    if (!window.antielement?.restartDaemon || restartingDaemon) {
+      return;
+    }
+    setRestartingDaemon(true);
+    setSetupCheckError(null);
+    setInstallNotice(null);
+    try {
+      const snap = await window.antielement.restartDaemon();
+      if (snap.diagnostics) {
+        setDaemonDiagnostics(snap.diagnostics);
+      }
+      if (snap.hosts) {
+        setHostsStatus(snap.hosts);
+      }
+      if (snap.daemonInfo) {
+        const nextInfo = snap.daemonInfo;
+        setDaemonInfo((prev) =>
+          prev &&
+          prev.host === nextInfo.host &&
+          prev.port === nextInfo.port &&
+          prev.pid === nextInfo.pid &&
+          (prev.instanceId ?? '') === (nextInfo.instanceId ?? '')
+            ? prev
+            : nextInfo,
+        );
+      }
+      if (Array.isArray(snap.projects)) {
+        setProjects(snap.projects);
+      }
+      const sameInstanceAfterRestart =
+        Boolean(daemonInfo) &&
+        Boolean(snap.daemonInfo) &&
+        daemonInfo!.pid === snap.daemonInfo!.pid &&
+        (daemonInfo!.instanceId ?? '') === (snap.daemonInfo!.instanceId ?? '');
+      if (
+        snap.state !== 'connected' ||
+        !snap.daemonInfo ||
+        snap.restarted === false ||
+        (snap.restarted !== true && sameInstanceAfterRestart)
+      ) {
+        setSetupCheckError(
+          sanitizeErrorForUser(
+            snap.error ?? 'Could not stop the existing local service to restart it.',
+            'setup',
+            localeRef.current,
+          ).message,
+        );
+        return;
+      }
+      setInstallNotice(
+        t('canvas.daemonRestartedNotice', {
+          port: snap.daemonInfo.port,
+          pid: snap.daemonInfo.pid,
+        }),
+      );
+    } catch (err) {
+      console.error('Daemon restart error:', err);
+      setSetupCheckError(sanitizeErrorForUser(err, 'setup', localeRef.current).message);
+    } finally {
+      setRestartingDaemon(false);
+    }
+  }, [restartingDaemon, daemonInfo, t]);
+
+  const handleRecheckHosts = useCallback(async () => {
     if (!window.antielement || setupChecking) {
       return;
     }
@@ -447,69 +570,140 @@ export const App: React.FC = () => {
           prev &&
           prev.host === nextInfo.host &&
           prev.port === nextInfo.port &&
-          prev.pid === nextInfo.pid
+          prev.pid === nextInfo.pid &&
+          (prev.instanceId ?? '') === (nextInfo.instanceId ?? '')
             ? prev
             : nextInfo,
         );
       }
-      if (snap.antigravity) {
-        setAntigravityStatus(snap.antigravity);
+      if (snap.diagnostics) {
+        setDaemonDiagnostics(snap.diagnostics);
+      }
+      if (snap.hosts) {
+        setHostsStatus(snap.hosts);
       }
       if (snap.error && snap.state !== 'connected') {
-        console.error('Antigravity status check error:', snap.error);
+        console.error('AI host status check error:', snap.error);
         setSetupCheckError(sanitizeErrorForUser(snap.error, 'setup', localeRef.current).message);
       }
     } catch (err) {
-      console.error('Antigravity status inspect error:', err);
+      console.error('AI host status inspect error:', err);
       setSetupCheckError(sanitizeErrorForUser(err, 'setup', localeRef.current).message);
     } finally {
       setSetupChecking(false);
     }
   }, [setupChecking]);
 
-  const handleInstallPlugin = useCallback(async () => {
-    if (!window.antielement?.installPlugin || installingPlugin) {
-      return;
-    }
-    setInstallingPlugin(true);
-    setSetupCheckError(null);
-    setInstallNotice(null);
-    try {
-      const res = await window.antielement.installPlugin();
-      if (res.antigravity) {
-        setAntigravityStatus(res.antigravity);
-      }
-      if (!res.ok) {
-        console.error('Plugin install error:', res.error);
-        setSetupCheckError(
-          sanitizeErrorForUser(res.error ?? 'Install failed', 'setup', localeRef.current).message,
-        );
+  const handleInstallPlugin = useCallback(
+    async (host: AiHostId) => {
+      if (!window.antielement?.installPlugin || installingHost !== null || uninstallingHost !== null) {
         return;
       }
-      setInstallNotice(
-        res.mode === 'symlink-preserved'
-          ? t('canvas.installNoticeSymlink')
-          : t('canvas.installNoticeCopied'),
-      );
-    } catch (err) {
-      console.error('Plugin install exception:', err);
-      setSetupCheckError(sanitizeErrorForUser(err, 'setup', localeRef.current).message);
-    } finally {
-      setInstallingPlugin(false);
-    }
-  }, [installingPlugin, t]);
+      setInstallingHost(host);
+      setSetupCheckError(null);
+      setInstallNotice(null);
+      try {
+        const res = await window.antielement.installPlugin(host);
+        if (res.hosts) {
+          setHostsStatus(res.hosts);
+        }
+        if (!res.ok) {
+          console.error(`Plugin install error (${host}):`, res.error);
+          setSetupCheckError(
+            sanitizeErrorForUser(res.error ?? 'Install failed', 'setup', localeRef.current).message,
+          );
+          return;
+        }
+        if (host === 'codex') {
+          setInstallNotice(t('canvas.installNoticeCodexInstalled'));
+        } else {
+          setInstallNotice(
+            res.mode === 'symlink-preserved'
+              ? t('canvas.installNoticeSymlink')
+              : t('canvas.installNoticeCopied'),
+          );
+        }
+      } catch (err) {
+        console.error(`Plugin install exception (${host}):`, err);
+        setSetupCheckError(sanitizeErrorForUser(err, 'setup', localeRef.current).message);
+      } finally {
+        setInstallingHost(null);
+      }
+    },
+    [installingHost, uninstallingHost, t],
+  );
+
+  const handleUninstallPlugin = useCallback(
+    async (host: AiHostId) => {
+      if (
+        !window.antielement?.uninstallPlugin ||
+        installingHost !== null ||
+        uninstallingHost !== null
+      ) {
+        return;
+      }
+      setUninstallingHost(host);
+      setSetupCheckError(null);
+      setInstallNotice(null);
+      try {
+        const res = await window.antielement.uninstallPlugin(host);
+        if (res.hosts) {
+          setHostsStatus(res.hosts);
+        }
+        if (!res.ok) {
+          console.error(`Plugin uninstall error (${host}):`, res.error);
+          setSetupCheckError(
+            sanitizeErrorForUser(res.error ?? 'Uninstall failed', 'setup', localeRef.current)
+              .message,
+          );
+          return;
+        }
+        if (host === 'codex') {
+          setInstallNotice(t('canvas.installNoticeCodexUninstalled'));
+        }
+      } catch (err) {
+        console.error(`Plugin uninstall exception (${host}):`, err);
+        setSetupCheckError(sanitizeErrorForUser(err, 'setup', localeRef.current).message);
+      } finally {
+        setUninstallingHost(null);
+      }
+    },
+    [installingHost, uninstallingHost, t],
+  );
 
   useEffect(() => {
     void bootstrapConnection();
   }, [bootstrapConnection]);
 
   useEffect(() => {
+    const unsub = window.antielement?.onDaemonChanged?.((nextInfo) => {
+      if (!nextInfo) {
+        void handleDaemonFailover();
+        return;
+      }
+      setDaemonInfo((prev) =>
+        prev &&
+        prev.host === nextInfo.host &&
+        prev.port === nextInfo.port &&
+        prev.pid === nextInfo.pid &&
+        (prev.instanceId ?? '') === (nextInfo.instanceId ?? '')
+          ? prev
+          : nextInfo,
+      );
+      void refreshHostsStatusSilent({ force: true });
+    });
+    return () => {
+      unsub?.();
+    };
+  }, [handleDaemonFailover, refreshHostsStatusSilent]);
+
+  useEffect(() => {
     const onFocus = () => {
-      void refreshAntigravityStatusSilent();
+      void refreshHostsStatusSilent();
     };
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        void refreshAntigravityStatusSilent();
+        void refreshHostsStatusSilent();
       }
     };
     window.addEventListener('focus', onFocus);
@@ -518,24 +712,26 @@ export const App: React.FC = () => {
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [refreshAntigravityStatusSilent]);
+  }, [refreshHostsStatusSilent]);
 
   useEffect(() => {
-    if (!setupOpen || antigravityStatus?.state === 'connected') {
+    const allConnected =
+      hostsStatus?.antigravity.state === 'connected' && hostsStatus?.codex.state === 'connected';
+    if (!setupOpen || allConnected) {
       return;
     }
-    void refreshAntigravityStatusSilent({ force: true });
+    void refreshHostsStatusSilent({ force: true });
     const interval = window.setInterval(() => {
-      void refreshAntigravityStatusSilent({ force: true });
+      void refreshHostsStatusSilent({ force: true });
     }, 4000);
     return () => window.clearInterval(interval);
-  }, [setupOpen, antigravityStatus?.state, refreshAntigravityStatusSilent]);
+  }, [setupOpen, hostsStatus?.antigravity.state, hostsStatus?.codex.state, refreshHostsStatusSilent]);
 
   useEffect(() => {
     if (wsConnected) {
-      void refreshAntigravityStatusSilent();
+      void refreshHostsStatusSilent();
     }
-  }, [wsConnected, refreshAntigravityStatusSilent]);
+  }, [wsConnected, refreshHostsStatusSilent]);
 
   useEffect(() => {
     const api = window.antielement;
@@ -640,29 +836,35 @@ export const App: React.FC = () => {
     });
   }, [currentProject]);
 
-  const loadArtifactDesignSystem = useCallback(
-    async (projectId: string, artifactId: string) => {
-      if (!client) return;
-      setDsLoading(true);
-      try {
-        const res = await client.getArtifactDesignSystem(projectId, artifactId);
-        setDsState(res);
-      } catch {
-        setDsState(null);
-      } finally {
-        setDsLoading(false);
-      }
-    },
-    [client],
-  );
+  const loadArtifactDesignSystem = useCallback(async (projectId: string, artifactId: string) => {
+    const activeClient = clientRef.current;
+    if (!activeClient) return;
+    setDsLoading(true);
+    try {
+      const res = await activeClient.getArtifactDesignSystem(projectId, artifactId);
+      setDsState(res);
+    } catch {
+      setDsState(null);
+    } finally {
+      setDsLoading(false);
+    }
+  }, []);
 
   const loadArtifact = useCallback(
     async (opts?: { preserveState?: boolean }) => {
       const preserveState = Boolean(opts?.preserveState);
-      if (!client || !selectedProjectId || !selectedArtifactId) {
+      if (!selectedProjectId || !selectedArtifactId) {
+        loadedArtifactKeyRef.current = null;
+        hasUnsavedStyleEditsRef.current = false;
+        unpersistedStyleOpsRef.current.clear();
+        lastSyncedDiskRef.current = null;
         setArtifactDetail(null);
         setDsState(null);
         setActiveDsDoc(null);
+        return;
+      }
+      const activeClient = clientRef.current;
+      if (!activeClient) {
         return;
       }
       if (!preserveState) {
@@ -671,18 +873,35 @@ export const App: React.FC = () => {
       }
       setDialogError(null);
       try {
-        const detail = await client.getArtifact(selectedProjectId, selectedArtifactId);
+        const detail = await activeClient.getArtifact(selectedProjectId, selectedArtifactId);
+        if (
+          selectedProjectIdRef.current !== selectedProjectId ||
+          selectedArtifactIdRef.current !== selectedArtifactId
+        ) {
+          return;
+        }
         if (saveTimerRef.current !== null) {
           window.clearTimeout(saveTimerRef.current);
           saveTimerRef.current = null;
         }
         pendingStyleOpsRef.current.clear();
+        unpersistedStyleOpsRef.current.clear();
         styleUndoBaselineRef.current = null;
-        if (!preserveState) {
+        hasUnsavedStyleEditsRef.current = false;
+        persistSeqRef.current += 1;
+        loadedArtifactKeyRef.current = makeArtifactKey(selectedProjectId, selectedArtifactId);
+        const previousHtml = latestHtmlRef.current?.html ?? null;
+        if (!preserveState || (previousHtml !== null && previousHtml !== detail.html)) {
           historyRef.current = createEmptyHistory();
           setHistoryCounts({ undo: 0, redo: 0 });
         }
         setArtifactDetail(detail);
+        lastSyncedDiskRef.current = {
+          projectId: selectedProjectId,
+          artifactId: selectedArtifactId,
+          updatedAt: detail.meta.updatedAt,
+          html: detail.html,
+        };
         latestHtmlRef.current = {
           projectId: selectedProjectId,
           artifactId: selectedArtifactId,
@@ -713,6 +932,7 @@ export const App: React.FC = () => {
           },
         });
         if (!preserveState) {
+          loadedArtifactKeyRef.current = null;
           setArtifactDetail(null);
           setDsState(null);
         }
@@ -722,7 +942,7 @@ export const App: React.FC = () => {
         }
       }
     },
-    [client, selectedProjectId, selectedArtifactId, loadArtifactDesignSystem],
+    [selectedProjectId, selectedArtifactId, loadArtifactDesignSystem],
   );
 
   const loadWorkspaceFonts = useCallback(
@@ -776,10 +996,6 @@ export const App: React.FC = () => {
   useEffect(() => {
     syncDocumentWorkspaceFonts(document, workspaceFontAssets);
   }, [workspaceFontAssets]);
-
-  useEffect(() => {
-    void loadArtifact();
-  }, [loadArtifact]);
 
   useEffect(() => {
     if (!client) {
@@ -899,6 +1115,14 @@ export const App: React.FC = () => {
             );
             return;
           }
+          if (
+            hasUnsavedStyleEditsRef.current ||
+            pendingStyleOpsRef.current.size > 0 ||
+            unpersistedStyleOpsRef.current.size > 0
+          ) {
+            void persistLatestHtmlRef.current?.({ rebaseFromServer: true });
+            return;
+          }
           void loadArtifact({ preserveState: true });
         } else if (
           event.type === 'fonts.updated' &&
@@ -928,20 +1152,29 @@ export const App: React.FC = () => {
         ) {
           setArtifactDetail((prev) => (prev ? { ...prev, comments: event.comments } : prev));
         } else if (event.type === 'mcp.connected') {
-          setAntigravityStatus((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  mcpConnected: true,
-                  mcpLastSeenAt: event.lastSeenAt,
-                  mcpVerificationSource: 'heartbeat',
-                  state:
-                    prev.pluginInstalled && !prev.pluginDisabled ? 'connected' : prev.state,
-                }
-              : prev,
-          );
+          const connectedHost: AiHostId = event.host ?? 'antigravity';
+          setHostsStatus((prev) => {
+            if (!prev) {
+              return prev;
+            }
+            const cur = prev[connectedHost];
+            return {
+              ...prev,
+              [connectedHost]: {
+                ...cur,
+                mcpConnected: true,
+                mcpLastSeenAt: event.lastSeenAt,
+                mcpVerificationSource: 'heartbeat',
+                state: cur.pluginInstalled && !cur.pluginDisabled ? 'connected' : cur.state,
+              },
+            };
+          });
         } else if (event.type === 'mcp.disconnected') {
-          void refreshAntigravityStatusSilent({ force: true });
+          void refreshHostsStatusSilent({ force: true });
+        } else if (event.type === 'daemon.replacing') {
+          window.setTimeout(() => {
+            void handleDaemonFailover();
+          }, 300);
         } else if (event.type === 'agent.activity') {
           setAgentActivity(event.activity);
           if (!event.activity) {
@@ -983,6 +1216,9 @@ export const App: React.FC = () => {
         }
       },
       setWsConnected,
+      () => {
+        void handleDaemonFailover();
+      },
     );
     return dispose;
   }, [
@@ -996,7 +1232,8 @@ export const App: React.FC = () => {
     artifactDetail?.meta.kind,
     refreshProjects,
     sendCanvasCommand,
-    refreshAntigravityStatusSilent,
+    refreshHostsStatusSilent,
+    handleDaemonFailover,
   ]);
 
   useEffect(() => {
@@ -1636,6 +1873,16 @@ export const App: React.FC = () => {
     if (!snap || pendingStyleOpsRef.current.size === 0) {
       return;
     }
+    const mergedUnpersisted = mergePendingStyleOps(
+      unpersistedStyleOpsRef.current.values(),
+      pendingStyleOpsRef.current.values(),
+      { projectId: snap.projectId, artifactId: snap.artifactId },
+    );
+    unpersistedStyleOpsRef.current.clear();
+    for (const op of mergedUnpersisted) {
+      unpersistedStyleOpsRef.current.set(`${op.frameId}::${op.selector}`, op);
+    }
+
     let nextHtml = snap.html;
     for (const op of pendingStyleOpsRef.current.values()) {
       if (op.projectId !== snap.projectId || op.artifactId !== snap.artifactId) {
@@ -1672,42 +1919,152 @@ export const App: React.FC = () => {
     latestHtmlRef.current = { ...snap, html: nextHtml };
   }, []);
 
-  const persistLatestHtml = useCallback(async () => {
-    flushPendingStyleOpsToLatestHtml();
-    const snap = latestHtmlRef.current;
-    if (!client || !snap) {
+  const persistLatestHtml = useCallback(
+    async (opts?: { rebaseFromServer?: boolean }) => {
+      const editVersionAtStart = styleEditSeqRef.current;
+      flushPendingStyleOpsToLatestHtml();
+      const snap = latestHtmlRef.current;
+      const activeClient = clientRef.current;
+      if (!activeClient || !snap) {
+        return;
+      }
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      const saveSeq = ++persistSeqRef.current;
+      const styleOps = mergePendingStyleOps(
+        unpersistedStyleOpsRef.current.values(),
+        [],
+        { projectId: snap.projectId, artifactId: snap.artifactId },
+      );
+      const diskBase =
+        lastSyncedDiskRef.current &&
+        lastSyncedDiskRef.current.projectId === snap.projectId &&
+        lastSyncedDiskRef.current.artifactId === snap.artifactId
+          ? lastSyncedDiskRef.current
+          : null;
+
+      setSaveState('saving');
+      setSaveError(null);
+      try {
+        const result = await persistStyleEditsSafely({
+          client: activeClient,
+          projectId: snap.projectId,
+          artifactId: snap.artifactId,
+          localHtml: snap.html,
+          localBaseUpdatedAt: diskBase?.updatedAt ?? null,
+          localBaseHtml: diskBase?.html ?? snap.html,
+          styleOps,
+          rebaseFromServer: Boolean(opts?.rebaseFromServer),
+          beginSelfMutation,
+        });
+        lastSelfSavedRef.current = {
+          projectId: snap.projectId,
+          artifactId: snap.artifactId,
+          updatedAt: result.meta.updatedAt,
+        };
+        lastSyncedDiskRef.current = {
+          projectId: snap.projectId,
+          artifactId: snap.artifactId,
+          updatedAt: result.meta.updatedAt,
+          html: result.finalHtml,
+        };
+        const stillSameArtifact =
+          latestHtmlRef.current?.projectId === snap.projectId &&
+          latestHtmlRef.current?.artifactId === snap.artifactId;
+        if (result.rebased && result.remoteDetail && stillSameArtifact) {
+          const nextHistory = rebaseHistoryAfterExternalUpdate(
+            result.remoteDetail.html,
+            result.finalHtml,
+          );
+          historyRef.current = nextHistory;
+          styleUndoBaselineRef.current =
+            pendingStyleOpsRef.current.size > 0 ? result.finalHtml : null;
+          setHistoryCounts({
+            undo: nextHistory.past.length,
+            redo: nextHistory.future.length,
+          });
+          latestHtmlRef.current = {
+            projectId: snap.projectId,
+            artifactId: snap.artifactId,
+            html: result.finalHtml,
+          };
+          setArtifactDetail({
+            ...result.remoteDetail,
+            html: result.finalHtml,
+            meta: result.meta,
+          });
+        }
+        const stillCurrentAndClean =
+          persistSeqRef.current === saveSeq &&
+          styleEditSeqRef.current === editVersionAtStart &&
+          stillSameArtifact &&
+          pendingStyleOpsRef.current.size === 0 &&
+          saveTimerRef.current === null;
+        if (stillCurrentAndClean) {
+          unpersistedStyleOpsRef.current.clear();
+          hasUnsavedStyleEditsRef.current = false;
+          setSaveState('saved');
+        }
+      } catch (err) {
+        console.error('Failed to persist artifact edits:', err);
+        const stillCurrent =
+          persistSeqRef.current === saveSeq &&
+          latestHtmlRef.current?.projectId === snap.projectId &&
+          latestHtmlRef.current?.artifactId === snap.artifactId;
+        if (stillCurrent) {
+          hasUnsavedStyleEditsRef.current = true;
+          setSaveState('error');
+          setSaveError(sanitizeErrorForUser(err, 'save', localeRef.current).message);
+        }
+      }
+    },
+    [flushPendingStyleOpsToLatestHtml, beginSelfMutation],
+  );
+  persistLatestHtmlRef.current = persistLatestHtml;
+
+  useEffect(() => {
+    const action = decideArtifactActionOnClientOrSelectionChange({
+      hasClient: Boolean(client),
+      selectedProjectId,
+      selectedArtifactId,
+      loadedArtifactKey: loadedArtifactKeyRef.current,
+      hasUnsavedEdits: hasUnsavedStyleEditsRef.current,
+      hasPendingStyleOps:
+        pendingStyleOpsRef.current.size > 0 || unpersistedStyleOpsRef.current.size > 0,
+      hasPendingSaveTimer: saveTimerRef.current !== null,
+    });
+    if (action === 'clear') {
+      loadedArtifactKeyRef.current = null;
+      hasUnsavedStyleEditsRef.current = false;
+      unpersistedStyleOpsRef.current.clear();
+      lastSyncedDiskRef.current = null;
+      setArtifactDetail(null);
+      setDsState(null);
+      setActiveDsDoc(null);
       return;
     }
-    if (saveTimerRef.current !== null) {
-      window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
+    if (action === 'wait' || action === 'noop') {
+      return;
     }
-    setSaveState('saving');
-    setSaveError(null);
-    try {
-      const mutationId = beginSelfMutation();
-      const saved = await client.upsertArtifact(
-        snap.projectId,
-        snap.artifactId,
-        {
-          html: snap.html,
-        },
-        { mutationId },
-      );
-      lastSelfSavedRef.current = {
-        projectId: snap.projectId,
-        artifactId: snap.artifactId,
-        updatedAt: saved.meta.updatedAt,
-      };
-      setSaveState('saved');
-    } catch (err) {
-      console.error('Failed to persist artifact edits:', err);
-      setSaveState('error');
-      setSaveError(sanitizeErrorForUser(err, 'save', localeRef.current).message);
+    if (action === 'flush-pending') {
+      void persistLatestHtml({ rebaseFromServer: true });
+      return;
     }
-  }, [client, flushPendingStyleOpsToLatestHtml, beginSelfMutation]);
+    if (
+      hasUnsavedStyleEditsRef.current ||
+      pendingStyleOpsRef.current.size > 0 ||
+      unpersistedStyleOpsRef.current.size > 0 ||
+      saveTimerRef.current !== null
+    ) {
+      void persistLatestHtml({ rebaseFromServer: true });
+    }
+    void loadArtifact();
+  }, [client, selectedProjectId, selectedArtifactId, loadArtifact, persistLatestHtml]);
 
   const scheduleStyleSave = useCallback(() => {
+    hasUnsavedStyleEditsRef.current = true;
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
     }
@@ -1774,6 +2131,7 @@ export const App: React.FC = () => {
       }
       const opKey = `${frameId}::${selector}`;
       const prevOp = pendingStyleOpsRef.current.get(opKey);
+      styleEditSeqRef.current += 1;
       pendingStyleOpsRef.current.set(opKey, {
         projectId: currentProject.id,
         artifactId: artifactDetail.meta.id,
@@ -1896,6 +2254,7 @@ export const App: React.FC = () => {
       styleUndoBaselineRef.current = latestHtmlRef.current.html;
     }
     const opKey = `${selectedElement.frameId}::${selectedElement.selector}`;
+    styleEditSeqRef.current += 1;
     pendingStyleOpsRef.current.set(opKey, {
       projectId: currentProject.id,
       artifactId: artifactDetail.meta.id,
@@ -1926,7 +2285,11 @@ export const App: React.FC = () => {
   }, []);
 
   const handleReturnHome = useCallback(() => {
-    if (saveTimerRef.current !== null || pendingStyleOpsRef.current.size > 0) {
+    if (
+      hasUnsavedStyleEditsRef.current ||
+      saveTimerRef.current !== null ||
+      pendingStyleOpsRef.current.size > 0
+    ) {
       void persistLatestHtml();
     }
     setPropertiesOpen(false);
@@ -1937,7 +2300,11 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     const flushPendingOnLeave = () => {
-      if (saveTimerRef.current !== null || pendingStyleOpsRef.current.size > 0) {
+      if (
+        hasUnsavedStyleEditsRef.current ||
+        saveTimerRef.current !== null ||
+        pendingStyleOpsRef.current.size > 0
+      ) {
         void persistLatestHtml();
       }
     };
@@ -1965,7 +2332,11 @@ export const App: React.FC = () => {
         );
         return;
       }
-      if (saveTimerRef.current !== null || pendingStyleOpsRef.current.size > 0) {
+      if (
+        hasUnsavedStyleEditsRef.current ||
+        saveTimerRef.current !== null ||
+        pendingStyleOpsRef.current.size > 0
+      ) {
         await persistLatestHtml();
       }
       const rawHtml = latestHtmlRef.current?.html ?? artifactDetail.html;
@@ -2258,18 +2629,21 @@ export const App: React.FC = () => {
       successNotice?: string,
       opts?: { clearSelection?: boolean; recordHistory?: boolean; beforeHtml?: string },
     ): Promise<boolean> => {
-      if (!client || !currentProject || !artifactDetail) return false;
+      const activeClient = clientRef.current;
+      if (!activeClient || !currentProject || !artifactDetail) return false;
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
       }
       pendingStyleOpsRef.current.clear();
+      unpersistedStyleOpsRef.current.clear();
       styleUndoBaselineRef.current = null;
+      persistSeqRef.current += 1;
       setSaveState('saving');
       setSaveError(null);
       try {
         const mutationId = beginSelfMutation();
-        const saved = await client.upsertArtifact(
+        const saved = await activeClient.upsertArtifact(
           currentProject.id,
           artifactDetail.meta.id,
           {
@@ -2277,6 +2651,13 @@ export const App: React.FC = () => {
           },
           { mutationId },
         );
+        hasUnsavedStyleEditsRef.current = false;
+        lastSyncedDiskRef.current = {
+          projectId: currentProject.id,
+          artifactId: artifactDetail.meta.id,
+          updatedAt: saved.meta.updatedAt,
+          html: nextHtml,
+        };
         if (
           opts?.recordHistory !== false &&
           typeof opts?.beforeHtml === 'string' &&
@@ -3182,7 +3563,7 @@ export const App: React.FC = () => {
           wsConnected={wsConnected}
           daemonPort={daemonInfo?.port}
           daemonBaseUrl={client?.baseUrl}
-          antigravityStatus={antigravityStatus}
+          hostsStatus={hostsStatus}
           agentActivity={visibleAgentActivity}
           updateState={updateState}
           busyAction={busyAction}
@@ -3201,7 +3582,7 @@ export const App: React.FC = () => {
             setDroppedImportFile(file ?? null);
             setImportOpen(true);
           }}
-          onOpenAntigravityGuide={() => {
+          onOpenHostsGuide={() => {
             setSetupCheckError(null);
             setInstallNotice(null);
             setSetupOpen(true);
@@ -3219,15 +3600,20 @@ export const App: React.FC = () => {
           }}
           onImport={handleImportSubmit}
         />
-        <AntigravitySetupDialog
+        <AiHostsSetupDialog
           open={setupOpen}
-          status={antigravityStatus}
+          hosts={hostsStatus}
+          diagnostics={daemonDiagnostics}
           checking={setupChecking}
-          installing={installingPlugin}
+          installingHost={installingHost}
+          uninstallingHost={uninstallingHost}
+          restartingDaemon={restartingDaemon}
           checkError={setupCheckError}
           installNotice={installNotice}
-          onRecheck={handleRecheckAntigravity}
+          onRecheck={handleRecheckHosts}
           onInstallPlugin={handleInstallPlugin}
+          onUninstallPlugin={handleUninstallPlugin}
+          onRestartDaemon={handleRestartDaemon}
           onClose={() => setSetupOpen(false)}
         />
         {changelogDialog}
@@ -4039,6 +4425,9 @@ export const App: React.FC = () => {
 
             {notesOpen && artifactDetail && currentProject ? (
               <NotesDrawer
+                projectId={currentProject.id}
+                projectName={currentProject.name}
+                artifactId={artifactDetail.meta.id}
                 artifactTitle={artifactDetail.meta.title}
                 comments={artifactDetail.comments}
                 showOpen={showOpenComments}

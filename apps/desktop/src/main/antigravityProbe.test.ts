@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  inferMcpCommandHost,
   isAntielementMcpCommandLine,
   parseUnixPsOutput,
   parseWindowsProcessOutput,
   probeRunningMcpProcess,
+  probeRunningMcpProcessesByHost,
 } from './antigravityProbe.js';
 
 describe('antigravityProbe', () => {
@@ -89,5 +91,39 @@ describe('antigravityProbe', () => {
       },
     });
     expect(winResult).toEqual({ running: true, pid: 8888 });
+  });
+
+  it('separates running Antigravity and Codex MCP server processes by host', async () => {
+    expect(
+      inferMcpCommandHost(
+        '/usr/local/bin/node /Users/kirei/.antielement-design/runtime/mcp-server/dist/index.mjs --client codex',
+      ),
+    ).toBe('codex');
+    expect(
+      inferMcpCommandHost(
+        '/usr/local/bin/node /Users/kirei/.gemini/config/plugins/antielement-design/mcp-server/dist/index.mjs',
+      ),
+    ).toBe('antigravity');
+
+    const byHost = await probeRunningMcpProcessesByHost({
+      platform: 'darwin',
+      currentPid: 100,
+      candidateDirs: [
+        '/Users/kirei/.gemini/config/plugins/antielement-design',
+        '/Users/kirei/.antielement-design/runtime',
+      ],
+      execFileFn: async () => ({
+        stdout: [
+          '1201 /usr/local/bin/node /Users/kirei/.gemini/config/plugins/antielement-design/mcp-server/dist/index.mjs',
+          '1202 /usr/local/bin/node /Users/kirei/.antielement-design/runtime/mcp-server/dist/index.mjs --client codex',
+        ].join('\n'),
+        stderr: '',
+      }),
+    });
+
+    expect(byHost).toEqual({
+      antigravity: { running: true, pid: 1201 },
+      codex: { running: true, pid: 1202 },
+    });
   });
 });

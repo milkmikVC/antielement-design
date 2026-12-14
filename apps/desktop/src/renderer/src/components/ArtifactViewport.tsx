@@ -837,6 +837,14 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
               />
             )}
 
+            {agentActivity.host ? (
+              <span className="shrink-0 rounded-full border border-border bg-surface/90 px-2 py-0.5 text-[10.5px] font-semibold text-muted-foreground">
+                {agentActivity.host === 'codex'
+                  ? t('agent.hostCodex')
+                  : t('agent.hostAntigravity')}
+              </span>
+            ) : null}
+
             <span className="truncate">{activityLabel}</span>
 
             {isAgentWorking && activityTargetFrameTitle ? (

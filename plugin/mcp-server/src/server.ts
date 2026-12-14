@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { APP_VERSION, BUILTIN_CURATED_FONTS } from '@antielement/shared';
+import { APP_VERSION, BUILTIN_CURATED_FONTS, type AiHostId } from '@antielement/shared';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
@@ -10,11 +10,34 @@ import { createDaemonProxy, DaemonUnavailableError } from './daemonProxy.js';
 export const STUDIO_PANE_URI = 'ui://antielement/studio-pane.html';
 export const STUDIO_PANE_MIME = 'text/html;profile=mcp-app';
 
+const STUDIO_ICON_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none">' +
+  '<defs><linearGradient id="ae-bg" x1="0" y1="0" x2="0" y2="1">' +
+  '<stop offset="0%" stop-color="#ffffff"/><stop offset="100%" stop-color="#f1f2f4"/>' +
+  '</linearGradient></defs>' +
+  '<rect x="0.5" y="0.5" width="99" height="99" rx="22" fill="url(#ae-bg)" stroke="#111318" stroke-opacity="0.11" stroke-width="1"/>' +
+  '<path d="M 32.32 32.32 A 25 25 0 1 1 25 50" fill="none" stroke="#111318" stroke-width="11.5" stroke-linecap="butt"/>' +
+  '<rect x="19.25" y="44.25" width="40.75" height="11.5" fill="#c86446"/>' +
+  '</svg>';
+const STUDIO_ICON_DATA_URI = `data:image/svg+xml;base64,${Buffer.from(STUDIO_ICON_SVG, 'utf8').toString('base64')}`;
+
+const STUDIO_PANE_RESOURCE_META = {
+  ui: {
+    prefersBorder: false,
+  },
+  'openai/ui': {
+    preferredDisplayMode: 'fullscreen',
+    availableDisplayModes: ['inline', 'fullscreen'],
+  },
+} as const;
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export interface StudioMcpServerOptions {
   homeDir?: string;
   uiHtmlPath?: string;
+  clientHost?: AiHostId;
+  instanceId?: string;
 }
 
 function toolError(error: unknown): CallToolResult {
@@ -41,11 +64,23 @@ async function runTool(fn: () => Promise<CallToolResult>): Promise<CallToolResul
 }
 
 export function createStudioMcpServer(options: StudioMcpServerOptions = {}): McpServer {
-  const proxy = createDaemonProxy(options.homeDir);
+  const proxy = createDaemonProxy({
+    homeDir: options.homeDir,
+    clientHost: options.clientHost,
+    instanceId: options.instanceId,
+  });
 
   const server = new McpServer({
     name: 'antielement-design-studio',
+    title: 'Antielement Studio',
     version: APP_VERSION,
+    icons: [
+      {
+        src: STUDIO_ICON_DATA_URI,
+        mimeType: 'image/svg+xml',
+        sizes: ['any'],
+      },
+    ],
   });
 
   server.registerResource(
@@ -55,11 +90,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
       title: 'Antielement Studio Pane',
       description: 'Live artifact preview and pending canvas comment bridge for Antielement Design.',
       mimeType: STUDIO_PANE_MIME,
-      _meta: {
-        ui: {
-          prefersBorder: false,
-        },
-      },
+      _meta: { ...STUDIO_PANE_RESOURCE_META },
     },
     async () => {
       const htmlPath =
@@ -73,6 +104,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
             uri: STUDIO_PANE_URI,
             mimeType: STUDIO_PANE_MIME,
             text: html,
+            _meta: { ...STUDIO_PANE_RESOURCE_META },
           },
         ],
       };
@@ -885,10 +917,14 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     {
       title: 'Antielement Studio',
       description:
-        'Open the Antielement Studio side pane to preview artifacts and send open canvas comments directly back into the active conversation.',
+        'Open the Antielement Studio side pane / thread tab (supported in Antigravity sidebar and ChatGPT / Codex thread & global panels) to switch projects and artifacts, jump to the Electron desktop canvas, and send pinned canvas comments directly back into the active conversation.',
       inputSchema: {
         projectId: z.string().optional(),
         artifactId: z.string().optional(),
+      },
+      annotations: {
+        title: 'Antielement Studio',
+        readOnlyHint: true,
       },
       _meta: {
         ui: {
@@ -899,6 +935,9 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
             { type: 'aux_pane', title: 'Antielement Studio' },
             { type: 'global', title: 'Antielement Studio' },
           ],
+        },
+        'openai/ui': {
+          entrypoints: [{ type: 'thread' }, { type: 'global' }],
         },
       },
     },

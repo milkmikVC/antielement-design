@@ -6,6 +6,9 @@ import { Button } from './ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
 
 interface NotesDrawerProps {
+  projectId: string;
+  projectName: string;
+  artifactId: string;
   artifactTitle: string;
   comments: CommentItem[];
   showOpen: boolean;
@@ -19,7 +22,19 @@ interface NotesDrawerProps {
   onDeleteComment: (commentId: string) => Promise<void>;
 }
 
+function formatCommentAnchorForPrompt(c: CommentItem): string {
+  const parts: string[] = [];
+  if (c.anchor.frameId) parts.push(`frame="${c.anchor.frameId}"`);
+  if (c.anchor.dcId) parts.push(`data-dc-id="${c.anchor.dcId}"`);
+  else if (c.anchor.selector) parts.push(c.anchor.selector);
+  else parts.push(`${Math.round(c.anchor.xRatio * 100)}%,${Math.round(c.anchor.yRatio * 100)}%`);
+  return parts.join(' ');
+}
+
 export const NotesDrawer: React.FC<NotesDrawerProps> = ({
+  projectId,
+  projectName,
+  artifactId,
   artifactTitle,
   comments,
   showOpen,
@@ -34,12 +49,48 @@ export const NotesDrawer: React.FC<NotesDrawerProps> = ({
 }) => {
   const { t } = useI18n();
   const [busyCommentId, setBusyCommentId] = useState<string | null>(null);
+  const [copiedPrompt, setCopiedPrompt] = useState(false);
 
-  const openCount = useMemo(
-    () => comments.filter((c) => c.status === 'open').length,
+  const openComments = useMemo(
+    () => comments.filter((c) => c.status === 'open'),
     [comments],
   );
+  const openCount = openComments.length;
   const resolvedCount = comments.length - openCount;
+
+  const handleCopyPromptForAi = async () => {
+    if (openComments.length === 0) {
+      return;
+    }
+    const lines = openComments.map(
+      (c, idx) =>
+        `${idx + 1}. [project="${projectId}" artifact="${artifactId}" ${formatCommentAnchorForPrompt(c)} commentId="${c.id}"]: ${c.body}`,
+    );
+    const prompt = `${t('notes.copyPromptHeader', {
+      projectName,
+      projectId,
+      artifactId,
+    })}\n\n${lines.join('\n')}`;
+
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(prompt);
+      } else {
+        const el = document.createElement('textarea');
+        el.value = prompt;
+        el.style.position = 'fixed';
+        el.style.opacity = '0';
+        document.body.appendChild(el);
+        el.select();
+        document.execCommand('copy');
+        document.body.removeChild(el);
+      }
+      setCopiedPrompt(true);
+      window.setTimeout(() => setCopiedPrompt(false), 2200);
+    } catch {
+      // Clipboard unavailable.
+    }
+  };
 
   const visibleComments = useMemo(
     () =>
@@ -149,6 +200,35 @@ export const NotesDrawer: React.FC<NotesDrawerProps> = ({
             <TooltipContent>
               {showResolved ? t('notes.hideResolvedTooltip') : t('notes.showResolvedTooltip')}
             </TooltipContent>
+          </Tooltip>
+        </div>
+      ) : null}
+
+      {openCount > 0 ? (
+        <div className="shrink-0 border-b border-border px-4 py-2.5">
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant="default"
+                size="sm"
+                onClick={() => void handleCopyPromptForAi()}
+                className={`h-8 w-full justify-center rounded-lg text-[12px] font-medium ${
+                  copiedPrompt
+                    ? 'border-success/35 bg-success/10 text-success hover:bg-success/15'
+                    : 'border-border-strong bg-surface hover:bg-surface-elevated'
+                }`}
+              >
+                <Icon
+                  icon={copiedPrompt ? 'heroicons:check' : 'heroicons:clipboard-document'}
+                  className="h-3.5 w-3.5 shrink-0"
+                />
+                <span className="truncate">
+                  {copiedPrompt ? t('notes.copiedForAi') : t('notes.copyForAi')}
+                </span>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>{t('notes.copyForAiTooltip')}</TooltipContent>
           </Tooltip>
         </div>
       ) : null}
