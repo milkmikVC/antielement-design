@@ -176,7 +176,12 @@ if (isMainModule()) {
     `[antielement-daemon] listening on http://${daemon.info.host}:${daemon.info.port} (pid=${daemon.info.pid}, proto=v${daemon.info.protocolVersion})`,
   );
 
+  let shutdownStarted = false;
   const shutdown = async () => {
+    if (shutdownStarted) {
+      return;
+    }
+    shutdownStarted = true;
     await daemon?.close();
     process.exit(0);
   };

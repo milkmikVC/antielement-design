@@ -2819,4 +2819,67 @@ describe('local daemon server', () => {
       renameSpy.mockRestore();
     }
   });
+
+  it('waits for writes exceeding drainTimeoutMs to finish cleanly during voluntary daemon.close() (CLI SIGTERM / desktop quit)', async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'antielement-voluntary-close-'));
+    tempDirs.push(homeDir);
+    const daemon = await startDaemon({
+      port: 0,
+      homeDir,
+      mode: 'desktop-dev',
+      drainTimeoutMs: 300,
+    });
+    daemons.push(daemon);
+    const baseUrl = `http://${daemon.info.host}:${daemon.info.port}`;
+
+    const projRes = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'quit-proj', name: 'Quit Project' }),
+    });
+    expect(projRes.status).toBe(201);
+
+    // Delay manifest.json rename by 750ms (> 300ms drainTimeoutMs) to simulate an 11s write on SIGTERM/quit.
+    const realRename = fs.rename.bind(fs);
+    const manifestPath = path.join(homeDir, 'projects', 'quit-proj', 'manifest.json');
+    const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async (oldPath, newPath) => {
+      if (String(newPath) === manifestPath) {
+        await new Promise((r) => setTimeout(r, 750));
+      }
+      return realRename(oldPath, newPath);
+    });
+
+    try {
+      const writePromise = fetch(`${baseUrl}/api/projects/quit-proj/artifacts/slow-quit-art`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Slow Quit Write',
+          html: '<!doctype html><html><body>Persisted Before Exit</body></html>',
+        }),
+      });
+
+      await new Promise((r) => setTimeout(r, 50));
+      const closeStart = Date.now();
+      const closePromise = daemon.close();
+
+      const [writeRes] = await Promise.all([writePromise, closePromise]);
+      const closeElapsed = Date.now() - closeStart;
+
+      expect(writeRes.status).toBe(200);
+      expect(closeElapsed).toBeGreaterThanOrEqual(650);
+
+      const diskManifest = JSON.parse(await fs.readFile(manifestPath, 'utf8')) as ProjectManifest;
+      expect(diskManifest.artifacts.some((a) => a.id === 'slow-quit-art')).toBe(true);
+      const htmlOnDisk = await fs.readFile(
+        path.join(homeDir, 'projects', 'quit-proj', 'artifacts', 'slow-quit-art', 'index.html'),
+        'utf8',
+      );
+      expect(htmlOnDisk).toContain('Persisted Before Exit');
+      const entries = await fs.readdir(path.join(homeDir, 'projects', 'quit-proj'));
+      expect(entries.some((f) => f.endsWith('.tmp'))).toBe(false);
+    } finally {
+      renameSpy.mockRestore();
+    }
+  });
 });

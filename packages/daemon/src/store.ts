@@ -149,7 +149,8 @@ export async function waitForPendingProjectLocks(
   timeoutMs = 10_000,
 ): Promise<boolean> {
   const prefix = homeDir !== undefined ? `${homeDir}::` : null;
-  const deadline = Date.now() + Math.max(100, timeoutMs);
+  const bounded = Number.isFinite(timeoutMs);
+  const deadline = bounded ? Date.now() + Math.max(100, timeoutMs) : Number.POSITIVE_INFINITY;
 
   while (true) {
     const pending: Promise<void>[] = [];
@@ -160,6 +161,10 @@ export async function waitForPendingProjectLocks(
     }
     if (pending.length === 0) {
       return true;
+    }
+    if (!bounded) {
+      await Promise.allSettled(pending);
+      continue;
     }
     const remaining = deadline - Date.now();
     if (remaining <= 0) {

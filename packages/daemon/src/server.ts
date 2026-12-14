@@ -2203,16 +2203,26 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
       return closePromise;
     }
     const refuseOnDrainTimeout = Boolean(closeOpts?.refuseOnDrainTimeout);
-    const effectiveDrainTimeoutMs = Math.max(
-      100,
-      closeOpts?.drainTimeoutMs ?? drainTimeoutMs,
-    );
+    // For voluntary exit (CLI SIGINT/SIGTERM, Electron before-quit), wait until all in-flight
+    // writes complete instead of truncating mid-write at drainTimeoutMs. Only bounded takeover
+    // shutdowns (refuseOnDrainTimeout=true) enforce a finite deadline and refuse shutdown if busy.
+    const useBoundedDrain =
+      refuseOnDrainTimeout || closeOpts?.drainTimeoutMs !== undefined;
+    const effectiveDrainTimeoutMs = useBoundedDrain
+      ? Math.max(100, closeOpts?.drainTimeoutMs ?? drainTimeoutMs)
+      : Number.POSITIVE_INFINITY;
     shuttingDown = true;
     const p = (async () => {
       // Drain all in-flight HTTP write handlers and project write locks BEFORE closing sockets
       // or removing discovery files, so an active artifact/manifest write never gets truncated.
-      const drainDeadline = Date.now() + effectiveDrainTimeoutMs;
-      while (inFlightRequests.size > 0 && Date.now() < drainDeadline) {
+      const drainDeadline = useBoundedDrain
+        ? Date.now() + effectiveDrainTimeoutMs
+        : Number.POSITIVE_INFINITY;
+      while (inFlightRequests.size > 0 && (!useBoundedDrain || Date.now() < drainDeadline)) {
+        if (!useBoundedDrain) {
+          await Promise.allSettled([...inFlightRequests]);
+          continue;
+        }
         const remaining = drainDeadline - Date.now();
         if (remaining <= 0) {
           break;
@@ -2232,10 +2242,10 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
           break;
         }
       }
-      const lockRemaining = drainDeadline - Date.now();
-      const locksDrained =
-        lockRemaining > 0
-          ? await waitForPendingProjectLocks(homeDir, lockRemaining)
+      const locksDrained = !useBoundedDrain
+        ? await waitForPendingProjectLocks(homeDir, Number.POSITIVE_INFINITY)
+        : drainDeadline - Date.now() > 0
+          ? await waitForPendingProjectLocks(homeDir, drainDeadline - Date.now())
           : !hasPendingProjectLocks(homeDir);
       const requestsDrained = inFlightRequests.size === 0;
 
