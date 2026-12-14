@@ -114,6 +114,13 @@ describe('studio MCP server end-to-end', () => {
           { type: 'global', title: 'Antielement Studio' },
         ],
       },
+      'openai/ui': {
+        entrypoints: [{ type: 'thread' }, { type: 'global' }],
+      },
+    });
+    expect(openPane?.annotations).toMatchObject({
+      title: 'Antielement Studio',
+      readOnlyHint: true,
     });
 
     for (const appTool of ['app_get_studio_state', 'app_update_comment_status']) {
@@ -126,6 +133,13 @@ describe('studio MCP server end-to-end', () => {
     expect(res.contents[0]).toMatchObject({
       uri: STUDIO_PANE_URI,
       mimeType: STUDIO_PANE_MIME,
+      _meta: {
+        ui: { prefersBorder: false },
+        'openai/ui': {
+          preferredDisplayMode: 'fullscreen',
+          availableDisplayModes: ['inline', 'fullscreen'],
+        },
+      },
     });
     const text = (res.contents[0] as { text?: string }).text ?? '';
     expect(text).toContain('Antielement Studio');

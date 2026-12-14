@@ -68,6 +68,7 @@ export interface DaemonHealth {
 export interface StudioStatePayload {
   daemonOnline: boolean;
   daemonInfo?: DaemonInfo;
+  clientHost?: AiHostId;
   appLocale?: SupportedLocale;
   projects: ProjectManifest[];
   activeProjectId?: string;
@@ -733,6 +734,7 @@ export function createDaemonProxy(homeDirOrOptions?: string | DaemonProxyOptions
           return {
             daemonOnline: true,
             daemonInfo: info,
+            clientHost,
             ...(appLocale ? { appLocale } : {}),
             projects,
           };
@@ -757,6 +759,7 @@ export function createDaemonProxy(homeDirOrOptions?: string | DaemonProxyOptions
         return {
           daemonOnline: true,
           daemonInfo: info,
+          clientHost,
           ...(appLocale ? { appLocale } : {}),
           projects,
           activeProjectId,
@@ -768,6 +771,7 @@ export function createDaemonProxy(homeDirOrOptions?: string | DaemonProxyOptions
         return {
           daemonOnline: false,
           daemonInfo: error instanceof DaemonUnavailableError ? error.daemonInfo : undefined,
+          clientHost,
           ...(persistedLocale ? { appLocale: persistedLocale } : {}),
           projects: [],
           error: error instanceof Error ? error.message : String(error),

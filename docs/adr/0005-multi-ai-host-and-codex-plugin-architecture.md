@@ -32,7 +32,7 @@ Accepted（扩展 [ADR-0003](./0003-antigravity-as-sole-ai-brain.md)）
    - `.mcp.json` 指向 `~/.antielement-design/runtime/` 启动器并显式声明 `env_vars` 白名单。
 4. **离线探测与批注闭环补齐**：
    - 桌面端离线读取 `~/.codex/config.toml` 与 `~/.codex/plugins/cache/` 探测安装与版本状态（不走联网 CLI 轮询），结合 Daemon 心跳与 `--client codex` 进程探测区分 `configured`（已就绪待对话唤醒）与 `connected`（会话活跃）；
-   - 在保留 Antigravity `aux_pane` 一键 `app.sendMessage()` 的同时，于 Electron 桌面端 `NotesDrawer` 提供**一键复制结构化批注 Prompt**，让无 `aux_pane` 的 Codex（及未开侧栏的 Antigravity）同样具备无损批注迭代闭环。
+   - 在 `open_studio_pane` 与 `ui://antielement/studio-pane.html` 上同时声明 `com.google.antigravity/ui`（`aux_pane` / `global`）与 `openai/ui`（`thread` / `global` + `preferredDisplayMode: "fullscreen"`）双宿主 MCP App 入口，使 Antigravity 与 Codex 桌面端均可打开独立侧栏 Tab 联动画布并一键 `sendMessage()` 回传批注；同时在 Electron 桌面端 `NotesDrawer` 保留**一键复制结构化批注 Prompt**，兼顾纯 CLI 场景。
 5. **完整进程与连接治理（防脑裂、自动接管、故障转移）**：
    - 桌面端启用 `app.requestSingleInstanceLock()` 防止同源重复启动；
    - Local Daemon 启动握手受跨进程排他锁 `~/.antielement-design/daemon.lock`（含死 PID/陈旧锁恢复）保护；公开服务发现文件 `daemon.json` 仅持久化 `instanceId`、`protocolVersion`（当前 `2`）、`mode` 等非敏感信息，私有 `controlToken` 隔离保存于 `0600` 权限的 `~/.antielement-design/daemon-control.json` 且永不向 MCP Server 或 AI 宿主透出；`removeDaemonInfo` 与 `removeDaemonControlSecret` 均双重校验 `pid + instanceId` 防误删；

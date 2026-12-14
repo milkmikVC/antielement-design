@@ -98,7 +98,7 @@
 
 ## 4. MCP 工具与多宿主 Skills 契约（Antigravity / Codex）
 
-同一套 5 个设计 Skills 与共享 MCP Server 同时服务于 Antigravity 插件与 ChatGPT / Codex 原生插件（详见 [ADR-0005](../adr/0005-multi-ai-host-and-codex-plugin-architecture.md)）。其中 Antigravity 额外启用 MCP App 侧栏资源 `ui://antielement/studio-pane.html` 与 `open_studio_pane` 工具；Codex 插件自动跳过仅适用于 AGY 的 `open_studio_pane`，并通过 `ANTIELEMENT_CLIENT=codex`（或 `--client codex`）标识自身宿主身份。
+同一套 5 个设计 Skills 与共享 MCP Server 同时服务于 Antigravity 插件与 ChatGPT / Codex 原生插件（详见 [ADR-0005](../adr/0005-multi-ai-host-and-codex-plugin-architecture.md)）。MCP App 侧栏资源 `ui://antielement/studio-pane.html` 与 `open_studio_pane` 工具同时声明了 Antigravity（`_meta["com.google.antigravity/ui"]`: `aux_pane` / `global`）与 OpenAI / Codex（`_meta["openai/ui"]`: `thread` / `global`）双宿主入口，并按宿主自动切换批注指令前缀（`/design-comments` 与 `$design-comments`）；Codex 插件通过 `ANTIELEMENT_CLIENT=codex`（或 `--client codex`）标识自身宿主身份。
 
 ### 4.1 核心 Skills（5 个）
 
@@ -119,7 +119,7 @@
   - 字体系统：`list_fonts`（返回工作区/设计系统字体以及 12 款开箱即用的预置中英精选字体清单，Agent 可直接在 CSS `font-family` 引用预置字体而无需注入）、`inject_fonts`（为额外自定义/品牌字体支持 `project` / `artifact` 作用域注入本地字体路径 `sourcePath`、Base64、`https://` `fontUrl`、`googleFont` 或 `cssUrl`，实时推送至桌面端选字器与画布）、`remove_font`
   - Artifact 管理与实时状态：`get_artifact`（除源码、`EDITMODE`、批注与锁外，显式解析并返回用户在桌面端手动修改的元素样式覆盖 `styleOverrides`）、`upsert_artifact`、`patch_artifact_frame`（局部替换或追加单个 `[data-ae-frame]` 画板，保留未改动画板、`EDITMODE` 与锁定区域；MCP 写入默认自动保留省略的 `<style data-ae-overrides="1">` 用户手动样式覆盖，除非显式传 `preserveStyleOverrides: false`）、`patch_artifact_editmode`、`delete_artifact`、`open_artifact`（先比对桌面端当前活跃画布，若已在目标 Artifact 则跳过跳转且不重置缩放/平移/视图状态，否则跳转打开目标 Artifact 与可选 `[data-ae-frame]`）、`set_canvas_activity`（向桌面端画布广播 Agent 实时工作进度与目标画板，写操作落盘时自动流转为更新完成动效并支持安全 TTL 自动回收）
   - 导入与批注联动：`import_claude_bundle`、`list_comments`、`resolve_comment`
-  - 侧边栏入口：`open_studio_pane`（声明 `aux_pane` 与 `global` entrypoints，关联 `ui://antielement/studio-pane.html`）
+  - 侧边栏入口：`open_studio_pane`（同时声明 `com.google.antigravity/ui` 的 `aux_pane`/`global` 与 `openai/ui` 的 `thread`/`global` 入口，关联 `ui://antielement/studio-pane.html`，支持切项目/设计稿、一键唤起桌面端画布与批注回传对话）
 - **App 专用工具（2 个，`_meta.ui.visibility: ["app"]`）**：`app_get_studio_state`、`app_update_comment_status`
 
 ---
