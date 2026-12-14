@@ -72,6 +72,7 @@ import {
   popRedo,
   popUndo,
   pushHistory,
+  rebaseHistoryAfterExternalUpdate,
   type ArtifactHistoryState,
 } from './lib/artifactHistory';
 import {
@@ -889,7 +890,8 @@ export const App: React.FC = () => {
         hasUnsavedStyleEditsRef.current = false;
         persistSeqRef.current += 1;
         loadedArtifactKeyRef.current = makeArtifactKey(selectedProjectId, selectedArtifactId);
-        if (!preserveState) {
+        const previousHtml = latestHtmlRef.current?.html ?? null;
+        if (!preserveState || (previousHtml !== null && previousHtml !== detail.html)) {
           historyRef.current = createEmptyHistory();
           setHistoryCounts({ undo: 0, redo: 0 });
         }
@@ -1972,6 +1974,17 @@ export const App: React.FC = () => {
           latestHtmlRef.current?.projectId === snap.projectId &&
           latestHtmlRef.current?.artifactId === snap.artifactId;
         if (result.rebased && result.remoteDetail && stillSameArtifact) {
+          const nextHistory = rebaseHistoryAfterExternalUpdate(
+            result.remoteDetail.html,
+            result.finalHtml,
+          );
+          historyRef.current = nextHistory;
+          styleUndoBaselineRef.current =
+            pendingStyleOpsRef.current.size > 0 ? result.finalHtml : null;
+          setHistoryCounts({
+            undo: nextHistory.past.length,
+            redo: nextHistory.future.length,
+          });
           latestHtmlRef.current = {
             projectId: snap.projectId,
             artifactId: snap.artifactId,

@@ -56,6 +56,7 @@ import {
   getProjectDesignSystemPackage,
   getProjectManifest,
   getProjectSnapshot,
+  hasPendingProjectLocks,
   injectWorkspaceFonts,
   isProjectDesignSystemLocked,
   listComments,
@@ -285,6 +286,7 @@ async function waitForDaemonStopped(
 ): Promise<boolean> {
   const deadline = Date.now() + Math.max(200, timeoutMs);
   const url = `http://${info.host}:${info.port}/healthz`;
+  let sawDraining = false;
   while (Date.now() < deadline) {
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
@@ -300,6 +302,12 @@ async function waitForDaemonStopped(
         }
         if (info.instanceId && json?.instanceId && json.instanceId !== info.instanceId) {
           return true;
+        }
+        if (json?.draining === true) {
+          sawDraining = true;
+        } else if (sawDraining) {
+          // Daemon explicitly aborted shutdown after drain timeout to protect an active write.
+          return false;
         }
       }
       // Non-2xx (e.g. 503 draining or 500 under load) or matching live instance -> still running.
@@ -526,7 +534,16 @@ function parseOptionalPidHeader(raw: string | string[] | undefined): number | nu
 export interface DaemonInstance {
   info: DaemonInfo;
   broadcast: (event: DaemonWsEvent) => void;
-  close: () => Promise<void>;
+  close: (options?: { refuseOnDrainTimeout?: boolean; drainTimeoutMs?: number }) => Promise<void>;
+}
+
+export class DaemonDrainTimeoutError extends Error {
+  constructor(
+    message = 'Daemon refused to shut down because project writes are still in progress.',
+  ) {
+    super(message);
+    this.name = 'DaemonDrainTimeoutError';
+  }
 }
 
 class HttpRequestError extends Error {
@@ -720,7 +737,9 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
   let activeContext: ActiveStudioContext | null = null;
   let persistedLocale: SupportedLocale | undefined = (await readStudioSettings(homeDir))?.locale;
   let shuttingDown = false;
-  let closeHandle: (() => Promise<void>) | null = null;
+  let closeHandle:
+    | ((options?: { refuseOnDrainTimeout?: boolean; drainTimeoutMs?: number }) => Promise<void>)
+    | null = null;
   const mcpClients = new Map<
     string,
     {
@@ -1074,9 +1093,21 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
           ...(replacedByVersion ? { replacedByVersion } : {}),
         });
         setImmediate(() => {
-          void (closeHandle ? closeHandle() : Promise.resolve()).finally(() => {
-            options.onExternalShutdown?.(reason);
-          });
+          const handle = closeHandle;
+          if (!handle) {
+            return;
+          }
+          void handle({ refuseOnDrainTimeout: true })
+            .then(() => {
+              options.onExternalShutdown?.(reason);
+            })
+            .catch((err) => {
+              if (err instanceof DaemonDrainTimeoutError) {
+                console.warn(`[antielement-daemon] ${err.message}`);
+                return;
+              }
+              console.error('[antielement-daemon] Graceful shutdown error:', err);
+            });
         });
       }
       sendJson(res, 200, { ok: true, pid: process.pid, instanceId });
@@ -2160,17 +2191,27 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
   await writeDaemonInfo(info, homeDir);
 
   let closePromise: Promise<void> | null = null;
-  const close = (): Promise<void> => {
+  let closedFinal = false;
+  const close = (closeOpts?: {
+    refuseOnDrainTimeout?: boolean;
+    drainTimeoutMs?: number;
+  }): Promise<void> => {
+    if (closedFinal) {
+      return Promise.resolve();
+    }
     if (closePromise) {
       return closePromise;
     }
+    const refuseOnDrainTimeout = Boolean(closeOpts?.refuseOnDrainTimeout);
+    const effectiveDrainTimeoutMs = Math.max(
+      100,
+      closeOpts?.drainTimeoutMs ?? drainTimeoutMs,
+    );
     shuttingDown = true;
-    closePromise = (async () => {
-      clearInterval(pruneTimer);
-
+    const p = (async () => {
       // Drain all in-flight HTTP write handlers and project write locks BEFORE closing sockets
       // or removing discovery files, so an active artifact/manifest write never gets truncated.
-      const drainDeadline = Date.now() + drainTimeoutMs;
+      const drainDeadline = Date.now() + effectiveDrainTimeoutMs;
       while (inFlightRequests.size > 0 && Date.now() < drainDeadline) {
         const remaining = drainDeadline - Date.now();
         if (remaining <= 0) {
@@ -2191,8 +2232,25 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
           break;
         }
       }
-      const lockRemaining = Math.max(100, drainDeadline - Date.now());
-      await waitForPendingProjectLocks(homeDir, lockRemaining);
+      const lockRemaining = drainDeadline - Date.now();
+      const locksDrained =
+        lockRemaining > 0
+          ? await waitForPendingProjectLocks(homeDir, lockRemaining)
+          : !hasPendingProjectLocks(homeDir);
+      const requestsDrained = inFlightRequests.size === 0;
+
+      if (refuseOnDrainTimeout && (!requestsDrained || !locksDrained)) {
+        // Active writes are still executing past the drain timeout: refuse to terminate so the
+        // in-flight write completes atomically without leaving an orphaned HTML or empty manifest.
+        shuttingDown = false;
+        closePromise = null;
+        throw new DaemonDrainTimeoutError(
+          `Daemon refused to shut down after ${effectiveDrainTimeoutMs}ms because writes are still in progress.`,
+        );
+      }
+
+      closedFinal = true;
+      clearInterval(pruneTimer);
 
       for (const entry of activitiesByKey.values()) {
         clearTimeout(entry.timer);
@@ -2219,7 +2277,8 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
         server.close((err) => (err ? reject(err) : resolve()));
       });
     })();
-    return closePromise;
+    closePromise = p;
+    return p;
   };
   closeHandle = close;
 

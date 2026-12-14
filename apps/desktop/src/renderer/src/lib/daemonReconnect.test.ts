@@ -5,6 +5,13 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { startDaemon, type DaemonInstance } from '@antielement/daemon';
 import { createDaemonClient } from '../api/daemonClient.js';
 import {
+  popRedo,
+  popUndo,
+  pushHistory,
+  createEmptyHistory,
+  rebaseHistoryAfterExternalUpdate,
+} from './artifactHistory.js';
+import {
   decideArtifactActionOnClientOrSelectionChange,
   makeArtifactKey,
   persistStyleEditsSafely,
@@ -191,10 +198,34 @@ describe('persistStyleEditsSafely', () => {
     });
 
     expect(res.rebased).toBe(true);
+    expect(res.remoteDetail).toBeDefined();
     const saved = await clientB.getArtifact('p1', 'landing');
     expect(saved.html).toContain('New from Codex');
     expect(saved.html).not.toContain('Original');
     expect(saved.html).toContain('color: #ff0000 !important;');
+
+    // P1 (Round 3): Reconciling undo history after rebase ensures pressing Undo reverts ONLY the
+    // local color edit while preserving Codex's new copy ("New from Codex"), never restoring "Original".
+    const staleHistory = pushHistory(createEmptyHistory(), originalHtml);
+    expect(staleHistory.past).toEqual([originalHtml]);
+    const rebasedHistory = rebaseHistoryAfterExternalUpdate(
+      res.remoteDetail!.html,
+      res.finalHtml,
+    );
+    const undoStep = popUndo(rebasedHistory, res.finalHtml);
+    expect(undoStep).not.toBeNull();
+    expect(undoStep!.targetHtml).toContain('New from Codex');
+    expect(undoStep!.targetHtml).not.toContain('Original');
+    expect(undoStep!.targetHtml).not.toContain('color: #ff0000');
+
+    // A second Undo cannot reach stale pre-Codex snapshots.
+    expect(popUndo(undoStep!.nextState, undoStep!.targetHtml)).toBeNull();
+
+    // Redo re-applies the local style edit on top of Codex's copy.
+    const redoStep = popRedo(undoStep!.nextState, undoStep!.targetHtml);
+    expect(redoStep).not.toBeNull();
+    expect(redoStep!.targetHtml).toContain('New from Codex');
+    expect(redoStep!.targetHtml).toContain('color: #ff0000 !important;');
 
     // Also verify normal (non-reconnect) save hitting 409 VERSION_CONFLICT auto-rebases and merges!
     await new Promise((r) => setTimeout(r, 15));

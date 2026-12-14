@@ -2726,4 +2726,97 @@ describe('local daemon server', () => {
       await new Promise<void>((resolve) => slowServer.close(() => resolve()));
     }
   });
+
+  it('refuses takeover shutdown and keeps Daemon alive when an active write exceeds drainTimeoutMs', async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'antielement-drain-refuse-'));
+    tempDirs.push(homeDir);
+    let externalShutdownCount = 0;
+    const daemon = await startDaemon({
+      port: 0,
+      homeDir,
+      mode: 'standalone',
+      drainTimeoutMs: 500,
+      onExternalShutdown: () => {
+        externalShutdownCount += 1;
+      },
+    });
+    daemons.push(daemon);
+    const baseUrl = `http://${daemon.info.host}:${daemon.info.port}`;
+
+    const projRes = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'long-write-proj', name: 'Long Write Project' }),
+    });
+    expect(projRes.status).toBe(201);
+
+    // Delay manifest.json rename by 900ms (> 500ms drainTimeoutMs) to simulate an 11s write exceeding 10s drain.
+    const realRename = fs.rename.bind(fs);
+    const manifestPath = path.join(homeDir, 'projects', 'long-write-proj', 'manifest.json');
+    const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async (oldPath, newPath) => {
+      if (String(newPath) === manifestPath) {
+        await new Promise((r) => setTimeout(r, 900));
+      }
+      return realRename(oldPath, newPath);
+    });
+
+    try {
+      const writePromise = fetch(`${baseUrl}/api/projects/long-write-proj/artifacts/over-budget`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Over Drain Budget',
+          html: '<!doctype html><html><body>Over Budget Write</body></html>',
+        }),
+      });
+
+      await new Promise((r) => setTimeout(r, 50));
+      const refusedStop = await requestDaemonShutdown(daemon.info, {
+        homeDir,
+        reason: 'upgrade-takeover',
+        timeoutMs: 2000,
+      });
+
+      // Shutdown MUST be refused rather than aborting the in-flight write!
+      expect(refusedStop.stopped).toBe(false);
+      expect(refusedStop.method).toBe('failed');
+      expect(externalShutdownCount).toBe(0);
+
+      // In-flight write finishes cleanly with intact manifest and zero .tmp leftovers.
+      const writeRes = await writePromise;
+      expect(writeRes.status).toBe(200);
+
+      const diskManifest = JSON.parse(await fs.readFile(manifestPath, 'utf8')) as ProjectManifest;
+      expect(diskManifest.artifacts.some((a) => a.id === 'over-budget')).toBe(true);
+      const htmlOnDisk = await fs.readFile(
+        path.join(homeDir, 'projects', 'long-write-proj', 'artifacts', 'over-budget', 'index.html'),
+        'utf8',
+      );
+      expect(htmlOnDisk).toContain('Over Budget Write');
+      const entries = await fs.readdir(path.join(homeDir, 'projects', 'long-write-proj'));
+      expect(entries.some((f) => f.endsWith('.tmp'))).toBe(false);
+
+      // Daemon stayed healthy with discovery & control secret intact, and now shuts down cleanly once idle.
+      const healthAfterRefusal = (await (await fetch(`${baseUrl}/healthz`)).json()) as {
+        ok: boolean;
+        draining?: boolean;
+      };
+      expect(healthAfterRefusal.ok).toBe(true);
+      expect(healthAfterRefusal.draining).toBeFalsy();
+      expect(await readDaemonInfo(homeDir)).not.toBeNull();
+      expect(await readDaemonControlSecret(homeDir)).not.toBeNull();
+
+      const cleanStop = await requestDaemonShutdown(daemon.info, {
+        homeDir,
+        reason: 'upgrade-takeover',
+        timeoutMs: 2000,
+      });
+      expect(cleanStop.stopped).toBe(true);
+      expect(cleanStop.method).toBe('http-shutdown');
+      await new Promise((r) => setTimeout(r, 30));
+      expect(externalShutdownCount).toBe(1);
+    } finally {
+      renameSpy.mockRestore();
+    }
+  });
 });

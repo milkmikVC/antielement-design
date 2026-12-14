@@ -9,6 +9,25 @@ export function createEmptyHistory(): ArtifactHistoryState {
   return { past: [], future: [] };
 }
 
+/**
+ * Reconciles the local undo/redo stack after an external host (e.g. Codex or Antigravity)
+ * updates the artifact on disk.
+ *
+ * Pre-update snapshots contain stale pre-AI HTML and would revert external AI edits if popped.
+ * When local style edits were rebased onto `remoteHtml` (producing a different `mergedHtml`),
+ * keep a single undo entry pointing to `remoteHtml` so pressing Undo reverts ONLY the local
+ * style change while preserving the AI's update.
+ */
+export function rebaseHistoryAfterExternalUpdate(
+  remoteHtml: string,
+  mergedHtml: string = remoteHtml,
+): ArtifactHistoryState {
+  if (mergedHtml !== remoteHtml) {
+    return { past: [remoteHtml], future: [] };
+  }
+  return createEmptyHistory();
+}
+
 export function pushHistory(
   state: ArtifactHistoryState,
   beforeHtml: string,

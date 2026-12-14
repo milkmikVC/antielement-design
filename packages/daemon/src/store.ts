@@ -128,6 +128,19 @@ async function withProjectLock<T>(
 }
 
 /**
+ * Synchronously checks whether any project write lock is currently active for `homeDir`.
+ */
+export function hasPendingProjectLocks(homeDir?: string): boolean {
+  const prefix = homeDir !== undefined ? `${homeDir}::` : null;
+  for (const key of projectLocks.keys()) {
+    if (prefix === null || key.startsWith(prefix)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Wait for all in-flight project write locks for the given `homeDir` (or all homeDirs if omitted)
  * to finish committing before shutting down a Daemon process.
  */
