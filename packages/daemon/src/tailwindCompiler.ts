@@ -16,6 +16,7 @@ export interface DiscoveredTailwindProject {
   packageJsonPath: string;
   cssEntryPath: string;
   tailwindcssPath: string;
+  tailwindcssDir: string;
 }
 
 export interface TailwindCompileResult {
@@ -72,23 +73,28 @@ function isInsideDir(targetPath, rootDir) {
   if (!isInsideDir(payload.cssEntryPath, workspaceRoot)) {
     throw new Error('Tailwind CSS entry path escapes the trusted workspace root.');
   }
-  const req = createRequire(payload.packageJsonPath);
+  const req = createRequire(safeRealpath(payload.packageJsonPath));
   const tw = req(payload.tailwindcssPath);
   if (typeof tw?.compile !== 'function') {
     throw new Error('Resolved Tailwind CSS module does not export compile().');
   }
+  const twPkgDir = payload.tailwindcssDir
+    ? safeRealpath(payload.tailwindcssDir)
+    : path.dirname(req.resolve('tailwindcss/package.json'));
   const loadedPaths = new Set([payload.cssEntryPath]);
   const rawCss = fs.readFileSync(payload.cssEntryPath, 'utf8');
   const compiler = await tw.compile(rawCss, {
     base: path.dirname(payload.cssEntryPath),
     async loadStylesheet(id, base) {
       if (id === 'tailwindcss') {
-        const p = req.resolve('tailwindcss/index.css');
+        const p = path.join(twPkgDir, 'index.css');
         loadedPaths.add(p);
-        return { path: p, base: path.dirname(p), content: fs.readFileSync(p, 'utf8') };
+        return { path: p, base: twPkgDir, content: fs.readFileSync(p, 'utf8') };
       }
       if (id.startsWith('tailwindcss/')) {
-        const p = req.resolve(id);
+        const sub = id.slice('tailwindcss/'.length);
+        const directCss = path.join(twPkgDir, sub.endsWith('.css') ? sub : sub + '.css');
+        const p = fs.existsSync(directCss) ? directCss : req.resolve(id);
         loadedPaths.add(p);
         return { path: p, base: path.dirname(p), content: fs.readFileSync(p, 'utf8') };
       }
@@ -235,19 +241,21 @@ async function findTailwindEntryCssInDir(pkgDir: string): Promise<{ path: string
 
 function resolveTailwindPackage(pkgJsonPath: string): {
   tailwindcssPath: string;
+  tailwindcssDir: string;
   majorVersion: 3 | 4;
 } | null {
   try {
     const req = createRequire(pkgJsonPath);
     const twPkgJsonPath = req.resolve('tailwindcss/package.json');
+    const tailwindcssDir = path.dirname(twPkgJsonPath);
     const twPkg = req(twPkgJsonPath) as { version?: string };
     const major = Number.parseInt(String(twPkg.version || '').split('.')[0] || '', 10);
     const tailwindcssPath = req.resolve('tailwindcss');
     if (major >= 4) {
-      return { tailwindcssPath, majorVersion: 4 };
+      return { tailwindcssPath, tailwindcssDir, majorVersion: 4 };
     }
     if (major === 3) {
-      return { tailwindcssPath, majorVersion: 3 };
+      return { tailwindcssPath, tailwindcssDir, majorVersion: 3 };
     }
     return null;
   } catch {
@@ -353,6 +361,7 @@ export async function discoverWorkspaceTailwind(
               packageJsonPath: pkgJsonPath,
               cssEntryPath: resolvedCss,
               tailwindcssPath: resolved.tailwindcssPath,
+              tailwindcssDir: resolved.tailwindcssDir,
             };
           }
         }
@@ -384,6 +393,7 @@ export async function discoverWorkspaceTailwind(
       packageJsonPath: pkgJsonPath,
       cssEntryPath: entry.path,
       tailwindcssPath: resolved.tailwindcssPath,
+      tailwindcssDir: resolved.tailwindcssDir,
     };
   }
 
@@ -538,6 +548,7 @@ async function compileTailwindV4Isolated(
         workspaceRoot: discovered.workspaceRoot,
         packageJsonPath: discovered.packageJsonPath,
         tailwindcssPath: discovered.tailwindcssPath,
+        tailwindcssDir: discovered.tailwindcssDir,
         cssEntryPath: discovered.cssEntryPath,
         candidates: sortedCandidates,
       }),
