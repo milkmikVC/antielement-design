@@ -14,7 +14,9 @@ import {
   getArtifactFontsManifestPath,
   getArtifactHtmlPath,
   getArtifactLocksPath,
+  getDaemonControlPath,
   getDaemonInfoPath,
+  getDaemonLockPath,
   getGlobalHomeDir,
   getProjectArchivesDir,
   getProjectArtifactsDir,
@@ -105,11 +107,15 @@ import {
 
 export class StoreError extends Error {
   readonly statusCode: 400 | 404 | 409 | 423;
+  readonly code?: string;
 
-  constructor(statusCode: 400 | 404 | 409 | 423, message: string) {
+  constructor(statusCode: 400 | 404 | 409 | 423, message: string, code?: string) {
     super(message);
     this.name = 'StoreError';
     this.statusCode = statusCode;
+    if (code) {
+      this.code = code;
+    }
   }
 }
 
@@ -146,6 +152,66 @@ async function withProjectLock<T>(
     release();
     if (projectLocks.get(lockKey) === tail) {
       projectLocks.delete(lockKey);
+    }
+  }
+}
+
+/**
+ * Synchronously checks whether any project write lock is currently active for `homeDir`.
+ */
+export function hasPendingProjectLocks(homeDir?: string): boolean {
+  const prefix = homeDir !== undefined ? `${homeDir}::` : null;
+  for (const key of projectLocks.keys()) {
+    if (prefix === null || key.startsWith(prefix)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Wait for all in-flight project write locks for the given `homeDir` (or all homeDirs if omitted)
+ * to finish committing before shutting down a Daemon process.
+ */
+export async function waitForPendingProjectLocks(
+  homeDir?: string,
+  timeoutMs = 10_000,
+): Promise<boolean> {
+  const prefix = homeDir !== undefined ? `${homeDir}::` : null;
+  const bounded = Number.isFinite(timeoutMs);
+  const deadline = bounded ? Date.now() + Math.max(100, timeoutMs) : Number.POSITIVE_INFINITY;
+
+  while (true) {
+    const pending: Promise<void>[] = [];
+    for (const [key, promise] of projectLocks.entries()) {
+      if (prefix === null || key.startsWith(prefix)) {
+        pending.push(promise);
+      }
+    }
+    if (pending.length === 0) {
+      return true;
+    }
+    if (!bounded) {
+      await Promise.allSettled(pending);
+      continue;
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      return false;
+    }
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const timedOut = await Promise.race([
+      Promise.allSettled(pending).then(() => false),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(true), remaining);
+        timer.unref?.();
+      }),
+    ]);
+    if (timer) {
+      clearTimeout(timer);
+    }
+    if (timedOut) {
+      return false;
     }
   }
 }
@@ -847,6 +913,19 @@ export async function upsertArtifact(
       throw new StoreError(
         423,
         `Artifact "${artifactId}" is locked by the user. Ask the user to unlock it in Antielement Design before editing.`,
+      );
+    }
+
+    if (
+      typeof input.expectedUpdatedAt === 'string' &&
+      input.expectedUpdatedAt.trim() &&
+      existing &&
+      existing.updatedAt !== input.expectedUpdatedAt.trim()
+    ) {
+      throw new StoreError(
+        409,
+        `Artifact "${artifactId}" was modified concurrently on disk (version conflict).`,
+        'VERSION_CONFLICT',
       );
     }
 
@@ -2790,9 +2869,195 @@ export async function patchDesignSystemToken(
   });
 }
 
+function isLockPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return false;
+  }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code === 'EPERM';
+  }
+}
+
+export interface AcquireDaemonLockOptions {
+  timeoutMs?: number;
+  staleMs?: number;
+  pollIntervalMs?: number;
+}
+
+/**
+ * Acquire an exclusive cross-process startup lock (`~/.antielement-design/daemon.lock`)
+ * so concurrent Electron / CLI launches serialize their probe-and-bind handshake instead
+ * of binding two ports and overwriting `daemon.json`.
+ */
+export async function acquireDaemonStartupLock(
+  homeDir?: string,
+  options: AcquireDaemonLockOptions = {},
+): Promise<() => Promise<void>> {
+  await ensureGlobalDirs(homeDir);
+  const lockPath = getDaemonLockPath(homeDir);
+  const timeoutMs = Math.max(200, options.timeoutMs ?? 5_000);
+  const staleMs = Math.max(1_000, options.staleMs ?? 15_000);
+  const pollIntervalMs = Math.max(20, options.pollIntervalMs ?? 60);
+  const deadline = Date.now() + timeoutMs;
+  const token = `${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
+  const payload = JSON.stringify({
+    pid: process.pid,
+    token,
+    startedAt: new Date().toISOString(),
+  });
+
+  while (true) {
+    try {
+      const handle = await fs.open(lockPath, 'wx', 0o600);
+      try {
+        await handle.writeFile(payload, 'utf8');
+      } finally {
+        await handle.close();
+      }
+      let released = false;
+      return async () => {
+        if (released) {
+          return;
+        }
+        released = true;
+        try {
+          const currentRaw = await fs.readFile(lockPath, 'utf8');
+          const current = JSON.parse(currentRaw) as { token?: string };
+          if (current.token && current.token !== token) {
+            return;
+          }
+        } catch {
+          // Lock already gone or unreadable.
+        }
+        await fs.unlink(lockPath).catch(() => {});
+      };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'EEXIST') {
+        throw error;
+      }
+
+      let shouldClearStale = false;
+      try {
+        const [raw, stat] = await Promise.all([
+          fs.readFile(lockPath, 'utf8').catch(() => ''),
+          fs.stat(lockPath),
+        ]);
+        const ageMs = Date.now() - stat.mtimeMs;
+        if (ageMs >= staleMs) {
+          shouldClearStale = true;
+        } else if (raw.trim()) {
+          try {
+            const parsed = JSON.parse(raw) as { pid?: unknown };
+            if (typeof parsed.pid === 'number' && !isLockPidAlive(parsed.pid)) {
+              shouldClearStale = true;
+            }
+          } catch {
+            // Partially written lock file — treat as stale only after brief grace period.
+            if (ageMs >= 1_500) {
+              shouldClearStale = true;
+            }
+          }
+        }
+      } catch {
+        // Disappeared between EEXIST and stat — retry immediately.
+        continue;
+      }
+
+      if (shouldClearStale) {
+        await fs.unlink(lockPath).catch(() => {});
+        continue;
+      }
+
+      if (Date.now() >= deadline) {
+        throw new Error(`Timed out waiting for Daemon startup lock at ${lockPath}.`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+    }
+  }
+}
+
+export interface DaemonControlRecord {
+  pid: number;
+  instanceId: string;
+  controlToken: string;
+}
+
+export async function writeDaemonControlSecret(
+  record: DaemonControlRecord,
+  homeDir?: string,
+): Promise<void> {
+  await ensureGlobalDirs(homeDir);
+  const targetPath = getDaemonControlPath(homeDir);
+  await writeFileAtomic(targetPath, JSON.stringify(record, null, 2) + '\n');
+  if (process.platform !== 'win32') {
+    await fs.chmod(targetPath, 0o600).catch(() => {});
+  }
+}
+
+export async function readDaemonControlSecret(
+  homeDir?: string,
+): Promise<DaemonControlRecord | null> {
+  const targetPath = getDaemonControlPath(homeDir);
+  try {
+    const raw = await fs.readFile(targetPath, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<DaemonControlRecord>;
+    if (
+      typeof parsed.pid === 'number' &&
+      typeof parsed.instanceId === 'string' &&
+      typeof parsed.controlToken === 'string' &&
+      parsed.controlToken.trim().length > 0
+    ) {
+      return {
+        pid: parsed.pid,
+        instanceId: parsed.instanceId,
+        controlToken: parsed.controlToken,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function removeDaemonControlSecret(
+  pid: number,
+  homeDir?: string,
+  instanceId?: string,
+): Promise<void> {
+  const targetPath = getDaemonControlPath(homeDir);
+  const current = await readDaemonControlSecret(homeDir);
+  if (!current || current.pid !== pid) {
+    return;
+  }
+  if (instanceId && current.instanceId !== instanceId) {
+    return;
+  }
+  try {
+    await fs.unlink(targetPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      throw error;
+    }
+  }
+}
+
 export async function writeDaemonInfo(info: DaemonInfo, homeDir?: string): Promise<void> {
   await ensureGlobalDirs(homeDir);
-  await writeFileAtomic(getDaemonInfoPath(homeDir), JSON.stringify(info, null, 2) + '\n');
+  const targetPath = getDaemonInfoPath(homeDir);
+  const publicInfo: DaemonInfo = {
+    pid: info.pid,
+    port: info.port,
+    host: info.host,
+    startedAt: info.startedAt,
+    version: info.version,
+    ...(info.instanceId ? { instanceId: info.instanceId } : {}),
+    ...(info.protocolVersion !== undefined ? { protocolVersion: info.protocolVersion } : {}),
+    ...(info.mode ? { mode: info.mode } : {}),
+  };
+  await writeFileAtomic(targetPath, JSON.stringify(publicInfo, null, 2) + '\n');
 }
 
 export async function readDaemonInfo(homeDir?: string): Promise<DaemonInfo | null> {
@@ -2805,10 +3070,17 @@ export async function readDaemonInfo(homeDir?: string): Promise<DaemonInfo | nul
   }
 }
 
-export async function removeDaemonInfo(pid: number, homeDir?: string): Promise<void> {
+export async function removeDaemonInfo(
+  pid: number,
+  homeDir?: string,
+  instanceId?: string,
+): Promise<void> {
   const targetPath = getDaemonInfoPath(homeDir);
   const current = await readDaemonInfo(homeDir);
   if (!current || current.pid !== pid) {
+    return;
+  }
+  if (instanceId && current.instanceId && current.instanceId !== instanceId) {
     return;
   }
   try {

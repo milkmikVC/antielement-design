@@ -1,6 +1,8 @@
 import type { BuiltinFontDefinition } from './builtinFonts.js';
 import type { SupportedLocale } from './i18n.js';
 
+export type DaemonRunMode = 'desktop-packaged' | 'desktop-dev' | 'standalone';
+
 export interface DaemonInfo {
   pid: number;
   port: number;
@@ -9,6 +11,33 @@ export interface DaemonInfo {
   version: string;
   /** Per-session loopback token used by the local Electron Desktop renderer to authenticate even under `file://` (`Origin: null`). */
   sessionToken?: string;
+  instanceId?: string;
+  protocolVersion?: number;
+  mode?: DaemonRunMode;
+}
+
+export type DaemonOwnership = 'owned' | 'shared' | 'legacy' | 'disconnected';
+
+export interface DaemonMcpClientEntry {
+  host: AiHostId;
+  instanceId: string;
+  pid: number | null;
+  version: string | null;
+  lastSeenAt: string;
+}
+
+export interface DaemonDiagnostics {
+  ownership: DaemonOwnership;
+  pid: number | null;
+  port: number | null;
+  version: string | null;
+  protocolVersion: number | null;
+  expectedProtocolVersion: number;
+  mode: DaemonRunMode | null;
+  instanceId: string | null;
+  startedAt: string | null;
+  protocolOutdated: boolean;
+  activeMcpClients: DaemonMcpClientEntry[];
 }
 
 export type ArtifactKind = 'design' | 'design-system';
@@ -127,14 +156,24 @@ export type EditModeMessage =
   | { type: '__deactivate_edit_mode' }
   | { type: '__edit_mode_set_keys'; edits: Record<string, unknown> };
 
-export type AntigravityConnectionState =
+export type AiHostId = 'antigravity' | 'codex';
+
+export type AiHostConnectionState =
   | 'not-installed'
   | 'disabled'
   | 'needs-restart'
+  | 'configured'
   | 'connected';
 
-export interface AntigravityIntegrationStatus {
-  state: AntigravityConnectionState;
+export interface DaemonMcpHostStatus {
+  connected: boolean;
+  lastSeenAt: string | null;
+  activeCount: number;
+}
+
+export interface AiHostIntegrationStatus {
+  host: AiHostId;
+  state: AiHostConnectionState;
   pluginInstalled: boolean;
   pluginDisabled: boolean;
   pluginInstallPath: string;
@@ -148,7 +187,17 @@ export interface AntigravityIntegrationStatus {
   mcpLastSeenAt: string | null;
   mcpVerificationSource?: 'heartbeat' | 'process-probe' | 'none';
   mcpProcessPid?: number | null;
+  /** Resolved host CLI binary path (e.g. bundled ChatGPT.app codex CLI or PATH codex). */
+  cliPath?: string | null;
+  /** Local plugin marketplace directory path when installed via marketplace (Codex). */
+  marketplacePath?: string | null;
+  /** Qualified plugin identifier when registered in a marketplace (e.g. antielement-design@antielement-design). */
+  pluginId?: string | null;
+  /** Whether a staged local marketplace exists even if not yet enabled inside Codex. */
+  marketplaceRegistered?: boolean;
 }
+
+export type AiHostsIntegrationStatus = Record<AiHostId, AiHostIntegrationStatus>;
 
 export type AppUpdateStatusKind =
   | 'idle'
@@ -205,9 +254,19 @@ export interface AppUpdateActionResult {
 
 export interface PluginInstallResult {
   ok: boolean;
-  mode?: 'copied' | 'symlink-preserved';
+  host: AiHostId;
+  mode?: 'copied' | 'symlink-preserved' | 'codex-cli' | 'codex-marketplace-staged';
   installPath?: string;
-  antigravity?: AntigravityIntegrationStatus;
+  marketplacePath?: string;
+  status?: AiHostIntegrationStatus;
+  hosts?: AiHostsIntegrationStatus;
+  error?: string;
+}
+
+export interface PluginUninstallResult {
+  ok: boolean;
+  host: AiHostId;
+  hosts?: AiHostsIntegrationStatus;
   error?: string;
 }
 
@@ -232,8 +291,9 @@ export type DaemonWsEvent =
       scope: 'project' | 'artifact';
       updatedAt: string;
     }
-  | { type: 'mcp.connected'; lastSeenAt: string }
-  | { type: 'mcp.disconnected' }
+  | { type: 'mcp.connected'; lastSeenAt: string; host?: AiHostId }
+  | { type: 'mcp.disconnected'; host?: AiHostId; activeHosts?: AiHostId[] }
+  | { type: 'daemon.replacing'; reason: string; replacedByVersion?: string }
   | {
       type: 'agent.activity';
       activity: AgentActivityState | null;
@@ -277,6 +337,8 @@ export interface UpsertArtifactInput {
   html: string;
   preserveStyleOverrides?: boolean;
   compileTailwind?: boolean;
+  /** Optional optimistic concurrency check: rejects with 409 VERSION_CONFLICT if disk updatedAt differs. */
+  expectedUpdatedAt?: string;
 }
 
 export interface UpdateArtifactMetaInput {
@@ -565,8 +627,10 @@ export interface ArtifactDetail {
 export interface DesktopStatusSnapshot {
   state: 'connected' | 'disconnected' | 'error';
   daemonInfo?: DaemonInfo;
+  diagnostics?: DaemonDiagnostics;
+  restarted?: boolean;
   projects: ProjectManifest[];
-  antigravity?: AntigravityIntegrationStatus;
+  hosts?: AiHostsIntegrationStatus;
   error?: string;
 }
 
@@ -628,6 +692,7 @@ export interface AgentActivityState {
   projectId: string;
   artifactId?: string | null;
   frameId?: string | null;
+  host?: AiHostId;
   phase: AgentActivityPhase;
   message?: string;
   operation?: string;
@@ -640,6 +705,7 @@ export interface SetAgentActivityRequest {
   projectId: string;
   artifactId?: string | null;
   frameId?: string | null;
+  host?: AiHostId;
   phase: AgentActivityPhase | 'idle';
   message?: string;
   operation?: string;

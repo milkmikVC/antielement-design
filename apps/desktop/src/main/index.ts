@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { watch as fsWatch, type FSWatcher } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,29 +7,48 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, shell, type MenuItemConstructorOptions } from 'electron';
 import {
+  acquireDaemonStartupLock,
   isAntielementDaemonHealthPayload,
   listProjects,
+  requestDaemonShutdown,
+  shouldTakeOverDaemon,
   startDaemon,
+  type DaemonHealthPayload,
   type DaemonInstance,
 } from '@antielement/daemon';
 import {
   APP_VERSION,
+  DAEMON_PROTOCOL_VERSION,
   DEFAULT_DAEMON_PORT,
   getDaemonInfoPath,
+  getGlobalHomeDir,
+  getSharedRuntimeDir,
   isNewerVersion,
-  type AntigravityConnectionState,
-  type AntigravityIntegrationStatus,
+  type AiHostConnectionState,
+  type AiHostId,
+  type AiHostIntegrationStatus,
+  type AiHostsIntegrationStatus,
   type AppUpdateState,
   type CopyPngToClipboardRequest,
+  type DaemonDiagnostics,
   type DaemonInfo,
+  type DaemonMcpHostStatus,
   type DesktopStatusSnapshot,
   type ExportArtifactRequest,
   type PluginInstallResult,
+  type PluginUninstallResult,
   type ProjectManifest,
   type ThumbnailLookupRequest,
   type ThumbnailRenderRequest,
 } from '@antielement/shared';
-import { probeRunningMcpProcess } from './antigravityProbe.js';
+import { probeRunningMcpProcessesByHost } from './antigravityProbe.js';
+import {
+  CODEX_PLUGIN_ID,
+  installCodexPlugin,
+  prepareCodexMarketplaceFiles,
+  probeCodexStatus,
+  uninstallCodexPlugin,
+} from './codexPlugin.js';
 import { copyFramePngToClipboard, exportArtifactNative } from './exporter.js';
 import { replaceDirectorySafely } from './fsSafe.js';
 import {
@@ -53,7 +73,13 @@ function getWindowCornerStyle(): WindowCornerStyle {
 
 let ownedDaemon: DaemonInstance | null = null;
 let ensureInFlight: Promise<DesktopStatusSnapshot> | null = null;
-let autoSyncedPluginVersion: string | null = null;
+let daemonDiscoveryWatcher: FSWatcher | null = null;
+let daemonWatcherDebounce: NodeJS.Timeout | null = null;
+let lastBroadcastDaemonKey: string | null = null;
+const autoSyncedPluginVersionByHost: Record<AiHostId, string | null> = {
+  antigravity: null,
+  codex: null,
+};
 let appUpdater: ReturnType<typeof createAppUpdater> | null = null;
 let cachedSystemFonts: string[] | null = null;
 let systemFontsInFlight: Promise<string[]> | null = null;
@@ -266,10 +292,19 @@ async function readPluginManifestVersion(dir: string): Promise<string | null> {
   }
 }
 
-async function probeAntigravityStatus(
-  mcpLastSeenAt: string | null,
+interface DaemonMcpHealthSnapshot {
+  mcpLastSeenAt: string | null;
+  mcpHosts: Record<AiHostId, DaemonMcpHostStatus> | null;
+}
+
+function emptyDaemonMcpHealth(): DaemonMcpHealthSnapshot {
+  return { mcpLastSeenAt: null, mcpHosts: null };
+}
+
+async function probeAllHostsStatus(
+  mcpHealth: DaemonMcpHealthSnapshot,
   opts?: { forceProcessProbe?: boolean },
-): Promise<AntigravityIntegrationStatus> {
+): Promise<AiHostsIntegrationStatus> {
   const home = os.homedir();
   const pluginInstallPath = path.join(home, '.gemini', 'config', 'plugins', 'antielement-design');
   const pluginSourcePath = await resolvePluginSourcePath();
@@ -311,38 +346,69 @@ async function probeAntigravityStatus(
     // Missing or unreadable config.json means default enabled state when installed.
   }
 
-  let mcpConnected = Boolean(mcpLastSeenAt);
-  let mcpVerificationSource: 'heartbeat' | 'process-probe' | 'none' = mcpConnected
+  const agyLastSeenAt =
+    mcpHealth.mcpHosts?.antigravity?.lastSeenAt ??
+    (mcpHealth.mcpHosts ? null : mcpHealth.mcpLastSeenAt);
+  const codexLastSeenAt = mcpHealth.mcpHosts?.codex?.lastSeenAt ?? null;
+
+  let agyMcpConnected = Boolean(agyLastSeenAt);
+  let agyVerificationSource: 'heartbeat' | 'process-probe' | 'none' = agyMcpConnected
     ? 'heartbeat'
     : 'none';
-  let mcpProcessPid: number | null = null;
+  let agyProcessPid: number | null = null;
 
-  if (pluginInstalled && !pluginDisabled && !mcpConnected) {
-    const candidateDirs = [pluginInstallPath, resolvedInstallPath, pluginSourcePath].filter(
-      (dir): dir is string => Boolean(dir),
-    );
-    const procProbe = await probeRunningMcpProcess({
+  // Probe Codex offline first so we know whether process probing is useful for either host.
+  const initialCodex = await probeCodexStatus({
+    pluginSourcePath,
+    pluginBundledVersion,
+    mcpLastSeenAt: codexLastSeenAt,
+    autoSyncedVersion: autoSyncedPluginVersionByHost.codex,
+  });
+
+  const needAgyProbe = pluginInstalled && !pluginDisabled && !agyMcpConnected;
+  const needCodexProbe =
+    initialCodex.pluginInstalled && !initialCodex.pluginDisabled && !initialCodex.mcpConnected;
+
+  let codexStatus: AiHostIntegrationStatus = initialCodex;
+  if (needAgyProbe || needCodexProbe) {
+    const candidateDirs = [
+      pluginInstallPath,
+      resolvedInstallPath,
+      pluginSourcePath,
+      getSharedRuntimeDir(),
+    ].filter((dir): dir is string => Boolean(dir));
+    const byHost = await probeRunningMcpProcessesByHost({
       candidateDirs,
       force: opts?.forceProcessProbe,
     });
-    if (procProbe.running) {
-      mcpConnected = true;
-      mcpVerificationSource = 'process-probe';
-      mcpProcessPid = procProbe.pid;
+    if (needAgyProbe && byHost.antigravity.running) {
+      agyMcpConnected = true;
+      agyVerificationSource = 'process-probe';
+      agyProcessPid = byHost.antigravity.pid;
+    }
+    if (needCodexProbe && byHost.codex.running) {
+      codexStatus = {
+        ...initialCodex,
+        state: 'connected',
+        mcpConnected: true,
+        mcpVerificationSource: 'process-probe',
+        mcpProcessPid: byHost.codex.pid,
+      };
     }
   }
 
-  let state: AntigravityConnectionState = 'needs-restart';
+  let agyState: AiHostConnectionState = 'needs-restart';
   if (!pluginInstalled) {
-    state = 'not-installed';
+    agyState = 'not-installed';
   } else if (pluginDisabled) {
-    state = 'disabled';
-  } else if (mcpConnected) {
-    state = 'connected';
+    agyState = 'disabled';
+  } else if (agyMcpConnected) {
+    agyState = 'connected';
   }
 
-  return {
-    state,
+  const antigravityStatus: AiHostIntegrationStatus = {
+    host: 'antigravity',
+    state: agyState,
     pluginInstalled,
     pluginDisabled,
     pluginInstallPath,
@@ -351,15 +417,20 @@ async function probeAntigravityStatus(
     pluginBundledVersion,
     pluginOutdated,
     pluginIsSymlink,
-    pluginAutoSyncedVersion: autoSyncedPluginVersion,
-    mcpConnected,
-    mcpLastSeenAt,
-    mcpVerificationSource,
-    mcpProcessPid,
+    pluginAutoSyncedVersion: autoSyncedPluginVersionByHost.antigravity,
+    mcpConnected: agyMcpConnected,
+    mcpLastSeenAt: agyLastSeenAt,
+    mcpVerificationSource: agyVerificationSource,
+    mcpProcessPid: agyProcessPid,
+  };
+
+  return {
+    antigravity: antigravityStatus,
+    codex: codexStatus,
   };
 }
 
-async function readCurrentMcpLastSeenAt(): Promise<string | null> {
+async function readCurrentDaemonMcpHealth(): Promise<DaemonMcpHealthSnapshot> {
   try {
     const raw = await fs.readFile(getDaemonInfoPath(), 'utf8');
     const info = JSON.parse(raw) as DaemonInfo;
@@ -367,22 +438,32 @@ async function readCurrentMcpLastSeenAt(): Promise<string | null> {
       signal: AbortSignal.timeout(600),
     });
     if (!res.ok) {
-      return null;
+      return emptyDaemonMcpHealth();
     }
-    const json = (await res.json()) as { mcpLastSeenAt?: string | null };
+    const json = (await res.json()) as {
+      mcpLastSeenAt?: string | null;
+      mcpHosts?: Record<AiHostId, DaemonMcpHostStatus>;
+    };
     if (!isAntielementDaemonHealthPayload(json)) {
-      return null;
+      return emptyDaemonMcpHealth();
     }
-    return json.mcpLastSeenAt ?? null;
+    return {
+      mcpLastSeenAt: json.mcpLastSeenAt ?? null,
+      mcpHosts: json.mcpHosts ?? null,
+    };
   } catch {
-    return null;
+    return emptyDaemonMcpHealth();
   }
 }
 
 async function installAntigravityPlugin(): Promise<PluginInstallResult> {
   const sourcePath = await resolvePluginSourcePath();
   if (!sourcePath) {
-    return { ok: false, error: 'Bundled Antielement Design plugin files were not found.' };
+    return {
+      ok: false,
+      host: 'antigravity',
+      error: 'Bundled Antielement Design plugin files were not found.',
+    };
   }
 
   const pluginsRoot = path.join(os.homedir(), '.gemini', 'config', 'plugins');
@@ -399,8 +480,15 @@ async function installAntigravityPlugin(): Promise<PluginInstallResult> {
       ]);
       if (resolvedTarget === resolvedSource) {
         await fs.chmod(path.join(installPath, 'bin', 'start-mcp.sh'), 0o755).catch(() => {});
-        const antigravity = await probeAntigravityStatus(await readCurrentMcpLastSeenAt());
-        return { ok: true, mode: 'symlink-preserved', installPath, antigravity };
+        const hosts = await probeAllHostsStatus(await readCurrentDaemonMcpHealth());
+        return {
+          ok: true,
+          host: 'antigravity',
+          mode: 'symlink-preserved',
+          installPath,
+          status: hosts.antigravity,
+          hosts,
+        };
       }
     }
   } catch {
@@ -469,17 +557,18 @@ async function installAntigravityPlugin(): Promise<PluginInstallResult> {
         `${JSON.stringify(winMcpConfig, null, 2)}\n`,
         'utf8',
       );
-      if (app.isPackaged) {
-        await fs.writeFile(
-          path.join(stagingPath, 'bin', 'desktop-exec-path.txt'),
-          `${process.execPath}\n`,
-          'utf8',
-        );
-      }
     } else {
       await fs.copyFile(
         path.join(sourcePath, 'mcp_config.json'),
         path.join(stagingPath, 'mcp_config.json'),
+      );
+    }
+
+    if (app.isPackaged) {
+      await fs.writeFile(
+        path.join(stagingPath, 'bin', 'desktop-exec-path.txt'),
+        `${process.execPath}\n`,
+        'utf8',
       );
     }
 
@@ -516,26 +605,310 @@ async function installAntigravityPlugin(): Promise<PluginInstallResult> {
     }
     await replaceDirectorySafely(stagingPath, installPath);
 
-    const antigravity = await probeAntigravityStatus(await readCurrentMcpLastSeenAt());
-    if (antigravity.pluginInstalled && !antigravity.pluginOutdated) {
-      autoSyncedPluginVersion = null;
+    const hosts = await probeAllHostsStatus(await readCurrentDaemonMcpHealth());
+    if (hosts.antigravity.pluginInstalled && !hosts.antigravity.pluginOutdated) {
+      autoSyncedPluginVersionByHost.antigravity = null;
     }
-    return { ok: true, mode: 'copied', installPath, antigravity };
+    return {
+      ok: true,
+      host: 'antigravity',
+      mode: 'copied',
+      installPath,
+      status: hosts.antigravity,
+      hosts,
+    };
   } catch (err) {
-    console.error('[install-plugin] failed:', err);
+    console.error('[install-plugin:antigravity] failed:', err);
     await fs
       .rm(stagingPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
       .catch(() => {});
     return {
       ok: false,
+      host: 'antigravity',
       error: err instanceof Error ? err.message : 'Failed to install Antigravity plugin.',
     };
   }
 }
 
-async function probeDaemonStatus(opts?: {
+async function installCodexHostPlugin(): Promise<PluginInstallResult> {
+  const sourcePath = await resolvePluginSourcePath();
+  if (!sourcePath) {
+    return {
+      ok: false,
+      host: 'codex',
+      error: 'Bundled Antielement Design plugin files were not found.',
+    };
+  }
+  const bundledVersion = (await readPluginManifestVersion(sourcePath)) ?? APP_VERSION;
+  try {
+    const res = await installCodexPlugin({
+      sourcePath,
+      version: bundledVersion,
+      packagedExecPath: app.isPackaged ? process.execPath : null,
+    });
+    const hosts = await probeAllHostsStatus(await readCurrentDaemonMcpHealth());
+    if (res.ok && hosts.codex.pluginInstalled && !hosts.codex.pluginOutdated) {
+      autoSyncedPluginVersionByHost.codex = null;
+    }
+    return {
+      ...res,
+      status: hosts.codex,
+      hosts,
+    };
+  } catch (err) {
+    console.error('[install-plugin:codex] failed:', err);
+    const hosts = await probeAllHostsStatus(await readCurrentDaemonMcpHealth()).catch(() => undefined);
+    return {
+      ok: false,
+      host: 'codex',
+      status: hosts?.codex,
+      hosts,
+      error: err instanceof Error ? err.message : 'Failed to install Codex plugin.',
+    };
+  }
+}
+
+async function installHostPlugin(host: AiHostId = 'antigravity'): Promise<PluginInstallResult> {
+  if (host === 'codex') {
+    return installCodexHostPlugin();
+  }
+  return installAntigravityPlugin();
+}
+
+async function uninstallHostPlugin(host: AiHostId): Promise<PluginUninstallResult> {
+  if (host === 'codex') {
+    try {
+      const res = await uninstallCodexPlugin();
+      const hosts = await probeAllHostsStatus(await readCurrentDaemonMcpHealth());
+      autoSyncedPluginVersionByHost.codex = null;
+      return {
+        ok: res.ok,
+        host: 'codex',
+        hosts,
+        ...(res.error ? { error: res.error } : {}),
+      };
+    } catch (err) {
+      console.error('[uninstall-plugin:codex] failed:', err);
+      const hosts = await probeAllHostsStatus(await readCurrentDaemonMcpHealth()).catch(
+        () => undefined,
+      );
+      return {
+        ok: false,
+        host: 'codex',
+        hosts,
+        error: err instanceof Error ? err.message : 'Failed to uninstall Codex plugin.',
+      };
+    }
+  }
+
+  return {
+    ok: false,
+    host,
+    error: `Uninstall is not supported for host "${host}".`,
+  };
+}
+
+function sanitizeDaemonInfoForRenderer(info: DaemonInfo): DaemonInfo {
+  return {
+    pid: info.pid,
+    port: info.port,
+    host: info.host,
+    startedAt: info.startedAt,
+    version: info.version,
+    ...(info.instanceId ? { instanceId: info.instanceId } : {}),
+    ...(info.protocolVersion !== undefined ? { protocolVersion: info.protocolVersion } : {}),
+    ...(info.mode ? { mode: info.mode } : {}),
+  };
+}
+
+function buildDisconnectedDiagnostics(): DaemonDiagnostics {
+  return {
+    ownership: 'disconnected',
+    pid: null,
+    port: null,
+    version: null,
+    protocolVersion: null,
+    expectedProtocolVersion: DAEMON_PROTOCOL_VERSION,
+    mode: null,
+    instanceId: null,
+    startedAt: null,
+    protocolOutdated: false,
+    activeMcpClients: [],
+  };
+}
+
+function buildConnectedDiagnostics(
+  info: DaemonInfo,
+  health: Partial<DaemonHealthPayload>,
+): DaemonDiagnostics {
+  const remoteProto =
+    typeof health.protocolVersion === 'number' && Number.isInteger(health.protocolVersion)
+      ? health.protocolVersion
+      : typeof info.protocolVersion === 'number'
+        ? info.protocolVersion
+        : 1;
+  const isOwned = Boolean(
+    ownedDaemon &&
+      ((ownedDaemon.info.instanceId &&
+        (health.instanceId ?? info.instanceId) === ownedDaemon.info.instanceId) ||
+        (ownedDaemon.info.pid === (health.pid ?? info.pid) &&
+          ownedDaemon.info.port === (health.port ?? info.port))),
+  );
+  const decision = shouldTakeOverDaemon(
+    {
+      protocolVersion: remoteProto,
+      version: health.version ?? info.version,
+    },
+    {
+      protocolVersion: DAEMON_PROTOCOL_VERSION,
+      version: APP_VERSION,
+    },
+  );
+  return {
+    ownership: isOwned ? 'owned' : decision.takeover ? 'legacy' : 'shared',
+    pid: health.pid ?? info.pid ?? null,
+    port: health.port ?? info.port ?? null,
+    version: health.version ?? info.version ?? null,
+    protocolVersion: remoteProto,
+    expectedProtocolVersion: DAEMON_PROTOCOL_VERSION,
+    mode: health.mode ?? info.mode ?? null,
+    instanceId: health.instanceId ?? info.instanceId ?? null,
+    startedAt: health.startedAt ?? info.startedAt ?? null,
+    protocolOutdated: decision.takeover,
+    activeMcpClients: Array.isArray(health.mcpClients) ? health.mcpClients : [],
+  };
+}
+
+function broadcastDaemonChanged(info: DaemonInfo | null): void {
+  const safeInfo = info ? sanitizeDaemonInfoForRenderer(info) : null;
+  const key = safeInfo
+    ? `${safeInfo.host}:${safeInfo.port}:${safeInfo.pid}:${safeInfo.instanceId ?? ''}`
+    : 'none';
+  if (key === lastBroadcastDaemonKey) {
+    return;
+  }
+  lastBroadcastDaemonKey = key;
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+      win.webContents.send('antielement:daemon-changed', safeInfo);
+    }
+  }
+}
+
+async function readRawDaemonInfoFromDisk(): Promise<DaemonInfo | null> {
+  try {
+    const raw = await fs.readFile(getDaemonInfoPath(), 'utf8');
+    return JSON.parse(raw) as DaemonInfo;
+  } catch {
+    return null;
+  }
+}
+
+function startDaemonDiscoveryWatcher(): void {
+  if (daemonDiscoveryWatcher) {
+    return;
+  }
+  const watchDir = getGlobalHomeDir();
+  void fs
+    .mkdir(watchDir, { recursive: true })
+    .then(() => {
+      if (daemonDiscoveryWatcher) {
+        return;
+      }
+      const watcher = fsWatch(watchDir, { persistent: false }, (_eventType, filename) => {
+        const name = typeof filename === 'string' ? filename : '';
+        if (name && name !== 'daemon.json' && !name.startsWith('daemon.json')) {
+          return;
+        }
+        if (daemonWatcherDebounce) {
+          clearTimeout(daemonWatcherDebounce);
+        }
+        daemonWatcherDebounce = setTimeout(() => {
+          daemonWatcherDebounce = null;
+          void readRawDaemonInfoFromDisk().then((nextInfo) => {
+            broadcastDaemonChanged(nextInfo);
+          });
+        }, 150);
+        daemonWatcherDebounce.unref?.();
+      });
+      watcher.on('error', () => {
+        try {
+          watcher.close();
+        } catch {
+          // Ignore watcher close errors.
+        }
+        if (daemonDiscoveryWatcher === watcher) {
+          daemonDiscoveryWatcher = null;
+        }
+      });
+      watcher.unref?.();
+      daemonDiscoveryWatcher = watcher;
+    })
+    .catch(() => {});
+}
+
+function stopDaemonDiscoveryWatcher(): void {
+  if (daemonWatcherDebounce) {
+    clearTimeout(daemonWatcherDebounce);
+    daemonWatcherDebounce = null;
+  }
+  if (daemonDiscoveryWatcher) {
+    try {
+      daemonDiscoveryWatcher.close();
+    } catch {
+      // Ignore watcher close errors.
+    }
+    daemonDiscoveryWatcher = null;
+  }
+}
+
+interface InternalProbeResult {
+  snapshot: DesktopStatusSnapshot;
+  daemonAlive: boolean;
+  rawInfo?: DaemonInfo;
+  health?: DaemonHealthPayload;
+}
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return false;
+  }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    return code === 'EPERM';
+  }
+}
+
+function isConnRefusedError(err: unknown): boolean {
+  const queue: unknown[] = [err];
+  const seen = new Set<unknown>();
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    if (!cur || seen.has(cur)) continue;
+    seen.add(cur);
+    if (typeof cur === 'object') {
+      const obj = cur as { code?: unknown; name?: unknown; message?: unknown; cause?: unknown };
+      if (obj.name === 'TimeoutError' || obj.name === 'AbortError') {
+        return false;
+      }
+      if (obj.code === 'ECONNREFUSED' || obj.code === 'ENOTFOUND' || obj.code === 'EHOSTUNREACH') {
+        return true;
+      }
+      if (typeof obj.message === 'string' && /\bECONNREFUSED\b/i.test(obj.message)) {
+        return true;
+      }
+      if (obj.cause) queue.push(obj.cause);
+    }
+  }
+  return false;
+}
+
+async function probeDaemonStatusInternal(opts?: {
   forceProcessProbe?: boolean;
-}): Promise<DesktopStatusSnapshot> {
+}): Promise<InternalProbeResult> {
   const daemonInfoPath = getDaemonInfoPath();
   let info: DaemonInfo;
 
@@ -543,82 +916,159 @@ async function probeDaemonStatus(opts?: {
     const raw = await fs.readFile(daemonInfoPath, 'utf8');
     info = JSON.parse(raw) as DaemonInfo;
   } catch (error) {
-    const antigravity = await probeAntigravityStatus(null, opts);
+    const hosts = await probeAllHostsStatus(emptyDaemonMcpHealth(), opts);
+    const diagnostics = buildDisconnectedDiagnostics();
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       return {
-        state: 'disconnected',
-        projects: [],
-        antigravity,
-        error: `Daemon discovery file not found at ${daemonInfoPath}`,
+        daemonAlive: false,
+        snapshot: {
+          state: 'disconnected',
+          diagnostics,
+          projects: [],
+          hosts,
+          error: `Daemon discovery file not found at ${daemonInfoPath}`,
+        },
       };
     }
     return {
-      state: 'error',
-      projects: [],
-      antigravity,
-      error: error instanceof Error ? error.message : 'Failed to read daemon.json',
+      daemonAlive: false,
+      snapshot: {
+        state: 'error',
+        diagnostics,
+        projects: [],
+        hosts,
+        error: error instanceof Error ? error.message : 'Failed to read daemon.json',
+      },
     };
   }
 
+  const safeInfo = sanitizeDaemonInfoForRenderer(info);
   const baseUrl = `http://${info.host}:${info.port}`;
 
+  // Step 1: Strictly isolate liveness check (/healthz) from business API fetches (/api/projects).
+  let healthJson: DaemonHealthPayload;
   try {
     const healthRes = await fetch(`${baseUrl}/healthz`, {
-      signal: AbortSignal.timeout(600),
+      signal: AbortSignal.timeout(1_200),
     });
     if (!healthRes.ok) {
+      const aliveByPid = isPidAlive(info.pid);
       return {
-        state: 'disconnected',
-        daemonInfo: info,
-        projects: [],
-        antigravity: await probeAntigravityStatus(null, opts),
-        error: `Daemon healthz returned HTTP ${healthRes.status}`,
+        daemonAlive: aliveByPid,
+        rawInfo: info,
+        snapshot: {
+          state: aliveByPid ? 'error' : 'disconnected',
+          daemonInfo: safeInfo,
+          diagnostics: buildDisconnectedDiagnostics(),
+          projects: [],
+          hosts: await probeAllHostsStatus(emptyDaemonMcpHealth(), opts),
+          error: `Daemon healthz returned HTTP ${healthRes.status}`,
+        },
       };
     }
 
-    const healthJson = (await healthRes.json()) as { mcpLastSeenAt?: string | null };
+    healthJson = (await healthRes.json()) as DaemonHealthPayload;
     if (!isAntielementDaemonHealthPayload(healthJson)) {
       return {
-        state: 'disconnected',
-        daemonInfo: info,
-        projects: [],
-        antigravity: await probeAntigravityStatus(null, opts),
-        error: `Port ${info.port} is occupied by a non-Antielement service`,
+        daemonAlive: false,
+        rawInfo: info,
+        snapshot: {
+          state: 'disconnected',
+          daemonInfo: safeInfo,
+          diagnostics: buildDisconnectedDiagnostics(),
+          projects: [],
+          hosts: await probeAllHostsStatus(emptyDaemonMcpHealth(), opts),
+          error: `Port ${info.port} is occupied by a non-Antielement service`,
+        },
       };
     }
+  } catch (error) {
+    // If /healthz timed out (not ECONNREFUSED) while the PID is still alive, fail-closed:
+    // keep daemonAlive = true so ensureDaemonRunning NEVER launches a second Daemon.
+    const aliveUnknown = !isConnRefusedError(error) && isPidAlive(info.pid);
+    return {
+      daemonAlive: aliveUnknown,
+      rawInfo: info,
+      snapshot: {
+        state: aliveUnknown ? 'error' : 'disconnected',
+        daemonInfo: safeInfo,
+        diagnostics: buildDisconnectedDiagnostics(),
+        projects: [],
+        hosts: await probeAllHostsStatus(emptyDaemonMcpHealth(), opts),
+        error: error instanceof Error ? error.message : 'Daemon unreachable',
+      },
+    };
+  }
 
-    const [antigravity, projectsRes] = await Promise.all([
-      probeAntigravityStatus(healthJson.mcpLastSeenAt ?? null, opts),
+  // Step 2: /healthz confirmed an alive Antielement Daemon. Any subsequent /api/projects timeout
+  // or error MUST keep daemonAlive = true so we never start a duplicate Daemon.
+  const diagnostics = buildConnectedDiagnostics(info, healthJson);
+  const hostsPromise = probeAllHostsStatus(
+    {
+      mcpLastSeenAt: healthJson.mcpLastSeenAt ?? null,
+      mcpHosts: healthJson.mcpHosts ?? null,
+    },
+    opts,
+  );
+  try {
+    const [hosts, projectsRes] = await Promise.all([
+      hostsPromise,
       fetch(`${baseUrl}/api/projects`, {
-        signal: AbortSignal.timeout(600),
+        signal: AbortSignal.timeout(2_500),
       }),
     ]);
     if (!projectsRes.ok) {
       return {
-        state: 'error',
-        daemonInfo: info,
-        projects: [],
-        antigravity,
-        error: `Daemon /api/projects returned HTTP ${projectsRes.status}`,
+        daemonAlive: true,
+        rawInfo: info,
+        health: healthJson,
+        snapshot: {
+          state: 'error',
+          daemonInfo: safeInfo,
+          diagnostics,
+          projects: [],
+          hosts,
+          error: `Daemon /api/projects returned HTTP ${projectsRes.status}`,
+        },
       };
     }
 
     const data = (await projectsRes.json()) as { projects?: ProjectManifest[] };
     return {
-      state: 'connected',
-      daemonInfo: info,
-      projects: Array.isArray(data.projects) ? data.projects : [],
-      antigravity,
+      daemonAlive: true,
+      rawInfo: info,
+      health: healthJson,
+      snapshot: {
+        state: 'connected',
+        daemonInfo: safeInfo,
+        diagnostics,
+        projects: Array.isArray(data.projects) ? data.projects : [],
+        hosts,
+      },
     };
   } catch (error) {
+    const hosts = await hostsPromise.catch(() => probeAllHostsStatus(emptyDaemonMcpHealth(), opts));
     return {
-      state: 'disconnected',
-      daemonInfo: info,
-      projects: [],
-      antigravity: await probeAntigravityStatus(null, opts),
-      error: error instanceof Error ? error.message : 'Daemon unreachable',
+      daemonAlive: true,
+      rawInfo: info,
+      health: healthJson,
+      snapshot: {
+        state: 'error',
+        daemonInfo: safeInfo,
+        diagnostics,
+        projects: [],
+        hosts,
+        error: error instanceof Error ? error.message : 'Daemon /api/projects timed out',
+      },
     };
   }
+}
+
+async function probeDaemonStatus(opts?: {
+  forceProcessProbe?: boolean;
+}): Promise<DesktopStatusSnapshot> {
+  const result = await probeDaemonStatusInternal(opts);
+  return result.snapshot;
 }
 
 async function startEmbeddedDaemon(): Promise<DaemonInstance> {
@@ -631,52 +1081,174 @@ async function startEmbeddedDaemon(): Promise<DaemonInstance> {
 
   // startDaemon handles sequential port fallback (preferredPort, +1, ..., +20, then ephemeral 0)
   // for both EADDRINUSE and Windows excluded-port EACCES errors.
-  return await startDaemon({ port: preferredPort });
+  return await startDaemon({
+    port: preferredPort,
+    mode: app.isPackaged ? 'desktop-packaged' : 'desktop-dev',
+    onExternalShutdown: () => {
+      ownedDaemon = null;
+      setTimeout(() => {
+        void readRawDaemonInfoFromDisk().then((nextInfo) => {
+          broadcastDaemonChanged(nextInfo);
+        });
+      }, 250).unref?.();
+    },
+  });
 }
 
-async function ensureDaemonRunning(): Promise<DesktopStatusSnapshot> {
-  if (ensureInFlight) {
+async function ensureDaemonRunning(opts?: {
+  forceRestart?: boolean;
+}): Promise<DesktopStatusSnapshot> {
+  if (ensureInFlight && !opts?.forceRestart) {
     return ensureInFlight;
   }
 
-  ensureInFlight = (async () => {
-    const existing = await probeDaemonStatus({ forceProcessProbe: true });
-    if (existing.state === 'connected') {
-      return existing;
-    }
-
-    if (ownedDaemon) {
-      const stale = ownedDaemon;
-      ownedDaemon = null;
-      await stale.close().catch(() => {});
+  const run = (async (): Promise<DesktopStatusSnapshot> => {
+    let releaseLock: (() => Promise<void>) | null = null;
+    try {
+      releaseLock = await acquireDaemonStartupLock();
+    } catch (lockErr) {
+      // Never start a second Daemon without holding daemon.lock; reuse if another process
+      // already brought a healthy Daemon up, otherwise surface the contention error.
+      const fallback = await probeDaemonStatusInternal({ forceProcessProbe: true });
+      if (fallback.daemonAlive) {
+        return {
+          ...fallback.snapshot,
+          ...(opts?.forceRestart
+            ? {
+                restarted: false,
+                error:
+                  lockErr instanceof Error
+                    ? lockErr.message
+                    : 'Timed out acquiring Daemon startup lock.',
+              }
+            : {}),
+        };
+      }
+      return {
+        state: 'error',
+        diagnostics: buildDisconnectedDiagnostics(),
+        restarted: false,
+        projects: [],
+        hosts: fallback.snapshot.hosts,
+        error:
+          lockErr instanceof Error
+            ? lockErr.message
+            : 'Timed out acquiring Daemon startup lock.',
+      };
     }
 
     try {
-      ownedDaemon = await startEmbeddedDaemon();
-    } catch (error) {
+      const existing = await probeDaemonStatusInternal({ forceProcessProbe: true });
+      if (existing.daemonAlive && existing.rawInfo && !existing.health) {
+        // PID is alive but /healthz timed out or errored -> status unknown; NEVER start a duplicate Daemon.
+        return {
+          ...existing.snapshot,
+          ...(opts?.forceRestart ? { restarted: false } : {}),
+        };
+      }
+      if (existing.daemonAlive && existing.health && existing.rawInfo) {
+        const decision = shouldTakeOverDaemon(existing.health, {
+          protocolVersion: DAEMON_PROTOCOL_VERSION,
+          version: APP_VERSION,
+        });
+
+        if (!opts?.forceRestart && !decision.takeover) {
+          broadcastDaemonChanged(existing.rawInfo);
+          return existing.snapshot;
+        }
+
+        // Smoothly take over outdated/legacy Daemon or honor explicit user restart.
+        if (
+          ownedDaemon &&
+          ((ownedDaemon.info.instanceId &&
+            existing.rawInfo.instanceId === ownedDaemon.info.instanceId) ||
+            ownedDaemon.info.pid === existing.rawInfo.pid)
+        ) {
+          const toClose = ownedDaemon;
+          ownedDaemon = null;
+          await toClose.close().catch(() => {});
+        } else {
+          const stopResult = await requestDaemonShutdown(existing.rawInfo, {
+            reason: opts?.forceRestart ? 'user-restart' : decision.reason ?? 'upgrade-takeover',
+            replacedByVersion: APP_VERSION,
+            allowLegacySigterm: true,
+            timeoutMs: 6_000,
+          });
+          if (!stopResult.stopped) {
+            // Existing Daemon did not exit cleanly — NEVER start a second Daemon alongside it.
+            return {
+              ...existing.snapshot,
+              restarted: false,
+              ...(opts?.forceRestart
+                ? {
+                    error:
+                      stopResult.reason ??
+                      'Could not stop the existing local service to restart it.',
+                  }
+                : {}),
+            };
+          }
+        }
+      }
+
+      if (ownedDaemon) {
+        const stale = ownedDaemon;
+        ownedDaemon = null;
+        await stale.close().catch(() => {});
+      }
+
+      try {
+        ownedDaemon = await startEmbeddedDaemon();
+      } catch (error) {
+        return {
+          state: 'error',
+          diagnostics: buildDisconnectedDiagnostics(),
+          restarted: false,
+          projects: [],
+          hosts: await probeAllHostsStatus(emptyDaemonMcpHealth(), { forceProcessProbe: true }),
+          error: error instanceof Error ? error.message : 'Failed to start embedded Daemon',
+        };
+      }
+
+      broadcastDaemonChanged(ownedDaemon.info);
+      const [projects, hosts] = await Promise.all([
+        listProjects(),
+        probeAllHostsStatus(emptyDaemonMcpHealth(), { forceProcessProbe: true }),
+      ]);
+      const diagnostics = buildConnectedDiagnostics(ownedDaemon.info, {
+        ok: true,
+        pid: ownedDaemon.info.pid,
+        port: ownedDaemon.info.port,
+        version: ownedDaemon.info.version,
+        protocolVersion: ownedDaemon.info.protocolVersion,
+        instanceId: ownedDaemon.info.instanceId,
+        mode: ownedDaemon.info.mode,
+        startedAt: ownedDaemon.info.startedAt,
+        uptimeMs: 0,
+        mcpClients: [],
+      });
       return {
-        state: 'error',
-        projects: [],
-        antigravity: await probeAntigravityStatus(null, { forceProcessProbe: true }),
-        error: error instanceof Error ? error.message : 'Failed to start embedded Daemon',
+        state: 'connected',
+        daemonInfo: sanitizeDaemonInfoForRenderer(ownedDaemon.info),
+        diagnostics,
+        ...(opts?.forceRestart ? { restarted: true } : {}),
+        projects,
+        hosts,
       };
+    } finally {
+      if (releaseLock) {
+        await releaseLock();
+      }
     }
-    const [projects, antigravity] = await Promise.all([
-      listProjects(),
-      probeAntigravityStatus(null, { forceProcessProbe: true }),
-    ]);
-    return {
-      state: 'connected',
-      daemonInfo: ownedDaemon.info,
-      projects,
-      antigravity,
-    };
   })();
 
+  ensureInFlight = run;
   try {
-    return await ensureInFlight;
+    return await run;
   } finally {
-    ensureInFlight = null;
+    if (ensureInFlight === run) {
+      ensureInFlight = null;
+    }
   }
 }
 
@@ -784,23 +1356,38 @@ function broadcastUpdateState(nextState: AppUpdateState): void {
   }
 }
 
-async function maybeAutoSyncOutdatedPlugin(): Promise<void> {
+async function maybeAutoSyncOutdatedPlugins(): Promise<void> {
   try {
-    const status = await probeAntigravityStatus(await readCurrentMcpLastSeenAt());
+    const hosts = await probeAllHostsStatus(await readCurrentDaemonMcpHealth());
     if (
-      status.pluginInstalled &&
-      status.pluginOutdated &&
-      !status.pluginIsSymlink &&
-      status.pluginSourcePath
+      hosts.antigravity.pluginInstalled &&
+      !hosts.antigravity.pluginDisabled &&
+      hosts.antigravity.pluginOutdated &&
+      !hosts.antigravity.pluginIsSymlink &&
+      hosts.antigravity.pluginSourcePath
     ) {
       const res = await installAntigravityPlugin();
       if (res.ok) {
-        autoSyncedPluginVersion =
-          res.antigravity?.pluginInstalledVersion ?? status.pluginBundledVersion ?? APP_VERSION;
+        autoSyncedPluginVersionByHost.antigravity =
+          res.status?.pluginInstalledVersion ?? hosts.antigravity.pluginBundledVersion ?? APP_VERSION;
+      }
+    }
+
+    if (
+      hosts.codex.pluginInstalled &&
+      !hosts.codex.pluginDisabled &&
+      hosts.codex.pluginOutdated &&
+      hosts.codex.pluginSourcePath &&
+      hosts.codex.cliPath
+    ) {
+      const res = await installCodexHostPlugin();
+      if (res.ok) {
+        autoSyncedPluginVersionByHost.codex =
+          res.status?.pluginInstalledVersion ?? hosts.codex.pluginBundledVersion ?? APP_VERSION;
       }
     }
   } catch {
-    // Non-fatal: manual Install/Update button remains available.
+    // Non-fatal: manual Install/Update buttons remain available.
   }
 }
 
@@ -899,7 +1486,26 @@ function setupApplicationMenu(devIconPath: string | null): void {
 
 app.commandLine.appendSwitch('disable-features', 'IsolateSandboxedIframes');
 
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    const existing = BrowserWindow.getAllWindows().find((win) => !win.isDestroyed());
+    if (existing) {
+      if (existing.isMinimized()) {
+        existing.restore();
+      }
+      existing.show();
+      existing.focus();
+    }
+  });
+}
+
 void app.whenReady().then(async () => {
+  if (!gotSingleInstanceLock) {
+    return;
+  }
   nativeTheme.themeSource = 'light';
   const devIconPath = !app.isPackaged ? await resolveDevIconPath() : null;
   if (process.platform === 'darwin' && devIconPath && app.dock) {
@@ -917,7 +1523,35 @@ void app.whenReady().then(async () => {
     probeDaemonStatus({ forceProcessProbe: true }),
   );
   ipcMain.handle('antielement:ensure-daemon', async () => ensureDaemonRunning());
-  ipcMain.handle('antielement:install-plugin', async () => installAntigravityPlugin());
+  ipcMain.handle('antielement:restart-daemon', async () =>
+    ensureDaemonRunning({ forceRestart: true }),
+  );
+  ipcMain.handle('antielement:install-plugin', async (_event, host: AiHostId = 'antigravity') =>
+    installHostPlugin(host === 'codex' ? 'codex' : 'antigravity'),
+  );
+  ipcMain.handle('antielement:uninstall-plugin', async (_event, host: AiHostId) =>
+    uninstallHostPlugin(host === 'codex' ? 'codex' : 'antigravity'),
+  );
+  ipcMain.handle('antielement:prepare-codex-marketplace', async () => {
+    const sourcePath = await resolvePluginSourcePath();
+    if (!sourcePath) {
+      return { ok: false, error: 'Bundled Antielement Design plugin files were not found.' };
+    }
+    const bundledVersion = (await readPluginManifestVersion(sourcePath)) ?? APP_VERSION;
+    try {
+      const { marketplaceDir } = await prepareCodexMarketplaceFiles({
+        sourcePath,
+        version: bundledVersion,
+        packagedExecPath: app.isPackaged ? process.execPath : null,
+      });
+      return { ok: true, marketplacePath: marketplaceDir, pluginId: CODEX_PLUGIN_ID };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to prepare Codex marketplace files.',
+      };
+    }
+  });
   ipcMain.handle('antielement:get-browser-extension-dir', async () => prepareBrowserExtensionDir());
   ipcMain.handle('antielement:open-browser-extension-dir', async () => openBrowserExtensionDir());
   ipcMain.handle('antielement:pick-workspace-dir', async (event, defaultPath?: string) => {
@@ -993,7 +1627,8 @@ void app.whenReady().then(async () => {
     };
   });
 
-  void maybeAutoSyncOutdatedPlugin();
+  startDaemonDiscoveryWatcher();
+  void maybeAutoSyncOutdatedPlugins();
   void ensureDaemonRunning();
   createMainWindow(devIconPath);
 
@@ -1006,6 +1641,7 @@ void app.whenReady().then(async () => {
 
 let quittingCleanupStarted = false;
 app.on('before-quit', (event) => {
+  stopDaemonDiscoveryWatcher();
   disposeThumbnailWorker();
   if (!ownedDaemon || quittingCleanupStarted) {
     return;

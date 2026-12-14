@@ -131,6 +131,14 @@ if [ -n "$NODE_BIN" ]; then
   exec "$NODE_BIN" "$ENTRY_FILE" "$@"
 fi
 
+if [ -f "${PLUGIN_ROOT}/bin/desktop-exec-path.txt" ]; then
+  SAVED_APP_BIN="$(head -n 1 "${PLUGIN_ROOT}/bin/desktop-exec-path.txt" | tr -d '\r\n')"
+  if [ -n "$SAVED_APP_BIN" ] && [ -x "$SAVED_APP_BIN" ]; then
+    export ELECTRON_RUN_AS_NODE=1
+    exec "$SAVED_APP_BIN" "$ENTRY_FILE" "$@"
+  fi
+fi
+
 for app_bin in \
   "/Applications/Antielement Design.app/Contents/MacOS/Antielement Design" \
   "${HOME}/Applications/Antielement Design.app/Contents/MacOS/Antielement Design"

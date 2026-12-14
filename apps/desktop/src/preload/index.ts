@@ -1,14 +1,17 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
+  AiHostId,
   AppUpdateActionResult,
   AppUpdateState,
   CopyPngToClipboardRequest,
   CopyPngToClipboardResult,
+  DaemonInfo,
   DesktopStatusSnapshot,
   ExportArtifactRequest,
   ExportArtifactResult,
   ExportProgressEvent,
   PluginInstallResult,
+  PluginUninstallResult,
   ThumbnailLookupRequest,
   ThumbnailRenderRequest,
   ThumbnailResult,
@@ -18,7 +21,16 @@ export interface AntielementBridge {
   platform: NodeJS.Platform;
   getStatus: () => Promise<DesktopStatusSnapshot>;
   ensureDaemon: () => Promise<DesktopStatusSnapshot>;
-  installPlugin: () => Promise<PluginInstallResult>;
+  restartDaemon: () => Promise<DesktopStatusSnapshot>;
+  onDaemonChanged: (cb: (info: DaemonInfo | null) => void) => () => void;
+  installPlugin: (host?: AiHostId) => Promise<PluginInstallResult>;
+  uninstallPlugin: (host: AiHostId) => Promise<PluginUninstallResult>;
+  prepareCodexMarketplace: () => Promise<{
+    ok: boolean;
+    marketplacePath?: string;
+    pluginId?: string;
+    error?: string;
+  }>;
   getBrowserExtensionDir: () => Promise<{ ok: boolean; dir?: string; error?: string }>;
   openBrowserExtensionDir: () => Promise<{ ok: boolean; dir?: string; error?: string }>;
   pickWorkspaceDir: (defaultPath?: string) => Promise<{ canceled: boolean; path?: string }>;
@@ -56,8 +68,26 @@ const bridge: AntielementBridge = {
   getStatus: () => ipcRenderer.invoke('antielement:get-status') as Promise<DesktopStatusSnapshot>,
   ensureDaemon: () =>
     ipcRenderer.invoke('antielement:ensure-daemon') as Promise<DesktopStatusSnapshot>,
-  installPlugin: () =>
-    ipcRenderer.invoke('antielement:install-plugin') as Promise<PluginInstallResult>,
+  restartDaemon: () =>
+    ipcRenderer.invoke('antielement:restart-daemon') as Promise<DesktopStatusSnapshot>,
+  onDaemonChanged: (cb) => {
+    const listener = (_event: Electron.IpcRendererEvent, info: DaemonInfo | null) => {
+      cb(info);
+    };
+    ipcRenderer.on('antielement:daemon-changed', listener);
+    return () => ipcRenderer.removeListener('antielement:daemon-changed', listener);
+  },
+  installPlugin: (host: AiHostId = 'antigravity') =>
+    ipcRenderer.invoke('antielement:install-plugin', host) as Promise<PluginInstallResult>,
+  uninstallPlugin: (host: AiHostId) =>
+    ipcRenderer.invoke('antielement:uninstall-plugin', host) as Promise<PluginUninstallResult>,
+  prepareCodexMarketplace: () =>
+    ipcRenderer.invoke('antielement:prepare-codex-marketplace') as Promise<{
+      ok: boolean;
+      marketplacePath?: string;
+      pluginId?: string;
+      error?: string;
+    }>,
   getBrowserExtensionDir: () =>
     ipcRenderer.invoke('antielement:get-browser-extension-dir') as Promise<{
       ok: boolean;
