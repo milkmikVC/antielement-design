@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -5,6 +6,7 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  buildStandaloneCaptureClientScript,
   detectAuthWall,
   findChromeExecutable,
   findMatchingMockRoute,
@@ -20,6 +22,7 @@ import {
   getArtifactLocks,
   getArtifactOutline,
   patchArtifactElement,
+  setWorkspaceTrust,
   updateProject,
   upsertArtifact,
   upsertArtifactLocks,
@@ -152,6 +155,13 @@ describe('live page capture + outline inspect + surgical element patch', () => {
       },
       tmpHome,
     );
+
+    // P1 #3: Untrusted workspace must NOT execute Tailwind compilation until explicitly trusted in Desktop
+    if (hasDesktopTw && workspacePath) {
+      expect(captured.result.tailwindCompiled).toBe(false);
+      expect(captured.result.warnings.some((w) => w.includes('authorize this repository'))).toBe(true);
+      await setWorkspaceTrust(workspacePath, true, tmpHome);
+    }
 
     expect(captured.result.baselineFrameId).toBe('baseline');
     expect(captured.result.proposalFrameId).toBe('proposal');
@@ -421,16 +431,25 @@ describe('live page capture + outline inspect + surgical element patch', () => {
     const pwArt = await getArtifact('reg-proj', 'pw-check', tmpHome);
     expect(pwArt.html).not.toContain('super-secret-123');
     expect(pwArt.html).toContain('value="alice"');
-    // #7 Mobile media query rewritten to @container + container-type: inline-size present
-    expect(pwArt.html).toContain('@container (min-width: 768px)');
+    // #7 Mobile media query rewritten to named @container ae-artboard + container: ae-artboard / inline-size
+    expect(pwArt.html).toContain('@container ae-artboard (min-width: 768px)');
     expect(pwArt.html).toContain('@media print');
-    expect(pwArt.html).toContain('container-type: inline-size');
+    expect(pwArt.html).toContain('container: ae-artboard / inline-size');
     expect(redactPasswordInputsInHtml('<input value="abc" type="password">')).not.toContain('abc');
     expect(
       rewriteViewportMediaQueriesToContainer('@media (width >= 48rem) { .x { display: block; } }'),
-    ).toContain('@container (width >= 48rem)');
+    ).toContain('@container ae-artboard (width >= 48rem)');
 
-    // #1 Repeat capture into artifact with locked baseline + locked element must fail 423 without mutating HTML/locks
+    // #1 Repeat capture with explicit onConflict: 'overwrite' into artifact with locked baseline
+    //    must fail 423 even when submitting identical rootHtml with altered CSS/proposal, without mutating HTML/locks
+    await patchArtifactElement(
+      'reg-proj',
+      'pw-check',
+      'proposal',
+      'form-root',
+      { mode: 'replace_inner', html: '<p>Edited proposal copy</p>' },
+      tmpHome,
+    );
     await upsertArtifactLocks(
       'reg-proj',
       'pw-check',
@@ -441,19 +460,22 @@ describe('live page capture + outline inspect + surgical element patch', () => {
       tmpHome,
     );
     const beforeHtml = (await getArtifact('reg-proj', 'pw-check', tmpHome)).html;
+    expect(beforeHtml).toContain('Edited proposal copy');
     await expect(
       captureSnapshotIntoArtifact(
         'reg-proj',
         'pw-check',
         {
+          onConflict: 'overwrite',
           snapshot: {
-            pageTitle: 'Other Page',
-            finalUrl: 'http://127.0.0.1:3000/other',
-            viewportWidth: 1440,
-            viewportHeight: 900,
-            scrollHeight: 900,
-            capturedCss: '',
-            rootHtml: '<main data-dc-id="other-root">Replaced!</main>',
+            pageTitle: 'Form Page',
+            finalUrl: 'http://127.0.0.1:3000/settings',
+            viewportWidth: 390,
+            viewportHeight: 844,
+            scrollHeight: 844,
+            capturedCss: 'body { color: rgb(255, 0, 0); }',
+            rootHtml:
+              '<main data-dc-id="form-root"><input type="password" value="super-secret-123" /><input type="text" value="alice" /></main>',
           },
         },
         tmpHome,
@@ -462,12 +484,14 @@ describe('live page capture + outline inspect + surgical element patch', () => {
     expect((await getArtifact('reg-proj', 'pw-check', tmpHome)).html).toBe(beforeHtml);
     expect((await getArtifactLocks('reg-proj', 'pw-check', tmpHome)).frames).toContain('baseline');
 
-    // #1 onConflict: 'unique' allocates pw-check-2 cleanly without touching locked pw-check
+    // #1 Default captureSnapshotIntoArtifact (omitted onConflict) safely uses 'unique' -> allocates pw-check-2 without touching locked pw-check
+    expect(buildStandaloneCaptureClientScript('http://127.0.0.1:47821')).toContain(
+      "onConflict: opts.onConflict || 'unique'",
+    );
     const uniqueSnap = await captureSnapshotIntoArtifact(
       'reg-proj',
       'pw-check',
       {
-        onConflict: 'unique',
         snapshot: {
           pageTitle: 'Second Page',
           finalUrl: 'http://127.0.0.1:3000/second',
@@ -510,6 +534,7 @@ describe('live page capture + outline inspect + surgical element patch', () => {
         'reg-proj',
         'ds-canvas',
         {
+          onConflict: 'overwrite',
           snapshot: {
             pageTitle: 'Overwrite DS',
             finalUrl: 'http://127.0.0.1:3000/ds',
@@ -650,12 +675,13 @@ describe('live page capture + outline inspect + surgical element patch', () => {
     expect(proposalSlice.match(/data-dc-id="card"/g)?.length).toBe(1);
     expect(proposalSlice).toContain('data-dc-id="card-2"');
 
-    // 2. #14 waitForSelector timeout on login redirect returns authRequired: true instead of throwing
+    // 2. #14 / R2 #7: selector + waitForSelector on login redirect returns authRequired: true instead of throwing
     const redirected = await captureLivePageIntoArtifact(
       'sec-proj',
       'redirect-app',
       {
         url: `http://127.0.0.1:${mainPort}/protected`,
+        selector: '#dashboard-only',
         waitForSelector: '[data-testid="dashboard-only-element"]',
         waitMs: 50,
       },
@@ -663,5 +689,305 @@ describe('live page capture + outline inspect + surgical element patch', () => {
     );
     expect(redirected.result.authRequired).toBe(true);
     expect(redirected.manifest).toBeNull();
+
+    // Missing selector on a normal non-auth page still throws clearly
+    await expect(
+      captureLivePageIntoArtifact(
+        'sec-proj',
+        'missing-selector-app',
+        {
+          url: `http://127.0.0.1:${mainPort}/app`,
+          selector: '#definitely-does-not-exist',
+          allowAuthPage: true,
+          waitMs: 50,
+        },
+        tmpHome,
+      ),
+    ).rejects.toThrow(/matched no elements/i);
+  }, 45_000);
+
+  it('restores pre-existing localStorage and cookies on cdpUrl (both success and error) and isolates desktop @container ae-artboard from nested narrow containers', async () => {
+    const chromePath = await findChromeExecutable();
+    if (!chromePath) return;
+
+    const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'ae-cdp-restore-home-'));
+    const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ae-cdp-profile-'));
+    cleanupFns.push(() => fs.rm(tmpHome, { recursive: true, force: true }));
+    cleanupFns.push(() => fs.rm(userDataDir, { recursive: true, force: true }));
+    await createProject({ id: 'cdp-proj', name: 'CDP Project' }, tmpHome);
+
+    const srv = http.createServer((req, res) => {
+      if (req.url === '/nested-container') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(`<!doctype html><html><head><style>
+          .desktop-nav { display: none; }
+          @media (min-width: 768px) { .desktop-nav { display: flex; } }
+          .narrow-sidebar { width: 280px; container-type: inline-size; }
+        </style></head><body>
+          <aside class="narrow-sidebar"><nav class="desktop-nav" id="nav-inside-sidebar">Desktop Nav</nav></aside>
+        </body></html>`);
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end('<!doctype html><html><head><title>CDP App</title></head><body><main id="ok-root">Hello CDP</main></body></html>');
+    });
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const port = (srv.address() as AddressInfo).port;
+    cleanupFns.push(() => new Promise<void>((resolve) => srv.close(() => resolve())));
+
+    // Launch a persistent headless Chrome instance to simulate user's --remote-debugging-port browser
+    const proc = spawn(
+      chromePath,
+      [
+        '--headless=new',
+        '--remote-debugging-port=0',
+        '--disable-gpu',
+        '--no-first-run',
+        '--no-default-browser-check',
+        '--disable-extensions',
+        `--user-data-dir=${userDataDir}`,
+        'about:blank',
+      ],
+      { stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    cleanupFns.push(async () => {
+      try {
+        proc.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
+    });
+
+    const browserWsUrl = await new Promise<string>((resolve, reject) => {
+      let buf = '';
+      const timer = setTimeout(() => reject(new Error('CDP launch timeout')), 15_000);
+      proc.stderr?.on('data', (chunk: Buffer) => {
+        buf += chunk.toString('utf8');
+        const m = buf.match(/DevTools listening on (ws:\/\/[^\s]+)/);
+        if (m?.[1]) {
+          clearTimeout(timer);
+          resolve(m[1].trim());
+        }
+      });
+    });
+
+    const { WebSocket } = await import('ws');
+    const cdpCall = async (
+      wsUrl: string,
+      fn: (send: (method: string, params?: Record<string, unknown>) => Promise<Record<string, unknown>>) => Promise<void>,
+    ) => {
+      const ws = new WebSocket(wsUrl);
+      await new Promise<void>((resolve, reject) => {
+        ws.once('open', () => resolve());
+        ws.once('error', reject);
+      });
+      let seq = 1;
+      const pending = new Map<number, { resolve: (v: Record<string, unknown>) => void; reject: (e: Error) => void }>();
+      ws.on('message', (data) => {
+        const msg = JSON.parse(String(data)) as { id?: number; result?: Record<string, unknown>; error?: { message?: string } };
+        if (typeof msg.id === 'number' && pending.has(msg.id)) {
+          const p = pending.get(msg.id)!;
+          pending.delete(msg.id);
+          if (msg.error) p.reject(new Error(msg.error.message || 'CDP error'));
+          else p.resolve(msg.result ?? {});
+        }
+      });
+      const send = (method: string, params: Record<string, unknown> = {}) =>
+        new Promise<Record<string, unknown>>((resolve, reject) => {
+          const id = seq++;
+          pending.set(id, { resolve, reject });
+          ws.send(JSON.stringify({ id, method, params }));
+        });
+      try {
+        await fn(send);
+      } finally {
+        ws.close();
+      }
+    };
+
+    const pageUrl = `http://127.0.0.1:${port}/app`;
+    const hostPort = new URL(browserWsUrl).host;
+
+    const inspectOriginState = async (): Promise<{
+      theme: string | null;
+      tempKey: string | null;
+      tempErrKey: string | null;
+      cookies: Array<{ name: string; value: string }>;
+    }> => {
+      let targetId = '';
+      let state = {
+        theme: null as string | null,
+        tempKey: null as string | null,
+        tempErrKey: null as string | null,
+        cookies: [] as Array<{ name: string; value: string }>,
+      };
+      await cdpCall(browserWsUrl, async (send) => {
+        const created = await send('Target.createTarget', { url: 'about:blank' });
+        targetId = String(created.targetId);
+      });
+      try {
+        await cdpCall(`ws://${hostPort}/devtools/page/${targetId}`, async (send) => {
+          await send('Page.enable');
+          await send('Network.enable');
+          await send('Page.navigate', { url: pageUrl });
+          await new Promise((r) => setTimeout(r, 250));
+          const evalRes = await send('Runtime.evaluate', {
+            expression: `({
+              theme: localStorage.getItem('theme'),
+              tempKey: localStorage.getItem('temp_key'),
+              tempErrKey: localStorage.getItem('temp_err_key'),
+            })`,
+            returnByValue: true,
+          });
+          const val = (evalRes.result as { value?: Record<string, string | null> })?.value ?? {};
+          const cResp = await send('Network.getCookies', { urls: [pageUrl] });
+          state = {
+            theme: val.theme ?? null,
+            tempKey: val.tempKey ?? null,
+            tempErrKey: val.tempErrKey ?? null,
+            cookies: ((cResp.cookies as Array<{ name: string; value: string }>) ?? []).map((c) => ({
+              name: c.name,
+              value: c.value,
+            })),
+          };
+        });
+      } finally {
+        await cdpCall(browserWsUrl, async (send) => {
+          await send('Target.closeTarget', { targetId });
+        }).catch(() => {});
+      }
+      return state;
+    };
+
+    // Seed pre-existing user localStorage & cookie in persistent Chrome
+    let seedTargetId = '';
+    await cdpCall(browserWsUrl, async (send) => {
+      const created = await send('Target.createTarget', { url: 'about:blank' });
+      seedTargetId = String(created.targetId);
+    });
+    await cdpCall(`ws://${hostPort}/devtools/page/${seedTargetId}`, async (send) => {
+      await send('Page.enable');
+      await send('Network.enable');
+      await send('Network.setCookie', { name: 'session_pref', value: 'keep-me', url: pageUrl });
+      await send('Page.navigate', { url: pageUrl });
+      await new Promise((r) => setTimeout(r, 250));
+      await send('Runtime.evaluate', {
+        expression: `localStorage.setItem('theme', 'dark')`,
+        returnByValue: true,
+      });
+    });
+    await cdpCall(browserWsUrl, async (send) => {
+      await send('Target.closeTarget', { targetId: seedTargetId });
+    }).catch(() => {});
+
+    // 1. Success capture via cdpUrl must restore theme='dark', remove temp_key, restore session_pref='keep-me', remove temp_cookie
+    await captureLivePageIntoArtifact(
+      'cdp-proj',
+      'cdp-ok',
+      {
+        url: pageUrl,
+        cdpUrl: browserWsUrl,
+        localStorage: { theme: 'light', temp_key: '1' },
+        cookies: [
+          { name: 'session_pref', value: 'temp-override', url: pageUrl },
+          { name: 'temp_cookie', value: 'drop-me', url: pageUrl },
+        ],
+        waitMs: 50,
+      },
+      tmpHome,
+    );
+    const afterSuccess = await inspectOriginState();
+    expect(afterSuccess.theme).toBe('dark');
+    expect(afterSuccess.tempKey).toBeNull();
+    expect(afterSuccess.cookies.find((c) => c.name === 'session_pref')?.value).toBe('keep-me');
+    expect(afterSuccess.cookies.find((c) => c.name === 'temp_cookie')).toBeUndefined();
+
+    // 2. Failed capture via cdpUrl (missing selector) must STILL restore theme='dark' & session_pref='keep-me' and remove temp_err_key
+    await expect(
+      captureLivePageIntoArtifact(
+        'cdp-proj',
+        'cdp-fail',
+        {
+          url: pageUrl,
+          cdpUrl: browserWsUrl,
+          selector: '#missing-selector-error',
+          localStorage: { theme: 'broken', temp_err_key: '2' },
+          cookies: [{ name: 'session_pref', value: 'broken-cookie', url: pageUrl }],
+          waitMs: 50,
+        },
+        tmpHome,
+      ),
+    ).rejects.toThrow(/matched no elements/i);
+    const afterFailure = await inspectOriginState();
+    expect(afterFailure.theme).toBe('dark');
+    expect(afterFailure.tempErrKey).toBeNull();
+    expect(afterFailure.cookies.find((c) => c.name === 'session_pref')?.value).toBe('keep-me');
+
+    // 3. P2 #5: Captured 1200px desktop frame with nested 280px `container-type: inline-size` sidebar
+    //    must keep `.desktop-nav` as `display: flex` (evaluated against named `@container ae-artboard`, NOT the 280px sidebar)
+    await captureLivePageIntoArtifact(
+      'cdp-proj',
+      'nested-desktop',
+      {
+        url: `http://127.0.0.1:${port}/nested-container`,
+        cdpUrl: browserWsUrl,
+        width: 1200,
+        createProposalFrame: false,
+        lockBaseline: false,
+        waitMs: 50,
+      },
+      tmpHome,
+    );
+    const nestedArtifact = await getArtifact('cdp-proj', 'nested-desktop', tmpHome);
+    let checkTargetId = '';
+    let computedDesktopNav = '';
+    let computedMobileNav = '';
+    await cdpCall(browserWsUrl, async (send) => {
+      const created = await send('Target.createTarget', { url: 'about:blank' });
+      checkTargetId = String(created.targetId);
+    });
+    try {
+      await cdpCall(`ws://${hostPort}/devtools/page/${checkTargetId}`, async (send) => {
+        await send('Page.enable');
+        await send('Emulation.setDeviceMetricsOverride', {
+          width: 1440,
+          height: 900,
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+        const frameTree = await send('Page.getFrameTree');
+        const frameId = ((frameTree.frameTree as { frame?: { id?: string } })?.frame?.id) ?? '';
+        await send('Page.setDocumentContent', {
+          frameId,
+          html: nestedArtifact.html,
+        });
+        await new Promise((r) => setTimeout(r, 100));
+        // Constrain the captured frame to its declared 1200px width, then 390px width
+        const resDesktop = await send('Runtime.evaluate', {
+          expression: `(() => {
+            const sec = document.querySelector('[data-ae-frame="baseline"]');
+            sec.style.width = '1200px';
+            return getComputedStyle(document.getElementById('nav-inside-sidebar')).display;
+          })()`,
+          returnByValue: true,
+        });
+        computedDesktopNav = String((resDesktop.result as { value?: string })?.value ?? '');
+        const resMobile = await send('Runtime.evaluate', {
+          expression: `(() => {
+            const sec = document.querySelector('[data-ae-frame="baseline"]');
+            sec.style.width = '390px';
+            return getComputedStyle(document.getElementById('nav-inside-sidebar')).display;
+          })()`,
+          returnByValue: true,
+        });
+        computedMobileNav = String((resMobile.result as { value?: string })?.value ?? '');
+      });
+    } finally {
+      await cdpCall(browserWsUrl, async (send) => {
+        await send('Target.closeTarget', { targetId: checkTargetId });
+      }).catch(() => {});
+    }
+    expect(computedDesktopNav).toBe('flex');
+    expect(computedMobileNav).toBe('none');
   }, 45_000);
 });

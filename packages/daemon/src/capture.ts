@@ -27,6 +27,7 @@ export interface RawCapturedPagePayload extends CaptureSnapshotPayload {
   sourceMappedCount: number;
   warnings: string[];
   hasPasswordForm: boolean;
+  selectorNotFound?: boolean;
 }
 
 export interface CapturedPageBundle {
@@ -341,7 +342,45 @@ export function buildCaptureBrowserScript(options: {
     // 3. Locate root element
     var targetRoot = cfg.selector ? document.querySelector(cfg.selector) : document.body;
     if (!targetRoot) {
-      throw new Error('Capture selector "' + cfg.selector + '" matched no elements on the page.');
+      var hasVisiblePw = false;
+      var pwNodes = document.querySelectorAll('input[type="password"]');
+      for (var pwIdx = 0; pwIdx < pwNodes.length; pwIdx++) {
+        var pwR = pwNodes[pwIdx].getBoundingClientRect();
+        if (pwR.width > 10 && pwR.height > 10) {
+          hasVisiblePw = true;
+          break;
+        }
+      }
+      return {
+        selectorNotFound: true,
+        pageTitle: document.title || '',
+        finalUrl: window.location.href,
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+        scrollHeight: Math.max(
+          document.documentElement.scrollHeight || 0,
+          document.body ? document.body.scrollHeight : 0,
+          window.innerHeight,
+        ),
+        htmlClass: document.documentElement.getAttribute('class') || '',
+        htmlStyle: document.documentElement.getAttribute('style') || '',
+        bodyClass: document.body ? (document.body.getAttribute('class') || '') : '',
+        bodyStyle: document.body ? (document.body.getAttribute('style') || '') : '',
+        bodyComputed: {
+          backgroundColor: '#ffffff',
+          color: '#111827',
+          fontFamily: 'system-ui, sans-serif',
+          fontSize: '14px',
+          lineHeight: '1.5',
+        },
+        capturedCss: '',
+        externalStylesheetUrls: [],
+        rootHtml: (document.body ? document.body.innerHTML : '').slice(0, 8000),
+        dcIdCount: 0,
+        sourceMappedCount: 0,
+        warnings: [],
+        hasPasswordForm: hasVisiblePw,
+      };
     }
 
     var bodyStyleComputed = window.getComputedStyle(document.body);
@@ -1027,7 +1066,7 @@ export function rewriteViewportMediaQueriesToContainer(css: string): string {
     if (!stripped) {
       return full;
     }
-    return `@container ${stripped} {`;
+    return `@container ae-artboard ${stripped} {`;
   });
 }
 
@@ -1062,6 +1101,26 @@ export async function captureLivePageBundle(
   let browserClient: SimpleCdpClient | null = null;
   let pageClient: SimpleCdpClient | null = null;
   let createdTargetId: string | null = null;
+  let lsScriptIdentifier: string | null = null;
+  let offLsBinding: (() => void) | null = null;
+  const originalLocalStorage = new Map<string, { existed: boolean; value: string | null }>();
+  const savedCdpCookies: Array<{
+    name: string;
+    value: string;
+    domain?: string;
+    path?: string;
+    secure?: boolean;
+    httpOnly?: boolean;
+    sameSite?: string;
+    expires?: number;
+  }> = [];
+  const injectedCdpCookies: Array<{
+    name: string;
+    url?: string;
+    domain?: string;
+    path?: string;
+  }> = [];
+  const targetOrigin = new URL(rawUrl).origin;
 
   try {
     let browserWsUrl: string;
@@ -1099,7 +1158,6 @@ export async function captureLivePageBundle(
       mobile: width <= 480,
     });
 
-    const targetOrigin = new URL(rawUrl).origin;
     const customHeaders =
       input.headers && Object.keys(input.headers).length > 0
         ? Object.entries(input.headers).filter(([k]) => k.trim().length > 0)
@@ -1107,6 +1165,36 @@ export async function captureLivePageBundle(
     const customHeaderNamesLower = new Set(customHeaders.map(([k]) => k.toLowerCase()));
 
     if (input.cookies && input.cookies.length > 0) {
+      if (input.cdpUrl) {
+        const cookieUrls = Array.from(
+          new Set([
+            rawUrl,
+            ...(input.cookies as CaptureCookieInput[])
+              .map((c) => c.url)
+              .filter((u): u is string => Boolean(u && u.trim())),
+          ]),
+        );
+        const existingResp = await pageClient
+          .send<{
+            cookies?: Array<{
+              name: string;
+              value: string;
+              domain?: string;
+              path?: string;
+              secure?: boolean;
+              httpOnly?: boolean;
+              sameSite?: string;
+              expires?: number;
+            }>;
+          }>('Network.getCookies', { urls: cookieUrls })
+          .catch(() => ({ cookies: [] }));
+        const injectedNames = new Set((input.cookies as CaptureCookieInput[]).map((c) => c.name));
+        for (const existing of existingResp.cookies ?? []) {
+          if (injectedNames.has(existing.name)) {
+            savedCdpCookies.push(existing);
+          }
+        }
+      }
       for (const cookie of input.cookies as CaptureCookieInput[]) {
         await pageClient.send('Network.setCookie', {
           name: cookie.name,
@@ -1115,6 +1203,14 @@ export async function captureLivePageBundle(
           ...(cookie.domain ? { domain: cookie.domain } : {}),
           ...(cookie.path ? { path: cookie.path } : {}),
         });
+        if (input.cdpUrl) {
+          injectedCdpCookies.push({
+            name: cookie.name,
+            url: cookie.url ?? rawUrl,
+            ...(cookie.domain ? { domain: cookie.domain } : {}),
+            ...(cookie.path ? { path: cookie.path } : {}),
+          });
+        }
       }
     }
 
@@ -1125,9 +1221,39 @@ export async function captureLivePageBundle(
     if (injectedLocalStorageKeys.length > 0) {
       const lsJson = JSON.stringify(input.localStorage);
       const originJson = JSON.stringify(targetOrigin);
-      await pageClient.send('Page.addScriptToEvaluateOnNewDocument', {
-        source: `try { if (window.location.origin === ${originJson}) { const entries = ${lsJson}; for (const [k, v] of Object.entries(entries)) { window.localStorage.setItem(k, String(v)); } } } catch (_) {}`,
-      });
+      if (input.cdpUrl) {
+        await pageClient.send('Runtime.addBinding', { name: '__aeCaptureOrigLs' });
+        offLsBinding = pageClient.on('Runtime.bindingCalled', (params) => {
+          if (params.name !== '__aeCaptureOrigLs' || typeof params.payload !== 'string') {
+            return;
+          }
+          try {
+            const parsed = JSON.parse(params.payload) as Record<
+              string,
+              { existed?: boolean; value?: string | null }
+            >;
+            for (const [k, snap] of Object.entries(parsed)) {
+              if (!originalLocalStorage.has(k)) {
+                originalLocalStorage.set(k, {
+                  existed: Boolean(snap?.existed),
+                  value: typeof snap?.value === 'string' ? snap.value : null,
+                });
+              }
+            }
+          } catch {
+            // ignore malformed snapshot payload
+          }
+        });
+      }
+      const added = await pageClient.send<{ identifier?: string }>(
+        'Page.addScriptToEvaluateOnNewDocument',
+        {
+          source: input.cdpUrl
+            ? `try { if (window.location.origin === ${originJson}) { const entries = ${lsJson}; const snap = {}; for (const k of Object.keys(entries)) { const v = window.localStorage.getItem(k); snap[k] = { existed: v !== null, value: v }; } if (!window.__aeOrigLsBackup) { window.__aeOrigLsBackup = snap; } if (typeof window.__aeCaptureOrigLs === 'function') { window.__aeCaptureOrigLs(JSON.stringify(snap)); } for (const [k, v] of Object.entries(entries)) { window.localStorage.setItem(k, String(v)); } } } catch (_) {}`
+            : `try { if (window.location.origin === ${originJson}) { const entries = ${lsJson}; for (const [k, v] of Object.entries(entries)) { window.localStorage.setItem(k, String(v)); } } } catch (_) {}`,
+        },
+      );
+      lsScriptIdentifier = added.identifier ?? null;
     }
 
     // Optional CDP Fetch network interception: handles mockRoutes AND target-origin-scoped custom headers
@@ -1470,26 +1596,17 @@ export async function captureLivePageBundle(
       throw new Error(`Capture script returned an empty payload for "${rawUrl}".`);
     }
 
-    // Clean up injected localStorage keys when attached to a user's persistent CDP browser
-    if (input.cdpUrl && injectedLocalStorageKeys.length > 0) {
-      const keysJson = JSON.stringify(injectedLocalStorageKeys);
-      const originJson = JSON.stringify(targetOrigin);
-      await pageClient
-        .send('Runtime.evaluate', {
-          expression: `try { if (window.location.origin === ${originJson}) { for (const k of ${keysJson}) window.localStorage.removeItem(k); } } catch (_) {}`,
-          returnByValue: true,
-        })
-        .catch(() => {});
+    const isAuthRedirect =
+      input.allowAuthPage !== true && detectAuthWall(rawUrl, payload).isAuthWall;
+
+    if (payload.selectorNotFound && !isAuthRedirect) {
+      throw new Error(`Capture selector "${input.selector}" matched no elements on the page.`);
     }
 
-    if (waitForSelectorTimedOut) {
-      const isAuthRedirect =
-        input.allowAuthPage !== true && detectAuthWall(rawUrl, payload).isAuthWall;
-      if (!isAuthRedirect) {
-        throw new Error(
-          `waitForSelector "${input.waitForSelector}" did not appear on "${rawUrl}" within 10s.`,
-        );
-      }
+    if (waitForSelectorTimedOut && !isAuthRedirect) {
+      throw new Error(
+        `waitForSelector "${input.waitForSelector}" did not appear on "${rawUrl}" within 10s.`,
+      );
     }
 
     const warnings = [...(payload.warnings || [])];
@@ -1524,6 +1641,149 @@ export async function captureLivePageBundle(
         : {}),
     };
   } finally {
+    // When attached to a user's persistent Chrome via cdpUrl, ALWAYS restore mutated localStorage
+    // and cookies before closing the temporary tab (on success, error, or cross-origin redirect).
+    if (input.cdpUrl && pageClient) {
+      try {
+        if (lsScriptIdentifier) {
+          await pageClient
+            .send('Page.removeScriptToEvaluateOnNewDocument', {
+              identifier: lsScriptIdentifier,
+            })
+            .catch(() => {});
+        }
+        offLsBinding?.();
+        if (
+          input.localStorage &&
+          Object.keys(input.localStorage).length > 0
+        ) {
+          if (originalLocalStorage.size === 0) {
+            // Fallback: read in-page backup if binding delivery raced with an early error
+            const backupResp = await pageClient
+              .send<{
+                result?: {
+                  value?: Record<string, { existed?: boolean; value?: string | null }>;
+                };
+              }>('Runtime.evaluate', {
+                expression: `(() => { try { return window.location.origin === ${JSON.stringify(targetOrigin)} ? (window.__aeOrigLsBackup || null) : null; } catch (_) { return null; } })()`,
+                returnByValue: true,
+              })
+              .catch(() => ({ result: undefined }));
+            const backup = backupResp.result?.value;
+            if (backup && typeof backup === 'object') {
+              for (const [k, snap] of Object.entries(backup)) {
+                originalLocalStorage.set(k, {
+                  existed: Boolean(snap?.existed),
+                  value: typeof snap?.value === 'string' ? snap.value : null,
+                });
+              }
+            }
+          }
+          if (originalLocalStorage.size > 0) {
+            const restoreEntries = Array.from(originalLocalStorage.entries()).map(([k, snap]) => ({
+              key: k,
+              existed: snap.existed,
+              value: snap.value,
+            }));
+            const restoreExpr = `(() => {
+              try {
+                if (window.location.origin !== ${JSON.stringify(targetOrigin)}) return false;
+                for (const item of ${JSON.stringify(restoreEntries)}) {
+                  if (item.existed && item.value !== null) {
+                    window.localStorage.setItem(item.key, item.value);
+                  } else {
+                    window.localStorage.removeItem(item.key);
+                  }
+                }
+                return true;
+              } catch (_) {
+                return false;
+              }
+            })()`;
+            const directRestore = await pageClient
+              .send<{ result?: { value?: boolean } }>('Runtime.evaluate', {
+                expression: restoreExpr,
+                returnByValue: true,
+              })
+              .catch(() => ({ result: { value: false } }));
+
+            if (!directRestore.result?.value) {
+              // Page redirected cross-origin or failed to render: fulfill a synthetic same-origin
+              // blank document locally via CDP Fetch (zero requests to the target server) so we can
+              // still restore the user's exact pre-existing localStorage on targetOrigin.
+              const syntheticUrl = `${targetOrigin}/__ae_restore_ls`;
+              let offRestoreFetch: (() => void) | null = null;
+              try {
+                await pageClient.send('Fetch.enable', {
+                  patterns: [{ urlPattern: `${syntheticUrl}*` }],
+                });
+                offRestoreFetch = pageClient.on('Fetch.requestPaused', (params) => {
+                  const reqId = String(params.requestId ?? '');
+                  void pageClient
+                    ?.send('Fetch.fulfillRequest', {
+                      requestId: reqId,
+                      responseCode: 200,
+                      responseHeaders: [{ name: 'Content-Type', value: 'text/html; charset=utf-8' }],
+                      body: Buffer.from('<!doctype html><html><body></body></html>', 'utf8').toString('base64'),
+                    })
+                    .catch(() => {});
+                });
+                const restoreLoadPromise = new Promise<void>((resolve) => {
+                  const offLoad = pageClient!.on('Page.loadEventFired', () => {
+                    offLoad();
+                    resolve();
+                  });
+                  setTimeout(() => {
+                    offLoad();
+                    resolve();
+                  }, 3000);
+                });
+                await pageClient.send('Page.navigate', { url: syntheticUrl });
+                await restoreLoadPromise;
+                await pageClient.send('Runtime.evaluate', {
+                  expression: restoreExpr,
+                  returnByValue: true,
+                });
+              } catch {
+                // ignore restore fallback errors
+              } finally {
+                offRestoreFetch?.();
+                await pageClient.send('Fetch.disable').catch(() => {});
+              }
+            }
+          }
+        }
+        if (injectedCdpCookies.length > 0) {
+          for (const injected of injectedCdpCookies) {
+            await pageClient
+              .send('Network.deleteCookies', {
+                name: injected.name,
+                ...(injected.domain ? { domain: injected.domain } : { url: injected.url ?? rawUrl }),
+                ...(injected.path ? { path: injected.path } : {}),
+              })
+              .catch(() => {});
+          }
+          for (const orig of savedCdpCookies) {
+            await pageClient
+              .send('Network.setCookie', {
+                name: orig.name,
+                value: orig.value,
+                ...(orig.domain ? { domain: orig.domain } : { url: rawUrl }),
+                ...(orig.path ? { path: orig.path } : {}),
+                ...(typeof orig.secure === 'boolean' ? { secure: orig.secure } : {}),
+                ...(typeof orig.httpOnly === 'boolean' ? { httpOnly: orig.httpOnly } : {}),
+                ...(orig.sameSite ? { sameSite: orig.sameSite } : {}),
+                ...(typeof orig.expires === 'number' && orig.expires > 0
+                  ? { expires: orig.expires }
+                  : {}),
+              })
+              .catch(() => {});
+          }
+        }
+      } catch {
+        // ignore cleanup errors on persistent CDP session
+      }
+    }
     pageClient?.close();
     if (browserClient && createdTargetId) {
       await browserClient
@@ -1627,7 +1887,7 @@ export function buildCapturedArtifactHtml(options: {
   position: relative;
   width: 100%;
   min-height: 100%;
-  container-type: inline-size;
+  container: ae-artboard / inline-size;
   transform: translateZ(0);
   isolation: isolate;
   overflow-x: clip;
@@ -1858,7 +2118,7 @@ export function buildStandaloneCaptureClientScript(daemonBaseUrl: string): strin
         height: opts.height,
         compileTailwind: opts.compileTailwind,
         openInStudio: opts.openInStudio !== false,
-        onConflict: opts.onConflict,
+        onConflict: opts.onConflict || 'unique',
       }),
     });
     var data = await res.json().catch(function () { return {}; });

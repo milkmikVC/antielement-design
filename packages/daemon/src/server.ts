@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -57,6 +58,7 @@ import {
   getProjectDesignSystemPackage,
   getProjectManifest,
   getProjectSnapshot,
+  getTrustedWorkspaces,
   injectWorkspaceFonts,
   isProjectDesignSystemLocked,
   listComments,
@@ -71,6 +73,7 @@ import {
   readWorkspaceFontBinary,
   removeDaemonInfo,
   removeWorkspaceFont,
+  setWorkspaceTrust,
   unarchiveArtifact,
   updateArtifactMeta,
   updateComment,
@@ -194,12 +197,38 @@ function isTrustedStudioOrigin(originHeader: string | undefined): boolean {
   }
   const trimmed = originHeader.trim();
   if (
-    trimmed === 'null' ||
     trimmed.startsWith('file://') ||
     trimmed.startsWith('chrome-extension://') ||
     trimmed.startsWith('edge-extension://') ||
     trimmed.startsWith('moz-extension://')
   ) {
+    return true;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === '127.0.0.1' ||
+        parsed.hostname === 'localhost' ||
+        parsed.hostname === '[::1]')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isLocalDesktopOrCliOrigin(
+  originHeader: string | undefined,
+  hasValidSessionToken: boolean,
+): boolean {
+  if (hasValidSessionToken) {
+    return true;
+  }
+  if (!originHeader || !originHeader.trim()) {
+    return true;
+  }
+  const trimmed = originHeader.trim();
+  if (trimmed.startsWith('file://')) {
     return true;
   }
   try {
@@ -244,7 +273,7 @@ function setCorsHeaders(res: http.ServerResponse, allowOrigin = '*'): void {
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
   res.setHeader(
     'Access-Control-Allow-Headers',
-    'Content-Type, X-Antielement-Mutation-Id, X-Antielement-Client, X-Antielement-Mcp-Pid, X-Antielement-Mcp-Version',
+    'Content-Type, X-Antielement-Token, X-Antielement-Mutation-Id, X-Antielement-Client, X-Antielement-Mcp-Pid, X-Antielement-Mcp-Version',
   );
 }
 
@@ -376,6 +405,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
     (requestedPort > 0 ? DEFAULT_DAEMON_PORT_FALLBACK_COUNT : 0);
   const homeDir = options.homeDir;
   const startedAtMs = Date.now();
+  const sessionToken = crypto.randomBytes(24).toString('hex');
 
   await ensureGlobalDirs(homeDir);
 
@@ -540,9 +570,23 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
     const rawOrigin = Array.isArray(req.headers.origin)
       ? req.headers.origin[0]
       : req.headers.origin;
+    const rawSessionToken = Array.isArray(req.headers['x-antielement-token'])
+      ? req.headers['x-antielement-token'][0]
+      : req.headers['x-antielement-token'];
+    const hasValidSessionToken = Boolean(
+      rawSessionToken && rawSessionToken.trim() === sessionToken,
+    );
+    const isTrustedOrigin = isTrustedStudioOrigin(rawOrigin) || hasValidSessionToken;
 
     if (method === 'OPTIONS') {
-      if (isTrustedStudioOrigin(rawOrigin) || isPublicCrossOriginCaptureEndpoint('POST', pathname) || isPublicCrossOriginCaptureEndpoint('GET', pathname)) {
+      // Packaged Electron `file://` renderer sends `Origin: null` on preflight before attaching
+      // `X-Antielement-Token`; allow the preflight and enforce the token on the actual request.
+      if (
+        isTrustedOrigin ||
+        rawOrigin?.trim() === 'null' ||
+        isPublicCrossOriginCaptureEndpoint('POST', pathname) ||
+        isPublicCrossOriginCaptureEndpoint('GET', pathname)
+      ) {
         setCorsHeaders(res, rawOrigin || '*');
         res.writeHead(204);
         res.end();
@@ -555,7 +599,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
 
     if (
       rawOrigin &&
-      !isTrustedStudioOrigin(rawOrigin) &&
+      !isTrustedOrigin &&
       !isPublicCrossOriginCaptureEndpoint(method, pathname)
     ) {
       throw new HttpRequestError(
@@ -754,6 +798,40 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
       }
     }
 
+    if (pathname === '/api/studio/trusted-workspaces') {
+      if (!isLocalDesktopOrCliOrigin(rawOrigin, hasValidSessionToken)) {
+        throw new HttpRequestError(
+          403,
+          'Workspace trust settings can only be accessed by Antielement Design.',
+        );
+      }
+      if (method === 'GET') {
+        const trustedWorkspaces = await getTrustedWorkspaces(homeDir);
+        sendJson(res, 200, { trustedWorkspaces });
+        return;
+      }
+      if (method === 'PUT') {
+        if (isMcpRequest) {
+          throw new HttpRequestError(
+            403,
+            'Workspace trust can only be changed by the user in Antielement Design.',
+          );
+        }
+        const body = await readJsonBody(req);
+        const workspacePath =
+          typeof body.workspacePath === 'string' ? body.workspacePath.trim() : '';
+        if (!workspacePath || typeof body.trusted !== 'boolean') {
+          throw new HttpRequestError(
+            400,
+            '"workspacePath" (string) and "trusted" (boolean) are required.',
+          );
+        }
+        const trustedWorkspaces = await setWorkspaceTrust(workspacePath, body.trusted, homeDir);
+        sendJson(res, 200, { trustedWorkspaces });
+        return;
+      }
+    }
+
     if (pathname === '/api/studio/open' && method === 'POST') {
       const body = await readJsonBody(req);
       const projectId = typeof body.projectId === 'string' ? body.projectId.trim() : '';
@@ -855,6 +933,13 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
     if (pathname === '/api/projects') {
       if (method === 'GET') {
         const projects = await listProjects(homeDir);
+        if (rawOrigin && !isTrustedOrigin) {
+          // Cross-origin bookmarklet/page callers only need minimal picker fields (never leak paths/artifacts).
+          sendJson(res, 200, {
+            projects: projects.map((p) => ({ id: p.id, name: p.name })),
+          });
+          return;
+        }
         const workspacePathParam = url.searchParams.get('workspacePath')?.trim();
         if (workspacePathParam) {
           const workspaceMatch = await matchProjectForWorkspace(projects, workspacePathParam);
@@ -1399,21 +1484,22 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
           homeDir,
         );
         if (!result.authRequired && manifest) {
+          const savedArtifactId = result.artifactId;
           broadcast({
             type: 'artifact.updated',
             projectId,
-            artifactId,
+            artifactId: savedArtifactId,
             updatedAt: manifest.updatedAt,
             ...(mutationId ? { mutationId } : {}),
           });
           broadcast({ type: 'project.updated', projectId, manifest });
           if (result.baselineLocked && locks) {
-            broadcast({ type: 'locks.updated', projectId, artifactId, locks });
+            broadcast({ type: 'locks.updated', projectId, artifactId: savedArtifactId, locks });
           }
           if (isMcpRequest) {
             setAgentActivity({
               projectId,
-              artifactId,
+              artifactId: savedArtifactId,
               frameId: result.proposalFrameId ?? result.baselineFrameId ?? null,
               phase: 'done',
               operation: 'capture_live_page',
@@ -1426,7 +1512,11 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
 
       if (parts.length === 6 && parts[5] === 'capture-snapshot' && method === 'POST') {
         const body = await readJsonBody(req, MAX_CAPTURE_SNAPSHOT_BODY_BYTES);
-        const input = body as unknown as CaptureSnapshotInput;
+        const rawInput = body as unknown as CaptureSnapshotInput;
+        const input: CaptureSnapshotInput =
+          rawOrigin && !isTrustedOrigin
+            ? { ...rawInput, onConflict: 'unique' }
+            : rawInput;
         const { result, locks, manifest } = await captureSnapshotIntoArtifact(
           projectId,
           artifactId,
@@ -1739,6 +1829,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
     host,
     startedAt: new Date(startedAtMs).toISOString(),
     version: DAEMON_VERSION,
+    sessionToken,
   };
 
   await writeDaemonInfo(info, homeDir);

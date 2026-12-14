@@ -33,7 +33,10 @@ export interface MutationOptions {
 
 export interface DaemonClient {
   baseUrl: string;
+  sessionToken?: string;
   setStudioContext: (input: SetStudioContextInput) => Promise<{ context: ActiveStudioContext }>;
+  getTrustedWorkspaces: () => Promise<string[]>;
+  setWorkspaceTrust: (workspacePath: string, trusted: boolean) => Promise<string[]>;
   listProjects: () => Promise<ProjectManifest[]>;
   createProject: (input: CreateProjectInput) => Promise<ProjectManifest>;
   updateProject: (projectId: string, input: UpdateProjectInput) => Promise<ProjectManifest>;
@@ -108,11 +111,16 @@ export interface DaemonClient {
   deleteComment: (projectId: string, artifactId: string, commentId: string) => Promise<void>;
 }
 
-async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+async function requestJson<T>(
+  url: string,
+  init?: RequestInit,
+  sessionToken?: string,
+): Promise<T> {
   const response = await fetch(url, {
     ...init,
     headers: {
       ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+      ...(sessionToken ? { 'X-Antielement-Token': sessionToken } : {}),
       ...init?.headers,
     },
   });
@@ -135,28 +143,48 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 
 export function createDaemonClient(daemonInfo: DaemonInfo): DaemonClient {
   const baseUrl = `http://${daemonInfo.host}:${daemonInfo.port}`;
+  const sessionToken = daemonInfo.sessionToken;
+  const authedRequestJson = <T,>(url: string, init?: RequestInit): Promise<T> =>
+    requestJson<T>(url, init, sessionToken);
 
   return {
     baseUrl,
+    ...(sessionToken ? { sessionToken } : {}),
     setStudioContext(input) {
-      return requestJson<{ context: ActiveStudioContext }>(`${baseUrl}/api/studio/context`, {
+      return authedRequestJson<{ context: ActiveStudioContext }>(`${baseUrl}/api/studio/context`, {
         method: 'PUT',
         body: JSON.stringify(input),
       });
     },
+    async getTrustedWorkspaces() {
+      const data = await authedRequestJson<{ trustedWorkspaces: string[] }>(
+        `${baseUrl}/api/studio/trusted-workspaces`,
+      );
+      return Array.isArray(data.trustedWorkspaces) ? data.trustedWorkspaces : [];
+    },
+    async setWorkspaceTrust(workspacePath, trusted) {
+      const data = await authedRequestJson<{ trustedWorkspaces: string[] }>(
+        `${baseUrl}/api/studio/trusted-workspaces`,
+        {
+          method: 'PUT',
+          body: JSON.stringify({ workspacePath, trusted }),
+        },
+      );
+      return Array.isArray(data.trustedWorkspaces) ? data.trustedWorkspaces : [];
+    },
     async listProjects() {
-      const data = await requestJson<{ projects: ProjectManifest[] }>(`${baseUrl}/api/projects`);
+      const data = await authedRequestJson<{ projects: ProjectManifest[] }>(`${baseUrl}/api/projects`);
       return data.projects;
     },
     async createProject(input) {
-      const data = await requestJson<{ project: ProjectManifest }>(`${baseUrl}/api/projects`, {
+      const data = await authedRequestJson<{ project: ProjectManifest }>(`${baseUrl}/api/projects`, {
         method: 'POST',
         body: JSON.stringify(input),
       });
       return data.project;
     },
     async updateProject(projectId, input) {
-      const data = await requestJson<{ project: ProjectManifest }>(
+      const data = await authedRequestJson<{ project: ProjectManifest }>(
         `${baseUrl}/api/projects/${encodeURIComponent(projectId)}`,
         {
           method: 'PATCH',
@@ -166,12 +194,12 @@ export function createDaemonClient(daemonInfo: DaemonInfo): DaemonClient {
       return data.project;
     },
     getProjectSnapshot(projectId) {
-      return requestJson<ProjectSnapshot>(
+      return authedRequestJson<ProjectSnapshot>(
         `${baseUrl}/api/projects/${encodeURIComponent(projectId)}`,
       );
     },
     upsertDesignSystem(projectId, content) {
-      return requestJson<{ content: string; updatedAt: string }>(
+      return authedRequestJson<{ content: string; updatedAt: string }>(
         `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/design-system`,
         {
           method: 'PUT',
@@ -180,7 +208,7 @@ export function createDaemonClient(daemonInfo: DaemonInfo): DaemonClient {
       );
     },
     getArtifactDesignSystem(projectId, artifactId) {
-      return requestJson<ArtifactDesignSystemResponse>(
+      return authedRequestJson<ArtifactDesignSystemResponse>(
         `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/design-system`,
       );
     },
@@ -189,12 +217,12 @@ export function createDaemonClient(daemonInfo: DaemonInfo): DaemonClient {
       if (artifactId) {
         params.set('artifactId', artifactId);
       }
-      return requestJson<DesignSystemFilePayload>(
+      return authedRequestJson<DesignSystemFilePayload>(
         `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/design-system/file?${params.toString()}`,
       );
     },
     patchDesignSystemToken(projectId, artifactId, patch, options) {
-      return requestJson<{
+      return authedRequestJson<{
         updatedAt: string;
         package: DesignSystemPackage;
         syncedDesignMd: boolean;
@@ -210,12 +238,12 @@ export function createDaemonClient(daemonInfo: DaemonInfo): DaemonClient {
       );
     },
     getArtifact(projectId, artifactId) {
-      return requestJson<ArtifactDetail>(
+      return authedRequestJson<ArtifactDetail>(
         `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}`,
       );
     },
     upsertArtifact(projectId, artifactId, input, options) {
-      return requestJson<{ meta: ArtifactMeta; editModeDefaults: Record<string, unknown> | null }>(
+      return authedRequestJson<{ meta: ArtifactMeta; editModeDefaults: Record<string, unknown> | null }>(
         `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}`,
         {
           method: 'PUT',
@@ -227,7 +255,7 @@ export function createDaemonClient(daemonInfo: DaemonInfo): DaemonClient {
       );
     },
     updateArtifactMeta(projectId, artifactId, input) {
-      return requestJson<{ meta: ArtifactMeta }>(
+      return authedRequestJson<{ meta: ArtifactMeta }>(
         `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}`,
         {
           method: 'PATCH',
@@ -236,7 +264,7 @@ export function createDaemonClient(daemonInfo: DaemonInfo): DaemonClient {
       );
     },
     archiveArtifact(projectId, artifactId) {
-      return requestJson<ArchiveArtifactResult>(
+      return authedRequestJson<ArchiveArtifactResult>(
         `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/archive`,
         {
           method: 'POST',
@@ -244,7 +272,7 @@ export function createDaemonClient(daemonInfo: DaemonInfo): DaemonClient {
       );
     },
     unarchiveArtifact(projectId, artifactId) {
-      return requestJson<{ meta: ArtifactMeta }>(
+      return authedRequestJson<{ meta: ArtifactMeta }>(
         `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/unarchive`,
         {
           method: 'POST',
@@ -252,19 +280,19 @@ export function createDaemonClient(daemonInfo: DaemonInfo): DaemonClient {
       );
     },
     async deleteArtifact(projectId, artifactId) {
-      await requestJson<{ deleted: boolean }>(
+      await authedRequestJson<{ deleted: boolean }>(
         `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}`,
         { method: 'DELETE' },
       );
     },
     listFonts(projectId, artifactId) {
       const qs = artifactId ? `?artifactId=${encodeURIComponent(artifactId)}` : '';
-      return requestJson<WorkspaceFontsResponse>(
+      return authedRequestJson<WorkspaceFontsResponse>(
         `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/fonts${qs}`,
       );
     },
     injectFonts(projectId, input) {
-      return requestJson<InjectFontsResult>(
+      return authedRequestJson<InjectFontsResult>(
         `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/fonts`,
         {
           method: 'POST',
@@ -278,7 +306,7 @@ export function createDaemonClient(daemonInfo: DaemonInfo): DaemonClient {
       if (opts?.artifactId) params.set('artifactId', opts.artifactId);
       const query = params.toString();
       const suffix = query ? `?${query}` : '';
-      return requestJson<{
+      return authedRequestJson<{
         deleted: boolean;
         scope: 'project' | 'artifact';
         artifactId?: string;
@@ -289,7 +317,7 @@ export function createDaemonClient(daemonInfo: DaemonInfo): DaemonClient {
       );
     },
     importArtifact(projectId, input) {
-      return requestJson<ImportArtifactResult>(
+      return authedRequestJson<ImportArtifactResult>(
         `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/import`,
         {
           method: 'POST',
@@ -298,7 +326,7 @@ export function createDaemonClient(daemonInfo: DaemonInfo): DaemonClient {
       );
     },
     patchArtifactEditMode(projectId, artifactId, edits, options) {
-      return requestJson<{ merged: Record<string, unknown>; updatedAt: string }>(
+      return authedRequestJson<{ merged: Record<string, unknown>; updatedAt: string }>(
         `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/editmode`,
         {
           method: 'PATCH',
@@ -310,7 +338,7 @@ export function createDaemonClient(daemonInfo: DaemonInfo): DaemonClient {
       );
     },
     upsertArtifactLocks(projectId, artifactId, locks) {
-      return requestJson<{ locks: ArtifactLocks }>(
+      return authedRequestJson<{ locks: ArtifactLocks }>(
         `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/locks`,
         {
           method: 'PUT',
@@ -319,7 +347,7 @@ export function createDaemonClient(daemonInfo: DaemonInfo): DaemonClient {
       );
     },
     createComment(projectId, artifactId, input) {
-      return requestJson<{ comment: CommentItem }>(
+      return authedRequestJson<{ comment: CommentItem }>(
         `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/comments`,
         {
           method: 'POST',
@@ -328,7 +356,7 @@ export function createDaemonClient(daemonInfo: DaemonInfo): DaemonClient {
       );
     },
     updateComment(projectId, artifactId, commentId, input) {
-      return requestJson<{ comment: CommentItem }>(
+      return authedRequestJson<{ comment: CommentItem }>(
         `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/comments/${encodeURIComponent(commentId)}`,
         {
           method: 'PATCH',
@@ -337,7 +365,7 @@ export function createDaemonClient(daemonInfo: DaemonInfo): DaemonClient {
       );
     },
     async deleteComment(projectId, artifactId, commentId) {
-      await requestJson<{ deleted: boolean }>(
+      await authedRequestJson<{ deleted: boolean }>(
         `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/comments/${encodeURIComponent(commentId)}`,
         { method: 'DELETE' },
       );

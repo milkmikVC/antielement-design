@@ -228,6 +228,7 @@ export const App: React.FC = () => {
   const autoOpenedSetupRef = useRef(false);
 
   const [busyAction, setBusyAction] = useState(false);
+  const [trustedWorkspaces, setTrustedWorkspaces] = useState<string[]>([]);
   const [dialogError, setDialogError] = useState<DialogErrorState | null>(null);
   const [exporting, setExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState<ExportProgressEvent | null>(null);
@@ -420,7 +421,8 @@ export const App: React.FC = () => {
           prev &&
           prev.host === nextInfo.host &&
           prev.port === nextInfo.port &&
-          prev.pid === nextInfo.pid
+          prev.pid === nextInfo.pid &&
+          prev.sessionToken === nextInfo.sessionToken
             ? prev
             : nextInfo,
         );
@@ -449,7 +451,8 @@ export const App: React.FC = () => {
           prev &&
           prev.host === nextInfo.host &&
           prev.port === nextInfo.port &&
-          prev.pid === nextInfo.pid
+          prev.pid === nextInfo.pid &&
+          prev.sessionToken === nextInfo.sessionToken
             ? prev
             : nextInfo,
         );
@@ -1137,21 +1140,61 @@ export const App: React.FC = () => {
     }
   };
 
+  useEffect(() => {
+    if (!client) {
+      setTrustedWorkspaces([]);
+      return;
+    }
+    let cancelled = false;
+    void client
+      .getTrustedWorkspaces()
+      .then((list) => {
+        if (!cancelled) {
+          setTrustedWorkspaces(list);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [client]);
+
   const handleUpdateProjectWorkspaces = async (
     projectId: string,
     workspacePaths: string[],
+    addedPath?: string,
   ): Promise<boolean> => {
     if (!client) {
       return false;
     }
     try {
       await client.updateProject(projectId, { workspacePaths });
+      if (addedPath) {
+        const nextTrusted = await client.setWorkspaceTrust(addedPath, true);
+        setTrustedWorkspaces(nextTrusted);
+      }
       await refreshProjects(client);
       return true;
     } catch (err) {
       console.error('Failed to update project workspaces:', err);
       setDialogError(sanitizeErrorForUser(err, 'save', locale));
       return false;
+    }
+  };
+
+  const handleToggleWorkspaceTrust = async (
+    workspacePath: string,
+    trusted: boolean,
+  ): Promise<void> => {
+    if (!client) {
+      return;
+    }
+    try {
+      const nextTrusted = await client.setWorkspaceTrust(workspacePath, trusted);
+      setTrustedWorkspaces(nextTrusted);
+    } catch (err) {
+      console.error('Failed to update workspace trust:', err);
+      setDialogError(sanitizeErrorForUser(err, 'save', locale));
     }
   };
 
@@ -3202,6 +3245,8 @@ export const App: React.FC = () => {
           wsConnected={wsConnected}
           daemonPort={daemonInfo?.port}
           daemonBaseUrl={client?.baseUrl}
+          daemonSessionToken={client?.sessionToken}
+          trustedWorkspaces={trustedWorkspaces}
           antigravityStatus={antigravityStatus}
           agentActivity={visibleAgentActivity}
           updateState={updateState}
@@ -3217,6 +3262,7 @@ export const App: React.FC = () => {
           onDeleteArtifact={handleDeleteArtifact}
           onCreateProject={handleCreateProject}
           onUpdateProjectWorkspaces={handleUpdateProjectWorkspaces}
+          onToggleWorkspaceTrust={handleToggleWorkspaceTrust}
           onCreateStarterArtifact={handleCreateStarterArtifact}
           onOpenImport={(file) => {
             setDroppedImportFile(file ?? null);

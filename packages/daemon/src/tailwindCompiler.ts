@@ -11,6 +11,7 @@ const execFileAsync = promisify(execFile);
 
 export interface DiscoveredTailwindProject {
   version: 3 | 4;
+  workspaceRoot: string;
   packageDir: string;
   packageJsonPath: string;
   cssEntryPath: string;
@@ -39,9 +40,28 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createRequire } = require('node:module');
 
+function safeRealpath(p) {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+}
+
+function isInsideDir(targetPath, rootDir) {
+  const realTarget = safeRealpath(targetPath);
+  const realRoot = safeRealpath(rootDir);
+  const rel = path.relative(realRoot, realTarget);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
 (async () => {
   const reqFile = process.argv[1];
   const payload = JSON.parse(fs.readFileSync(reqFile, 'utf8'));
+  const workspaceRoot = payload.workspaceRoot || path.dirname(payload.packageJsonPath);
+  if (!isInsideDir(payload.cssEntryPath, workspaceRoot)) {
+    throw new Error('Tailwind CSS entry path escapes the trusted workspace root.');
+  }
   const req = createRequire(payload.packageJsonPath);
   const tw = req(payload.tailwindcssPath);
   if (typeof tw?.compile !== 'function') {
@@ -64,6 +84,9 @@ const { createRequire } = require('node:module');
       }
       if (id.startsWith('.') || path.isAbsolute(id)) {
         const resolved = path.resolve(base, id);
+        if (!isInsideDir(resolved, workspaceRoot)) {
+          throw new Error('Stylesheet import "' + id + '" escapes workspace root.');
+        }
         try {
           const content = fs.readFileSync(resolved, 'utf8');
           loadedPaths.add(resolved);
@@ -87,8 +110,11 @@ const { createRequire } = require('node:module');
       }
     },
     async loadModule(id, base) {
-      const resolved =
-        id.startsWith('.') || path.isAbsolute(id) ? path.resolve(base, id) : req.resolve(id);
+      const isFileRef = id.startsWith('.') || path.isAbsolute(id);
+      const resolved = isFileRef ? path.resolve(base, id) : req.resolve(id);
+      if (isFileRef && !isInsideDir(resolved, workspaceRoot)) {
+        throw new Error('Tailwind module "' + id + '" escapes workspace root.');
+      }
       loadedPaths.add(resolved);
       const mod = req(resolved);
       return {
@@ -261,6 +287,23 @@ async function listCandidatePackageDirs(workspacePath: string): Promise<string[]
   return candidates;
 }
 
+async function safeRealpath(targetPath: string): Promise<string> {
+  try {
+    return await fs.realpath(targetPath);
+  } catch {
+    return path.resolve(targetPath);
+  }
+}
+
+async function isPathInsideDir(targetPath: string, rootDir: string): Promise<boolean> {
+  const [realTarget, realRoot] = await Promise.all([
+    safeRealpath(targetPath),
+    safeRealpath(rootDir),
+  ]);
+  const rel = path.relative(realRoot, realTarget);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
 /**
  * Discover a Tailwind CSS entry file and installed tailwindcss package from a workspace path.
  */
@@ -272,21 +315,26 @@ export async function discoverWorkspaceTailwind(
   if (!cleanWorkspace || !(await fileExists(cleanWorkspace))) {
     return null;
   }
+  const workspaceRoot = await safeRealpath(cleanWorkspace);
 
   if (explicitCssPath?.trim()) {
     const resolvedCss = path.isAbsolute(explicitCssPath.trim())
-      ? explicitCssPath.trim()
+      ? path.resolve(explicitCssPath.trim())
       : path.resolve(cleanWorkspace, explicitCssPath.trim());
-    if (await fileExists(resolvedCss)) {
+    if ((await fileExists(resolvedCss)) && (await isPathInsideDir(resolvedCss, workspaceRoot))) {
       let cur = path.dirname(resolvedCss);
       const rootBound = path.parse(cur).root;
       while (cur && cur !== rootBound) {
+        if (!(await isPathInsideDir(cur, workspaceRoot))) {
+          break;
+        }
         const pkgJsonPath = path.join(cur, 'package.json');
         if (await fileExists(pkgJsonPath)) {
           const resolved = resolveTailwindPackage(pkgJsonPath);
           if (resolved) {
             return {
               version: resolved.majorVersion,
+              workspaceRoot,
               packageDir: cur,
               packageJsonPath: pkgJsonPath,
               cssEntryPath: resolvedCss,
@@ -294,12 +342,12 @@ export async function discoverWorkspaceTailwind(
             };
           }
         }
-        if (path.resolve(cur) === path.resolve(cleanWorkspace)) break;
+        if ((await safeRealpath(cur)) === workspaceRoot) break;
         cur = path.dirname(cur);
       }
     }
-    // When an explicit tailwindCssPath was requested, never silently fall back to auto-discovering
-    // an unrelated stylesheet in this workspace.
+    // When an explicit tailwindCssPath was requested (or escaped workspaceRoot), never silently
+    // fall back to auto-discovering an unrelated stylesheet in this workspace.
     return null;
   }
 
@@ -317,6 +365,7 @@ export async function discoverWorkspaceTailwind(
 
     return {
       version: resolved.majorVersion,
+      workspaceRoot,
       packageDir: dir,
       packageJsonPath: pkgJsonPath,
       cssEntryPath: entry.path,
@@ -472,6 +521,7 @@ async function compileTailwindV4Isolated(
     await fs.writeFile(
       reqFile,
       JSON.stringify({
+        workspaceRoot: discovered.workspaceRoot,
         packageJsonPath: discovered.packageJsonPath,
         tailwindcssPath: discovered.tailwindcssPath,
         cssEntryPath: discovered.cssEntryPath,
@@ -554,6 +604,13 @@ async function compileTailwindV3(
         cwd: discovered.packageDir,
         timeout: 12_000,
         maxBuffer: 8 * 1024 * 1024,
+        env: {
+          PATH: process.env.PATH ?? '',
+          HOME: process.env.HOME ?? '',
+          USERPROFILE: process.env.USERPROFILE ?? '',
+          SYSTEMROOT: process.env.SYSTEMROOT ?? '',
+          NODE_ENV: 'production',
+        },
       },
     );
     return stdout;
@@ -596,24 +653,16 @@ export function injectCompiledTailwindStyle(html: string, compiledCss: string): 
   return `${styleTag}\n${html}`;
 }
 
-/**
- * Checks whether a captured stylesheet chunk consists strictly of Tailwind v4/v3 layers
- * (`@layer theme`, `@layer base`, `@layer utilities`, `@layer properties`, `@property --tw-*`,
- * `@keyframes`, `@layer ...;`) without any custom unlayered business selectors or `@layer components`.
- * Mixed Vite/Next bundles containing custom rules (e.g. `.custom-card`) return `false` and are
- * preserved intact so business styles are never stripped.
- */
-function isPureTailwindStylesheet(css: string): boolean {
-  const hasTwMarkers =
-    (/@layer\s+theme\b/.test(css) && /@layer\s+utilities\b/.test(css)) ||
-    (/@layer\s+properties\b/.test(css) && /--tw-/.test(css));
-  if (!hasTwMarkers) {
-    return false;
-  }
+interface CssTopLevelNode {
+  prelude: string;
+  body: string;
+  isStatement: boolean;
+}
 
+function scanCssTopLevelBlocks(css: string): CssTopLevelNode[] {
+  const nodes: CssTopLevelNode[] = [];
   let i = 0;
   const len = css.length;
-  let sawAnyRule = false;
 
   const skipWsAndComments = () => {
     while (i < len) {
@@ -665,13 +714,14 @@ function isPureTailwindStylesheet(css: string): boolean {
     const delim = css[i];
     if (delim === ';') {
       i += 1;
-      if (!/^@(?:layer|charset|import)\b/i.test(prelude)) {
-        return false;
+      if (prelude) {
+        nodes.push({ prelude, body: '', isStatement: true });
       }
       continue;
     }
 
     if (delim === '{') {
+      const bodyStart = i + 1;
       let depth = 1;
       i += 1;
       quote = null;
@@ -699,19 +749,276 @@ function isPureTailwindStylesheet(css: string): boolean {
         }
         i += 1;
       }
-      sawAnyRule = true;
-
-      const isAllowedTwBlock =
-        /^@layer\s+(?:theme|base|utilities|properties)\b/i.test(prelude) ||
-        /^@property\s+--tw-/i.test(prelude) ||
-        /^@keyframes\b/i.test(prelude) ||
-        /^@supports\b/i.test(prelude);
-      if (!isAllowedTwBlock) {
-        return false;
-      }
+      const bodyEnd = depth === 0 ? i - 1 : i;
+      nodes.push({ prelude, body: css.slice(bodyStart, bodyEnd), isStatement: false });
     } else {
       break;
     }
+  }
+
+  return nodes;
+}
+
+function unescapeCssClassIdent(raw: string): string {
+  return raw.replace(/\\([0-9a-fA-F]{1,6}\s?|.)/g, (_m, seq: string) => {
+    if (/^[0-9a-fA-F]+/.test(seq) && seq.length > 1) {
+      const cp = Number.parseInt(seq.trim(), 16);
+      return Number.isFinite(cp) ? String.fromCodePoint(cp) : seq;
+    }
+    return seq;
+  });
+}
+
+function stripCssAttributeAndQuotedSegments(selector: string): string {
+  return selector
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '""')
+    .replace(/\[(?:\\.|[^\]\\])*\]/g, '[]');
+}
+
+function selectorHasClassOrId(selector: string): boolean {
+  const cleaned = stripCssAttributeAndQuotedSegments(selector);
+  return /(?:^|[\s,>+~:(])(?:\\.|[.#])[a-zA-Z0-9_\\-]/.test(cleaned) && /[.#]/.test(cleaned);
+}
+
+function extractClassNamesFromSelector(selector: string): string[] {
+  const cleaned = stripCssAttributeAndQuotedSegments(selector);
+  const out: string[] = [];
+  const re = /\.((?:\\.|[a-zA-Z0-9_-])+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(cleaned)) !== null) {
+    if (m[1]) {
+      out.push(unescapeCssClassIdent(m[1]));
+    }
+  }
+  return out;
+}
+
+function collectClassNamesFromCss(css: string): Set<string> {
+  const names = new Set<string>();
+  const walk = (chunk: string) => {
+    for (const node of scanCssTopLevelBlocks(chunk)) {
+      if (node.isStatement) continue;
+      if (node.prelude.startsWith('@')) {
+        if (/^@(?:layer|media|container|supports|scope|starting-style)\b/i.test(node.prelude)) {
+          walk(node.body);
+        }
+        continue;
+      }
+      for (const cls of extractClassNamesFromSelector(node.prelude)) {
+        names.add(cls);
+      }
+    }
+  };
+  walk(css);
+  return names;
+}
+
+function isPureTwPropertiesOnlyBody(body: string): boolean {
+  const nodes = scanCssTopLevelBlocks(body);
+  if (nodes.length === 0) return false;
+  let sawDecl = false;
+  for (const node of nodes) {
+    if (node.isStatement) {
+      if (/^--tw-/.test(node.prelude)) {
+        sawDecl = true;
+        continue;
+      }
+      return false;
+    }
+    if (node.prelude.startsWith('@')) {
+      if (/^@(?:layer|supports|media)\b/i.test(node.prelude)) {
+        if (!isPureTwPropertiesOnlyBody(node.body)) return false;
+        sawDecl = true;
+        continue;
+      }
+      return false;
+    }
+    if (selectorHasClassOrId(node.prelude)) {
+      return false;
+    }
+    // Check declarations inside selector block
+    const innerDecls = node.body
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .split(';')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (innerDecls.length === 0) continue;
+    for (const decl of innerDecls) {
+      if (!/^--tw-[a-zA-Z0-9_-]+\s*:/.test(decl)) {
+        return false;
+      }
+      sawDecl = true;
+    }
+  }
+  return sawDecl;
+}
+
+function isPureTailwindBaseLayer(body: string, compiledCss?: string): boolean {
+  const walk = (chunk: string): boolean => {
+    for (const node of scanCssTopLevelBlocks(chunk)) {
+      if (node.isStatement) continue;
+      if (node.prelude.startsWith('@')) {
+        if (/^@(?:media|supports|container|starting-style)\b/i.test(node.prelude)) {
+          if (!walk(node.body)) return false;
+          continue;
+        }
+        return false;
+      }
+      // Tailwind preflight NEVER targets custom .class, #id, or [data-*] selectors
+      if (selectorHasClassOrId(node.prelude) || /\[data-/i.test(node.prelude)) {
+        return false;
+      }
+      // Reject custom literal colors (rgb/rgba/hsl/oklch/#hex outside color-mix) unless
+      // they are explicitly present in the freshly compiled workspace Tailwind CSS.
+      const declWithoutColorMix = node.body
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/color-mix\([^)]*\)/gi, '');
+      const colorMatches = declWithoutColorMix.match(
+        /(?:rgba?|hsla?|oklch|oklab)\([^)]*\)|#[0-9a-fA-F]{3,8}\b/gi,
+      );
+      if (colorMatches) {
+        if (!compiledCss) return false;
+        for (const c of colorMatches) {
+          if (!compiledCss.includes(c)) return false;
+        }
+      }
+    }
+    return true;
+  };
+  return walk(body);
+}
+
+const LIKELY_TAILWIND_UTILITY_RE =
+  /^(?:!)?(?:-)?(?:flex|inline-flex|grid|inline-grid|block|inline-block|inline|hidden|contents|table|table-|flow-root|list-item|static|fixed|absolute|relative|sticky|visible|invisible|collapse|isolate|isolation-|z-|order-|col-|row-|float-|clear-|box-|overflow-|overscroll-|inset-|top-|right-|bottom-|left-|start-|end-|items-|justify-|content-|place-|self-|gap-|space-|divide-|p|px|py|pt|pr|pb|pl|ps|pe|m|mx|my|mt|mr|mb|ml|ms|me|w-|h-|size-|min-w-|min-h-|max-w-|max-h-|basis-|grow|shrink|aspect-|columns-|break-|container|sr-only|not-sr-only|text-|font-|leading-|tracking-|indent-|align-|whitespace-|hyphens-|truncate|italic|not-italic|underline|overline|line-through|no-underline|decoration-|underline-offset-|uppercase|lowercase|capitalize|normal-case|antialiased|subpixel-antialiased|tabular-nums|lining-nums|ordinal|slashed-zero|bg-|from-|via-|to-|border|rounded|outline|ring|shadow|opacity-|mix-blend-|bg-blend-|blur|brightness-|contrast-|drop-shadow|grayscale|hue-rotate-|invert|saturate-|sepia|backdrop-|transition|duration-|ease-|delay-|animate-|scale-|rotate-|translate-|skew-|origin-|transform|accent-|appearance-|cursor-|caret-|pointer-events-|resize|scroll-|snap-|touch-|select-|will-change-|fill-|stroke-|object-|line-clamp-|prose|group|peer)(?:$|[-/[])/;
+
+function isLikelyTailwindUtilityClass(cls: string): boolean {
+  const parts = cls.split(':');
+  const base = parts[parts.length - 1] ?? cls;
+  if (!base) return false;
+  if (base.startsWith('[') && base.endsWith(']')) return true;
+  return LIKELY_TAILWIND_UTILITY_RE.test(base);
+}
+
+function isPureTailwindUtilitiesLayer(
+  body: string,
+  compiledClasses: Set<string> | null,
+  usedClasses: Set<string>,
+): boolean {
+  const walk = (chunk: string): boolean => {
+    for (const node of scanCssTopLevelBlocks(chunk)) {
+      if (node.isStatement) continue;
+      if (node.prelude.startsWith('@')) {
+        if (/^@(?:media|container|supports|starting-style|layer)\b/i.test(node.prelude)) {
+          if (!walk(node.body)) return false;
+          continue;
+        }
+        return false;
+      }
+      const cleanedPrelude = stripCssAttributeAndQuotedSegments(node.prelude);
+      if (/#[a-zA-Z0-9_\\-]/.test(cleanedPrelude)) {
+        return false;
+      }
+      const classes = extractClassNamesFromSelector(node.prelude);
+      if (classes.length === 0) {
+        return false;
+      }
+      for (const cls of classes) {
+        if (compiledClasses) {
+          if (compiledClasses.has(cls)) {
+            continue;
+          }
+          // Class is NOT in freshly compiled workspace Tailwind CSS:
+          // if it is actively used in HTML OR does not look like a standard Tailwind utility,
+          // preserve the stylesheet so custom business CSS inside @layer utilities is never dropped.
+          if (usedClasses.has(cls) || !isLikelyTailwindUtilityClass(cls)) {
+            return false;
+          }
+        } else if (!isLikelyTailwindUtilityClass(cls)) {
+          return false;
+        }
+      }
+    }
+    return true;
+  };
+  return walk(body);
+}
+
+/**
+ * Checks whether a captured stylesheet chunk consists strictly of Tailwind v4/v3 layers
+ * (`@layer theme`, `@layer base`, `@layer utilities`, `@layer properties`, `@property --tw-*`,
+ * `@keyframes`, `@layer ...;`) without any custom unlayered business selectors, `@layer components`,
+ * custom selectors in `@layer base`/`@layer utilities`, or non-Tailwind `@supports` blocks.
+ * Mixed Vite/Next bundles containing custom rules (e.g. `.custom-card`) return `false` and are
+ * preserved intact so business styles are never stripped.
+ */
+function isPureTailwindStylesheet(
+  css: string,
+  compiledCss?: string,
+  compiledClasses?: Set<string> | null,
+  usedClasses?: Set<string>,
+): boolean {
+  const hasTwMarkers =
+    (/@layer\s+theme\b/.test(css) && /@layer\s+utilities\b/.test(css)) ||
+    (/@layer\s+properties\b/.test(css) && /--tw-/.test(css));
+  if (!hasTwMarkers) {
+    return false;
+  }
+
+  const nodes = scanCssTopLevelBlocks(css);
+  let sawAnyRule = false;
+  const effectiveUsed = usedClasses ?? new Set<string>();
+  const effectiveCompiledClasses =
+    compiledClasses !== undefined
+      ? compiledClasses
+      : compiledCss
+        ? collectClassNamesFromCss(compiledCss)
+        : null;
+
+  for (const node of nodes) {
+    if (node.isStatement) {
+      if (!/^@(?:layer|charset|import)\b/i.test(node.prelude)) {
+        return false;
+      }
+      continue;
+    }
+
+    sawAnyRule = true;
+    const prelude = node.prelude;
+    if (/^@layer\s+theme\b/i.test(prelude)) {
+      continue;
+    }
+    if (/^@layer\s+properties\b/i.test(prelude)) {
+      if (!isPureTwPropertiesOnlyBody(node.body)) {
+        return false;
+      }
+      continue;
+    }
+    if (/^@layer\s+base\b/i.test(prelude)) {
+      if (!isPureTailwindBaseLayer(node.body, compiledCss)) {
+        return false;
+      }
+      continue;
+    }
+    if (/^@layer\s+utilities\b/i.test(prelude)) {
+      if (!isPureTailwindUtilitiesLayer(node.body, effectiveCompiledClasses, effectiveUsed)) {
+        return false;
+      }
+      continue;
+    }
+    if (/^@property\s+--tw-/i.test(prelude)) {
+      continue;
+    }
+    if (/^@keyframes\b/i.test(prelude)) {
+      continue;
+    }
+    if (/^@supports\b/i.test(prelude)) {
+      if (!isPureTwPropertiesOnlyBody(node.body)) {
+        return false;
+      }
+      continue;
+    }
+    return false;
   }
 
   return sawAnyRule;
@@ -722,7 +1029,7 @@ function isPureTailwindStylesheet(css: string): boolean {
  * once workspace Tailwind has been freshly compiled into `<style data-ae-tailwind="1">`,
  * while preserving all non-Tailwind or mixed page/module stylesheets (e.g. `.custom-card`, `venue-dashboard.css`).
  */
-export function deduplicateCapturedTailwindCss(html: string): string {
+export function deduplicateCapturedTailwindCss(html: string, compiledCss?: string): string {
   const capturedRe = /(<style\b[^>]*\bdata-ae-captured-css=["']1["'][^>]*>)([\s\S]*?)(<\/style>)/i;
   const match = html.match(capturedRe);
   if (!match) return html;
@@ -732,11 +1039,14 @@ export function deduplicateCapturedTailwindCss(html: string): string {
   const chunks = Array.from(cssBody.matchAll(sheetRe));
   if (chunks.length === 0) return html;
 
+  const compiledClasses = compiledCss ? collectClassNamesFromCss(compiledCss) : null;
+  const usedClasses = new Set(extractTailwindCandidatesFromHtml(html));
+
   const kept: string[] = [];
   let strippedAny = false;
   for (const c of chunks) {
     const body = c[1] ?? '';
-    if (isPureTailwindStylesheet(body)) {
+    if (isPureTailwindStylesheet(body, compiledCss, compiledClasses, usedClasses)) {
       strippedAny = true;
       continue;
     }
@@ -843,7 +1153,7 @@ export async function compileAndInlineWorkspaceTailwind(options: {
       compiledCss = rewriteViewportMediaQueriesToContainer(compiledCss);
     }
 
-    const dedupedHtml = deduplicateCapturedTailwindCss(options.html);
+    const dedupedHtml = deduplicateCapturedTailwindCss(options.html, compiledCss);
     const updatedHtml = injectCompiledTailwindStyle(dedupedHtml, compiledCss);
     return {
       html: updatedHtml,

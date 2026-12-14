@@ -2150,7 +2150,7 @@ describe('local daemon server', () => {
   });
 
   it('serves /capture-client.js and /capture-picker.js and broadcasts studio.openArtifact on capture-snapshot openInStudio', async () => {
-    const { baseUrl } = await setupTestDaemon();
+    const { daemon, baseUrl, homeDir } = await setupTestDaemon();
     const { ws, events } = await connectWs(baseUrl);
     try {
       const clientRes = await fetch(`${baseUrl}/capture-client.js`);
@@ -2216,7 +2216,7 @@ describe('local daemon server', () => {
       );
       expect(openEv.type).toBe('studio.openArtifact');
 
-      // #5 Cross-origin untrusted website cannot mutate project workspacePath (403)
+      // #5 / R2 #3: Cross-origin untrusted website AND Origin: null without sessionToken cannot mutate project or trust settings (403)
       const csrfRes = await fetch(`${baseUrl}/api/projects/picker-proj`, {
         method: 'PATCH',
         headers: {
@@ -2226,6 +2226,142 @@ describe('local daemon server', () => {
         body: JSON.stringify({ workspacePath: '/tmp/untrusted' }),
       });
       expect(csrfRes.status).toBe(403);
+
+      const nullOriginNoToken = await fetch(`${baseUrl}/api/projects/picker-proj`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'null',
+        },
+        body: JSON.stringify({ name: 'Hijacked' }),
+      });
+      expect(nullOriginNoToken.status).toBe(403);
+
+      // Origin: null WITH valid Desktop sessionToken succeeds
+      const nullOriginWithToken = await fetch(`${baseUrl}/api/studio/trusted-workspaces`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'null',
+          'X-Antielement-Token': daemon.info.sessionToken!,
+        },
+        body: JSON.stringify({ workspacePath: homeDir, trusted: true }),
+      });
+      expect(nullOriginWithToken.status).toBe(200);
+
+      // MCP client cannot modify workspace trust (403)
+      const mcpTrustRes = await fetch(`${baseUrl}/api/studio/trusted-workspaces`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Antielement-Client': 'antigravity-mcp',
+        },
+        body: JSON.stringify({ workspacePath: '/tmp/evil-repo', trusted: true }),
+      });
+      expect(mcpTrustRes.status).toBe(403);
+
+      // Cross-origin GET /api/projects returns only minimal { id, name } picker fields
+      const crossOriginProjectsRes = await fetch(`${baseUrl}/api/projects`, {
+        headers: { Origin: 'https://evil.example' },
+      });
+      expect(crossOriginProjectsRes.status).toBe(200);
+      const crossOriginProjects = (await crossOriginProjectsRes.json()) as {
+        projects: Array<Record<string, unknown>>;
+      };
+      expect(crossOriginProjects.projects.length).toBeGreaterThan(0);
+      expect(Object.keys(crossOriginProjects.projects[0]!).sort()).toEqual(['id', 'name']);
+
+      // Cross-origin capture-snapshot cannot force onConflict: 'overwrite' (forced to 'unique')
+      const crossOriginOverwriteRes = await fetch(
+        `${baseUrl}/api/projects/picker-proj/artifacts/from-picker/capture-snapshot`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Origin: 'https://evil.example',
+          },
+          body: JSON.stringify({
+            onConflict: 'overwrite',
+            snapshot: {
+              pageTitle: 'Evil Overwrite Attempt',
+              finalUrl: 'https://evil.example/p',
+              viewportWidth: 1440,
+              viewportHeight: 900,
+              scrollHeight: 900,
+              capturedCss: '',
+              rootHtml: '<main data-dc-id="evil">Attempt</main>',
+            },
+          }),
+        },
+      );
+      expect(crossOriginOverwriteRes.status).toBe(200);
+      const crossOriginSnapJson = (await crossOriginOverwriteRes.json()) as { artifactId: string };
+      expect(crossOriginSnapJson.artifactId).toBe('from-picker-2');
+
+      // R2 #4: POST /capture with onConflict: 'unique' on a locked existing artifact succeeds with plain-2
+      //        and broadcasts artifact.updated / locks.updated for 'plain-2' (not 'plain')
+      const { findChromeExecutable } = await import('./capture.js');
+      if (await findChromeExecutable()) {
+        const plainUpsert = await fetch(`${baseUrl}/api/projects/picker-proj/artifacts/plain`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: 'Locked Plain',
+            html: '<!doctype html><html><body><section data-ae-frame="main"><p>Locked original</p></section></body></html>',
+          }),
+        });
+        expect(plainUpsert.status).toBe(200);
+        const lockPlain = await fetch(`${baseUrl}/api/projects/picker-proj/artifacts/plain`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ locked: true }),
+        });
+        expect(lockPlain.status).toBe(200);
+
+        const httpMod = await import('node:http');
+        const fixtureSrv = httpMod.createServer((_req, res) => {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+          res.end('<!doctype html><html><head><title>Plain 2</title></head><body><main id="p2">Unique capture</main></body></html>');
+        });
+        await new Promise<void>((resolve) => fixtureSrv.listen(0, '127.0.0.1', resolve));
+        const fixturePort = (fixtureSrv.address() as { port: number }).port;
+        try {
+          const capUniqueRes = await fetch(
+            `${baseUrl}/api/projects/picker-proj/artifacts/plain/capture`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                url: `http://127.0.0.1:${fixturePort}/`,
+                onConflict: 'unique',
+                waitMs: 50,
+              }),
+            },
+          );
+          expect(capUniqueRes.status).toBe(200);
+          const capUniqueJson = (await capUniqueRes.json()) as { artifactId: string };
+          expect(capUniqueJson.artifactId).toBe('plain-2');
+
+          const updatedEv = await waitForEvent(
+            events,
+            (e) =>
+              e.type === 'artifact.updated' &&
+              e.projectId === 'picker-proj' &&
+              e.artifactId === 'plain-2',
+          );
+          expect(updatedEv.artifactId).toBe('plain-2');
+          const locksEv = await waitForEvent(
+            events,
+            (e) =>
+              e.type === 'locks.updated' &&
+              e.projectId === 'picker-proj' &&
+              e.artifactId === 'plain-2',
+          );
+          expect(locksEv.artifactId).toBe('plain-2');
+        } finally {
+          await new Promise<void>((resolve) => fixtureSrv.close(() => resolve()));
+        }
+      }
 
       // #6 Large 5.5 MiB snapshot imported as dual-frame (~11 MiB) can still be saved back without 413
       const bigInlinePayload = 'A'.repeat(5_500_000);

@@ -27,7 +27,10 @@ interface ArtifactActionMenuProps {
   onUpdateProjectWorkspaces?: (
     workspacePaths: string[],
     action: 'add' | 'remove',
+    changedPath?: string,
   ) => Promise<void>;
+  trustedWorkspaces?: string[];
+  onToggleWorkspaceTrust?: (workspacePath: string, trusted: boolean) => Promise<void>;
   onMoveToProject: (targetProjectId: string) => Promise<void> | void;
   onOpenDelete: () => void;
 }
@@ -45,6 +48,8 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
   onDuplicate,
   onCopyId,
   onUpdateProjectWorkspaces,
+  trustedWorkspaces = [],
+  onToggleWorkspaceTrust,
   onMoveToProject,
   onOpenDelete,
 }) => {
@@ -76,6 +81,18 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
     return `…/${parts.slice(-2).join('/')}`;
   };
 
+  const isPathTrusted = (rawPath: string): boolean => {
+    const norm = rawPath.replace(/[\\/]+$/, '');
+    return trustedWorkspaces.some((tPath) => {
+      const normTrusted = tPath.replace(/[\\/]+$/, '');
+      return (
+        norm === normTrusted ||
+        norm.startsWith(`${normTrusted}/`) ||
+        norm.startsWith(`${normTrusted}\\`)
+      );
+    });
+  };
+
   const handleAddWorkspaceRepo = async () => {
     const picker = window.antielement?.pickWorkspaceDir;
     if (!picker || !onUpdateProjectWorkspaces || updatingRepos) {
@@ -86,7 +103,7 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
       const picked = await picker(linkedWorkspaces[0]?.path ?? project.gitRepoRoot);
       if (!picked.canceled && picked.path) {
         const nextPaths = [...linkedWorkspaces.map((w) => w.path), picked.path];
-        await onUpdateProjectWorkspaces(nextPaths, 'add');
+        await onUpdateProjectWorkspaces(nextPaths, 'add', picked.path);
       }
     } finally {
       setUpdatingRepos(false);
@@ -99,10 +116,23 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
     }
     setUpdatingRepos(true);
     try {
+      const removedPath = linkedWorkspaces[indexToRemove]?.path;
       const nextPaths = linkedWorkspaces
         .filter((_, idx) => idx !== indexToRemove)
         .map((w) => w.path);
-      await onUpdateProjectWorkspaces(nextPaths, 'remove');
+      await onUpdateProjectWorkspaces(nextPaths, 'remove', removedPath);
+    } finally {
+      setUpdatingRepos(false);
+    }
+  };
+
+  const handleToggleTrust = async (workspacePath: string, nextTrusted: boolean) => {
+    if (!onToggleWorkspaceTrust || updatingRepos) {
+      return;
+    }
+    setUpdatingRepos(true);
+    try {
+      await onToggleWorkspaceTrust(workspacePath, nextTrusted);
     } finally {
       setUpdatingRepos(false);
     }
@@ -474,36 +504,67 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
                     {t('actionMenu.noLinkedRepos')}
                   </div>
                 ) : (
-                  linkedWorkspaces.map((entry, idx) => (
-                    <div
-                      key={`${entry.path}-${idx}`}
-                      className="flex items-center justify-between gap-1.5 rounded-[10px] border border-border/75 bg-black/[0.02] px-2.5 py-1.5"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div
-                          title={entry.path}
-                          className="truncate font-mono text-[11.5px] text-foreground"
-                        >
-                          {formatCompactPath(entry.path)}
-                        </div>
-                        {entry.gitCommonDir ? (
-                          <div className="mt-0.5 text-[10.5px] text-muted-foreground">
-                            {t('actionMenu.gitWorktreeAuto')}
-                          </div>
-                        ) : null}
-                      </div>
-                      <button
-                        type="button"
-                        disabled={updatingRepos}
-                        onClick={() => void handleRemoveWorkspaceRepo(idx)}
-                        title={t('actionMenu.removeRepoAria')}
-                        aria-label={t('actionMenu.removeRepoAria')}
-                        className="inline-grid h-6 w-6 shrink-0 cursor-pointer place-items-center rounded-md text-muted-foreground transition-colors hover:bg-black/[0.06] hover:text-foreground disabled:opacity-45"
+                  linkedWorkspaces.map((entry, idx) => {
+                    const trusted = isPathTrusted(entry.path);
+                    return (
+                      <div
+                        key={`${entry.path}-${idx}`}
+                        className="flex items-center justify-between gap-1.5 rounded-[10px] border border-border/75 bg-black/[0.02] px-2.5 py-1.5"
                       >
-                        <Icon icon="heroicons:x-mark" className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  ))
+                        <div className="min-w-0 flex-1">
+                          <div
+                            title={entry.path}
+                            className="truncate font-mono text-[11.5px] text-foreground"
+                          >
+                            {formatCompactPath(entry.path)}
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                            {entry.gitCommonDir ? (
+                              <span className="text-[10.5px] text-muted-foreground">
+                                {t('actionMenu.gitWorktreeAuto')}
+                              </span>
+                            ) : null}
+                            {onToggleWorkspaceTrust ? (
+                              <button
+                                type="button"
+                                disabled={updatingRepos}
+                                onClick={() => void handleToggleTrust(entry.path, !trusted)}
+                                title={
+                                  trusted
+                                    ? t('actionMenu.repoRevokeHint')
+                                    : t('actionMenu.repoTrustHint')
+                                }
+                                className={`inline-flex cursor-pointer items-center gap-0.5 rounded-full px-1.5 py-0.25 text-[10px] font-medium transition-colors disabled:opacity-45 ${
+                                  trusted
+                                    ? 'bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20'
+                                    : 'bg-black/[0.06] text-muted-foreground hover:bg-black/[0.1] hover:text-foreground'
+                                }`}
+                              >
+                                {trusted ? (
+                                  <Icon icon="heroicons:check" className="h-2.5 w-2.5" />
+                                ) : null}
+                                <span>
+                                  {trusted
+                                    ? t('actionMenu.repoTrusted')
+                                    : t('actionMenu.repoAllowBuild')}
+                                </span>
+                              </button>
+                            ) : null}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={updatingRepos}
+                          onClick={() => void handleRemoveWorkspaceRepo(idx)}
+                          title={t('actionMenu.removeRepoAria')}
+                          aria-label={t('actionMenu.removeRepoAria')}
+                          className="inline-grid h-6 w-6 shrink-0 cursor-pointer place-items-center rounded-md text-muted-foreground transition-colors hover:bg-black/[0.06] hover:text-foreground disabled:opacity-45"
+                        >
+                          <Icon icon="heroicons:x-mark" className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })
                 )}
               </div>
 

@@ -918,9 +918,10 @@ export async function upsertArtifact(
     };
 
     const effectiveWorkspaceDirs = await resolveEffectiveWorkspaceDirs(manifest);
+    const trustedWorkspaceDirs = await filterTrustedWorkspaceDirs(effectiveWorkspaceDirs, homeDir);
     const twResult = await compileAndInlineWorkspaceTailwind({
       html: finalHtml,
-      workspacePaths: effectiveWorkspaceDirs,
+      workspacePaths: trustedWorkspaceDirs,
       tailwindCssPath: manifest.tailwindCssPath,
       compileTailwind: input.compileTailwind,
     });
@@ -1203,9 +1204,10 @@ export async function patchArtifactFrame(
     }
 
     const effectiveWorkspaceDirs = await resolveEffectiveWorkspaceDirs(manifest);
+    const trustedWorkspaceDirs = await filterTrustedWorkspaceDirs(effectiveWorkspaceDirs, homeDir);
     const twResult = await compileAndInlineWorkspaceTailwind({
       html: finalHtml,
-      workspacePaths: effectiveWorkspaceDirs,
+      workspacePaths: trustedWorkspaceDirs,
       tailwindCssPath: manifest.tailwindCssPath,
       compileTailwind: input.compileTailwind,
     });
@@ -1392,9 +1394,10 @@ export async function patchArtifactElement(
     }
 
     const effectiveWorkspaceDirs = await resolveEffectiveWorkspaceDirs(manifest);
+    const trustedWorkspaceDirs = await filterTrustedWorkspaceDirs(effectiveWorkspaceDirs, homeDir);
     const twResult = await compileAndInlineWorkspaceTailwind({
       html: finalHtml,
-      workspacePaths: effectiveWorkspaceDirs,
+      workspacePaths: trustedWorkspaceDirs,
       tailwindCssPath: manifest.tailwindCssPath,
       compileTailwind: input.compileTailwind,
     });
@@ -1519,36 +1522,47 @@ async function persistCapturedBundleToArtifact(options: {
     });
 
     const effectiveWorkspaceDirs = await resolveEffectiveWorkspaceDirs(manifest);
+    const trustedWorkspaceDirs = await filterTrustedWorkspaceDirs(effectiveWorkspaceDirs, homeDir);
     const twResult = await compileAndInlineWorkspaceTailwind({
       html: rawHtml,
-      workspacePaths: effectiveWorkspaceDirs,
+      workspacePaths: trustedWorkspaceDirs,
       tailwindCssPath: manifest.tailwindCssPath,
       compileTailwind: options.compileTailwind ?? true,
     });
     let finalHtml = twResult.html;
-    const warnings = [...bundle.warnings, ...(twResult.warning ? [twResult.warning] : [])];
+    const untrustedTwWarning =
+      effectiveWorkspaceDirs.length > 0 &&
+      trustedWorkspaceDirs.length === 0 &&
+      options.compileTailwind !== false
+        ? [
+            'Workspace Tailwind compilation skipped: authorize this repository in Antielement Design (··· → Linked repos) to compile workspace Tailwind CSS.',
+          ]
+        : [];
+    const warnings = [
+      ...bundle.warnings,
+      ...untrustedTwWarning,
+      ...(twResult.warning ? [twResult.warning] : []),
+    ];
 
     const existingLocks = existing
       ? await readArtifactLocks(projectId, artifactId, homeDir)
       : { frames: [], elements: [] };
 
-    // When overwriting an existing artifact, preserve user style overrides and enforce all
-    // existing frame/element locks BEFORE writing any file or metadata to disk.
+    // When overwriting an existing artifact, reject whole-artifact capture replacement whenever
+    // ANY frame or element is locked (a full capture replaces shared <head> stylesheets and
+    // sibling frames, which would alter locked regions or overwrite edited proposals).
     if (existing) {
+      if (existingLocks.frames.length > 0 || existingLocks.elements.length > 0) {
+        throw new StoreError(
+          423,
+          `Cannot overwrite artifact "${artifactId}" because it contains locked frames or elements (${existingLocks.frames.length} locked frame(s), ${existingLocks.elements.length} locked element(s)). Ask the user to unlock in Antielement Design or capture with onConflict: "unique" / a new artifact ID.`,
+        );
+      }
       const oldHtml = await fs
         .readFile(getArtifactHtmlPath(projectId, artifactId, homeDir), 'utf8')
         .catch(() => '');
       if (oldHtml) {
         finalHtml = preserveStyleOverridesInHtml(oldHtml, finalHtml).html;
-        if (existingLocks.frames.length > 0 || existingLocks.elements.length > 0) {
-          const check = assertLocksPreserved(oldHtml, finalHtml, existingLocks);
-          if (!check.ok) {
-            throw new StoreError(
-              423,
-              `Cannot overwrite artifact "${artifactId}" because locked content would be modified: ${check.violations.join('; ')}. Ask the user to unlock in Antielement Design or capture into a new artifact ID.`,
-            );
-          }
-        }
       }
     }
 
@@ -1663,23 +1677,29 @@ export async function captureLivePageIntoArtifact(
 }> {
   assertSafeIdOrThrow(artifactId, 'artifactId');
 
-  // Preflight check before launching headless browser
+  // Preflight check before launching headless browser — honor onConflict strategy
+  const onConflict = input.onConflict ?? 'overwrite';
   const preManifest = await readManifestOrThrow(projectId, homeDir);
   const preExisting = preManifest.artifacts.find((a) => a.id === artifactId);
-  if (preExisting?.archived) {
-    assertArtifactNotArchived(preExisting, 'capture into');
-  }
-  if (
-    preExisting &&
-    (preExisting.locked ||
-      (preExisting.kind === 'design-system' && preManifest.designSystemLocked))
-  ) {
+  if (preExisting && onConflict === 'error') {
     throw new StoreError(
-      423,
-      `Artifact "${artifactId}" is locked by the user. Ask the user to unlock it in Antielement Design before capturing into it.`,
+      409,
+      `Artifact "${artifactId}" already exists in project "${projectId}".`,
     );
   }
-  if (preExisting) {
+  if (preExisting && onConflict === 'overwrite') {
+    if (preExisting.archived) {
+      assertArtifactNotArchived(preExisting, 'capture into');
+    }
+    if (
+      preExisting.locked ||
+      (preExisting.kind === 'design-system' && preManifest.designSystemLocked)
+    ) {
+      throw new StoreError(
+        423,
+        `Artifact "${artifactId}" is locked by the user. Ask the user to unlock it in Antielement Design before capturing into it.`,
+      );
+    }
     const preLocks = await readArtifactLocks(projectId, artifactId, homeDir);
     if (preLocks.frames.length > 0 || preLocks.elements.length > 0) {
       throw new StoreError(
@@ -1781,7 +1801,7 @@ export async function captureSnapshotIntoArtifact(
     width,
     height,
     compileTailwind: input.compileTailwind,
-    onConflict: input.onConflict,
+    onConflict: input.onConflict ?? 'unique',
     homeDir,
   });
 }
@@ -2815,6 +2835,14 @@ export async function readStudioSettings(homeDir?: string): Promise<StudioSettin
     ) {
       out.locale = parsed.locale;
     }
+    if (Array.isArray(parsed.trustedWorkspaces)) {
+      const cleanList = parsed.trustedWorkspaces
+        .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+        .map((v) => v.trim());
+      if (cleanList.length > 0) {
+        out.trustedWorkspaces = Array.from(new Set(cleanList));
+      }
+    }
     if (typeof parsed.updatedAt === 'string') {
       out.updatedAt = parsed.updatedAt;
     }
@@ -2825,7 +2853,7 @@ export async function readStudioSettings(homeDir?: string): Promise<StudioSettin
 }
 
 export async function writeStudioSettings(
-  patch: { locale?: SupportedLocale },
+  patch: { locale?: SupportedLocale; trustedWorkspaces?: string[] },
   homeDir?: string,
 ): Promise<StudioSettings> {
   await ensureGlobalDirs(homeDir);
@@ -2833,10 +2861,93 @@ export async function writeStudioSettings(
   const next: StudioSettings = {
     ...existing,
     ...(patch.locale !== undefined ? { locale: patch.locale } : {}),
+    ...(patch.trustedWorkspaces !== undefined
+      ? { trustedWorkspaces: Array.from(new Set(patch.trustedWorkspaces.map((p) => p.trim()).filter(Boolean))) }
+      : {}),
     updatedAt: new Date().toISOString(),
   };
   await writeFileAtomic(getStudioSettingsPath(homeDir), JSON.stringify(next, null, 2) + '\n');
   return next;
+}
+
+function normalizeTrustPath(targetPath: string): string {
+  const resolved = path.resolve(targetPath).replace(/[\\/]+$/, '');
+  return process.platform === 'darwin' || process.platform === 'win32'
+    ? resolved.toLowerCase()
+    : resolved;
+}
+
+async function canonicalizeTrustPath(targetPath: string): Promise<string> {
+  try {
+    return await fs.realpath(path.resolve(targetPath));
+  } catch {
+    return path.resolve(targetPath);
+  }
+}
+
+export async function getTrustedWorkspaces(homeDir?: string): Promise<string[]> {
+  const settings = await readStudioSettings(homeDir);
+  return settings?.trustedWorkspaces ?? [];
+}
+
+export async function setWorkspaceTrust(
+  workspacePath: string,
+  trusted: boolean,
+  homeDir?: string,
+): Promise<string[]> {
+  const trimmed = workspacePath.trim();
+  if (!trimmed) {
+    throw new StoreError(400, 'workspacePath is required.');
+  }
+  const canonical = await canonicalizeTrustPath(trimmed);
+  const normCanonical = normalizeTrustPath(canonical);
+  const normRaw = normalizeTrustPath(trimmed);
+  const existing = await getTrustedWorkspaces(homeDir);
+  const filtered = existing.filter((p) => {
+    const np = normalizeTrustPath(p);
+    return np !== normCanonical && np !== normRaw;
+  });
+  const next = trusted ? [...filtered, canonical] : filtered;
+  const saved = await writeStudioSettings({ trustedWorkspaces: next }, homeDir);
+  return saved.trustedWorkspaces ?? [];
+}
+
+export async function filterTrustedWorkspaceDirs(
+  workspaceDirs: string[],
+  homeDir?: string,
+): Promise<string[]> {
+  if (workspaceDirs.length === 0) {
+    return [];
+  }
+  const trustedRaw = await getTrustedWorkspaces(homeDir);
+  if (trustedRaw.length === 0) {
+    return [];
+  }
+  const trustedNorms = new Set<string>();
+  for (const tPath of trustedRaw) {
+    trustedNorms.add(normalizeTrustPath(tPath));
+    trustedNorms.add(normalizeTrustPath(await canonicalizeTrustPath(tPath)));
+  }
+
+  const sep = path.sep;
+  const isTrustedNorm = (candidateNorm: string): boolean => {
+    for (const tNorm of trustedNorms) {
+      if (candidateNorm === tNorm || candidateNorm.startsWith(`${tNorm}${sep}`)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const result: string[] = [];
+  for (const dir of workspaceDirs) {
+    const rawNorm = normalizeTrustPath(dir);
+    const canonNorm = normalizeTrustPath(await canonicalizeTrustPath(dir));
+    if (isTrustedNorm(rawNorm) || isTrustedNorm(canonNorm)) {
+      result.push(dir);
+    }
+  }
+  return result;
 }
 
 const WORKSPACE_FONT_MAX_BYTES = 20 * 1024 * 1024;

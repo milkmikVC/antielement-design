@@ -7,6 +7,8 @@ export interface DaemonInfo {
   host: string;
   startedAt: string;
   version: string;
+  /** Per-session loopback token used by the local Electron Desktop renderer to authenticate even under `file://` (`Origin: null`). */
+  sessionToken?: string;
 }
 
 export type ArtifactKind = 'design' | 'design-system';
@@ -572,6 +574,8 @@ export type StudioActiveView = 'home' | 'canvas' | 'full-window';
 
 export interface StudioSettings {
   locale?: SupportedLocale;
+  /** Canonical workspace directories explicitly authorized by the user in Desktop to run workspace Tailwind CSS compilation. */
+  trustedWorkspaces?: string[];
   updatedAt?: string;
 }
 

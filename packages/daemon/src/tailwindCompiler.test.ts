@@ -116,6 +116,62 @@ describe('tailwindCompiler', () => {
     </head><body></body></html>`;
     const keptMixed = deduplicateCapturedTailwindCss(mixedHtml);
     expect(keptMixed).toContain('.custom-card { border: 2px solid #339cff; }');
+
+    // R2 #6: Business CSS placed inside @layer base, @layer utilities, or @supports (display: grid) must NOT be deleted
+    const layerBaseBizHtml = `<!doctype html><html><head>
+      <style id="ae-captured-css" data-ae-captured-css="1">
+/* __AE_SHEET_START__ */
+@layer theme { :root { --color-white: #fff; } }
+@layer base { .biz-shell { background: #0f172a; } }
+@layer utilities { .flex { display: flex; } }
+/* __AE_SHEET_END__ */
+      </style>
+    </head><body><div class="biz-shell flex"></div></body></html>`;
+    expect(deduplicateCapturedTailwindCss(layerBaseBizHtml, '@layer utilities { .flex { display: flex; } }')).toContain(
+      '.biz-shell { background: #0f172a; }',
+    );
+
+    const layerUtilBizHtml = `<!doctype html><html><head>
+      <style id="ae-captured-css" data-ae-captured-css="1">
+/* __AE_SHEET_START__ */
+@layer theme { :root { --color-white: #fff; } }
+@layer utilities { .flex { display: flex; } .custom-card { border: 2px solid #dc2626; } }
+/* __AE_SHEET_END__ */
+      </style>
+    </head><body><div class="flex custom-card"></div></body></html>`;
+    expect(deduplicateCapturedTailwindCss(layerUtilBizHtml, '@layer utilities { .flex { display: flex; } }')).toContain(
+      '.custom-card { border: 2px solid #dc2626; }',
+    );
+    expect(deduplicateCapturedTailwindCss(layerUtilBizHtml)).toContain(
+      '.custom-card { border: 2px solid #dc2626; }',
+    );
+
+    const supportsBizHtml = `<!doctype html><html><head>
+      <style id="ae-captured-css" data-ae-captured-css="1">
+/* __AE_SHEET_START__ */
+@layer theme { :root { --color-white: #fff; } }
+@layer utilities { .flex { display: flex; } }
+@supports (display: grid) { .custom-grid { display: grid; gap: 16px; } }
+/* __AE_SHEET_END__ */
+      </style>
+    </head><body><div class="custom-grid flex"></div></body></html>`;
+    expect(deduplicateCapturedTailwindCss(supportsBizHtml, '@layer utilities { .flex { display: flex; } }')).toContain(
+      '.custom-grid { display: grid; gap: 16px; }',
+    );
+
+    // Pure Tailwind @supports (--tw-* fallback only) IS safely stripped
+    const pureTwSupportsHtml = `<!doctype html><html><head>
+      <style id="ae-captured-css" data-ae-captured-css="1">
+/* __AE_SHEET_START__ */
+@layer theme { :root { --color-white: #fff; } }
+@layer utilities { .flex { display: flex; } }
+@supports ((-webkit-hyphens: none)) { *, ::before, ::after { --tw-translate-x: 0; } }
+/* __AE_SHEET_END__ */
+      </style>
+    </head><body><div class="flex"></div></body></html>`;
+    expect(
+      deduplicateCapturedTailwindCss(pureTwSupportsHtml, '@layer utilities { .flex { display: flex; } }'),
+    ).not.toContain('--tw-translate-x');
   });
 
   it('isolates Tailwind v4 compilation across artifacts, invalidates on imported theme.css edits, and respects explicit tailwindCssPath across multiple repos', async () => {
@@ -200,8 +256,8 @@ describe('tailwindCompiler', () => {
     expect(resMobile.compiled).toBe(true);
     expect(resMobile.cssEntryPath).toBe(path.join(mobileRepo, 'src/mobile.css'));
     expect(resMobile.html).toContain('#ff5500');
-    // #7 Recompiled responsive utility rewritten to @container for captured artboards
-    expect(resMobile.html).toContain('@container');
+    // #7 / R2 #5 Recompiled responsive utility rewritten to named @container ae-artboard for captured artboards
+    expect(resMobile.html).toContain('@container ae-artboard');
 
     // #10 Missing explicit tailwindCssPath returns warning and does NOT fall back to webRepo/src/index.css
     const resMissing = await compileAndInlineWorkspaceTailwind({
@@ -211,6 +267,25 @@ describe('tailwindCompiler', () => {
     });
     expect(resMissing.compiled).toBe(false);
     expect(resMissing.warning).toContain('nonexistent.css');
+
+    // R2 #3 Path traversal in explicit tailwindCssPath outside workspaceRoot is rejected
+    const outsideCss = path.join(tmpRoot, 'outside.css');
+    await fs.writeFile(outsideCss, '@import "tailwindcss";\n@theme { --color-leaked: #ff00ff; }\n');
+    expect(await discoverWorkspaceTailwind(webRepo, '../outside.css')).toBeNull();
+    expect(await discoverWorkspaceTailwind(webRepo, outsideCss)).toBeNull();
+
+    // R2 #3 @import escaping workspaceRoot inside v4 CSS entry is blocked in subprocess
+    await fs.writeFile(
+      path.join(webRepo, 'src/escape.css'),
+      '@import "tailwindcss";\n@import "../../outside.css";\n',
+    );
+    const resEscape = await compileAndInlineWorkspaceTailwind({
+      html: '<section data-ae-captured="1"><div class="flex bg-leaked">E</div></section>',
+      workspacePath: webRepo,
+      tailwindCssPath: 'src/escape.css',
+    });
+    expect(resEscape.compiled).toBe(false);
+    expect(resEscape.warning).toMatch(/escapes workspace root/i);
   }, 30_000);
 
   it('discovers and compiles Tailwind v4 with custom @theme tokens from a linked monorepo workspace', async () => {

@@ -47,6 +47,8 @@ interface HomeViewProps {
   wsConnected: boolean;
   daemonPort?: number;
   daemonBaseUrl?: string;
+  daemonSessionToken?: string;
+  trustedWorkspaces?: string[];
   antigravityStatus: AntigravityIntegrationStatus | null;
   agentActivity?: AgentActivityState | null;
   updateState?: AppUpdateState | null;
@@ -69,7 +71,12 @@ interface HomeViewProps {
   ) => Promise<void>;
   onDeleteArtifact: (projectId: string, artifact: ArtifactMeta) => Promise<void>;
   onCreateProject: (name: string) => Promise<void>;
-  onUpdateProjectWorkspaces: (projectId: string, workspacePaths: string[]) => Promise<boolean>;
+  onUpdateProjectWorkspaces: (
+    projectId: string,
+    workspacePaths: string[],
+    addedPath?: string,
+  ) => Promise<boolean>;
+  onToggleWorkspaceTrust?: (workspacePath: string, trusted: boolean) => Promise<void>;
   onCreateStarterArtifact: (projectId: string, kind: ArtifactKind, title?: string) => Promise<void>;
   onOpenImport: (droppedFile?: File) => void;
   onOpenCapture: () => void;
@@ -256,6 +263,7 @@ interface ArtifactThumbnailProps {
   projectId: string;
   artifact: ArtifactMeta;
   daemonBaseUrl?: string;
+  daemonSessionToken?: string;
   fontFaceCss: string;
   compact?: boolean;
 }
@@ -264,6 +272,7 @@ const ArtifactThumbnail: React.FC<ArtifactThumbnailProps> = ({
   projectId,
   artifact,
   daemonBaseUrl,
+  daemonSessionToken,
   fontFaceCss,
   compact = false,
 }) => {
@@ -379,7 +388,12 @@ const ArtifactThumbnail: React.FC<ArtifactThumbnailProps> = ({
       const detail = await withThumbFetchSlot(controller.signal, async () => {
         const res = await fetch(
           `${daemonBaseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifact.id)}`,
-          { signal: controller.signal },
+          {
+            signal: controller.signal,
+            ...(daemonSessionToken
+              ? { headers: { 'X-Antielement-Token': daemonSessionToken } }
+              : {}),
+          },
         );
         if (!res.ok) {
           throw new Error(`HTTP ${res.status}`);
@@ -434,7 +448,16 @@ const ArtifactThumbnail: React.FC<ArtifactThumbnailProps> = ({
     });
 
     return () => controller.abort();
-  }, [inView, daemonBaseUrl, projectId, artifact.id, artifact.updatedAt, cacheKey, fontFaceCss]);
+  }, [
+    inView,
+    daemonBaseUrl,
+    daemonSessionToken,
+    projectId,
+    artifact.id,
+    artifact.updatedAt,
+    cacheKey,
+    fontFaceCss,
+  ]);
 
   const iframeMetrics = useMemo(() => {
     if (!iframePayload) {
@@ -576,6 +599,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
   wsConnected,
   daemonPort,
   daemonBaseUrl,
+  daemonSessionToken,
+  trustedWorkspaces = [],
   antigravityStatus,
   agentActivity = null,
   updateState,
@@ -591,6 +616,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onDeleteArtifact,
   onCreateProject,
   onUpdateProjectWorkspaces,
+  onToggleWorkspaceTrust,
   onCreateStarterArtifact,
   onOpenImport,
   onOpenCapture,
@@ -1311,6 +1337,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                             projectId={project.id}
                             artifact={artifact}
                             daemonBaseUrl={daemonBaseUrl}
+                            daemonSessionToken={daemonSessionToken}
                             fontFaceCss={fontFaceCss}
                           />
                         )}
@@ -1336,8 +1363,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
                               showToast(t('home.toastDuplicated', { title: artifact.title }));
                             }}
                             onCopyId={() => handleCopyArtifactId(project, artifact)}
-                            onUpdateProjectWorkspaces={async (nextPaths, action) => {
-                              const ok = await onUpdateProjectWorkspaces(project.id, nextPaths);
+                            onUpdateProjectWorkspaces={async (nextPaths, action, changedPath) => {
+                              const ok = await onUpdateProjectWorkspaces(
+                                project.id,
+                                nextPaths,
+                                action === 'add' ? changedPath : undefined,
+                              );
                               if (ok) {
                                 showToast(
                                   action === 'add'
@@ -1346,6 +1377,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
                                 );
                               }
                             }}
+                            trustedWorkspaces={trustedWorkspaces}
+                            onToggleWorkspaceTrust={onToggleWorkspaceTrust}
                             onMoveToProject={async (targetProjectId) => {
                               const targetName =
                                 projects.find((p) => p.id === targetProjectId)?.name ??
@@ -1447,6 +1480,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                               projectId={project.id}
                               artifact={artifact}
                               daemonBaseUrl={daemonBaseUrl}
+                              daemonSessionToken={daemonSessionToken}
                               fontFaceCss={fontFaceCss}
                               compact
                             />
@@ -1521,8 +1555,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
                             showToast(t('home.toastDuplicated', { title: artifact.title }));
                           }}
                           onCopyId={() => handleCopyArtifactId(project, artifact)}
-                          onUpdateProjectWorkspaces={async (nextPaths, action) => {
-                            const ok = await onUpdateProjectWorkspaces(project.id, nextPaths);
+                          onUpdateProjectWorkspaces={async (nextPaths, action, changedPath) => {
+                            const ok = await onUpdateProjectWorkspaces(
+                              project.id,
+                              nextPaths,
+                              action === 'add' ? changedPath : undefined,
+                            );
                             if (ok) {
                               showToast(
                                 action === 'add'
@@ -1531,6 +1569,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
                               );
                             }
                           }}
+                          trustedWorkspaces={trustedWorkspaces}
+                          onToggleWorkspaceTrust={onToggleWorkspaceTrust}
                           onMoveToProject={async (targetProjectId) => {
                             const targetName =
                               projects.find((p) => p.id === targetProjectId)?.name ??
