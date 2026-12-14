@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Icon } from '@iconify/react';
-import type { ArtifactMeta, ProjectManifest } from '@antielement/shared';
+import type { ArtifactMeta, LinkedWorkspaceEntry, ProjectManifest } from '@antielement/shared';
 import { useI18n } from '../i18n';
 import { sanitizeErrorForUser } from '../lib/errorSanitizer';
 import { Button } from './ui/button';
@@ -24,6 +24,10 @@ interface ArtifactActionMenuProps {
   onOpenRename: () => void;
   onDuplicate: () => Promise<void> | void;
   onCopyId: () => Promise<void> | void;
+  onUpdateProjectWorkspaces?: (
+    workspacePaths: string[],
+    action: 'add' | 'remove',
+  ) => Promise<void>;
   onMoveToProject: (targetProjectId: string) => Promise<void> | void;
   onOpenDelete: () => void;
 }
@@ -40,13 +44,69 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
   onOpenRename,
   onDuplicate,
   onCopyId,
+  onUpdateProjectWorkspaces,
   onMoveToProject,
   onOpenDelete,
 }) => {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
-  const [menuView, setMenuView] = useState<'main' | 'move'>('main');
+  const [menuView, setMenuView] = useState<'main' | 'move' | 'repos'>('main');
+  const [updatingRepos, setUpdatingRepos] = useState(false);
   const isArchived = Boolean(artifact.archived);
+
+  const linkedWorkspaces: LinkedWorkspaceEntry[] =
+    project.workspaces && project.workspaces.length > 0
+      ? project.workspaces
+      : project.workspacePath
+        ? [
+            {
+              path: project.workspacePath,
+              ...(project.gitCommonDir ? { gitCommonDir: project.gitCommonDir } : {}),
+              ...(project.gitRepoRoot ? { gitRepoRoot: project.gitRepoRoot } : {}),
+            },
+          ]
+        : [];
+
+  const formatCompactPath = (rawPath: string): string => {
+    const normalized = rawPath.replace(/[\\/]+$/, '');
+    const parts = normalized.split(/[\\/]/).filter(Boolean);
+    if (parts.length <= 2) {
+      return normalized;
+    }
+    return `…/${parts.slice(-2).join('/')}`;
+  };
+
+  const handleAddWorkspaceRepo = async () => {
+    const picker = window.antielement?.pickWorkspaceDir;
+    if (!picker || !onUpdateProjectWorkspaces || updatingRepos) {
+      return;
+    }
+    setUpdatingRepos(true);
+    try {
+      const picked = await picker(linkedWorkspaces[0]?.path ?? project.gitRepoRoot);
+      if (!picked.canceled && picked.path) {
+        const nextPaths = [...linkedWorkspaces.map((w) => w.path), picked.path];
+        await onUpdateProjectWorkspaces(nextPaths, 'add');
+      }
+    } finally {
+      setUpdatingRepos(false);
+    }
+  };
+
+  const handleRemoveWorkspaceRepo = async (indexToRemove: number) => {
+    if (!onUpdateProjectWorkspaces || updatingRepos) {
+      return;
+    }
+    setUpdatingRepos(true);
+    try {
+      const nextPaths = linkedWorkspaces
+        .filter((_, idx) => idx !== indexToRemove)
+        .map((w) => w.path);
+      await onUpdateProjectWorkspaces(nextPaths, 'remove');
+    } finally {
+      setUpdatingRepos(false);
+    }
+  };
 
   const handleOpenChange = (nextOpen: boolean) => {
     setOpen(nextOpen);
@@ -139,7 +199,7 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
         align="end"
         sideOffset={6}
         onClick={(e) => e.stopPropagation()}
-        className="w-[224px] rounded-[16px] border-border-strong bg-surface/98 p-1.5 shadow-[var(--ae-shadow-pop)]"
+        className={`${menuView === 'repos' ? 'w-[288px]' : 'w-[224px]'} rounded-[16px] border-border-strong bg-surface/98 p-1.5 shadow-[var(--ae-shadow-pop)]`}
       >
           {menuView === 'main' ? (
             <div role="menu" aria-label={t('actionMenu.optionsAria')} className="space-y-0.5">
@@ -290,6 +350,28 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
                     />
                   </button>
 
+                  {onUpdateProjectWorkspaces ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={busy}
+                      onClick={() => setMenuView('repos')}
+                      className={itemClass}
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Icon
+                          icon="lucide:folder-open"
+                          className="h-4 w-4 shrink-0 text-foreground"
+                        />
+                        <span>{t('actionMenu.linkedRepos')}</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-[11.5px] font-medium tabular-nums text-subtle-foreground">
+                        {linkedWorkspaces.length > 0 ? <span>{linkedWorkspaces.length}</span> : null}
+                        <Icon icon="heroicons:chevron-right" className="h-3.5 w-3.5" />
+                      </span>
+                    </button>
+                  ) : null}
+
                   <button
                     type="button"
                     role="menuitem"
@@ -327,7 +409,7 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
                 <span>{t('common.delete')}</span>
               </button>
             </div>
-          ) : (
+          ) : menuView === 'move' ? (
             <div className="space-y-1">
               <button
                 type="button"
@@ -368,6 +450,75 @@ export const ArtifactActionMenu: React.FC<ArtifactActionMenuProps> = ({
                 <div className="px-2.5 py-1.5 text-[11.5px] text-muted-foreground">
                   {t('actionMenu.createAnotherProject')}
                 </div>
+              ) : null}
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              <button
+                type="button"
+                onClick={() => setMenuView('main')}
+                className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[10px] border-b border-border/80 px-2 py-1.5 text-[12.5px] font-medium text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <Icon icon="heroicons:chevron-left" className="h-3.5 w-3.5" />
+                  <span>{t('actionMenu.linkedRepos')}</span>
+                </span>
+                <span className="max-w-[110px] truncate text-[11px] font-normal text-subtle-foreground">
+                  {project.name}
+                </span>
+              </button>
+
+              <div className="max-h-52 space-y-1 overflow-y-auto px-0.5 pt-0.5">
+                {linkedWorkspaces.length === 0 ? (
+                  <div className="px-2 py-2 text-[12px] text-muted-foreground">
+                    {t('actionMenu.noLinkedRepos')}
+                  </div>
+                ) : (
+                  linkedWorkspaces.map((entry, idx) => (
+                    <div
+                      key={`${entry.path}-${idx}`}
+                      className="flex items-center justify-between gap-1.5 rounded-[10px] border border-border/75 bg-black/[0.02] px-2.5 py-1.5"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div
+                          title={entry.path}
+                          className="truncate font-mono text-[11.5px] text-foreground"
+                        >
+                          {formatCompactPath(entry.path)}
+                        </div>
+                        {entry.gitCommonDir ? (
+                          <div className="mt-0.5 text-[10.5px] text-muted-foreground">
+                            {t('actionMenu.gitWorktreeAuto')}
+                          </div>
+                        ) : null}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={updatingRepos}
+                        onClick={() => void handleRemoveWorkspaceRepo(idx)}
+                        title={t('actionMenu.removeRepoAria')}
+                        aria-label={t('actionMenu.removeRepoAria')}
+                        className="inline-grid h-6 w-6 shrink-0 cursor-pointer place-items-center rounded-md text-muted-foreground transition-colors hover:bg-black/[0.06] hover:text-foreground disabled:opacity-45"
+                      >
+                        <Icon icon="heroicons:x-mark" className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {window.antielement?.pickWorkspaceDir ? (
+                <button
+                  type="button"
+                  disabled={updatingRepos}
+                  onClick={() => void handleAddWorkspaceRepo()}
+                  className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[10px] border border-border bg-surface px-2.5 py-1.5 text-[12.5px] font-medium text-foreground transition-colors hover:border-border-strong hover:bg-black/[0.025] disabled:opacity-50"
+                >
+                  <Icon icon="heroicons:plus" className="h-3.5 w-3.5" />
+                  <span>
+                    {updatingRepos ? t('common.saving') : t('actionMenu.addRepo')}
+                  </span>
+                </button>
               ) : null}
             </div>
           )}

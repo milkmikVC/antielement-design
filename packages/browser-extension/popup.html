@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Antielement Design Capture</title>
+  <style>
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; }
+    body { margin: 0; width: 324px; background: #fff; color: #111827; }
+    .head { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px; border-bottom: 1px solid #e5e7eb; background: #fafafa; }
+    .title { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 7px; }
+    .dot { width: 8px; height: 8px; border-radius: 999px; background: #9ca3af; }
+    .dot.ok { background: #10b981; }
+    .dot.err { background: #ef4444; }
+    .port { font-size: 11px; color: #6b7280; font-family: ui-monospace, SFMono-Regular, monospace; }
+    .body { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+    label { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: #4b5563; font-weight: 500; }
+    select, input[type="text"] { width: 100%; height: 32px; padding: 0 10px; border: 1px solid #d1d5db; border-radius: 8px; font-size: 12.5px; color: #111827; background: #fff; outline: none; }
+    select:focus, input[type="text"]:focus { border-color: #111827; }
+    .row { display: flex; flex-direction: row; align-items: center; gap: 8px; font-size: 12px; color: #374151; cursor: pointer; user-select: none; }
+    .btn { width: 100%; height: 34px; border: none; border-radius: 9px; background: #111827; color: #fff; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+    .btn:hover { background: #1f2937; }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .msg { font-size: 11.5px; line-height: 1.45; padding: 8px 10px; border-radius: 8px; display: none; }
+    .msg.ok { display: block; background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; }
+    .msg.err { display: block; background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; }
+    .foot { font-size: 10.5px; color: #6b7280; line-height: 1.45; border-top: 1px solid #f3f4f6; padding: 9px 14px; background: #fafafa; }
+  </style>
+</head>
+<body>
+  <div class="head">
+    <div class="title"><span class="dot" id="dot"></span>Antielement Capture</div>
+    <span class="port" id="port">probing…</span>
+  </div>
+  <div class="body">
+    <label>
+      Project
+      <select id="project"><option value="">Connecting to local Daemon…</option></select>
+    </label>
+    <label>
+      Artifact ID
+      <input id="artifact" type="text" placeholder="live-capture" />
+    </label>
+    <label>
+      Title
+      <input id="title" type="text" placeholder="Captured Page" />
+    </label>
+    <label class="row">
+      <input id="proposal" type="checkbox" checked />
+      <span>Lock baseline + clone editable proposal</span>
+    </label>
+    <button class="btn" id="capture" type="button" disabled>Capture Active Tab to Canvas</button>
+    <div class="msg" id="msg"></div>
+  </div>
+  <div class="foot">
+    Minimal permissions (<code>activeTab</code> only). Runs solely on click and uploads strictly to <code>127.0.0.1</code> — works on HTTPS &amp; strict CSP pages without touching cookies or Keychain.
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

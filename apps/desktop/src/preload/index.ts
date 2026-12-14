@@ -19,6 +19,9 @@ export interface AntielementBridge {
   getStatus: () => Promise<DesktopStatusSnapshot>;
   ensureDaemon: () => Promise<DesktopStatusSnapshot>;
   installPlugin: () => Promise<PluginInstallResult>;
+  getBrowserExtensionDir: () => Promise<{ ok: boolean; dir?: string; error?: string }>;
+  openBrowserExtensionDir: () => Promise<{ ok: boolean; dir?: string; error?: string }>;
+  pickWorkspaceDir: (defaultPath?: string) => Promise<{ canceled: boolean; path?: string }>;
   getUpdateState: () => Promise<AppUpdateState>;
   checkForUpdates: (opts?: { silent?: boolean }) => Promise<AppUpdateActionResult>;
   downloadUpdate: () => Promise<AppUpdateActionResult>;
@@ -55,6 +58,23 @@ const bridge: AntielementBridge = {
     ipcRenderer.invoke('antielement:ensure-daemon') as Promise<DesktopStatusSnapshot>,
   installPlugin: () =>
     ipcRenderer.invoke('antielement:install-plugin') as Promise<PluginInstallResult>,
+  getBrowserExtensionDir: () =>
+    ipcRenderer.invoke('antielement:get-browser-extension-dir') as Promise<{
+      ok: boolean;
+      dir?: string;
+      error?: string;
+    }>,
+  openBrowserExtensionDir: () =>
+    ipcRenderer.invoke('antielement:open-browser-extension-dir') as Promise<{
+      ok: boolean;
+      dir?: string;
+      error?: string;
+    }>,
+  pickWorkspaceDir: (defaultPath) =>
+    ipcRenderer.invoke('antielement:pick-workspace-dir', defaultPath) as Promise<{
+      canceled: boolean;
+      path?: string;
+    }>,
   getUpdateState: () =>
     ipcRenderer.invoke('antielement:get-update-state') as Promise<AppUpdateState>,
   checkForUpdates: (opts) =>

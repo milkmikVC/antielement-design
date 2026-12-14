@@ -10,6 +10,8 @@ import {
   DEFAULT_DAEMON_PORT_FALLBACK_COUNT,
   SUPPORTED_LOCALES,
   type ActiveStudioContext,
+  type CaptureLivePageInput,
+  type CaptureSnapshotInput,
   type CreateCommentInput,
   type CreateProjectInput,
   type DaemonInfo,
@@ -18,6 +20,7 @@ import {
   type InjectFontsRequest,
   type ImportArtifactInput,
   type OpenArtifactResult,
+  type PatchArtifactElementInput,
   type PatchArtifactFrameInput,
   type SetAgentActivityRequest,
   type StudioActiveView,
@@ -29,10 +32,17 @@ import {
   type UpsertDesignSystemPackageInput,
   type WorkspaceFontEntry,
 } from '@antielement/shared';
+import {
+  buildCapturePickerScript,
+  buildStandaloneCaptureClientScript,
+} from './capture.js';
+import { matchProjectForWorkspace } from './gitWorkspace.js';
 import { importClaudeArtifact } from './importer.js';
 import {
   StoreError,
   archiveArtifact,
+  captureLivePageIntoArtifact,
+  captureSnapshotIntoArtifact,
   createComment,
   createProject,
   deleteArtifact,
@@ -42,6 +52,7 @@ import {
   getArtifact,
   getArtifactDesignSystem,
   getArtifactLocks,
+  getArtifactOutline,
   getDesignSystem,
   getProjectDesignSystemPackage,
   getProjectManifest,
@@ -52,6 +63,7 @@ import {
   listProjects,
   listWorkspaceFonts,
   patchArtifactEditMode,
+  patchArtifactElement,
   patchArtifactFrame,
   patchDesignSystemToken,
   readDesignSystemFile,
@@ -485,6 +497,30 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
       typeof rawMutationId === 'string' && rawMutationId.trim() ? rawMutationId.trim() : undefined;
     const baseUrl = `http://${info?.host ?? host}:${info?.port ?? requestedPort}`;
 
+    if (method === 'GET' && pathname === '/capture-client.js') {
+      const script = buildStandaloneCaptureClientScript(baseUrl);
+      setCorsHeaders(res);
+      res.writeHead(200, {
+        'Content-Type': 'application/javascript; charset=utf-8',
+        'Content-Length': Buffer.byteLength(script),
+        'Cache-Control': 'no-store',
+      });
+      res.end(script);
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/capture-picker.js') {
+      const script = buildCapturePickerScript(baseUrl);
+      setCorsHeaders(res);
+      res.writeHead(200, {
+        'Content-Type': 'application/javascript; charset=utf-8',
+        'Content-Length': Buffer.byteLength(script),
+        'Cache-Control': 'no-store',
+      });
+      res.end(script);
+      return;
+    }
+
     if (method === 'POST' && pathname === '/api/mcp/disconnect') {
       const body = await readJsonBody(req).catch((): Record<string, unknown> => ({}));
       const headerPid = parseOptionalPidHeader(req.headers['x-antielement-mcp-pid']);
@@ -748,6 +784,12 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
     if (pathname === '/api/projects') {
       if (method === 'GET') {
         const projects = await listProjects(homeDir);
+        const workspacePathParam = url.searchParams.get('workspacePath')?.trim();
+        if (workspacePathParam) {
+          const workspaceMatch = await matchProjectForWorkspace(projects, workspacePathParam);
+          sendJson(res, 200, { projects, workspaceMatch });
+          return;
+        }
         sendJson(res, 200, { projects });
         return;
       }
@@ -1202,7 +1244,153 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
           created: result.created,
           editModeDefaults: result.editModeDefaults,
           preservedStyleOverridesCount: result.preservedStyleOverridesCount,
+          tailwindCompiled: result.tailwindCompiled,
+          tailwindCssPath: result.tailwindCssPath,
         });
+        return;
+      }
+
+      if (parts.length === 6 && parts[5] === 'outline' && method === 'GET') {
+        const frameId = url.searchParams.get('frameId') || undefined;
+        const dcId = url.searchParams.get('dcId') || undefined;
+        const query = url.searchParams.get('query') || undefined;
+        const rawDepth = url.searchParams.get('maxDepth');
+        const maxDepth = rawDepth ? Number.parseInt(rawDepth, 10) : undefined;
+        const outline = await getArtifactOutline(
+          projectId,
+          artifactId,
+          {
+            frameId,
+            dcId,
+            query,
+            ...(Number.isInteger(maxDepth) ? { maxDepth } : {}),
+          },
+          homeDir,
+        );
+        sendJson(res, 200, outline);
+        return;
+      }
+
+      if (
+        parts.length === 9 &&
+        parts[5] === 'frames' &&
+        parts[6] &&
+        parts[7] === 'elements' &&
+        parts[8] &&
+        method === 'PATCH'
+      ) {
+        const frameId = decodeSegment(parts[6]);
+        const dcId = decodeSegment(parts[8]);
+        const body = await readJsonBody(req);
+        const result = await patchArtifactElement(
+          projectId,
+          artifactId,
+          frameId,
+          dcId,
+          body as unknown as PatchArtifactElementInput,
+          homeDir,
+        );
+        broadcast({
+          type: 'artifact.updated',
+          projectId,
+          artifactId,
+          updatedAt: result.manifest.updatedAt,
+          ...(mutationId ? { mutationId } : {}),
+        });
+        broadcast({ type: 'project.updated', projectId, manifest: result.manifest });
+        if (isMcpRequest) {
+          setAgentActivity({
+            projectId,
+            artifactId,
+            frameId: result.frameId,
+            phase: 'done',
+            operation: 'patch_artifact_element',
+          });
+        }
+        sendJson(res, 200, {
+          meta: result.meta,
+          frameId: result.frameId,
+          dcId: result.dcId,
+          mode: result.mode,
+          preservedStyleOverridesCount: result.preservedStyleOverridesCount,
+          tailwindCompiled: result.tailwindCompiled,
+          tailwindCssPath: result.tailwindCssPath,
+        });
+        return;
+      }
+
+      if (parts.length === 6 && parts[5] === 'capture' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const { result, locks, manifest } = await captureLivePageIntoArtifact(
+          projectId,
+          artifactId,
+          body as unknown as CaptureLivePageInput,
+          homeDir,
+        );
+        if (!result.authRequired && manifest) {
+          broadcast({
+            type: 'artifact.updated',
+            projectId,
+            artifactId,
+            updatedAt: manifest.updatedAt,
+            ...(mutationId ? { mutationId } : {}),
+          });
+          broadcast({ type: 'project.updated', projectId, manifest });
+          if (result.baselineLocked && locks) {
+            broadcast({ type: 'locks.updated', projectId, artifactId, locks });
+          }
+          if (isMcpRequest) {
+            setAgentActivity({
+              projectId,
+              artifactId,
+              frameId: result.proposalFrameId ?? result.baselineFrameId ?? null,
+              phase: 'done',
+              operation: 'capture_live_page',
+            });
+          }
+        }
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (parts.length === 6 && parts[5] === 'capture-snapshot' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const input = body as unknown as CaptureSnapshotInput;
+        const { result, locks, manifest } = await captureSnapshotIntoArtifact(
+          projectId,
+          artifactId,
+          input,
+          homeDir,
+        );
+        broadcast({
+          type: 'artifact.updated',
+          projectId,
+          artifactId,
+          updatedAt: manifest.updatedAt,
+          ...(mutationId ? { mutationId } : {}),
+        });
+        broadcast({ type: 'project.updated', projectId, manifest });
+        if (result.baselineLocked) {
+          broadcast({ type: 'locks.updated', projectId, artifactId, locks });
+        }
+        if (input.openInStudio === true) {
+          const alreadyActive = Boolean(
+            activeContext &&
+              activeContext.projectId === projectId &&
+              activeContext.artifactId === artifactId &&
+              (activeContext.view === 'canvas' || activeContext.view === 'full-window'),
+          );
+          broadcast({
+            type: 'studio.openArtifact',
+            projectId,
+            artifactId,
+            frameId: result.proposalFrameId ?? result.baselineFrameId ?? null,
+            focusWindow: true,
+            alreadyActive,
+            manifest,
+          });
+        }
+        sendJson(res, 200, result);
         return;
       }
 

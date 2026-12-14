@@ -34,6 +34,7 @@ import {
 } from './lib/builtinFontsRuntime';
 import { AntigravitySetupDialog } from './components/AntigravitySetupDialog';
 import { ArtifactExportPopover } from './components/ArtifactExportPopover';
+import { BrowserCaptureDialog } from './components/BrowserCaptureDialog';
 import {
   ArtifactViewport,
   type CanvasContextAction,
@@ -210,6 +211,7 @@ export const App: React.FC = () => {
 
   const [importOpen, setImportOpen] = useState(false);
   const [droppedImportFile, setDroppedImportFile] = useState<File | null>(null);
+  const [captureOpen, setCaptureOpen] = useState(false);
 
   const [antigravityStatus, setAntigravityStatus] = useState<AntigravityIntegrationStatus | null>(
     null,
@@ -1132,6 +1134,19 @@ export const App: React.FC = () => {
       setDialogError(sanitizeErrorForUser(err, 'create-project', locale));
     } finally {
       setBusyAction(false);
+    }
+  };
+
+  const handleUpdateProjectWorkspaces = async (projectId: string, workspacePaths: string[]) => {
+    if (!client) {
+      return;
+    }
+    try {
+      await client.updateProject(projectId, { workspacePaths });
+      await refreshProjects(client);
+    } catch (err) {
+      console.error('Failed to update project workspaces:', err);
+      setDialogError(sanitizeErrorForUser(err, 'save', locale));
     }
   };
 
@@ -3196,11 +3211,13 @@ export const App: React.FC = () => {
           onMoveArtifact={handleMoveArtifact}
           onDeleteArtifact={handleDeleteArtifact}
           onCreateProject={handleCreateProject}
+          onUpdateProjectWorkspaces={handleUpdateProjectWorkspaces}
           onCreateStarterArtifact={handleCreateStarterArtifact}
           onOpenImport={(file) => {
             setDroppedImportFile(file ?? null);
             setImportOpen(true);
           }}
+          onOpenCapture={() => setCaptureOpen(true)}
           onOpenAntigravityGuide={() => {
             setSetupCheckError(null);
             setInstallNotice(null);
@@ -3218,6 +3235,11 @@ export const App: React.FC = () => {
             setDroppedImportFile(null);
           }}
           onImport={handleImportSubmit}
+        />
+        <BrowserCaptureDialog
+          open={captureOpen}
+          daemonPort={daemonInfo?.port}
+          onClose={() => setCaptureOpen(false)}
         />
         <AntigravitySetupDialog
           open={setupOpen}

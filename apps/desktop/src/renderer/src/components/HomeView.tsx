@@ -69,8 +69,10 @@ interface HomeViewProps {
   ) => Promise<void>;
   onDeleteArtifact: (projectId: string, artifact: ArtifactMeta) => Promise<void>;
   onCreateProject: (name: string) => Promise<void>;
+  onUpdateProjectWorkspaces: (projectId: string, workspacePaths: string[]) => Promise<void>;
   onCreateStarterArtifact: (projectId: string, kind: ArtifactKind, title?: string) => Promise<void>;
   onOpenImport: (droppedFile?: File) => void;
+  onOpenCapture: () => void;
   onOpenAntigravityGuide: () => void;
   onOpenChangelog: () => void;
 }
@@ -588,8 +590,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onMoveArtifact,
   onDeleteArtifact,
   onCreateProject,
+  onUpdateProjectWorkspaces,
   onCreateStarterArtifact,
   onOpenImport,
+  onOpenCapture,
   onOpenAntigravityGuide,
   onOpenChangelog,
 }) => {
@@ -870,6 +874,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
           >
             <span className={`h-2 w-2 rounded-full ${agyDotClass}`} />
             <span>{agyConnected ? t('home.antigravity') : t('home.startFromAntigravity')}</span>
+          </Button>
+          <Button
+            variant="default"
+            size="default"
+            className="h-8.5 rounded-[10px] bg-surface px-3.5 text-[13.5px] shadow-xs"
+            onClick={onOpenCapture}
+          >
+            <Icon icon="lucide:scan" className="h-4 w-4" />
+            <span>{t('home.capture')}</span>
           </Button>
           <Button
             variant="default"
@@ -1323,6 +1336,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
                               showToast(t('home.toastDuplicated', { title: artifact.title }));
                             }}
                             onCopyId={() => handleCopyArtifactId(project, artifact)}
+                            onUpdateProjectWorkspaces={async (nextPaths, action) => {
+                              await onUpdateProjectWorkspaces(project.id, nextPaths);
+                              showToast(
+                                action === 'add'
+                                  ? t('actionMenu.repoToastAdded', { name: project.name })
+                                  : t('actionMenu.repoToastRemoved', { name: project.name }),
+                              );
+                            }}
                             onMoveToProject={async (targetProjectId) => {
                               const targetName =
                                 projects.find((p) => p.id === targetProjectId)?.name ??
@@ -1498,6 +1519,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
                             showToast(t('home.toastDuplicated', { title: artifact.title }));
                           }}
                           onCopyId={() => handleCopyArtifactId(project, artifact)}
+                          onUpdateProjectWorkspaces={async (nextPaths, action) => {
+                            await onUpdateProjectWorkspaces(project.id, nextPaths);
+                            showToast(
+                              action === 'add'
+                                ? t('actionMenu.repoToastAdded', { name: project.name })
+                                : t('actionMenu.repoToastRemoved', { name: project.name }),
+                            );
+                          }}
                           onMoveToProject={async (targetProjectId) => {
                             const targetName =
                               projects.find((p) => p.id === targetProjectId)?.name ??

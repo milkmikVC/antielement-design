@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, nativeTheme, type MenuItemConstructorOptions } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, shell, type MenuItemConstructorOptions } from 'electron';
 import {
   isAntielementDaemonHealthPayload,
   listProjects,
@@ -172,6 +172,86 @@ async function resolvePluginSourcePath(): Promise<string | null> {
     }
   }
   return null;
+}
+
+const BROWSER_EXTENSION_FILES = [
+  'manifest.json',
+  'background.js',
+  'capture-page.js',
+  'popup.html',
+  'popup.js',
+  'README.md',
+] as const;
+
+async function resolveBrowserExtensionSourcePath(): Promise<string | null> {
+  const appPath = app.getAppPath();
+  const candidates = [
+    process.resourcesPath ? path.join(process.resourcesPath, 'browser-extension') : null,
+    path.resolve(__dirname, '../../../../packages/browser-extension'),
+    path.resolve(__dirname, '../../../packages/browser-extension'),
+    path.resolve(process.cwd(), 'packages/browser-extension'),
+    path.resolve(appPath, '../../packages/browser-extension'),
+    path.resolve(appPath, 'packages/browser-extension'),
+  ].filter((v): v is string => Boolean(v));
+
+  for (const dir of candidates) {
+    const hasManifest = await fileExists(path.join(dir, 'manifest.json'));
+    const hasWorker = await fileExists(path.join(dir, 'background.js'));
+    if (hasManifest && hasWorker) {
+      return dir;
+    }
+  }
+  return null;
+}
+
+async function prepareBrowserExtensionDir(): Promise<{
+  ok: boolean;
+  dir?: string;
+  error?: string;
+}> {
+  const sourcePath = await resolveBrowserExtensionSourcePath();
+  if (!sourcePath) {
+    return { ok: false, error: 'Bundled browser extension files were not found.' };
+  }
+
+  const rootDir = path.join(os.homedir(), '.antielement-design');
+  const targetDir = path.join(rootDir, 'browser-extension');
+  await fs.mkdir(rootDir, { recursive: true });
+
+  const stagingDir = path.join(rootDir, `.browser-extension.staging-${Date.now()}`);
+  try {
+    await fs.mkdir(stagingDir, { recursive: true });
+    for (const fileName of BROWSER_EXTENSION_FILES) {
+      const src = path.join(sourcePath, fileName);
+      if (await fileExists(src)) {
+        await fs.copyFile(src, path.join(stagingDir, fileName));
+      }
+    }
+    await replaceDirectorySafely(stagingDir, targetDir);
+    return { ok: true, dir: targetDir };
+  } catch (err) {
+    await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to prepare browser extension folder.',
+    };
+  }
+}
+
+async function openBrowserExtensionDir(): Promise<{
+  ok: boolean;
+  dir?: string;
+  error?: string;
+}> {
+  const prepared = await prepareBrowserExtensionDir();
+  if (!prepared.ok || !prepared.dir) {
+    return prepared;
+  }
+  const openErr = await shell.openPath(prepared.dir);
+  if (openErr) {
+    return { ok: false, dir: prepared.dir, error: openErr };
+  }
+  return { ok: true, dir: prepared.dir };
 }
 
 async function readPluginManifestVersion(dir: string): Promise<string | null> {
@@ -829,6 +909,22 @@ void app.whenReady().then(async () => {
   );
   ipcMain.handle('antielement:ensure-daemon', async () => ensureDaemonRunning());
   ipcMain.handle('antielement:install-plugin', async () => installAntigravityPlugin());
+  ipcMain.handle('antielement:get-browser-extension-dir', async () => prepareBrowserExtensionDir());
+  ipcMain.handle('antielement:open-browser-extension-dir', async () => openBrowserExtensionDir());
+  ipcMain.handle('antielement:pick-workspace-dir', async (event, defaultPath?: string) => {
+    const owner = BrowserWindow.fromWebContents(event.sender) ?? BrowserWindow.getAllWindows()[0];
+    const opts: Electron.OpenDialogOptions = {
+      properties: ['openDirectory'],
+      ...(defaultPath?.trim() ? { defaultPath: defaultPath.trim() } : {}),
+    };
+    const res = owner
+      ? await dialog.showOpenDialog(owner, opts)
+      : await dialog.showOpenDialog(opts);
+    if (res.canceled || res.filePaths.length === 0) {
+      return { canceled: true };
+    }
+    return { canceled: false, path: res.filePaths[0] };
+  });
   ipcMain.handle('antielement:get-update-state', async () => appUpdater!.getState());
   ipcMain.handle(
     'antielement:check-for-updates',

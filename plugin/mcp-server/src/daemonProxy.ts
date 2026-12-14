@@ -11,16 +11,21 @@ import {
   type ArtifactDesignSystemResponse,
   type ArtifactDetail,
   type ArtifactMeta,
+  type ArtifactOutlineResponse,
+  type CaptureLivePageInput,
+  type CaptureLivePageResult,
   type CommentItem,
   type CreateProjectInput,
   type DaemonInfo,
   type DesignSystemFilePayload,
+  type ElementPatchMode,
   type ImportArtifactInput,
   type ImportArtifactResult,
   type InjectFontsRequest,
   type InjectFontsResult,
   type OpenArtifactRequest,
   type OpenArtifactResult,
+  type PatchArtifactElementInput,
   type PatchArtifactFrameInput,
   type ProjectManifest,
   type ProjectSnapshot,
@@ -29,10 +34,12 @@ import {
   type StyleOverrideRule,
   type SupportedLocale,
   type UpdateArtifactMetaInput,
+  type UpdateProjectInput,
   type UpsertArtifactInput,
   type UpsertDesignSystemPackageInput,
   type UpsertDesignSystemPackageResult,
   type WorkspaceFontsResponse,
+  type WorkspaceMatchResult,
 } from '@antielement/shared';
 
 export class DaemonUnavailableError extends Error {
@@ -202,11 +209,39 @@ export function createDaemonProxy(homeDir?: string) {
       return Array.isArray(data.projects) ? data.projects : [];
     },
 
+    async listProjectsWithMatch(workspacePath?: string): Promise<{
+      projects: ProjectManifest[];
+      workspaceMatch: WorkspaceMatchResult | null;
+    }> {
+      const query = workspacePath?.trim()
+        ? `?workspacePath=${encodeURIComponent(workspacePath.trim())}`
+        : '';
+      const { data } = await requestJson<{
+        projects: ProjectManifest[];
+        workspaceMatch?: WorkspaceMatchResult | null;
+      }>(`/api/projects${query}`);
+      return {
+        projects: Array.isArray(data.projects) ? data.projects : [],
+        workspaceMatch: data.workspaceMatch ?? null,
+      };
+    },
+
     async createProject(input: CreateProjectInput): Promise<ProjectManifest> {
       const { data } = await requestJson<{ project: ProjectManifest }>('/api/projects', {
         method: 'POST',
         body: JSON.stringify(input),
       });
+      return data.project;
+    },
+
+    async updateProject(projectId: string, input: UpdateProjectInput): Promise<ProjectManifest> {
+      const { data } = await requestJson<{ project: ProjectManifest }>(
+        `/api/projects/${encodeURIComponent(projectId)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(input),
+        },
+      );
       return data.project;
     },
 
@@ -368,6 +403,8 @@ export function createDaemonProxy(homeDir?: string) {
       created: boolean;
       editModeDefaults: Record<string, unknown> | null;
       preservedStyleOverridesCount?: number;
+      tailwindCompiled?: boolean;
+      tailwindCssPath?: string | null;
     }> {
       const { data } = await requestJson<{
         meta: ArtifactMeta;
@@ -375,12 +412,82 @@ export function createDaemonProxy(homeDir?: string) {
         created: boolean;
         editModeDefaults: Record<string, unknown> | null;
         preservedStyleOverridesCount?: number;
+        tailwindCompiled?: boolean;
+        tailwindCssPath?: string | null;
       }>(
         `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/frames/${encodeURIComponent(frameId)}`,
         {
           method: 'PATCH',
           body: JSON.stringify(input),
         },
+        20000,
+      );
+      return data;
+    },
+
+    async getArtifactOutline(
+      projectId: string,
+      artifactId: string,
+      opts?: { frameId?: string; dcId?: string; query?: string; maxDepth?: number },
+    ): Promise<ArtifactOutlineResponse> {
+      const params = new URLSearchParams();
+      if (opts?.frameId) params.set('frameId', opts.frameId);
+      if (opts?.dcId) params.set('dcId', opts.dcId);
+      if (opts?.query) params.set('query', opts.query);
+      if (opts?.maxDepth !== undefined) params.set('maxDepth', String(opts.maxDepth));
+      const qs = params.toString() ? `?${params.toString()}` : '';
+      const { data } = await requestJson<ArtifactOutlineResponse>(
+        `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/outline${qs}`,
+      );
+      return data;
+    },
+
+    async patchArtifactElement(
+      projectId: string,
+      artifactId: string,
+      frameId: string,
+      dcId: string,
+      input: PatchArtifactElementInput,
+    ): Promise<{
+      meta: ArtifactMeta;
+      frameId: string;
+      dcId: string;
+      mode: ElementPatchMode;
+      preservedStyleOverridesCount?: number;
+      tailwindCompiled?: boolean;
+      tailwindCssPath?: string | null;
+    }> {
+      const { data } = await requestJson<{
+        meta: ArtifactMeta;
+        frameId: string;
+        dcId: string;
+        mode: ElementPatchMode;
+        preservedStyleOverridesCount?: number;
+        tailwindCompiled?: boolean;
+        tailwindCssPath?: string | null;
+      }>(
+        `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/frames/${encodeURIComponent(frameId)}/elements/${encodeURIComponent(dcId)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(input),
+        },
+        20000,
+      );
+      return data;
+    },
+
+    async captureLivePage(
+      projectId: string,
+      artifactId: string,
+      input: CaptureLivePageInput,
+    ): Promise<CaptureLivePageResult> {
+      const { data } = await requestJson<CaptureLivePageResult>(
+        `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/capture`,
+        {
+          method: 'POST',
+          body: JSON.stringify(input),
+        },
+        45000,
       );
       return data;
     },

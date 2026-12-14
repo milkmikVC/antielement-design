@@ -15,9 +15,9 @@ You are coordinating **Antielement Design**, a local-first visual design studio 
 
 1. Call `get_daemon_status` first.
    - If `ok: false`, tell the user to open the **Antielement Design** desktop app (which auto-starts the local Daemon) and stop rather than writing orphan files.
-2. Call `list_projects` to inspect existing projects under `~/.antielement-design/projects/`.
-3. Match the current request to an existing `projectId` (prefer one whose `workspacePath` matches the active codebase) or call `create_project` with a clean kebab-case `id`, `name`, and `workspacePath` (when a code repo is open).
-4. Inspect existing artifacts via `get_active_artifact` and `get_project_state` so ongoing work resolves to the existing `artifactId` for the same design topic instead of creating a duplicate Artifact.
+2. Call `list_projects` (passing `workspacePath` set to the active codebase or Git worktree root when a repository is open — the Daemon automatically matches across the main repository and all sibling Git worktrees via shared `gitCommonDir`).
+3. Match the current request to the matched/existing `projectId` or call `create_project` with a clean kebab-case `id`, `name`, and `workspacePath` (when a code repo is open).
+4. Inspect `get_active_artifact` and `get_project_state` to see whether the desktop app already has a relevant canvas open or whether the project contains existing historical canvases / a Design System, then follow **Artifact Ownership & Existing-Reference Policy** below before deciding whether to reuse an `artifactId`, create a new one, or ask briefly.
 
 ## 2. Design System Gate & Evolution Rule
 
@@ -33,19 +33,53 @@ Each `Artifact` is **one complete single-layer canvas** (`upsert_artifact`). Put
 
 | User Intent | Action |
 | --- | --- |
-| Open-ended screen/flow brief ("design a dashboard", "explore layouts") | Activate **`design-options`**, call `set_canvas_activity` (`phase: "working"`) before authoring, write 2–3 labeled `1440px` frames inside one Artifact via `upsert_artifact`, then call `open_artifact` (`{ projectId, artifactId }`) |
+| **Partial redesign / upgrade on an existing running app or codebase page** ("keep existing layout, add charts/cards to this section", "bring localhost page onto canvas and redesign part of it") | **Never hand-copy the existing page's HTML/CSS from source code.** Follow **Section 3.1 Existing UI Live Capture & Surgical Redesign** below: capture the running page 1:1 with `capture_live_page` (or reuse an existing captured baseline), inspect target regions with `inspect_artifact_outline`, surgically edit only the target `data-dc-id` slot with `patch_artifact_element` using the project's real Tailwind classes & tokens (automatically compiled and statically inlined from `workspacePath` on write), then call `open_artifact` |
+| **Ambiguous redesign / rework of an existing codebase page** ("重做现有的看板界面", "redesign the current dashboard", "优化一下这个页面") | **Do not silently jump into from-scratch `design-options`.** Briefly inspect the existing page (and any existing captured baseline in the studio project), then ask **one concise question** to align scope across: (1) capture/reuse the live 1:1 page keeping the existing shell/navigation while reworking the main content area, (2) capture/reuse the live 1:1 page and surgically update only specific modules (`Section 3.1`), or (3) start fresh with 2–3 full-page `design-options` directions (optionally alongside a locked baseline for comparison). **Never hardcode a fixed default recommendation**—judge dynamically which option best fits the actual codebase, shell maturity, and user context, and recommend that option with a one-line reason. Skip asking when the user's prompt already states the scope unambiguously. |
+| Greenfield or explicitly from-scratch screen/flow brief ("design a brand-new dashboard", "ignore the old layout and explore 3 fresh directions") | Activate **`design-options`**, call `set_canvas_activity` (`phase: "working"`) before authoring, write 2–3 labeled `1440px` frames inside one Artifact via `upsert_artifact`, then call `open_artifact` (`{ projectId, artifactId }`) |
 | Specific single screen or flow deep-dive | Activate **`frontend-prototype`**, call `set_canvas_activity` (`phase: "working"`) before authoring, write one or more full-resolution `[data-ae-frame]` frames via `upsert_artifact`, then call `open_artifact` (`{ projectId, artifactId }`) |
 | Follow-up revision, option refinement, or adding related pages/variants ("tweak Option C", "try 3 variants of this", "add a detail page") | Call `get_artifact` on the active/current `artifactId` to inspect existing HTML, `styleOverrides` (manual property edits made by the user in Electron), and `locked`/`locks` (`frames`, `elements`). If the Artifact or target frame/element is locked, stop and ask the user to unlock it in **Antielement Design**. Otherwise, call `set_canvas_activity` (`{ projectId, artifactId, frameId?, phase: "working", message }`) so the user sees live progress on the canvas; respect and preserve the user's manual `styleOverrides` (`<style data-ae-overrides="1">`) and `data-dc-id` anchors unless explicitly asked to revert/change those properties; prefer `patch_artifact_frame` when editing a single frame or appending a new frame (`createIfMissing: true`) so locked/untouched sibling frames and `EDITMODE` defaults stay untouched, or use `upsert_artifact` when updating multiple frames; then call `open_artifact` (`{ projectId, artifactId, frameId? }`) (which skips navigation automatically if that artifact is already active) |
 | Pinned canvas comments or "apply canvas feedback" | Execute **Comment Resolution Loop** below |
 | User wants to inspect or send feedback from AGY sidebar | Call `open_studio_pane` with `{ projectId, artifactId }` |
 
-### Artifact Reuse Policy (One Topic = One Artifact)
+### 3.1 Existing UI Live Capture & Surgical Redesign (Large Codebase Workflow)
 
-- **Default (Reuse same `artifactId`)**: In-place edits to existing frames, follow-up variations of an existing option (either replacing superseded frames or appending new `[data-ae-frame]` frames alongside existing ones), and additional pages/states belonging to the same feature, flow, or brand task.
-- **Create a new `artifactId` only when**:
-  1. Starting a genuinely unrelated design surface or topic;
-  2. Creating a separate `kind: "design-system"` artifact; or
-  3. The user explicitly asks to create a new or separate Artifact.
+When redesigning or augmenting **part of an existing app** (especially React / Vue / Next.js + Tailwind CSS + shadcn/ui codebases), do **not** hand-author an approximate HTML/CSS replica of the whole screen—hand-copying inevitably drifts from real layout, spacing, and design tokens. Instead:
+
+1. **Ensure project links `workspacePath`**: Match or create the project with `workspacePath` pointing to the codebase root (use `update_project` if an existing project lacks `workspacePath`) so the Local Daemon automatically discovers the project's real Tailwind CSS entry (`@theme`, custom design tokens, utility layers), compiles used Tailwind classes, deduplicates redundant captured Tailwind sheets, and statically inlines them on every write.
+   - *(CLI fallback if MCP session has not refreshed: `node ~/.gemini/config/plugins/antielement-design/bin/studio-cli.mjs update-project --project <pid> --workspace-path <dir>`.)*
+2. **Capture the running page 1:1 (4 Transparent Capture Modes)**: Call `capture_live_page` with `{ projectId, artifactId, url, title, createProposalFrame: true, lockBaseline: true }`.
+   - **Mode 1 — Direct Headless Capture (default)**: Isolated ephemeral browser (zero user browser/cookie access, cleaned up immediately) for public/no-auth local pages.
+   - **Mode 2 — Source-Driven Network Mock Capture (`mockRoutes` + `localStorage`)**: If `capture_live_page` returns `authRequired: true` (redirected to `/login` or password gate), you do **not** need real browser login or production credentials. Read the frontend API/auth guard source to seed `localStorage` (e.g. a dev token/session object) and pass `mockRoutes` (CDP `Fetch` interception with automatic CORS).
+     - **Data sourcing rule for `mockRoutes`**: If a local dev database, fixture, or local API sample is readily accessible in the workspace (and safe/non-production), prefer populating `mockRoutes` with **real dev data** so typography, long labels, and charts reflect real-world proportions; otherwise use realistic synthetic data matching the TypeScript types. If the user has not stated a preference and auth blocks capture, or if complex multi-endpoint auth makes mocking uncertain, **briefly ask the user** which mode they prefer while clearly explaining the flow and security boundary:
+       1. **(Recommended when dev frontend is running)** Isolated headless + `mockRoutes` (using local dev-DB real data or synthetic data — zero credentials, zero browser data touched);
+       2. **Push from user's already-logged-in browser** (stays 100% on `127.0.0.1`, never reads system cookies/Keychain): either click **Capture** in Antielement Design Home to use the **One-Click Bookmarklet** (`http://127.0.0.1:<port>/capture-picker.js` — ideal for `http://localhost` dev servers) or the minimal open-source MV3 **Chrome/Edge Extension** (`packages/browser-extension`, `activeTab`-only — bypasses HTTPS Mixed Content & strict page CSP), or run `http://127.0.0.1:<port>/capture-client.js` in DevTools Console to push directly to `POST /api/projects/:pid/artifacts/:aid/capture-snapshot` with `openInStudio: true`;
+       3. **Attach to an explicit debugging browser** via `cdpUrl` (e.g. `http://127.0.0.1:9222`).
+   - *(CLI fallback: `node ~/.gemini/config/plugins/antielement-design/bin/studio-cli.mjs capture --project <pid> --artifact <aid> --url <url> [--mock-routes-file <json>] [--local-storage-file <json>]`.)*
+3. **Locate & inspect only the target slot (avoid reading full captured HTML)**:
+   - Call `inspect_artifact_outline` with `{ projectId, artifactId, frameId: "proposal", query: "<keyword-or-component-name>" }` to find the exact `data-dc-id` quickly without dumping a huge tree.
+   - Then call `inspect_artifact_outline` with `{ projectId, artifactId, frameId: "proposal", dcId: "<target-dc-id>" }` to read ONLY that element's exact existing classes, tokens, and markup.
+   - *(CLI fallback: `node ~/.gemini/config/plugins/antielement-design/bin/studio-cli.mjs outline --project <pid> --artifact <aid> --frame proposal --query <keyword>` and `--dc-id <target-dc-id>`.)*
+4. **Surgically edit only the target region with real project Tailwind classes**: Call `patch_artifact_element` (`{ projectId, artifactId, frameId: "proposal", dcId: "<target-dc-id>", mode, html, className? }`).
+   - Supported `mode` values: `replace_inner` (default), `replace_outer`, `insert_before`, `insert_after`, `append`, `prepend`, `remove`.
+   - Author the replacement HTML using the codebase's **real Tailwind utility classes, `@theme` tokens, and CSS variables** (identical to what will later be copied into React/JSX). The Daemon automatically compiles those Tailwind classes against `workspacePath` and statically inlines them so the Artifact stays 100% self-contained offline while every untouched surrounding pixel of the captured UI remains 1:1 intact.
+   - *(CLI fallback: `node ~/.gemini/config/plugins/antielement-design/bin/studio-cli.mjs patch-element --project <pid> --artifact <aid> --frame proposal --dc-id <target-dc-id> --mode insert_before --html-stdin`.)*
+5. **Open & deliver**: Call `open_artifact` (`{ projectId, artifactId, frameId: "proposal" }`) so the user can immediately compare the locked 1:1 `baseline` alongside the `proposal` in Antielement Design.
+
+### Artifact Ownership & Existing-Reference Policy
+
+Choose whether to reuse or create a new `artifactId` based on actual continuity — **never silently mutate an unopened historical or imported canvas**:
+
+- **Reuse existing `artifactId` directly (no question)** only for clear continuations:
+  1. In-place edits or follow-up variations (e.g., C → C1/C2/C3) of a canvas created or iterated in **the current conversation**;
+  2. Resolving canvas comments (`/design-comments`);
+  3. The user explicitly names that canvas, or the desktop app currently has that same-topic canvas open (`get_active_artifact` shows `view: "canvas"`) while the user asks to revise or add a related state.
+- **Create a new independent `artifactId` (leave existing canvases untouched)** when:
+  1. Starting a fresh page, feature, or design stage in a new conversation (e.g., old canvas is a style exploration or external import like `Imported from Claude Design`, and the new ask is a concrete main-screen design);
+  2. Existing canvases are already large multi-frame collections (appending more frames bloats and pollutes prior work);
+  3. Creating a separate `kind: "design-system"` artifact, or when the user asks for a new canvas.
+- **Ask one concise question when ambiguous (no hardcoded default)**:
+  - If the desktop app is **not** viewing a canvas (e.g., on `home`) and the project has existing related canvases, do **not** silently write into or append to an existing historical canvas — briefly ask whether to **create a new canvas** or **continue on the existing canvas**, dynamically judging which to recommend based on canvas size, import status, and topic fit.
+  - **Reference check for existing canvases & Design System**: When starting a new design task in a project that already has existing design canvases or an existing Design System (and the user has not explicitly stated whether to follow them), briefly ask whether they want to **reference/inherit visual style from those existing canvases and/or the existing Design System** (or explore freely). Merge this into the same single concise question whenever you are already aligning on redesign scope or target canvas so you never interrogate the user across multiple turns.
 
 ## 4. Canvas Comment Resolution Loop
 

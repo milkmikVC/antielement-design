@@ -20,6 +20,9 @@ declare global {
       getStatus: () => Promise<DesktopStatusSnapshot>;
       ensureDaemon: () => Promise<DesktopStatusSnapshot>;
       installPlugin?: () => Promise<PluginInstallResult>;
+      getBrowserExtensionDir?: () => Promise<{ ok: boolean; dir?: string; error?: string }>;
+      openBrowserExtensionDir?: () => Promise<{ ok: boolean; dir?: string; error?: string }>;
+      pickWorkspaceDir?: (defaultPath?: string) => Promise<{ canceled: boolean; path?: string }>;
       getUpdateState?: () => Promise<AppUpdateState>;
       checkForUpdates?: (opts?: { silent?: boolean }) => Promise<AppUpdateActionResult>;
       downloadUpdate?: () => Promise<AppUpdateActionResult>;

@@ -2148,4 +2148,73 @@ describe('local daemon server', () => {
       ws.close();
     }
   });
+
+  it('serves /capture-client.js and /capture-picker.js and broadcasts studio.openArtifact on capture-snapshot openInStudio', async () => {
+    const { baseUrl } = await setupTestDaemon();
+    const { ws, events } = await connectWs(baseUrl);
+    try {
+      const clientRes = await fetch(`${baseUrl}/capture-client.js`);
+      expect(clientRes.status).toBe(200);
+      expect(clientRes.headers.get('content-type')).toContain('javascript');
+      const clientJs = await clientRes.text();
+      expect(clientJs).toContain('window.__aeCaptureToStudio');
+      expect(clientJs).toContain(baseUrl);
+
+      const pickerRes = await fetch(`${baseUrl}/capture-picker.js`);
+      expect(pickerRes.status).toBe(200);
+      expect(pickerRes.headers.get('content-type')).toContain('javascript');
+      const pickerJs = await pickerRes.text();
+      expect(pickerJs).toContain('ae-capture-picker-host');
+      expect(pickerJs).toContain('data-ae-ignore');
+      expect(pickerJs).toContain(baseUrl);
+
+      const createProj = await fetch(`${baseUrl}/api/projects`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'picker-proj', name: 'Picker Project' }),
+      });
+      expect(createProj.status).toBe(201);
+
+      const snapRes = await fetch(
+        `${baseUrl}/api/projects/picker-proj/artifacts/from-picker/capture-snapshot`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: 'From Picker',
+            openInStudio: true,
+            snapshot: {
+              pageTitle: 'Live Page',
+              finalUrl: 'http://localhost:3000/orders',
+              viewportWidth: 1440,
+              viewportHeight: 900,
+              scrollHeight: 1200,
+              capturedCss: '.pill { color: #222; }',
+              rootHtml: '<main data-dc-id="orders-root"><div class="pill">Orders</div></main>',
+            },
+          }),
+        },
+      );
+      expect(snapRes.status).toBe(200);
+      const snapJson = (await snapRes.json()) as {
+        artifactId: string;
+        baselineLocked: boolean;
+        proposalFrameId: string;
+      };
+      expect(snapJson.artifactId).toBe('from-picker');
+      expect(snapJson.baselineLocked).toBe(true);
+      expect(snapJson.proposalFrameId).toBe('proposal');
+
+      const openEv = await waitForEvent(
+        events,
+        (e) =>
+          e.type === 'studio.openArtifact' &&
+          e.projectId === 'picker-proj' &&
+          e.artifactId === 'from-picker',
+      );
+      expect(openEv.type).toBe('studio.openArtifact');
+    } finally {
+      ws.close();
+    }
+  });
 });

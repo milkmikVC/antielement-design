@@ -1,4 +1,12 @@
-import type { ArtifactLocks, LockedElementEntry, PatchArtifactFrameInput } from '@antielement/shared';
+import type {
+  ArtifactFrameOutline,
+  ArtifactLocks,
+  ArtifactOutlineNode,
+  ElementPatchMode,
+  LockedElementEntry,
+  PatchArtifactElementInput,
+  PatchArtifactFrameInput,
+} from '@antielement/shared';
 
 export interface HtmlTextNode {
   kind: 'text';
@@ -53,6 +61,7 @@ const TRANSIENT_RUNTIME_ATTRS = new Set([
   'data-ae-fullwindow-style',
   'data-ae-thumb-style',
   'data-ae-child-bridge-style',
+  'data-ae-tailwind',
 ]);
 
 const TRANSIENT_RUNTIME_TAG_ATTRS = [
@@ -67,6 +76,7 @@ const TRANSIENT_RUNTIME_TAG_ATTRS = [
   'data-ae-thumb-style',
   'data-ae-child-bridge-style',
   'data-ae-overrides',
+  'data-ae-tailwind',
 ];
 
 function decodeBasicEntities(value: string): string {
@@ -1112,4 +1122,338 @@ export function replaceOrAppendFrameInHtml(
     html: insertBeforeClosingBody(artifactHtml, newFrameSnippet),
     created: true,
   };
+}
+
+function collectVisibleTextPreview(node: HtmlNode, maxChars = 90): string {
+  const parts: string[] = [];
+  let total = 0;
+
+  const visit = (n: HtmlNode) => {
+    if (total >= maxChars) return;
+    if (n.kind === 'text') {
+      const clean = decodeBasicEntities(n.text).replace(/\s+/g, ' ').trim();
+      if (clean) {
+        parts.push(clean);
+        total += clean.length + 1;
+      }
+      return;
+    }
+    if (n.tag === 'style' || n.tag === 'script' || n.tag === 'svg') {
+      return;
+    }
+    for (const child of n.children) {
+      visit(child);
+      if (total >= maxChars) break;
+    }
+  };
+
+  visit(node);
+  const joined = parts.join(' ').trim();
+  if (!joined) return '';
+  return joined.length > maxChars ? `${joined.slice(0, maxChars - 1)}…` : joined;
+}
+
+function findElementByDcIdInNode(root: HtmlElementNode, dcId: string): HtmlElementNode | null {
+  if (root.attrs['data-dc-id']?.trim() === dcId) {
+    return root;
+  }
+  for (const child of root.children) {
+    if (child.kind === 'element') {
+      const found = findElementByDcIdInNode(child, dcId);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+/**
+ * Inspect frames and semantic `data-dc-id` regions inside an Artifact HTML without
+ * forcing the caller to load the full raw HTML into context.
+ */
+export function inspectArtifactHtmlOutline(
+  artifactHtml: string,
+  locks: ArtifactLocks,
+  options: {
+    frameId?: string;
+    dcId?: string;
+    query?: string;
+    maxDepth?: number;
+  } = {},
+): {
+  tailwindCompiled: boolean;
+  totalHtmlBytes: number;
+  frames: ArtifactFrameOutline[];
+  element?: {
+    frameId: string;
+    dcId: string;
+    tag: string;
+    source?: string;
+    locked: boolean;
+    outerHtml: string;
+    innerHtml: string;
+  };
+} {
+  const parsed = extractFrames(artifactHtml);
+  const queryLower = options.query?.trim().toLowerCase() || '';
+  const maxDepth = Math.max(1, Math.min(10, options.maxDepth ?? (queryLower ? 8 : 3)));
+  const lockedFrames = new Set(locks.frames);
+  const lockedElementsByFrame = new Map<string, Set<string>>();
+  for (const entry of locks.elements) {
+    if (!entry.dcId) continue;
+    let set = lockedElementsByFrame.get(entry.frameId);
+    if (!set) {
+      set = new Set();
+      lockedElementsByFrame.set(entry.frameId, set);
+    }
+    set.add(entry.dcId);
+  }
+
+  const matchesQuery = (node: ArtifactOutlineNode): boolean => {
+    if (!queryLower) return true;
+    return (
+      node.dcId.toLowerCase().includes(queryLower) ||
+      Boolean(node.source && node.source.toLowerCase().includes(queryLower)) ||
+      Boolean(node.textPreview && node.textPreview.toLowerCase().includes(queryLower)) ||
+      Boolean(node.classes && node.classes.toLowerCase().includes(queryLower))
+    );
+  };
+
+  const frames: ArtifactFrameOutline[] = [];
+  let requestedElement:
+    | {
+        frameId: string;
+        dcId: string;
+        tag: string;
+        source?: string;
+        locked: boolean;
+        outerHtml: string;
+        innerHtml: string;
+      }
+    | undefined;
+
+  for (const [fid, frame] of parsed.frames.entries()) {
+    if (options.frameId && fid !== options.frameId) continue;
+
+    const frameEl = frame.frameEl;
+    const isFrameLocked = lockedFrames.has(fid);
+    const frameLockedDcIds = lockedElementsByFrame.get(fid) ?? new Set<string>();
+
+    const rawFrameSource = frame.isIframeBundle
+      ? (() => {
+          try {
+            const j = JSON.parse(getRawTextContent(frameEl)) as { html?: string };
+            return typeof j.html === 'string' ? j.html : '';
+          } catch {
+            return '';
+          }
+        })()
+      : artifactHtml;
+
+    const collectOutlineChildren = (
+      container: HtmlElementNode,
+      depth: number,
+    ): ArtifactOutlineNode[] => {
+      const results: ArtifactOutlineNode[] = [];
+      for (const child of container.children) {
+        if (child.kind !== 'element') continue;
+        if (child.tag === 'script' || child.tag === 'style') continue;
+
+        const childDcId = child.attrs['data-dc-id']?.trim();
+        if (childDcId) {
+          const nested = depth < maxDepth ? collectOutlineChildren(child, depth + 1) : [];
+          const rawClasses = child.attrs['class']?.trim();
+          const preview = collectVisibleTextPreview(child, 84);
+          const elBytes = Math.max(0, child.endOffset - child.startOffset);
+          const node: ArtifactOutlineNode = {
+            dcId: childDcId,
+            tag: child.tag,
+            ...(child.attrs['data-ae-source'] ? { source: child.attrs['data-ae-source'] } : {}),
+            ...(rawClasses
+              ? { classes: rawClasses.length > 100 ? `${rawClasses.slice(0, 99)}…` : rawClasses }
+              : {}),
+            ...(preview ? { textPreview: preview } : {}),
+            childCount: child.children.filter((c) => c.kind === 'element').length,
+            htmlBytes: elBytes,
+            ...(isFrameLocked || frameLockedDcIds.has(childDcId) ? { locked: true } : {}),
+            ...(nested.length > 0 ? { children: nested } : {}),
+          };
+          if (!queryLower || matchesQuery(node) || nested.length > 0) {
+            results.push(node);
+          }
+        } else {
+          // Pass through anonymous layout wrappers so the outline stays compact and meaningful
+          results.push(...collectOutlineChildren(child, depth));
+        }
+      }
+      return results;
+    };
+
+    const title =
+      frameEl.attrs['data-ae-title'] ||
+      frameEl.attrs['data-title'] ||
+      fid;
+    const note = frameEl.attrs['data-ae-note'] || frameEl.attrs['data-note'];
+    const width = Number(frameEl.attrs['data-ae-width'] || frameEl.attrs['data-width']) || 1440;
+    const height =
+      Number(frameEl.attrs['data-ae-height'] || frameEl.attrs['data-height']) ||
+      (width <= 480 ? 844 : 900);
+    const capturedFrom = frameEl.attrs['data-ae-captured-url'];
+
+    frames.push({
+      frameId: fid,
+      title,
+      ...(note ? { note } : {}),
+      width,
+      height,
+      locked: isFrameLocked,
+      ...(capturedFrom ? { capturedFrom } : {}),
+      htmlBytes: Math.max(0, frameEl.endOffset - frameEl.startOffset),
+      nodes: collectOutlineChildren(frame.contentRoot, 1),
+    });
+
+    if (options.dcId && !requestedElement) {
+      const targetEl = findElementByDcIdInNode(frame.contentRoot, options.dcId);
+      if (targetEl) {
+        const outerHtml = rawFrameSource.slice(targetEl.startOffset, targetEl.endOffset);
+        const innerHtml = rawFrameSource.slice(targetEl.innerStartOffset, targetEl.innerEndOffset);
+        requestedElement = {
+          frameId: fid,
+          dcId: options.dcId,
+          tag: targetEl.tag,
+          ...(targetEl.attrs['data-ae-source'] ? { source: targetEl.attrs['data-ae-source'] } : {}),
+          locked: isFrameLocked || frameLockedDcIds.has(options.dcId),
+          outerHtml,
+          innerHtml,
+        };
+      }
+    }
+  }
+
+  return {
+    tailwindCompiled: /<style\b[^>]*\bdata-ae-tailwind=["']1["']/i.test(artifactHtml),
+    totalHtmlBytes: Buffer.byteLength(artifactHtml, 'utf8'),
+    frames,
+    ...(requestedElement ? { element: requestedElement } : {}),
+  };
+}
+
+/**
+ * Surgically patch a single `[data-dc-id]` element inside a `[data-ae-frame]` without
+ * rewriting the surrounding DOM. Preserves sibling frames, untouched elements, and EDITMODE blocks.
+ */
+export function patchElementInArtifactHtml(
+  artifactHtml: string,
+  frameId: string,
+  dcId: string,
+  input: PatchArtifactElementInput,
+): { html: string; mode: ElementPatchMode } | null {
+  const parsed = extractFrames(artifactHtml);
+  const frame = parsed.frames.get(frameId);
+  if (!frame) {
+    return null;
+  }
+
+  const mode: ElementPatchMode = input.mode ?? 'replace_inner';
+
+  if (frame.isIframeBundle) {
+    let payloadObj: Record<string, unknown> = {};
+    try {
+      payloadObj = JSON.parse(getRawTextContent(frame.frameEl)) as Record<string, unknown>;
+    } catch {
+      return null;
+    }
+    const innerDoc = typeof payloadObj.html === 'string' ? payloadObj.html : '';
+    const patchedInner = patchElementInRawHtml(innerDoc, frame.contentRoot, dcId, mode, input);
+    if (patchedInner === null) return null;
+    const nextJson = JSON.stringify({ ...payloadObj, html: patchedInner }).replace(/</g, '\\u003c');
+    const el = frame.frameEl;
+    return {
+      html:
+        artifactHtml.slice(0, el.innerStartOffset) +
+        nextJson +
+        artifactHtml.slice(el.innerEndOffset),
+      mode,
+    };
+  }
+
+  const nextHtml = patchElementInRawHtml(artifactHtml, frame.contentRoot, dcId, mode, input);
+  if (nextHtml === null) {
+    return null;
+  }
+  return { html: nextHtml, mode };
+}
+
+function patchElementInRawHtml(
+  sourceHtml: string,
+  searchRoot: HtmlElementNode,
+  dcId: string,
+  mode: ElementPatchMode,
+  input: PatchArtifactElementInput,
+): string | null {
+  const target = findElementByDcIdInNode(searchRoot, dcId);
+  if (!target) {
+    return null;
+  }
+
+  const snippet = input.html ?? '';
+
+  if (mode === 'remove') {
+    return sourceHtml.slice(0, target.startOffset) + sourceHtml.slice(target.endOffset);
+  }
+
+  if (mode === 'insert_before') {
+    return `${sourceHtml.slice(0, target.startOffset)}${snippet}\n${sourceHtml.slice(target.startOffset)}`;
+  }
+
+  if (mode === 'insert_after') {
+    return `${sourceHtml.slice(0, target.endOffset)}\n${snippet}${sourceHtml.slice(target.endOffset)}`;
+  }
+
+  if (mode === 'replace_outer') {
+    let replacement = snippet.trim();
+    // Auto-preserve data-dc-id on the replacement root element if caller omitted it
+    if (replacement) {
+      const frag = parseHtmlFragment(replacement);
+      const topEls = frag.children.filter((c): c is HtmlElementNode => c.kind === 'element');
+      if (topEls.length === 1 && !topEls[0]!.attrs['data-dc-id']) {
+        const rootEl = topEls[0]!;
+        const openTag = replacement.slice(rootEl.startOffset, rootEl.innerStartOffset);
+        const updatedOpen = updateOpeningTagAttrs(openTag, {
+          'data-dc-id': dcId,
+          ...(target.attrs['data-ae-source'] && !rootEl.attrs['data-ae-source']
+            ? { 'data-ae-source': target.attrs['data-ae-source'] }
+            : {}),
+        });
+        replacement = updatedOpen + replacement.slice(rootEl.innerStartOffset);
+      }
+    }
+    return sourceHtml.slice(0, target.startOffset) + replacement + sourceHtml.slice(target.endOffset);
+  }
+
+  // Modes that keep the target's own opening/closing tags: replace_inner, append, prepend
+  const openTag = sourceHtml.slice(target.startOffset, target.innerStartOffset);
+  const updatedOpenTag =
+    input.className !== undefined
+      ? updateOpeningTagAttrs(openTag, { class: input.className })
+      : openTag;
+  const closeTag = sourceHtml.slice(target.innerEndOffset, target.endOffset);
+  const currentInner = sourceHtml.slice(target.innerStartOffset, target.innerEndOffset);
+
+  let nextInner: string;
+  if (mode === 'append') {
+    nextInner = `${currentInner}\n${snippet}`;
+  } else if (mode === 'prepend') {
+    nextInner = `${snippet}\n${currentInner}`;
+  } else {
+    // replace_inner (or class-only edit when input.html is undefined)
+    nextInner = input.html !== undefined ? snippet : currentInner;
+  }
+
+  return (
+    sourceHtml.slice(0, target.startOffset) +
+    updatedOpenTag +
+    nextInner +
+    closeTag +
+    sourceHtml.slice(target.endOffset)
+  );
 }
