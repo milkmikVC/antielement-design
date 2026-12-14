@@ -1,13 +1,19 @@
 import fs from 'node:fs/promises';
+import http from 'node:http';
+import type net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it } from 'vitest';
-import { APP_VERSION } from '@antielement/shared';
-import { startDaemon, type DaemonInstance } from '@antielement/daemon';
-import { createDaemonProxy, startDaemonPresenceHeartbeat } from './daemonProxy.js';
+import { APP_VERSION, getDaemonInfoPath } from '@antielement/shared';
+import { readDaemonControlSecret, startDaemon, type DaemonInstance } from '@antielement/daemon';
+import {
+  createDaemonProxy,
+  DaemonUnavailableError,
+  startDaemonPresenceHeartbeat,
+} from './daemonProxy.js';
 import { createStudioMcpServer, STUDIO_PANE_MIME, STUDIO_PANE_URI } from './server.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -868,5 +874,172 @@ describe('studio MCP server end-to-end', () => {
 
     const recovered = await proxy.listProjects();
     expect(Array.isArray(recovered)).toBe(true);
+  });
+
+  it('never leaks controlToken via MCP tool outputs or DaemonUnavailableError payloads', async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'antielement-mcp-secret-'));
+    tempDirs.push(homeDir);
+
+    const daemon = await startDaemon({ port: 0, homeDir });
+    const controlSecret = await readDaemonControlSecret(homeDir);
+    expect(typeof controlSecret?.controlToken).toBe('string');
+
+    // Also plant a poisoned controlToken field into daemon.json to verify defensive stripping.
+    const daemonJsonPath = getDaemonInfoPath(homeDir);
+    const rawInfo = JSON.parse(await fs.readFile(daemonJsonPath, 'utf8')) as Record<string, unknown>;
+    await fs.writeFile(
+      daemonJsonPath,
+      JSON.stringify({ ...rawInfo, controlToken: 'poisoned-secret-token' }),
+      'utf8',
+    );
+
+    const server = createStudioMcpServer({
+      daemonHomeDir: homeDir,
+      clientHost: 'antigravity',
+      uiHtmlPath: BUILT_UI_HTML_PATH,
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'secret-audit-client', version: '0.1.0' });
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    cleanups.push(async () => {
+      await client.close();
+      await server.close();
+    });
+
+    const daemonStatus = await client.callTool({ name: 'get_daemon_status', arguments: {} });
+    const paneOpen = await client.callTool({ name: 'open_studio_pane', arguments: {} });
+    const paneState = await client.callTool({ name: 'app_get_studio_state', arguments: {} });
+
+    for (const payload of [daemonStatus, paneOpen, paneState]) {
+      const serialized = JSON.stringify(payload);
+      expect(serialized).not.toContain('controlToken');
+      expect(serialized).not.toContain('poisoned-secret-token');
+      expect(serialized).not.toContain(controlSecret!.controlToken);
+    }
+
+    // Stop Daemon while leaving poisoned daemon.json to verify error path stripping too.
+    await daemon.close();
+    await fs.writeFile(
+      daemonJsonPath,
+      JSON.stringify({ ...rawInfo, controlToken: 'poisoned-secret-token' }),
+      'utf8',
+    );
+
+    const proxy = createDaemonProxy({ homeDir, clientHost: 'codex' });
+    let caught: unknown;
+    try {
+      await proxy.listProjects();
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(DaemonUnavailableError);
+    expect(JSON.stringify((caught as DaemonUnavailableError).daemonInfo ?? {})).not.toContain(
+      'controlToken',
+    );
+    expect(JSON.stringify((caught as DaemonUnavailableError).daemonInfo ?? {})).not.toContain(
+      'poisoned-secret-token',
+    );
+
+    const offlineStatus = await client.callTool({ name: 'get_daemon_status', arguments: {} });
+    expect(JSON.stringify(offlineStatus)).not.toContain('controlToken');
+    expect(JSON.stringify(offlineStatus)).not.toContain('poisoned-secret-token');
+  });
+
+  it('does not retry non-idempotent POST writes on post-connect socket drop, while retrying 503 and read GETs', async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'antielement-mcp-write-retry-'));
+    tempDirs.push(homeDir);
+
+    let postDropHits = 0;
+    let post503Hits = 0;
+    let getDropHits = 0;
+
+    const fakeServer = http.createServer((req, res) => {
+      if (req.method === 'POST' && req.url === '/api/projects') {
+        let body = '';
+        req.on('data', (chunk) => {
+          body += chunk;
+        });
+        req.on('end', () => {
+          const parsed = JSON.parse(body || '{}') as { id?: string; name?: string };
+          if (parsed.id === 'drop-after-exec') {
+            postDropHits += 1;
+            // Simulate write committed on server, then response lost mid-connection.
+            req.socket.destroy();
+            return;
+          }
+          if (parsed.id === 'draining-503') {
+            post503Hits += 1;
+            if (post503Hits === 1) {
+              res.writeHead(503, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ error: 'Daemon is shutting down for takeover' }));
+              return;
+            }
+            res.writeHead(201, { 'Content-Type': 'application/json' });
+            res.end(
+              JSON.stringify({
+                project: {
+                  id: 'draining-503',
+                  name: 'Draining Retry',
+                  createdAt: new Date().toISOString(),
+                  updatedAt: new Date().toISOString(),
+                  artifacts: [],
+                },
+              }),
+            );
+            return;
+          }
+        });
+        return;
+      }
+      if (req.method === 'GET' && req.url === '/api/projects') {
+        getDropHits += 1;
+        if (getDropHits === 1) {
+          req.socket.destroy();
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ projects: [] }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => fakeServer.listen(0, '127.0.0.1', () => resolve()));
+    cleanups.push(
+      () => new Promise<void>((resolve) => fakeServer.close(() => resolve())),
+    );
+    const port = (fakeServer.address() as net.AddressInfo).port;
+    await fs.writeFile(
+      getDaemonInfoPath(homeDir),
+      JSON.stringify({
+        host: '127.0.0.1',
+        port,
+        pid: process.pid,
+        version: APP_VERSION,
+        protocolVersion: 2,
+        startedAt: new Date().toISOString(),
+      }),
+      'utf8',
+    );
+
+    const proxy = createDaemonProxy({ homeDir, clientHost: 'codex' });
+
+    // 1. Mutating POST whose response drops after execution MUST NOT retry (no duplicate creation).
+    await expect(
+      proxy.createProject({ id: 'drop-after-exec', name: 'Drop After Exec' }),
+    ).rejects.toThrow();
+    expect(postDropHits).toBe(1);
+
+    // 2. Mutating POST receiving explicit 503 draining MAY retry cleanly.
+    const created = await proxy.createProject({ id: 'draining-503', name: 'Draining Retry' });
+    expect(created.id).toBe('draining-503');
+    expect(post503Hits).toBe(2);
+
+    // 3. Read-only GET dropping mid-connection retries and succeeds.
+    const projects = await proxy.listProjects();
+    expect(projects).toEqual([]);
+    expect(getDropHits).toBe(2);
   });
 });

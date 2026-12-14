@@ -77,11 +77,18 @@ if (isMainModule()) {
       console.log(
         `[antielement-daemon] replacing older daemon at ${running.url} (pid=${running.info.pid}, reason=${decision.reason})...`,
       );
-      await requestDaemonShutdown(running.info, {
+      const stopResult = await requestDaemonShutdown(running.info, {
         reason: decision.reason,
         replacedByVersion: DAEMON_VERSION,
         allowLegacySigterm: true,
       });
+      if (!stopResult.stopped) {
+        console.error(
+          `[antielement-daemon] refused to start duplicate daemon because existing daemon (pid=${running.info.pid}) did not stop: ${stopResult.reason ?? stopResult.method}`,
+        );
+        await releaseLock();
+        process.exit(1);
+      }
     }
 
     const portEnv = process.env.ANTIELEMENT_DAEMON_PORT;

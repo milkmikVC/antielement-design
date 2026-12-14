@@ -1,8 +1,8 @@
 # Artifact 载体与通信协议
 
 > Status: Current
-> Last reviewed: 2026-12-11
-> Applies to: File layout, DESIGN.md format, EDITMODE/postMessage protocol, inline comment schema, 4-layer Lock contracts, compressed Artifact archive storage, and Phase 1 MCP/Skill contracts.
+> Last reviewed: 2026-12-14
+> Applies to: File layout, DESIGN.md format, EDITMODE/postMessage protocol, inline comment schema, 4-layer Lock contracts, compressed Artifact archive storage, multi-host Daemon governance (Protocol v2), and MCP/Skill contracts.
 
 > [!NOTE]
 > 本文件规范已在 Phase 1.1–1.4 全部随代码实现与端到端测试验证落地，状态由 `Draft` 转正为 `Current`。
@@ -11,7 +11,15 @@
 
 ## 1. Project → Artifact 目录契约
 
-每个设计项目集中存放在全局 `~/.antielement-design/projects/<project-id>/` 目录下（Daemon 运行时发现信息写入 `~/.antielement-design/daemon.json`；`manifest.json` 可选携带 `workspacePath` 关联本地业务代码仓）。项目内的每个 **Artifact** 本身就是一张完整的单层画布：
+每个设计项目集中存放在全局 `~/.antielement-design/projects/<project-id>/` 目录下（`manifest.json` 可选携带 `workspacePath` 关联本地业务代码仓）。全局 `~/.antielement-design/` 根目录同时承载以下运行时与多宿主插件状态：
+
+- `daemon.json`：公开的 Daemon 服务发现文件（`host`、`port`、`pid`、`version`、`protocolVersion`、`instanceId`、`mode`、`startedAt`；**绝不包含任何控制密钥**）。
+- `daemon-control.json`（POSIX `0o600` 权限）：本地私有控制密钥（`pid`、`instanceId`、`controlToken`），仅由同机 Daemon 启动方与桌面端主进程读取，永不暴露给 MCP Server 或 AI 宿主。
+- `daemon.lock`：单实例启动互斥锁，避免多窗口或并发 CLI 启动导致双 Daemon 分裂。
+- `runtime/`：宿主无关的共享 MCP Server 运行时与稳定 Node 启动器（由 Antigravity / Codex 插件共同引用，避免应用更新后硬编码路径失效）。
+- `codex-marketplace/`：本地 Codex 插件市场源（供 `codex plugin marketplace add` / `codex plugin add` 安装与升级，零侵入 `~/.codex/AGENTS.md`）。
+
+项目内的每个 **Artifact** 本身就是一张完整的单层画布：
 
 ```text
 ~/.antielement-design/projects/<project-id>/
@@ -88,9 +96,11 @@
 
 ---
 
-## 4. Phase 1 MCP 工具与 AGY Skills 契约
+## 4. MCP 工具与多宿主 Skills 契约（Antigravity / Codex）
 
-### 4.1 Phase 1 核心 Skills（5 个）
+同一套 5 个设计 Skills 与共享 MCP Server 同时服务于 Antigravity 插件与 ChatGPT / Codex 原生插件（详见 [ADR-0005](../adr/0005-multi-ai-host-and-codex-plugin-architecture.md)）。其中 Antigravity 额外启用 MCP App 侧栏资源 `ui://antielement/studio-pane.html` 与 `open_studio_pane` 工具；Codex 插件自动跳过仅适用于 AGY 的 `open_studio_pane`，并通过 `ANTIELEMENT_AI_HOST=codex` 标识自身宿主身份。
+
+### 4.1 核心 Skills（5 个）
 
 | Skill 名称 | 核心职责 |
 | --- | --- |
@@ -114,11 +124,19 @@
 
 ---
 
-## 5. Local Daemon HTTP + WebSocket API（已实现并验证）
+## 5. Local Daemon HTTP + WebSocket API（Protocol v2，已实现并验证）
 
-Daemon 默认绑定 `127.0.0.1:47821`（端口冲突或被系统保留触发 `EADDRINUSE` / `EACCES` 时自动顺延尝试 `47822..47841`，最终兜底使用 OS 随机空闲端口），并将实际端口、PID 与服务标识写入 `~/.antielement-design/daemon.json`；`/ws` 端点广播 `projects.updated`、`project.updated`、`designSystem.updated`、`artifact.updated`、`artifact.deleted`、`comments.updated`、`locks.updated`、`fonts.updated`、`mcp.connected`、`mcp.disconnected`、`agent.activity` 与 `studio.openArtifact` 事件（新连入的桌面端客户端会立即收到当前未过期的 `agent.activity` 状态）。其中写请求可携带 `X-Antielement-Mutation-Id` 请求头，Daemon 在 `artifact.updated` 与 `designSystem.updated` 事件中原样透传 `mutationId`，供桌面端准确忽略自身发起的保存回响（避免刷新画布与丢失当前选中状态）。
+Daemon 默认绑定 `127.0.0.1:47821`（端口冲突或被系统保留触发 `EADDRINUSE` / `EACCES` 时自动顺延尝试 `47822..47841`，最终兜底使用 OS 随机空闲端口），并将公开发现信息写入 `~/.antielement-design/daemon.json`、将私有控制密钥以 `0o600` 写入 `~/.antielement-design/daemon-control.json`；`/ws` 端点广播 `projects.updated`、`project.updated`、`designSystem.updated`、`artifact.updated`、`artifact.deleted`、`comments.updated`、`locks.updated`、`fonts.updated`、`mcp.connected`、`mcp.disconnected`、`daemon.replacing`、`agent.activity` 与 `studio.openArtifact` 事件（新连入的桌面端客户端会立即收到当前未过期的 `agent.activity` 状态）。其中写请求可携带 `X-Antielement-Mutation-Id` 请求头，Daemon 在 `artifact.updated` 与 `designSystem.updated` 事件中原样透传 `mutationId`，供桌面端准确忽略自身发起的保存回响（避免刷新画布与丢失当前选中状态）。
 
-- **健康、MCP 在线状态与实时上下文**：`GET /healthz`（返回 `service: "antielement-daemon"`、`mcpLastSeenAt` 与 `mcpActiveCount`，并按上报 PID 自动清理已退出 MCP 客户端）、`POST /api/mcp/disconnect`（MCP 进程退出时主动注销在线状态并广播 `mcp.disconnected`）、`GET|PUT /api/studio/context`、`GET|PUT /api/studio/activity`、`POST /api/studio/open`、`GET|POST /api/projects`、`GET|PATCH|DELETE /api/projects/:projectId`
+### 5.1 服务发现、多进程治理与平滑接管协议（Protocol v2）
+
+- **启动互斥与防双活（Fail-Closed）**：Electron 桌面端与独立 CLI 启动前均须获取 `~/.antielement-design/daemon.lock`。获取锁超时、或现有健康 Daemon 拒绝退出时，调用方**严禁**绕过锁或并排拉起第二个 Daemon，确保同机同一 `ANTIELEMENT_HOME` 下永不出现双进程并发写盘。
+- **鉴权优雅停机与广播**：`POST /api/daemon/shutdown` 校验 `X-Antielement-Control-Token`（与 `daemon-control.json` 比对，拒绝返回 `403` 且不降级发送系统信号）；校验通过后立即广播 `daemon.replacing` 事件、进入 draining 状态（对新请求返回 `503` 以避免写操作半途落盘）、并在排空在途项目写锁后释放端口与自身 PID+`instanceId` 对应的 `daemon.json` / `daemon-control.json`。
+- **旧版无协议服务安全边界**：仅当 `/healthz` 明确返回 `protocolVersion < 2` 且匹配 PID、同时进程命令行被确认为独立 `antielement-daemon` 进程（非 `Antielement Design.app` / `Antielement Design.exe` / `Electron` 桌面窗口）时才发送温和 `SIGTERM`；若旧版服务宿主于打开的旧版 Electron 桌面窗口内，则安全拒绝接管并提示用户关闭旧窗口。
+- **MCP 身份追踪与安全重试边界**：MCP Server 每次请求均携带 `X-Antielement-Host`（`antigravity` / `codex` / `unknown`）、`X-Antielement-Client`（如 `antigravity-mcp`、`codex-mcp`）、`X-Antielement-Mcp-Instance` 与 `X-Antielement-Mcp-Pid`，Daemon 按 90 秒心跳 TTL 与进程存活校验实时维护 `mcpHosts` 与 `mcpClients`（返回于 `GET /healthz`），同时按宿主隔离 `agent.activity` 错误清理逻辑。MCP 代理在 Daemon 切换期间仅对发现失败、`503` draining 响应、读请求网络错误及明确的建连前失败（如 `ECONNREFUSED`）自动重连重试；对已建立连接后的写请求断连绝不自动重发，避免重复导入或重复创建。
+- **客户端平滑切换**：Electron 桌面端同时监听 `daemon.replacing`、WS 断连与 `daemon.json` 变化自动切换目标 Daemon，并在切服期间保留当前画布、撤销栈与未落盘样式微调，连上新服务后自动将待保存修改刷盘。
+
+- **健康、多宿主 MCP 在线状态与控制接口**：`GET /healthz`（返回 `service: "antielement-daemon"`、`version`、`protocolVersion`、`instanceId`、`mode`、`mcpLastSeenAt`、`mcpActiveCount`、`mcpHosts` 与 `mcpClients`）、`POST /api/daemon/shutdown`（需 `X-Antielement-Control-Token`）、`POST /api/mcp/disconnect`（MCP 进程退出时主动注销在线状态并广播 `mcp.disconnected`）、`GET|PUT /api/studio/context`、`GET|PUT /api/studio/activity`、`POST /api/studio/open`、`GET|POST /api/projects`、`GET|PATCH|DELETE /api/projects/:projectId`
 - **工作区字体与二进制字体服务**：
   - `GET /api/projects/:projectId/fonts`（可选 `?artifactId=...`，聚合项目级、画稿级与 Design System 字体并附带 `fileUrl`，同时透出 `builtinFonts` 预置中英精选字体目录）
   - `POST /api/projects/:projectId/fonts`（支持 `sourcePath`、`contentBase64`、`fontUrl`、`cssUrl`、`googleFont`，落盘后广播 `fonts.updated`）
@@ -132,6 +150,6 @@ Daemon 默认绑定 `127.0.0.1:47821`（端口冲突或被系统保留触发 `EA
   - `PATCH /api/projects/:projectId/artifacts/:artifactId/frames/:frameId`（受每项目异步互斥锁与 DOM 锁校验保护，支持 `createIfMissing` 追加画板）
   - `PATCH /api/projects/:projectId/artifacts/:artifactId/editmode`（受每项目异步互斥锁与原子写保护）
 - **四层 Lock 治理（Design System / Artifact / Frame / Element）**：
-  - `GET|PUT /api/projects/:projectId/artifacts/:artifactId/locks`（读写 `locks.json` 中的 `frames[]` 与 `elements[]`；`X-Antielement-Client: antigravity-mcp` 修改锁状态及 `manifest.designSystemLocked` / `meta.locked` 会被 `403` 拒绝）
+  - `GET|PUT /api/projects/:projectId/artifacts/:artifactId/locks`（读写 `locks.json` 中的 `frames[]` 与 `elements[]`；任何外部 MCP 客户端 `X-Antielement-Client: *-mcp` 如 `antigravity-mcp` / `codex-mcp` 修改锁状态及 `manifest.designSystemLocked` / `meta.locked` 会被 `403` 拒绝）
   - 锁定拦截：被锁定的 Design System（`manifest.designSystemLocked` / DS Artifact `locked`）、Artifact（`meta.locked`）、Frame 或 Element 在所有写接口（含 `PUT /artifacts/:id`、`PATCH /frames/:frameId`、`PATCH /editmode`、`DELETE`、`POST /comments` 及 DS 写接口）均触发 `423 Locked` 硬拦截；元素锁在画布交互层禁止选中内部子元素，但保留元素自身可选中与一键解锁
 - **批注队列**：`GET|POST /api/projects/:projectId/artifacts/:artifactId/comments`、`PATCH|DELETE /api/projects/:projectId/artifacts/:artifactId/comments/:commentId`

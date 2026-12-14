@@ -14,6 +14,7 @@ import {
   getArtifactFontsManifestPath,
   getArtifactHtmlPath,
   getArtifactLocksPath,
+  getDaemonControlPath,
   getDaemonInfoPath,
   getDaemonLockPath,
   getGlobalHomeDir,
@@ -2223,13 +2224,85 @@ export async function acquireDaemonStartupLock(
   }
 }
 
-export async function writeDaemonInfo(info: DaemonInfo, homeDir?: string): Promise<void> {
+export interface DaemonControlRecord {
+  pid: number;
+  instanceId: string;
+  controlToken: string;
+}
+
+export async function writeDaemonControlSecret(
+  record: DaemonControlRecord,
+  homeDir?: string,
+): Promise<void> {
   await ensureGlobalDirs(homeDir);
-  const targetPath = getDaemonInfoPath(homeDir);
-  await writeFileAtomic(targetPath, JSON.stringify(info, null, 2) + '\n');
+  const targetPath = getDaemonControlPath(homeDir);
+  await writeFileAtomic(targetPath, JSON.stringify(record, null, 2) + '\n');
   if (process.platform !== 'win32') {
     await fs.chmod(targetPath, 0o600).catch(() => {});
   }
+}
+
+export async function readDaemonControlSecret(
+  homeDir?: string,
+): Promise<DaemonControlRecord | null> {
+  const targetPath = getDaemonControlPath(homeDir);
+  try {
+    const raw = await fs.readFile(targetPath, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<DaemonControlRecord>;
+    if (
+      typeof parsed.pid === 'number' &&
+      typeof parsed.instanceId === 'string' &&
+      typeof parsed.controlToken === 'string' &&
+      parsed.controlToken.trim().length > 0
+    ) {
+      return {
+        pid: parsed.pid,
+        instanceId: parsed.instanceId,
+        controlToken: parsed.controlToken,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function removeDaemonControlSecret(
+  pid: number,
+  homeDir?: string,
+  instanceId?: string,
+): Promise<void> {
+  const targetPath = getDaemonControlPath(homeDir);
+  const current = await readDaemonControlSecret(homeDir);
+  if (!current || current.pid !== pid) {
+    return;
+  }
+  if (instanceId && current.instanceId !== instanceId) {
+    return;
+  }
+  try {
+    await fs.unlink(targetPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      throw error;
+    }
+  }
+}
+
+export async function writeDaemonInfo(info: DaemonInfo, homeDir?: string): Promise<void> {
+  await ensureGlobalDirs(homeDir);
+  const targetPath = getDaemonInfoPath(homeDir);
+  const publicInfo: DaemonInfo = {
+    pid: info.pid,
+    port: info.port,
+    host: info.host,
+    startedAt: info.startedAt,
+    version: info.version,
+    ...(info.instanceId ? { instanceId: info.instanceId } : {}),
+    ...(info.protocolVersion !== undefined ? { protocolVersion: info.protocolVersion } : {}),
+    ...(info.mode ? { mode: info.mode } : {}),
+  };
+  await writeFileAtomic(targetPath, JSON.stringify(publicInfo, null, 2) + '\n');
 }
 
 export async function readDaemonInfo(homeDir?: string): Promise<DaemonInfo | null> {

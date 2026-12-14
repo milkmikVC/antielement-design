@@ -1,3 +1,4 @@
+import http from 'node:http';
 import fs from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
@@ -8,6 +9,7 @@ import { WebSocket } from 'ws';
 import {
   getArtifactArchivePath,
   getArtifactDir,
+  getDaemonControlPath,
   getDaemonInfoPath,
   getDaemonLockPath,
   getThumbnailArtifactPrefix,
@@ -23,6 +25,8 @@ import {
   buildPortCandidates,
   isAntielementDaemonHealthPayload,
   isPortConflictError,
+  isStandaloneDaemonCommandLine,
+  readDaemonControlSecret,
   readDaemonInfo,
   removeDaemonInfo,
   requestDaemonShutdown,
@@ -2297,12 +2301,26 @@ describe('local daemon server', () => {
     daemons.push(daemonA);
     const baseUrl = `http://${daemonA.info.host}:${daemonA.info.port}`;
     expect(typeof daemonA.info.instanceId).toBe('string');
-    expect(typeof daemonA.info.controlToken).toBe('string');
+    expect('controlToken' in daemonA.info).toBe(false);
     expect(daemonA.info.protocolVersion).toBe(2);
+
+    // Public daemon.json must never contain controlToken; private daemon-control.json holds it.
+    const rawDaemonJson = await fs.readFile(getDaemonInfoPath(homeDir), 'utf8');
+    expect(rawDaemonJson).not.toContain('controlToken');
+    const controlSecret = await readDaemonControlSecret(homeDir);
+    expect(controlSecret).toMatchObject({
+      pid: daemonA.info.pid,
+      instanceId: daemonA.info.instanceId,
+    });
+    expect(typeof controlSecret?.controlToken).toBe('string');
+    if (process.platform !== 'win32') {
+      const secretStat = await fs.stat(getDaemonControlPath(homeDir));
+      expect(secretStat.mode & 0o777).toBe(0o600);
+    }
 
     const { ws, events } = await connectWs(baseUrl);
     try {
-      // Unauthorized shutdown attempt is rejected with 403.
+      // Unauthorized shutdown attempt is rejected with 403 and NEVER falls through to SIGTERM.
       const unauth = await fetch(`${baseUrl}/api/daemon/shutdown`, {
         method: 'POST',
         headers: {
@@ -2313,8 +2331,19 @@ describe('local daemon server', () => {
       });
       expect(unauth.status).toBe(403);
 
-      // Authorized graceful takeover broadcasts daemon.replacing and stops cleanly.
+      const rejectedTakeover = await requestDaemonShutdown(daemonA.info, {
+        homeDir,
+        controlToken: 'wrong-token',
+        allowLegacySigterm: true,
+        timeoutMs: 1000,
+      });
+      expect(rejectedTakeover.stopped).toBe(false);
+      expect(rejectedTakeover.method).toBe('failed');
+      expect((await fetch(`${baseUrl}/healthz`)).status).toBe(200);
+
+      // Authorized graceful takeover reads daemon-control.json, broadcasts daemon.replacing, and stops cleanly.
       const shutdownRes = await requestDaemonShutdown(daemonA.info, {
+        homeDir,
         reason: 'upgrade-takeover',
         replacedByVersion: '0.2.0',
         timeoutMs: 2500,
@@ -2324,6 +2353,7 @@ describe('local daemon server', () => {
 
       const replacingEv = await waitForEvent(events, (e) => e.type === 'daemon.replacing');
       expect(replacingEv.type).toBe('daemon.replacing');
+      expect(await readDaemonControlSecret(homeDir)).toBeNull();
 
       // Instance-guarded removeDaemonInfo never deletes a newer daemon's daemon.json.
       const daemonB = await startDaemon({ port: 0, homeDir, mode: 'desktop-dev' });
@@ -2429,5 +2459,111 @@ describe('local daemon server', () => {
     };
     expect(afterTtl.mcpActiveCount).toBe(0);
     expect(afterTtl.mcpHosts.codex.connected).toBe(false);
+  });
+
+  it('refuses legacy SIGTERM for embedded Electron desktop windows and isolates host error activity', async () => {
+    expect(
+      isStandaloneDaemonCommandLine(
+        '/Applications/Antielement Design.app/Contents/MacOS/Antielement Design',
+      ),
+    ).toBe(false);
+    expect(
+      isStandaloneDaemonCommandLine(
+        'C:\\Program Files\\Antielement Design\\Antielement Design.exe',
+      ),
+    ).toBe(false);
+    expect(
+      isStandaloneDaemonCommandLine('/Users/dev/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron .'),
+    ).toBe(false);
+    expect(isStandaloneDaemonCommandLine('node /Users/dev/packages/daemon/dist/index.js')).toBe(true);
+    expect(isStandaloneDaemonCommandLine('node /usr/local/bin/antielement-daemon')).toBe(true);
+
+    // Mock a legacy pre-v2 Daemon hosted inside an older Electron desktop window.
+    const fakeLegacyPid = 424242;
+    const legacyServer = http.createServer((req, res) => {
+      if (req.url === '/healthz') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            ok: true,
+            service: 'antielement-daemon',
+            pid: fakeLegacyPid,
+            port: 0,
+            version: '0.1.4',
+            startedAt: new Date().toISOString(),
+            uptimeMs: 1000,
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => legacyServer.listen(0, '127.0.0.1', () => resolve()));
+    const legacyPort = (legacyServer.address() as net.AddressInfo).port;
+    try {
+      const legacyRes = await requestDaemonShutdown(
+        {
+          host: '127.0.0.1',
+          port: legacyPort,
+          pid: fakeLegacyPid,
+          startedAt: new Date().toISOString(),
+          version: '0.1.4',
+        },
+        {
+          allowLegacySigterm: true,
+          inspectProcessCommandFn: async () =>
+            '/Applications/Antielement Design.app/Contents/MacOS/Antielement Design',
+        },
+      );
+      expect(legacyRes.stopped).toBe(false);
+      expect(legacyRes.method).toBe('legacy-desktop-owner');
+      expect(legacyRes.reason).toContain('desktop window');
+    } finally {
+      await new Promise<void>((resolve) => legacyServer.close(() => resolve()));
+    }
+
+    // P2 #3: A failing Codex request must NOT overwrite Antigravity's active working project.
+    const { baseUrl } = await setupTestDaemon();
+    await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'agy-proj', name: 'AGY Project' }),
+    });
+    await fetch(`${baseUrl}/api/studio/activity`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Antielement-Client': 'antigravity-mcp',
+        'X-Antielement-Host': 'antigravity',
+      },
+      body: JSON.stringify({
+        projectId: 'agy-proj',
+        artifactId: 'screen-1',
+        phase: 'working',
+        message: 'Antigravity designing',
+      }),
+    });
+
+    // Send malformed JSON from Codex to trigger the top-level HTTP error handler.
+    const failedCodexReq = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Antielement-Client': 'codex-mcp',
+        'X-Antielement-Host': 'codex',
+      },
+      body: '{invalid-json',
+    });
+    expect(failedCodexReq.status).toBeGreaterThanOrEqual(400);
+
+    const activityAfterCodexError = (await (await fetch(`${baseUrl}/api/studio/activity`)).json()) as {
+      activity: { host?: string; projectId: string; phase: string } | null;
+    };
+    expect(activityAfterCodexError.activity).toMatchObject({
+      host: 'antigravity',
+      projectId: 'agy-proj',
+      phase: 'working',
+    });
   });
 });

@@ -126,6 +126,56 @@ export interface DaemonProxyOptions {
   instanceId?: string;
 }
 
+function sanitizePublicDaemonInfo(raw: DaemonInfo & { controlToken?: unknown }): DaemonInfo {
+  return {
+    pid: raw.pid,
+    port: raw.port,
+    host: raw.host,
+    startedAt: raw.startedAt,
+    version: raw.version,
+    ...(raw.instanceId ? { instanceId: raw.instanceId } : {}),
+    ...(raw.protocolVersion !== undefined ? { protocolVersion: raw.protocolVersion } : {}),
+    ...(raw.mode ? { mode: raw.mode } : {}),
+  };
+}
+
+function extractErrorCode(error: unknown): string | null {
+  if (!error || typeof error !== 'object') {
+    return null;
+  }
+  const direct = (error as { code?: unknown }).code;
+  if (typeof direct === 'string' && direct) {
+    return direct;
+  }
+  const cause = (error as { cause?: unknown }).cause;
+  if (cause && typeof cause === 'object') {
+    const nested = extractErrorCode(cause);
+    if (nested) {
+      return nested;
+    }
+  }
+  return null;
+}
+
+/**
+ * Returns true only when the fetch failure definitively occurred BEFORE the TCP connection
+ * reached the Daemon (so the server could never have executed the request).
+ */
+function isPreConnectFailure(error: unknown): boolean {
+  const code = extractErrorCode(error);
+  return (
+    code === 'ECONNREFUSED' ||
+    code === 'ENOTFOUND' ||
+    code === 'EHOSTUNREACH' ||
+    code === 'EAI_AGAIN'
+  );
+}
+
+function isReadOnlyMethod(method: string | undefined): boolean {
+  const normalized = (method ?? 'GET').toUpperCase();
+  return normalized === 'GET' || normalized === 'HEAD' || normalized === 'OPTIONS';
+}
+
 export function createDaemonProxy(homeDirOrOptions?: string | DaemonProxyOptions) {
   const homeDir =
     typeof homeDirOrOptions === 'string' ? homeDirOrOptions : homeDirOrOptions?.homeDir;
@@ -144,7 +194,7 @@ export function createDaemonProxy(homeDirOrOptions?: string | DaemonProxyOptions
     let info: DaemonInfo;
     try {
       const raw = await fs.readFile(infoPath, 'utf8');
-      info = JSON.parse(raw) as DaemonInfo;
+      info = sanitizePublicDaemonInfo(JSON.parse(raw) as DaemonInfo & { controlToken?: unknown });
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
         throw new DaemonUnavailableError(
@@ -169,6 +219,7 @@ export function createDaemonProxy(homeDirOrOptions?: string | DaemonProxyOptions
     retryOnReconnect = true,
   ): Promise<{ info: DaemonInfo; data: T }> => {
     const retryDelays = retryOnReconnect ? [180, 380] : [];
+    const readOnly = isReadOnlyMethod(init?.method);
     let lastError: unknown;
 
     for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
@@ -180,6 +231,7 @@ export function createDaemonProxy(homeDirOrOptions?: string | DaemonProxyOptions
       try {
         discovery = await readDiscovery();
       } catch (err) {
+        // Discovery failed before sending any HTTP request — always safe to retry.
         lastError = err;
         continue;
       }
@@ -201,13 +253,20 @@ export function createDaemonProxy(homeDirOrOptions?: string | DaemonProxyOptions
           },
         });
       } catch (error) {
-        lastError = new DaemonUnavailableError(
+        const unavailable = new DaemonUnavailableError(
           `Local Daemon at ${baseUrl} is unreachable: ${error instanceof Error ? error.message : String(error)}`,
           info,
         );
-        continue;
+        // Only retry mutating requests when the TCP connection definitively failed before reaching
+        // the Daemon (e.g. ECONNREFUSED during takeover). Never retry post-connect socket drops on writes.
+        if (attempt < retryDelays.length && (readOnly || isPreConnectFailure(error))) {
+          lastError = unavailable;
+          continue;
+        }
+        throw unavailable;
       }
 
+      // 503 is emitted by the Daemon strictly BEFORE executing handlers during graceful replacement.
       if (response.status === 503 && attempt < retryDelays.length) {
         lastError = new DaemonUnavailableError(
           `Local Daemon at ${baseUrl} is restarting for replacement.`,

@@ -68,6 +68,8 @@ export const AiHostsSetupDialog: React.FC<AiHostsSetupDialogProps> = ({
   const { t } = useI18n();
   const [activeHost, setActiveHost] = useState<AiHostId>('antigravity');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [preparingCodexManual, setPreparingCodexManual] = useState(false);
+  const [codexManualError, setCodexManualError] = useState<string | null>(null);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
 
   const agyStatus = hosts?.antigravity ?? null;
@@ -85,6 +87,8 @@ export const AiHostsSetupDialog: React.FC<AiHostsSetupDialogProps> = ({
       return;
     }
     setCopiedKey(null);
+    setPreparingCodexManual(false);
+    setCodexManualError(null);
     setDiagnosticsOpen(Boolean(diagnostics?.protocolOutdated || diagnostics?.ownership === 'disconnected'));
     // Default to Codex tab when only Codex is installed/connected.
     if (
@@ -210,6 +214,33 @@ export const AiHostsSetupDialog: React.FC<AiHostsSetupDialogProps> = ({
       }, 2000);
     } catch {
       // Clipboard blocked or unavailable.
+    }
+  };
+
+  const handleCopyCodexManualCli = async () => {
+    if (preparingCodexManual) {
+      return;
+    }
+    setCodexManualError(null);
+    if (!window.antielement?.prepareCodexMarketplace) {
+      await copyText('codex-manual-cli', codexManualCliCommand);
+      return;
+    }
+    setPreparingCodexManual(true);
+    try {
+      const prepared = await window.antielement.prepareCodexMarketplace();
+      if (!prepared?.ok || !prepared.marketplacePath) {
+        setCodexManualError(t('setup.codexManualCliError'));
+        return;
+      }
+      const pluginId =
+        prepared.pluginId || codexStatus?.pluginId || 'antielement-design@antielement-design';
+      const cmd = `codex plugin marketplace add "${prepared.marketplacePath}" && codex plugin add ${pluginId}`;
+      await copyText('codex-manual-cli', cmd);
+    } catch {
+      setCodexManualError(t('setup.codexManualCliError'));
+    } finally {
+      setPreparingCodexManual(false);
     }
   };
 
@@ -695,26 +726,40 @@ export const AiHostsSetupDialog: React.FC<AiHostsSetupDialogProps> = ({
                     </span>
                   </div>
 
-                  <div className="pt-0.5">
+                  <div className="space-y-1.5 pt-0.5">
                     <button
                       type="button"
-                      onClick={() => void copyText('codex-manual-cli', codexManualCliCommand)}
-                      className="inline-flex cursor-pointer items-center gap-1.5 text-[11.5px] font-medium text-muted-foreground transition-colors hover:text-foreground"
+                      disabled={preparingCodexManual}
+                      onClick={() => void handleCopyCodexManualCli()}
+                      className="inline-flex cursor-pointer items-center gap-1.5 text-[11.5px] font-medium text-muted-foreground transition-colors hover:text-foreground disabled:cursor-wait disabled:opacity-60"
                     >
                       <Icon
                         icon={
-                          copiedKey === 'codex-manual-cli'
-                            ? 'heroicons:check'
-                            : 'heroicons:clipboard-document'
+                          preparingCodexManual
+                            ? 'heroicons:arrow-path'
+                            : copiedKey === 'codex-manual-cli'
+                              ? 'heroicons:check'
+                              : 'heroicons:clipboard-document'
                         }
-                        className={`h-3.5 w-3.5 ${copiedKey === 'codex-manual-cli' ? 'text-success' : ''}`}
+                        className={`h-3.5 w-3.5 ${
+                          preparingCodexManual
+                            ? 'animate-spin'
+                            : copiedKey === 'codex-manual-cli'
+                              ? 'text-success'
+                              : ''
+                        }`}
                       />
                       <span>
-                        {copiedKey === 'codex-manual-cli'
-                          ? t('setup.codexManualCliCopied')
-                          : t('setup.codexManualCliLink')}
+                        {preparingCodexManual
+                          ? t('setup.codexManualCliPreparing')
+                          : copiedKey === 'codex-manual-cli'
+                            ? t('setup.codexManualCliCopied')
+                            : t('setup.codexManualCliLink')}
                       </span>
                     </button>
+                    {codexManualError ? (
+                      <div className="text-[11px] text-destructive">{codexManualError}</div>
+                    ) : null}
                   </div>
                 </div>
               ) : null}

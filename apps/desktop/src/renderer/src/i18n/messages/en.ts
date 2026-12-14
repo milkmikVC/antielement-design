@@ -309,7 +309,10 @@ export const enMessages = {
   'setup.codexCliMissingHint':
     'Install the ChatGPT Desktop app (with Codex) or @openai/codex first, then click Install Plugin.',
   'setup.codexManualCliLink': 'Need manual CLI commands? Copy commands',
+  'setup.codexManualCliPreparing': 'Preparing local marketplace files…',
   'setup.codexManualCliCopied': 'Copied Codex CLI commands',
+  'setup.codexManualCliError':
+    'Could not prepare local plugin files. Try installing from the button above.',
   'setup.codexDisabledStep1Title': '1. Enable Antielement Design in Codex',
   'setup.codexDisabledStep1Desc':
     'Turn on Antielement Design in ChatGPT / Codex → Plugins, or click Reinstall below.',

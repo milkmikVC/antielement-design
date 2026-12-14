@@ -75,4 +75,28 @@ describe('sanitizeErrorForUser', () => {
     const archivedZh = sanitizeErrorForUser(new Error('409 Artifact is archived'), 'load-artifact', 'zh-CN');
     expect(archivedZh.message).toContain('已归档');
   });
+
+  it('maps legacy desktop owner and refused daemon restart errors to actionable localized copy', () => {
+    const legacyEn = sanitizeErrorForUser(
+      'Older local service is hosted inside an open Antielement Design desktop window. Close the older desktop window to upgrade.',
+      'setup',
+      'en',
+    );
+    expect(legacyEn.message).toContain('older Antielement Design window');
+
+    const legacyZh = sanitizeErrorForUser(
+      'Older local service is hosted inside an open Antielement Design desktop window.',
+      'setup',
+      'zh-CN',
+    );
+    expect(legacyZh.message).toContain('旧版 Antielement Design 窗口');
+
+    const refusedEn = sanitizeErrorForUser('Daemon rejected graceful shutdown (HTTP 403).', 'setup', 'en');
+    expect(refusedEn.message).toContain('could not be restarted');
+    expect(refusedEn.message).not.toContain('403');
+
+    const refusedZh = sanitizeErrorForUser('Daemon rejected graceful shutdown (HTTP 403).', 'setup', 'zh-CN');
+    expect(refusedZh.message).toContain('未能自动重启');
+    expect(refusedZh.message).not.toContain('403');
+  });
 });

@@ -25,6 +25,12 @@ export interface AntielementBridge {
   onDaemonChanged: (cb: (info: DaemonInfo | null) => void) => () => void;
   installPlugin: (host?: AiHostId) => Promise<PluginInstallResult>;
   uninstallPlugin: (host: AiHostId) => Promise<PluginUninstallResult>;
+  prepareCodexMarketplace: () => Promise<{
+    ok: boolean;
+    marketplacePath?: string;
+    pluginId?: string;
+    error?: string;
+  }>;
   getUpdateState: () => Promise<AppUpdateState>;
   checkForUpdates: (opts?: { silent?: boolean }) => Promise<AppUpdateActionResult>;
   downloadUpdate: () => Promise<AppUpdateActionResult>;
@@ -72,6 +78,13 @@ const bridge: AntielementBridge = {
     ipcRenderer.invoke('antielement:install-plugin', host) as Promise<PluginInstallResult>,
   uninstallPlugin: (host: AiHostId) =>
     ipcRenderer.invoke('antielement:uninstall-plugin', host) as Promise<PluginUninstallResult>,
+  prepareCodexMarketplace: () =>
+    ipcRenderer.invoke('antielement:prepare-codex-marketplace') as Promise<{
+      ok: boolean;
+      marketplacePath?: string;
+      pluginId?: string;
+      error?: string;
+    }>,
   getUpdateState: () =>
     ipcRenderer.invoke('antielement:get-update-state') as Promise<AppUpdateState>,
   checkForUpdates: (opts) =>

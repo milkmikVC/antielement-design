@@ -307,7 +307,9 @@ export const zhCNMessages: DesktopMessages = {
   'setup.codexCliMissingHint':
     '请先安装包含 Codex 的 ChatGPT 桌面端或 @openai/codex，然后点击「安装插件」。',
   'setup.codexManualCliLink': '需要手动命令行安装？复制 CLI 命令',
+  'setup.codexManualCliPreparing': '正在准备本地插件市场文件…',
   'setup.codexManualCliCopied': '已复制 Codex CLI 安装命令',
+  'setup.codexManualCliError': '无法准备本地插件市场文件，请尝试使用上方一键安装。',
   'setup.codexDisabledStep1Title': '1. 在 Codex 中启用 Antielement Design',
   'setup.codexDisabledStep1Desc':
     '请在 ChatGPT / Codex → 插件面板中启用 Antielement Design，或点击下方重新安装。',

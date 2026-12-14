@@ -89,6 +89,10 @@ import {
   wrapFrameContentsInHtml,
   type CopiedFramePayload,
 } from './lib/artifactDomOps';
+import {
+  decideArtifactActionOnClientOrSelectionChange,
+  makeArtifactKey,
+} from './lib/daemonReconnect';
 import { sanitizeErrorForUser, type UserFacingError } from './lib/errorSanitizer';
 import { buildFullWindowHtml, buildFullWindowHtmlBatch } from './lib/singleCanvasRuntime';
 import {
@@ -272,6 +276,9 @@ export const App: React.FC = () => {
     >
   >(new Map());
   const saveTimerRef = useRef<number | null>(null);
+  const loadedArtifactKeyRef = useRef<string | null>(null);
+  const hasUnsavedStyleEditsRef = useRef(false);
+  const persistSeqRef = useRef(0);
   const lastSelfSavedRef = useRef<{
     projectId: string;
     artifactId: string;
@@ -295,6 +302,8 @@ export const App: React.FC = () => {
     () => (daemonInfo ? createDaemonClient(daemonInfo) : null),
     [daemonInfo],
   );
+  const clientRef = useRef<DaemonClient | null>(client);
+  clientRef.current = client;
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', 'light');
@@ -495,15 +504,40 @@ export const App: React.FC = () => {
       if (snap.hosts) {
         setHostsStatus(snap.hosts);
       }
-      if (snap.state !== 'connected' || !snap.daemonInfo) {
-        setSetupCheckError(
-          sanitizeErrorForUser(snap.error ?? 'Restart failed', 'setup', localeRef.current).message,
+      if (snap.daemonInfo) {
+        const nextInfo = snap.daemonInfo;
+        setDaemonInfo((prev) =>
+          prev &&
+          prev.host === nextInfo.host &&
+          prev.port === nextInfo.port &&
+          prev.pid === nextInfo.pid &&
+          (prev.instanceId ?? '') === (nextInfo.instanceId ?? '')
+            ? prev
+            : nextInfo,
         );
-        return;
       }
-      setDaemonInfo(snap.daemonInfo);
       if (Array.isArray(snap.projects)) {
         setProjects(snap.projects);
+      }
+      const sameInstanceAfterRestart =
+        Boolean(daemonInfo) &&
+        Boolean(snap.daemonInfo) &&
+        daemonInfo!.pid === snap.daemonInfo!.pid &&
+        (daemonInfo!.instanceId ?? '') === (snap.daemonInfo!.instanceId ?? '');
+      if (
+        snap.state !== 'connected' ||
+        !snap.daemonInfo ||
+        snap.restarted === false ||
+        (snap.restarted !== true && sameInstanceAfterRestart)
+      ) {
+        setSetupCheckError(
+          sanitizeErrorForUser(
+            snap.error ?? 'Could not stop the existing local service to restart it.',
+            'setup',
+            localeRef.current,
+          ).message,
+        );
+        return;
       }
       setInstallNotice(
         t('canvas.daemonRestartedNotice', {
@@ -517,7 +551,7 @@ export const App: React.FC = () => {
     } finally {
       setRestartingDaemon(false);
     }
-  }, [restartingDaemon, t]);
+  }, [restartingDaemon, daemonInfo, t]);
 
   const handleRecheckHosts = useCallback(async () => {
     if (!window.antielement || setupChecking) {
@@ -799,29 +833,33 @@ export const App: React.FC = () => {
     });
   }, [currentProject]);
 
-  const loadArtifactDesignSystem = useCallback(
-    async (projectId: string, artifactId: string) => {
-      if (!client) return;
-      setDsLoading(true);
-      try {
-        const res = await client.getArtifactDesignSystem(projectId, artifactId);
-        setDsState(res);
-      } catch {
-        setDsState(null);
-      } finally {
-        setDsLoading(false);
-      }
-    },
-    [client],
-  );
+  const loadArtifactDesignSystem = useCallback(async (projectId: string, artifactId: string) => {
+    const activeClient = clientRef.current;
+    if (!activeClient) return;
+    setDsLoading(true);
+    try {
+      const res = await activeClient.getArtifactDesignSystem(projectId, artifactId);
+      setDsState(res);
+    } catch {
+      setDsState(null);
+    } finally {
+      setDsLoading(false);
+    }
+  }, []);
 
   const loadArtifact = useCallback(
     async (opts?: { preserveState?: boolean }) => {
       const preserveState = Boolean(opts?.preserveState);
-      if (!client || !selectedProjectId || !selectedArtifactId) {
+      if (!selectedProjectId || !selectedArtifactId) {
+        loadedArtifactKeyRef.current = null;
+        hasUnsavedStyleEditsRef.current = false;
         setArtifactDetail(null);
         setDsState(null);
         setActiveDsDoc(null);
+        return;
+      }
+      const activeClient = clientRef.current;
+      if (!activeClient) {
         return;
       }
       if (!preserveState) {
@@ -830,13 +868,22 @@ export const App: React.FC = () => {
       }
       setDialogError(null);
       try {
-        const detail = await client.getArtifact(selectedProjectId, selectedArtifactId);
+        const detail = await activeClient.getArtifact(selectedProjectId, selectedArtifactId);
+        if (
+          selectedProjectIdRef.current !== selectedProjectId ||
+          selectedArtifactIdRef.current !== selectedArtifactId
+        ) {
+          return;
+        }
         if (saveTimerRef.current !== null) {
           window.clearTimeout(saveTimerRef.current);
           saveTimerRef.current = null;
         }
         pendingStyleOpsRef.current.clear();
         styleUndoBaselineRef.current = null;
+        hasUnsavedStyleEditsRef.current = false;
+        persistSeqRef.current += 1;
+        loadedArtifactKeyRef.current = makeArtifactKey(selectedProjectId, selectedArtifactId);
         if (!preserveState) {
           historyRef.current = createEmptyHistory();
           setHistoryCounts({ undo: 0, redo: 0 });
@@ -872,6 +919,7 @@ export const App: React.FC = () => {
           },
         });
         if (!preserveState) {
+          loadedArtifactKeyRef.current = null;
           setArtifactDetail(null);
           setDsState(null);
         }
@@ -881,7 +929,7 @@ export const App: React.FC = () => {
         }
       }
     },
-    [client, selectedProjectId, selectedArtifactId, loadArtifactDesignSystem],
+    [selectedProjectId, selectedArtifactId, loadArtifactDesignSystem],
   );
 
   const loadWorkspaceFonts = useCallback(
@@ -935,10 +983,6 @@ export const App: React.FC = () => {
   useEffect(() => {
     syncDocumentWorkspaceFonts(document, workspaceFontAssets);
   }, [workspaceFontAssets]);
-
-  useEffect(() => {
-    void loadArtifact();
-  }, [loadArtifact]);
 
   useEffect(() => {
     if (!client) {
@@ -1847,18 +1891,20 @@ export const App: React.FC = () => {
   const persistLatestHtml = useCallback(async () => {
     flushPendingStyleOpsToLatestHtml();
     const snap = latestHtmlRef.current;
-    if (!client || !snap) {
+    const activeClient = clientRef.current;
+    if (!activeClient || !snap) {
       return;
     }
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
     }
+    const saveSeq = ++persistSeqRef.current;
     setSaveState('saving');
     setSaveError(null);
     try {
       const mutationId = beginSelfMutation();
-      const saved = await client.upsertArtifact(
+      const saved = await activeClient.upsertArtifact(
         snap.projectId,
         snap.artifactId,
         {
@@ -1871,15 +1917,68 @@ export const App: React.FC = () => {
         artifactId: snap.artifactId,
         updatedAt: saved.meta.updatedAt,
       };
-      setSaveState('saved');
+      const stillCurrentAndClean =
+        persistSeqRef.current === saveSeq &&
+        latestHtmlRef.current?.projectId === snap.projectId &&
+        latestHtmlRef.current?.artifactId === snap.artifactId &&
+        latestHtmlRef.current?.html === snap.html &&
+        pendingStyleOpsRef.current.size === 0 &&
+        saveTimerRef.current === null;
+      if (stillCurrentAndClean) {
+        hasUnsavedStyleEditsRef.current = false;
+        setSaveState('saved');
+      }
     } catch (err) {
       console.error('Failed to persist artifact edits:', err);
-      setSaveState('error');
-      setSaveError(sanitizeErrorForUser(err, 'save', localeRef.current).message);
+      const stillCurrent =
+        persistSeqRef.current === saveSeq &&
+        latestHtmlRef.current?.projectId === snap.projectId &&
+        latestHtmlRef.current?.artifactId === snap.artifactId;
+      if (stillCurrent) {
+        hasUnsavedStyleEditsRef.current = true;
+        setSaveState('error');
+        setSaveError(sanitizeErrorForUser(err, 'save', localeRef.current).message);
+      }
     }
-  }, [client, flushPendingStyleOpsToLatestHtml, beginSelfMutation]);
+  }, [flushPendingStyleOpsToLatestHtml, beginSelfMutation]);
+
+  useEffect(() => {
+    const action = decideArtifactActionOnClientOrSelectionChange({
+      hasClient: Boolean(client),
+      selectedProjectId,
+      selectedArtifactId,
+      loadedArtifactKey: loadedArtifactKeyRef.current,
+      hasUnsavedEdits: hasUnsavedStyleEditsRef.current,
+      hasPendingStyleOps: pendingStyleOpsRef.current.size > 0,
+      hasPendingSaveTimer: saveTimerRef.current !== null,
+    });
+    if (action === 'clear') {
+      loadedArtifactKeyRef.current = null;
+      hasUnsavedStyleEditsRef.current = false;
+      setArtifactDetail(null);
+      setDsState(null);
+      setActiveDsDoc(null);
+      return;
+    }
+    if (action === 'wait' || action === 'noop') {
+      return;
+    }
+    if (action === 'flush-pending') {
+      void persistLatestHtml();
+      return;
+    }
+    if (
+      hasUnsavedStyleEditsRef.current ||
+      pendingStyleOpsRef.current.size > 0 ||
+      saveTimerRef.current !== null
+    ) {
+      void persistLatestHtml();
+    }
+    void loadArtifact();
+  }, [client, selectedProjectId, selectedArtifactId, loadArtifact, persistLatestHtml]);
 
   const scheduleStyleSave = useCallback(() => {
+    hasUnsavedStyleEditsRef.current = true;
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
     }
@@ -2098,7 +2197,11 @@ export const App: React.FC = () => {
   }, []);
 
   const handleReturnHome = useCallback(() => {
-    if (saveTimerRef.current !== null || pendingStyleOpsRef.current.size > 0) {
+    if (
+      hasUnsavedStyleEditsRef.current ||
+      saveTimerRef.current !== null ||
+      pendingStyleOpsRef.current.size > 0
+    ) {
       void persistLatestHtml();
     }
     setPropertiesOpen(false);
@@ -2109,7 +2212,11 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     const flushPendingOnLeave = () => {
-      if (saveTimerRef.current !== null || pendingStyleOpsRef.current.size > 0) {
+      if (
+        hasUnsavedStyleEditsRef.current ||
+        saveTimerRef.current !== null ||
+        pendingStyleOpsRef.current.size > 0
+      ) {
         void persistLatestHtml();
       }
     };
@@ -2137,7 +2244,11 @@ export const App: React.FC = () => {
         );
         return;
       }
-      if (saveTimerRef.current !== null || pendingStyleOpsRef.current.size > 0) {
+      if (
+        hasUnsavedStyleEditsRef.current ||
+        saveTimerRef.current !== null ||
+        pendingStyleOpsRef.current.size > 0
+      ) {
         await persistLatestHtml();
       }
       const rawHtml = latestHtmlRef.current?.html ?? artifactDetail.html;
@@ -2430,18 +2541,20 @@ export const App: React.FC = () => {
       successNotice?: string,
       opts?: { clearSelection?: boolean; recordHistory?: boolean; beforeHtml?: string },
     ): Promise<boolean> => {
-      if (!client || !currentProject || !artifactDetail) return false;
+      const activeClient = clientRef.current;
+      if (!activeClient || !currentProject || !artifactDetail) return false;
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
       }
       pendingStyleOpsRef.current.clear();
       styleUndoBaselineRef.current = null;
+      persistSeqRef.current += 1;
       setSaveState('saving');
       setSaveError(null);
       try {
         const mutationId = beginSelfMutation();
-        const saved = await client.upsertArtifact(
+        const saved = await activeClient.upsertArtifact(
           currentProject.id,
           artifactDetail.meta.id,
           {
@@ -2449,6 +2562,7 @@ export const App: React.FC = () => {
           },
           { mutationId },
         );
+        hasUnsavedStyleEditsRef.current = false;
         if (
           opts?.recordHistory !== false &&
           typeof opts?.beforeHtml === 'string' &&

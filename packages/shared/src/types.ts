@@ -12,8 +12,6 @@ export interface DaemonInfo {
   instanceId?: string;
   protocolVersion?: number;
   mode?: DaemonRunMode;
-  /** Local-only secret token written to daemon.json (mode 0600) for graceful shutdown/takeover. */
-  controlToken?: string;
 }
 
 export type DaemonOwnership = 'owned' | 'shared' | 'legacy' | 'disconnected';
@@ -595,6 +593,7 @@ export interface DesktopStatusSnapshot {
   state: 'connected' | 'disconnected' | 'error';
   daemonInfo?: DaemonInfo;
   diagnostics?: DaemonDiagnostics;
+  restarted?: boolean;
   projects: ProjectManifest[];
   hosts?: AiHostsIntegrationStatus;
   error?: string;

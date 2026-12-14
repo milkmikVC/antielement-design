@@ -226,7 +226,7 @@ export function buildCodexPluginManifest(version: string): Record<string, unknow
     author: {
       name: 'Antielement Design',
     },
-    license: 'Apache-2.0',
+    license: 'GPL-3.0-only',
     keywords: [
       'design',
       'ui',
@@ -926,12 +926,46 @@ export interface UninstallCodexPluginOptions {
   cliPathOverride?: string | null;
 }
 
+export interface PrepareCodexMarketplaceOptions {
+  sourcePath: string;
+  version: string;
+  packagedExecPath?: string | null;
+  antielementHome?: string;
+  platform?: NodeJS.Platform;
+}
+
+/**
+ * Sync shared runtime and materialize the local Codex plugin marketplace without invoking Codex CLI,
+ * so manual CLI install commands work immediately even on a brand-new machine.
+ */
+export async function prepareCodexMarketplaceFiles(
+  options: PrepareCodexMarketplaceOptions,
+): Promise<{ runtimeDir: string; marketplaceDir: string; pluginDir: string }> {
+  const platform = options.platform ?? process.platform;
+  const { runtimeDir } = await syncSharedMcpRuntime({
+    sourcePath: options.sourcePath,
+    version: options.version,
+    antielementHome: options.antielementHome,
+    platform,
+    packagedExecPath: options.packagedExecPath,
+  });
+  const { marketplaceDir, pluginDir } = await stageCodexPluginMarketplace({
+    sourcePath: options.sourcePath,
+    version: options.version,
+    runtimeDir,
+    antielementHome: options.antielementHome,
+    platform,
+  });
+  return { runtimeDir, marketplaceDir, pluginDir };
+}
+
 export async function uninstallCodexPlugin(
   options: UninstallCodexPluginOptions = {},
 ): Promise<{ ok: boolean; error?: string }> {
   const platform = options.platform ?? process.platform;
   const userHome = options.userHome ?? os.homedir();
   const env = options.env ?? process.env;
+  const codexHome = getCodexHomeDir(userHome, env);
 
   const cliPath =
     options.cliPathOverride !== undefined
@@ -945,23 +979,62 @@ export async function uninstallCodexPlugin(
     };
   }
 
-  await runCodexCliCommand(
-    cliPath,
-    ['plugin', 'remove', CODEX_PLUGIN_ID, '--json'],
-    { platform, execFileFn: options.execFileFn },
-  ).catch(() => {});
+  let removeError: string | null = null;
+  try {
+    await runCodexCliCommand(
+      cliPath,
+      ['plugin', 'remove', CODEX_PLUGIN_ID, '--json'],
+      { platform, execFileFn: options.execFileFn },
+    );
+  } catch (err) {
+    const formatted = formatExecError(err);
+    if (!/not\s+(?:installed|found)/i.test(formatted)) {
+      removeError = formatted || 'Failed to uninstall Codex plugin.';
+    }
+  }
 
-  await runCodexCliCommand(
-    cliPath,
-    ['plugin', 'marketplace', 'remove', CODEX_MARKETPLACE_NAME],
-    { platform, execFileFn: options.execFileFn },
-  ).catch(() => {});
+  // Verify the plugin was actually removed from Codex config & cache before deleting the marketplace.
+  const [rawConfig, cachedAfter] = await Promise.all([
+    fs.readFile(path.join(codexHome, 'config.toml'), 'utf8').catch(() => ''),
+    inspectCodexPluginCache(codexHome),
+  ]);
+  const parsedAfter = parseCodexConfigToml(rawConfig);
+  const stillInstalled = Boolean(cachedAfter?.valid || parsedAfter.pluginEntryFound);
+
+  if (removeError || stillInstalled) {
+    return {
+      ok: false,
+      error:
+        removeError ??
+        'Codex plugin is still present in local Codex config or cache after uninstall attempt.',
+    };
+  }
+
+  let marketplaceRemoveError: string | null = null;
+  try {
+    await runCodexCliCommand(
+      cliPath,
+      ['plugin', 'marketplace', 'remove', CODEX_MARKETPLACE_NAME],
+      { platform, execFileFn: options.execFileFn },
+    );
+  } catch (err) {
+    const formatted = formatExecError(err);
+    if (!/not\s+(?:configured|found|installed)/i.test(formatted)) {
+      marketplaceRemoveError = formatted;
+    }
+  }
 
   const marketplaceDir = getCodexMarketplaceDir(options.antielementHome);
   await fs
     .rm(marketplaceDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 80 })
     .catch(() => {});
 
+  if (marketplaceRemoveError) {
+    return {
+      ok: true,
+      error: marketplaceRemoveError,
+    };
+  }
   return { ok: true };
 }
 

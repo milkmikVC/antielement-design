@@ -45,6 +45,14 @@ export function getDaemonInfoPath(homeDir?: string): string {
 }
 
 /**
+ * Returns the path to the private control secret file (~/.antielement-design/daemon-control.json, mode 0600)
+ * kept strictly separate from public `daemon.json` discovery metadata.
+ */
+export function getDaemonControlPath(homeDir?: string): string {
+  return path.join(getGlobalHomeDir(homeDir), 'daemon-control.json');
+}
+
+/**
  * Returns the path to the exclusive startup lock file (~/.antielement-design/daemon.lock)
  * used to prevent split-brain concurrent Daemon launches.
  */

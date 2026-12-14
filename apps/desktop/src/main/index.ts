@@ -43,7 +43,9 @@ import {
 } from '@antielement/shared';
 import { probeRunningMcpProcessesByHost } from './antigravityProbe.js';
 import {
+  CODEX_PLUGIN_ID,
   installCodexPlugin,
+  prepareCodexMarketplaceFiles,
   probeCodexStatus,
   uninstallCodexPlugin,
 } from './codexPlugin.js';
@@ -618,8 +620,16 @@ async function uninstallHostPlugin(host: AiHostId): Promise<PluginUninstallResul
 }
 
 function sanitizeDaemonInfoForRenderer(info: DaemonInfo): DaemonInfo {
-  const { controlToken: _omit, ...safeInfo } = info;
-  return safeInfo;
+  return {
+    pid: info.pid,
+    port: info.port,
+    host: info.host,
+    startedAt: info.startedAt,
+    version: info.version,
+    ...(info.instanceId ? { instanceId: info.instanceId } : {}),
+    ...(info.protocolVersion !== undefined ? { protocolVersion: info.protocolVersion } : {}),
+    ...(info.mode ? { mode: info.mode } : {}),
+  };
 }
 
 function buildDisconnectedDiagnostics(): DaemonDiagnostics {
@@ -765,6 +775,7 @@ function stopDaemonDiscoveryWatcher(): void {
 
 interface InternalProbeResult {
   snapshot: DesktopStatusSnapshot;
+  daemonAlive: boolean;
   rawInfo?: DaemonInfo;
   health?: DaemonHealthPayload;
 }
@@ -783,6 +794,7 @@ async function probeDaemonStatusInternal(opts?: {
     const diagnostics = buildDisconnectedDiagnostics();
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       return {
+        daemonAlive: false,
         snapshot: {
           state: 'disconnected',
           diagnostics,
@@ -793,6 +805,7 @@ async function probeDaemonStatusInternal(opts?: {
       };
     }
     return {
+      daemonAlive: false,
       snapshot: {
         state: 'error',
         diagnostics,
@@ -812,6 +825,7 @@ async function probeDaemonStatusInternal(opts?: {
     });
     if (!healthRes.ok) {
       return {
+        daemonAlive: false,
         rawInfo: info,
         snapshot: {
           state: 'disconnected',
@@ -827,6 +841,7 @@ async function probeDaemonStatusInternal(opts?: {
     const healthJson = (await healthRes.json()) as DaemonHealthPayload;
     if (!isAntielementDaemonHealthPayload(healthJson)) {
       return {
+        daemonAlive: false,
         rawInfo: info,
         snapshot: {
           state: 'disconnected',
@@ -854,6 +869,7 @@ async function probeDaemonStatusInternal(opts?: {
     ]);
     if (!projectsRes.ok) {
       return {
+        daemonAlive: true,
         rawInfo: info,
         health: healthJson,
         snapshot: {
@@ -869,6 +885,7 @@ async function probeDaemonStatusInternal(opts?: {
 
     const data = (await projectsRes.json()) as { projects?: ProjectManifest[] };
     return {
+      daemonAlive: true,
       rawInfo: info,
       health: healthJson,
       snapshot: {
@@ -881,6 +898,7 @@ async function probeDaemonStatusInternal(opts?: {
     };
   } catch (error) {
     return {
+      daemonAlive: false,
       rawInfo: info,
       snapshot: {
         state: 'disconnected',
@@ -936,17 +954,40 @@ async function ensureDaemonRunning(opts?: {
     let releaseLock: (() => Promise<void>) | null = null;
     try {
       releaseLock = await acquireDaemonStartupLock();
-    } catch {
-      // If lock acquisition timed out under extreme contention, fall back to probing once.
+    } catch (lockErr) {
+      // Never start a second Daemon without holding daemon.lock; reuse if another process
+      // already brought a healthy Daemon up, otherwise surface the contention error.
       const fallback = await probeDaemonStatusInternal({ forceProcessProbe: true });
-      if (fallback.snapshot.state === 'connected') {
-        return fallback.snapshot;
+      if (fallback.daemonAlive) {
+        return {
+          ...fallback.snapshot,
+          ...(opts?.forceRestart
+            ? {
+                restarted: false,
+                error:
+                  lockErr instanceof Error
+                    ? lockErr.message
+                    : 'Timed out acquiring Daemon startup lock.',
+              }
+            : {}),
+        };
       }
+      return {
+        state: 'error',
+        diagnostics: buildDisconnectedDiagnostics(),
+        restarted: false,
+        projects: [],
+        hosts: fallback.snapshot.hosts,
+        error:
+          lockErr instanceof Error
+            ? lockErr.message
+            : 'Timed out acquiring Daemon startup lock.',
+      };
     }
 
     try {
       const existing = await probeDaemonStatusInternal({ forceProcessProbe: true });
-      if (existing.snapshot.state === 'connected' && existing.health && existing.rawInfo) {
+      if (existing.daemonAlive && existing.health && existing.rawInfo) {
         const decision = shouldTakeOverDaemon(existing.health, {
           protocolVersion: DAEMON_PROTOCOL_VERSION,
           version: APP_VERSION,
@@ -975,9 +1016,18 @@ async function ensureDaemonRunning(opts?: {
             timeoutMs: 2_500,
           });
           if (!stopResult.stopped) {
-            // Legacy process refused to exit cleanly within timeout — keep operating safely
-            // and let diagnostics UI surface the version mismatch to the user.
-            return existing.snapshot;
+            // Existing Daemon did not exit cleanly — NEVER start a second Daemon alongside it.
+            return {
+              ...existing.snapshot,
+              restarted: false,
+              ...(opts?.forceRestart
+                ? {
+                    error:
+                      stopResult.reason ??
+                      'Could not stop the existing local service to restart it.',
+                  }
+                : {}),
+            };
           }
         }
       }
@@ -994,6 +1044,7 @@ async function ensureDaemonRunning(opts?: {
         return {
           state: 'error',
           diagnostics: buildDisconnectedDiagnostics(),
+          restarted: false,
           projects: [],
           hosts: await probeAllHostsStatus(emptyDaemonMcpHealth(), { forceProcessProbe: true }),
           error: error instanceof Error ? error.message : 'Failed to start embedded Daemon',
@@ -1021,6 +1072,7 @@ async function ensureDaemonRunning(opts?: {
         state: 'connected',
         daemonInfo: sanitizeDaemonInfoForRenderer(ownedDaemon.info),
         diagnostics,
+        ...(opts?.forceRestart ? { restarted: true } : {}),
         projects,
         hosts,
       };
@@ -1150,6 +1202,7 @@ async function maybeAutoSyncOutdatedPlugins(): Promise<void> {
     const hosts = await probeAllHostsStatus(await readCurrentDaemonMcpHealth());
     if (
       hosts.antigravity.pluginInstalled &&
+      !hosts.antigravity.pluginDisabled &&
       hosts.antigravity.pluginOutdated &&
       !hosts.antigravity.pluginIsSymlink &&
       hosts.antigravity.pluginSourcePath
@@ -1163,6 +1216,7 @@ async function maybeAutoSyncOutdatedPlugins(): Promise<void> {
 
     if (
       hosts.codex.pluginInstalled &&
+      !hosts.codex.pluginDisabled &&
       hosts.codex.pluginOutdated &&
       hosts.codex.pluginSourcePath &&
       hosts.codex.cliPath
@@ -1319,6 +1373,26 @@ void app.whenReady().then(async () => {
   ipcMain.handle('antielement:uninstall-plugin', async (_event, host: AiHostId) =>
     uninstallHostPlugin(host === 'codex' ? 'codex' : 'antigravity'),
   );
+  ipcMain.handle('antielement:prepare-codex-marketplace', async () => {
+    const sourcePath = await resolvePluginSourcePath();
+    if (!sourcePath) {
+      return { ok: false, error: 'Bundled Antielement Design plugin files were not found.' };
+    }
+    const bundledVersion = (await readPluginManifestVersion(sourcePath)) ?? APP_VERSION;
+    try {
+      const { marketplaceDir } = await prepareCodexMarketplaceFiles({
+        sourcePath,
+        version: bundledVersion,
+        packagedExecPath: app.isPackaged ? process.execPath : null,
+      });
+      return { ok: true, marketplacePath: marketplaceDir, pluginId: CODEX_PLUGIN_ID };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to prepare Codex marketplace files.',
+      };
+    }
+  });
   ipcMain.handle('antielement:get-update-state', async () => appUpdater!.getState());
   ipcMain.handle(
     'antielement:check-for-updates',

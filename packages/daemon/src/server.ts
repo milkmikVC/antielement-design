@@ -1,6 +1,9 @@
+import { execFile as execFileCb } from 'node:child_process';
 import crypto from 'node:crypto';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import path from 'node:path';
+import { promisify } from 'node:util';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
   type AgentActivityPhase,
@@ -61,9 +64,11 @@ import {
   patchArtifactEditMode,
   patchArtifactFrame,
   patchDesignSystemToken,
+  readDaemonControlSecret,
   readDesignSystemFile,
   readStudioSettings,
   readWorkspaceFontBinary,
+  removeDaemonControlSecret,
   removeDaemonInfo,
   removeWorkspaceFont,
   unarchiveArtifact,
@@ -74,9 +79,12 @@ import {
   upsertArtifactLocks,
   upsertDesignSystem,
   upsertDesignSystemPackage,
+  writeDaemonControlSecret,
   writeDaemonInfo,
   writeStudioSettings,
 } from './store.js';
+
+const execFileAsync = promisify(execFileCb);
 
 export const DAEMON_VERSION = APP_VERSION;
 export const DAEMON_SERVICE_NAME = 'antielement-daemon';
@@ -157,16 +165,80 @@ export function shouldTakeOverDaemon(
 }
 
 export interface RequestDaemonShutdownOptions {
+  homeDir?: string;
+  controlToken?: string;
   reason?: string;
   replacedByVersion?: string;
   allowLegacySigterm?: boolean;
   timeoutMs?: number;
+  inspectProcessCommandFn?: (pid: number) => Promise<string | null>;
 }
 
 export interface RequestDaemonShutdownResult {
   stopped: boolean;
-  method: 'http-shutdown' | 'legacy-sigterm' | 'already-stopped' | 'failed';
+  method:
+    | 'http-shutdown'
+    | 'legacy-sigterm'
+    | 'legacy-desktop-owner'
+    | 'already-stopped'
+    | 'failed';
   reason?: string;
+}
+
+/**
+ * Returns true ONLY when a process command line clearly belongs to a standalone Node
+ * `antielement-daemon` process and NOT an embedded Electron desktop application window.
+ */
+export function isStandaloneDaemonCommandLine(commandLine: string): boolean {
+  const normalized = commandLine.trim().replace(/\\/g, '/').toLowerCase();
+  if (!normalized) {
+    return false;
+  }
+  if (
+    normalized.includes('antielement design.app') ||
+    normalized.includes('antielement design.exe') ||
+    normalized.includes('electron.app') ||
+    /(?:^|\/)electron(?:\.exe)?(?=$|[\s"'])/.test(normalized)
+  ) {
+    return false;
+  }
+  return (
+    normalized.includes('antielement-daemon') ||
+    normalized.includes('packages/daemon/dist/index.') ||
+    normalized.includes('packages/daemon/src/index.')
+  );
+}
+
+async function inspectProcessCommandLine(pid: number): Promise<string | null> {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return null;
+  }
+  try {
+    if (process.platform === 'win32') {
+      const systemRoot = process.env.SystemRoot?.trim() || process.env.WINDIR?.trim();
+      const psExe = systemRoot
+        ? path.win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+        : 'powershell.exe';
+      const { stdout } = await execFileAsync(
+        psExe,
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          `(Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = ${pid}" -ErrorAction SilentlyContinue).CommandLine`,
+        ],
+        { timeout: 2_000, maxBuffer: 256 * 1024, windowsHide: true },
+      );
+      return stdout.trim() || null;
+    }
+    const { stdout } = await execFileAsync('ps', ['-p', String(pid), '-o', 'command='], {
+      timeout: 1_500,
+      maxBuffer: 256 * 1024,
+    });
+    return stdout.trim() || null;
+  } catch {
+    return null;
+  }
 }
 
 async function waitForDaemonStopped(
@@ -195,8 +267,10 @@ async function waitForDaemonStopped(
 
 /**
  * Request an older running Antielement Daemon to shut down cleanly so a newer instance can take over.
- * Uses authenticated `POST /api/daemon/shutdown` when `controlToken` is present, and optionally falls
- * back to a verified gentle `SIGTERM` for legacy pre-v2 Daemons.
+ * Uses authenticated `POST /api/daemon/shutdown` (reading the private 0600 `daemon-control.json`
+ * secret) for protocol v2+ Daemons, and NEVER falls through to SIGTERM if HTTP shutdown is rejected.
+ * For legacy pre-v2 Daemons, gentle SIGTERM is sent ONLY after verifying the PID is a standalone
+ * `antielement-daemon` process (never killing an open Electron desktop application window).
  */
 export async function requestDaemonShutdown(
   info: DaemonInfo,
@@ -205,14 +279,35 @@ export async function requestDaemonShutdown(
   const timeoutMs = Math.max(400, options.timeoutMs ?? 2_500);
   const baseUrl = `http://${info.host}:${info.port}`;
 
-  if (info.controlToken) {
+  let resolvedToken = options.controlToken?.trim() || null;
+  if (!resolvedToken) {
+    const secret = await readDaemonControlSecret(options.homeDir);
+    if (
+      secret &&
+      secret.pid === info.pid &&
+      (!info.instanceId || secret.instanceId === info.instanceId)
+    ) {
+      resolvedToken = secret.controlToken;
+    }
+  }
+
+  const isModernDaemon = Boolean(resolvedToken) || (info.protocolVersion ?? 1) >= 2;
+
+  if (isModernDaemon) {
+    if (!resolvedToken) {
+      return {
+        stopped: false,
+        method: 'failed',
+        reason: 'Daemon control secret is unavailable; refusing unauthenticated shutdown.',
+      };
+    }
     try {
       const res = await fetch(`${baseUrl}/api/daemon/shutdown`, {
         method: 'POST',
         signal: AbortSignal.timeout(1_200),
         headers: {
           'Content-Type': 'application/json',
-          'X-Antielement-Control-Token': info.controlToken,
+          'X-Antielement-Control-Token': resolvedToken,
         },
         body: JSON.stringify({
           reason: options.reason ?? 'upgrade-takeover',
@@ -225,11 +320,21 @@ export async function requestDaemonShutdown(
           ? { stopped: true, method: 'http-shutdown' }
           : { stopped: false, method: 'failed', reason: 'Timed out waiting for graceful shutdown.' };
       }
+      return {
+        stopped: false,
+        method: 'failed',
+        reason: `Daemon rejected graceful shutdown (HTTP ${res.status}).`,
+      };
     } catch {
       const alreadyStopped = await waitForDaemonStopped(info, 250);
       if (alreadyStopped) {
         return { stopped: true, method: 'already-stopped' };
       }
+      return {
+        stopped: false,
+        method: 'failed',
+        reason: 'Graceful shutdown request failed before Daemon exited.',
+      };
     }
   }
 
@@ -237,11 +342,11 @@ export async function requestDaemonShutdown(
     return {
       stopped: false,
       method: 'failed',
-      reason: 'Daemon does not support authenticated HTTP shutdown.',
+      reason: 'Legacy Daemon does not support authenticated HTTP shutdown.',
     };
   }
 
-  // Strictly verify identity via /healthz before sending gentle SIGTERM to a legacy Daemon.
+  // Strictly verify identity via /healthz before considering gentle SIGTERM on a legacy Daemon.
   if (!Number.isInteger(info.pid) || info.pid <= 0 || info.pid === process.pid) {
     return { stopped: false, method: 'failed', reason: 'Invalid or current PID.' };
   }
@@ -258,8 +363,27 @@ export async function requestDaemonShutdown(
         reason: 'Running service PID does not match daemon.json; refusing to signal.',
       };
     }
+    if ((payload.protocolVersion ?? 1) >= 2) {
+      return {
+        stopped: false,
+        method: 'failed',
+        reason: 'Target Daemon supports protocol v2+; refusing legacy SIGTERM.',
+      };
+    }
   } catch {
     return { stopped: true, method: 'already-stopped' };
+  }
+
+  // Never send SIGTERM to an embedded Electron desktop window; only signal confirmed standalone daemons.
+  const inspectCmd = options.inspectProcessCommandFn ?? inspectProcessCommandLine;
+  const cmdLine = await inspectCmd(info.pid);
+  if (!cmdLine || !isStandaloneDaemonCommandLine(cmdLine)) {
+    return {
+      stopped: false,
+      method: 'legacy-desktop-owner',
+      reason:
+        'Older local service is hosted inside an open Antielement Design desktop window. Close the older desktop window to upgrade.',
+    };
   }
 
   try {
@@ -1184,7 +1308,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
         };
       }
 
-      const liveAct = getLiveAgentActivity();
+      const liveAct = isMcpRequest ? getLiveAgentActivity({ host: mcpHost }) : null;
       if (
         isMcpRequest &&
         liveAct &&
@@ -1301,7 +1425,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
           scope: result.scope,
           updatedAt: result.updatedAt,
         });
-        if (isMcpRequest && getLiveAgentActivity()?.phase !== 'working') {
+        if (isMcpRequest && getLiveAgentActivity({ host: mcpHost })?.phase !== 'working') {
           setAgentActivity({
             projectId,
             artifactId: result.artifactId ?? null,
@@ -1854,7 +1978,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
   const server = http.createServer((req, res) => {
     void handleRequest(req, res).catch((error) => {
       const errMcpHost = parseMcpClientHost(req.headers);
-      const liveAct = getLiveAgentActivity();
+      const liveAct = errMcpHost ? getLiveAgentActivity({ host: errMcpHost }) : null;
       if (errMcpHost && liveAct && liveAct.phase === 'working') {
         setAgentActivity({
           projectId: liveAct.projectId,
@@ -1954,9 +2078,9 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
     instanceId,
     protocolVersion: DAEMON_PROTOCOL_VERSION,
     mode: runMode,
-    controlToken,
   };
 
+  await writeDaemonControlSecret({ pid: process.pid, instanceId, controlToken }, homeDir);
   await writeDaemonInfo(info, homeDir);
 
   let closed = false;
@@ -1973,6 +2097,11 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
     }
     activitiesByKey.clear();
 
+    await Promise.all([
+      removeDaemonInfo(process.pid, homeDir, instanceId),
+      removeDaemonControlSecret(process.pid, homeDir, instanceId),
+    ]);
+
     if (wss) {
       for (const client of wss.clients) {
         client.terminate();
@@ -1987,8 +2116,6 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
     await new Promise<void>((resolve, reject) => {
       server.close((err) => (err ? reject(err) : resolve()));
     });
-
-    await removeDaemonInfo(process.pid, homeDir, instanceId);
   };
   closeHandle = close;
 

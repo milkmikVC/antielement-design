@@ -26,6 +26,12 @@ declare global {
       onDaemonChanged?: (cb: (info: DaemonInfo | null) => void) => () => void;
       installPlugin?: (host?: AiHostId) => Promise<PluginInstallResult>;
       uninstallPlugin?: (host: AiHostId) => Promise<PluginUninstallResult>;
+      prepareCodexMarketplace?: () => Promise<{
+        ok: boolean;
+        marketplacePath?: string;
+        pluginId?: string;
+        error?: string;
+      }>;
       getUpdateState?: () => Promise<AppUpdateState>;
       checkForUpdates?: (opts?: { silent?: boolean }) => Promise<AppUpdateActionResult>;
       downloadUpdate?: () => Promise<AppUpdateActionResult>;

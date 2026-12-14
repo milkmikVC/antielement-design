@@ -11,6 +11,7 @@ import {
   CODEX_PLUGIN_NAME,
   installCodexPlugin,
   parseCodexConfigToml,
+  prepareCodexMarketplaceFiles,
   probeCodexStatus,
   stageCodexPluginMarketplace,
   syncSharedMcpRuntime,
@@ -286,7 +287,9 @@ enabled = false
     });
 
     const manifestRaw = await fs.readFile(path.join(pluginDir, '.codex-plugin', 'plugin.json'), 'utf8');
-    expect(JSON.parse(manifestRaw).version).toBe('0.1.6');
+    const manifestJson = JSON.parse(manifestRaw) as { version: string; license: string };
+    expect(manifestJson.version).toBe('0.1.6');
+    expect(manifestJson.license).toBe('GPL-3.0-only');
     const marketRaw = await fs.readFile(
       path.join(marketplaceDir, '.agents', 'plugins', 'marketplace.json'),
       'utf8',
@@ -303,5 +306,67 @@ enabled = false
     expect(res.ok).toBe(false);
     expect(res.mode).toBe('codex-marketplace-staged');
     expect(res.marketplacePath).toBe(marketplaceDir);
+  });
+
+  it('prepares local marketplace files for manual CLI copy and fails safely when uninstall CLI fails', async () => {
+    const tmp = await makeTempDir('ae-codex-manual-uninstall-');
+    const userHome = path.join(tmp, 'home');
+    const codexHome = path.join(userHome, '.codex');
+    const aeHome = path.join(userHome, '.antielement-design');
+    const sourceDir = await createFakePluginSource(tmp, '0.1.6');
+
+    // P2 #4: prepareCodexMarketplaceFiles stages runtime + marketplace on a clean machine.
+    const prepared = await prepareCodexMarketplaceFiles({
+      sourcePath: sourceDir,
+      version: '0.1.6',
+      antielementHome: aeHome,
+    });
+    const stagedMarketJson = path.join(
+      prepared.marketplaceDir,
+      '.agents',
+      'plugins',
+      'marketplace.json',
+    );
+    await expect(fs.stat(stagedMarketJson)).resolves.toBeDefined();
+
+    // Simulate an installed plugin in ~/.codex
+    const cacheDir = path.join(
+      codexHome,
+      'plugins',
+      'cache',
+      CODEX_MARKETPLACE_NAME,
+      CODEX_PLUGIN_NAME,
+      '0.1.6',
+      '.codex-plugin',
+    );
+    await fs.mkdir(cacheDir, { recursive: true });
+    await fs.writeFile(
+      path.join(cacheDir, 'plugin.json'),
+      JSON.stringify({ name: CODEX_PLUGIN_NAME, version: '0.1.6' }),
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(codexHome, 'config.toml'),
+      `[plugins."${CODEX_PLUGIN_ID}"]\nenabled = true\n`,
+      'utf8',
+    );
+
+    // P2 #2: When CLI remove fails and plugin remains installed, return ok:false and preserve marketplace!
+    const failingExec = async () => {
+      const err = new Error('codex plugin remove exited with code 1') as Error & { stderr?: string };
+      err.stderr = 'Permission denied removing plugin';
+      throw err;
+    };
+    const uninstallRes = await uninstallCodexPlugin({
+      userHome,
+      antielementHome: aeHome,
+      env: { CODEX_HOME: codexHome, PATH: '' },
+      cliPathOverride: '/usr/local/bin/codex',
+      execFileFn: failingExec,
+    });
+    expect(uninstallRes.ok).toBe(false);
+    expect(uninstallRes.error).toContain('Permission denied');
+    // Marketplace directory must NOT be deleted when uninstall failed.
+    await expect(fs.stat(stagedMarketJson)).resolves.toBeDefined();
   });
 });
