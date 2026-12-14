@@ -10,6 +10,7 @@ import {
   acquireDaemonStartupLock,
   isAntielementDaemonHealthPayload,
   listProjects,
+  readDaemonControlSecret,
   requestDaemonShutdown,
   shouldTakeOverDaemon,
   startDaemon,
@@ -715,10 +716,43 @@ function sanitizeDaemonInfoForRenderer(info: DaemonInfo): DaemonInfo {
     host: info.host,
     startedAt: info.startedAt,
     version: info.version,
+    ...(info.sessionToken ? { sessionToken: info.sessionToken } : {}),
     ...(info.instanceId ? { instanceId: info.instanceId } : {}),
     ...(info.protocolVersion !== undefined ? { protocolVersion: info.protocolVersion } : {}),
     ...(info.mode ? { mode: info.mode } : {}),
   };
+}
+
+async function attachSessionTokenForRenderer(info: DaemonInfo): Promise<DaemonInfo> {
+  if (info.sessionToken) {
+    return sanitizeDaemonInfoForRenderer(info);
+  }
+  if (
+    ownedDaemon &&
+    ownedDaemon.info.pid === info.pid &&
+    (!info.instanceId ||
+      !ownedDaemon.info.instanceId ||
+      ownedDaemon.info.instanceId === info.instanceId) &&
+    ownedDaemon.info.sessionToken
+  ) {
+    return sanitizeDaemonInfoForRenderer({
+      ...info,
+      sessionToken: ownedDaemon.info.sessionToken,
+    });
+  }
+  const secret = await readDaemonControlSecret();
+  if (
+    secret &&
+    secret.pid === info.pid &&
+    (!info.instanceId || secret.instanceId === info.instanceId) &&
+    secret.sessionToken
+  ) {
+    return sanitizeDaemonInfoForRenderer({
+      ...info,
+      sessionToken: secret.sessionToken,
+    });
+  }
+  return sanitizeDaemonInfoForRenderer(info);
 }
 
 function buildDisconnectedDiagnostics(): DaemonDiagnostics {
@@ -782,7 +816,7 @@ function buildConnectedDiagnostics(
 function broadcastDaemonChanged(info: DaemonInfo | null): void {
   const safeInfo = info ? sanitizeDaemonInfoForRenderer(info) : null;
   const key = safeInfo
-    ? `${safeInfo.host}:${safeInfo.port}:${safeInfo.pid}:${safeInfo.instanceId ?? ''}`
+    ? `${safeInfo.host}:${safeInfo.port}:${safeInfo.pid}:${safeInfo.instanceId ?? ''}:${safeInfo.sessionToken ?? ''}`
     : 'none';
   if (key === lastBroadcastDaemonKey) {
     return;
@@ -798,7 +832,8 @@ function broadcastDaemonChanged(info: DaemonInfo | null): void {
 async function readRawDaemonInfoFromDisk(): Promise<DaemonInfo | null> {
   try {
     const raw = await fs.readFile(getDaemonInfoPath(), 'utf8');
-    return JSON.parse(raw) as DaemonInfo;
+    const parsed = JSON.parse(raw) as DaemonInfo;
+    return await attachSessionTokenForRenderer(parsed);
   } catch {
     return null;
   }
@@ -817,7 +852,13 @@ function startDaemonDiscoveryWatcher(): void {
       }
       const watcher = fsWatch(watchDir, { persistent: false }, (_eventType, filename) => {
         const name = typeof filename === 'string' ? filename : '';
-        if (name && name !== 'daemon.json' && !name.startsWith('daemon.json')) {
+        if (
+          name &&
+          name !== 'daemon.json' &&
+          !name.startsWith('daemon.json') &&
+          name !== 'daemon-control.json' &&
+          !name.startsWith('daemon-control.json')
+        ) {
           return;
         }
         if (daemonWatcherDebounce) {
@@ -942,7 +983,7 @@ async function probeDaemonStatusInternal(opts?: {
     };
   }
 
-  const safeInfo = sanitizeDaemonInfoForRenderer(info);
+  const safeInfo = await attachSessionTokenForRenderer(info);
   const baseUrl = `http://${info.host}:${info.port}`;
 
   // Step 1: Strictly isolate liveness check (/healthz) from business API fetches (/api/projects).

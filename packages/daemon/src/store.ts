@@ -931,9 +931,11 @@ export async function upsertArtifact(
 
     let finalHtml = input.html;
     let preservedStyleOverridesCount = 0;
+    let existingLockedFrameIds: string[] = [];
 
     if (existing) {
       const locks = await readArtifactLocks(projectId, artifactId, homeDir);
+      existingLockedFrameIds = locks.frames;
       const shouldPreserveOverrides = input.preserveStyleOverrides === true;
       const needsOldHtml =
         shouldPreserveOverrides || locks.frames.length > 0 || locks.elements.length > 0;
@@ -998,11 +1000,14 @@ export async function upsertArtifact(
 
     const effectiveWorkspaceDirs = await resolveEffectiveWorkspaceDirs(manifest);
     const trustedWorkspaceDirs = await filterTrustedWorkspaceDirs(effectiveWorkspaceDirs, homeDir);
+    const isPathAllowed = await createWorkspacePathTrustChecker(homeDir);
     const twResult = await compileAndInlineWorkspaceTailwind({
       html: finalHtml,
       workspacePaths: trustedWorkspaceDirs,
       tailwindCssPath: manifest.tailwindCssPath,
       compileTailwind: input.compileTailwind,
+      isPathAllowed,
+      excludeFrameIds: existingLockedFrameIds,
     });
     finalHtml = twResult.html;
 
@@ -1284,11 +1289,14 @@ export async function patchArtifactFrame(
 
     const effectiveWorkspaceDirs = await resolveEffectiveWorkspaceDirs(manifest);
     const trustedWorkspaceDirs = await filterTrustedWorkspaceDirs(effectiveWorkspaceDirs, homeDir);
+    const isPathAllowed = await createWorkspacePathTrustChecker(homeDir);
     const twResult = await compileAndInlineWorkspaceTailwind({
       html: finalHtml,
       workspacePaths: trustedWorkspaceDirs,
       tailwindCssPath: manifest.tailwindCssPath,
       compileTailwind: input.compileTailwind,
+      isPathAllowed,
+      excludeFrameIds: locks.frames,
     });
     finalHtml = twResult.html;
 
@@ -1346,12 +1354,15 @@ export async function getArtifactOutline(
   const locks = await readArtifactLocks(projectId, artifactId, homeDir);
   const inspected = inspectArtifactHtmlOutline(html, locks, options);
   const effectiveWorkspaceDirs = await resolveEffectiveWorkspaceDirs(manifest);
+  const trustedWorkspaceDirs = await filterTrustedWorkspaceDirs(effectiveWorkspaceDirs, homeDir);
+  const isPathAllowed = await createWorkspacePathTrustChecker(homeDir);
   const discoveredTw =
-    effectiveWorkspaceDirs.length > 0
+    trustedWorkspaceDirs.length > 0
       ? (
           await discoverWorkspaceTailwindAcrossDirs(
-            effectiveWorkspaceDirs,
+            trustedWorkspaceDirs,
             manifest.tailwindCssPath,
+            isPathAllowed,
           ).catch(() => ({ discovered: null }))
         ).discovered
       : null;
@@ -1474,11 +1485,14 @@ export async function patchArtifactElement(
 
     const effectiveWorkspaceDirs = await resolveEffectiveWorkspaceDirs(manifest);
     const trustedWorkspaceDirs = await filterTrustedWorkspaceDirs(effectiveWorkspaceDirs, homeDir);
+    const isPathAllowed = await createWorkspacePathTrustChecker(homeDir);
     const twResult = await compileAndInlineWorkspaceTailwind({
       html: finalHtml,
       workspacePaths: trustedWorkspaceDirs,
       tailwindCssPath: manifest.tailwindCssPath,
       compileTailwind: input.compileTailwind,
+      isPathAllowed,
+      excludeFrameIds: locks.frames,
     });
     finalHtml = twResult.html;
 
@@ -1602,11 +1616,14 @@ async function persistCapturedBundleToArtifact(options: {
 
     const effectiveWorkspaceDirs = await resolveEffectiveWorkspaceDirs(manifest);
     const trustedWorkspaceDirs = await filterTrustedWorkspaceDirs(effectiveWorkspaceDirs, homeDir);
+    const isPathAllowed = await createWorkspacePathTrustChecker(homeDir);
     const twResult = await compileAndInlineWorkspaceTailwind({
       html: rawHtml,
       workspacePaths: trustedWorkspaceDirs,
       tailwindCssPath: manifest.tailwindCssPath,
       compileTailwind: options.compileTailwind ?? true,
+      isPathAllowed,
+      excludeFrameIds: createProposalFrame && lockBaseline ? [baselineFrameId] : [],
     });
     let finalHtml = twResult.html;
     const untrustedTwWarning =
@@ -2983,6 +3000,8 @@ export interface DaemonControlRecord {
   pid: number;
   instanceId: string;
   controlToken: string;
+  /** Per-session loopback token shared ONLY with Electron main process (never written to public daemon.json). */
+  sessionToken?: string;
 }
 
 export async function writeDaemonControlSecret(
@@ -3014,6 +3033,9 @@ export async function readDaemonControlSecret(
         pid: parsed.pid,
         instanceId: parsed.instanceId,
         controlToken: parsed.controlToken,
+        ...(typeof parsed.sessionToken === 'string' && parsed.sessionToken.trim().length > 0
+          ? { sessionToken: parsed.sessionToken.trim() }
+          : {}),
       };
     }
     return null;
@@ -3289,17 +3311,13 @@ export async function setWorkspaceTrust(
   };
 }
 
-export async function filterTrustedWorkspaceDirs(
-  workspaceDirs: string[],
+export async function createWorkspacePathTrustChecker(
   homeDir?: string,
-): Promise<string[]> {
-  if (workspaceDirs.length === 0) {
-    return [];
-  }
+): Promise<(candidatePath: string) => Promise<boolean>> {
   const { trustedWorkspaces: trustedRaw, deniedWorkspaces: deniedRaw } =
     await getWorkspaceTrustState(homeDir);
   if (trustedRaw.length === 0) {
-    return [];
+    return async () => false;
   }
   const trustedNorms = new Set<string>();
   for (const tPath of trustedRaw) {
@@ -3322,7 +3340,9 @@ export async function filterTrustedWorkspaceDirs(
     return best;
   };
 
-  const isEffectiveTrusted = (rawNorm: string, canonNorm: string): boolean => {
+  return async (candidatePath: string): Promise<boolean> => {
+    const rawNorm = normalizeTrustPath(candidatePath);
+    const canonNorm = normalizeTrustPath(await canonicalizeTrustPath(candidatePath));
     const bestTrusted = Math.max(
       longestMatchLen(rawNorm, trustedNorms),
       longestMatchLen(canonNorm, trustedNorms),
@@ -3337,12 +3357,19 @@ export async function filterTrustedWorkspaceDirs(
     // Most-specific rule wins; ties fail closed (denied)
     return bestTrusted > bestDenied;
   };
+}
 
+export async function filterTrustedWorkspaceDirs(
+  workspaceDirs: string[],
+  homeDir?: string,
+): Promise<string[]> {
+  if (workspaceDirs.length === 0) {
+    return [];
+  }
+  const isAllowed = await createWorkspacePathTrustChecker(homeDir);
   const result: string[] = [];
   for (const dir of workspaceDirs) {
-    const rawNorm = normalizeTrustPath(dir);
-    const canonNorm = normalizeTrustPath(await canonicalizeTrustPath(dir));
-    if (isEffectiveTrusted(rawNorm, canonNorm)) {
+    if (await isAllowed(dir)) {
       result.push(dir);
     }
   }

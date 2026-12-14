@@ -221,6 +221,18 @@ describe('tailwindCompiler', () => {
     expect(deduplicateCapturedTailwindCss(augmentedUtilHtml, compiledBaseline)).toContain(
       'gap: 12px',
     );
+
+    // R4 #4: Minified CSS omitting trailing semicolon (`.flex{display:flex;gap:12px}`) must NOT drop the last declaration
+    const minifiedNoSemiHtml = `<!doctype html><html><head>
+      <style id="ae-captured-css" data-ae-captured-css="1">
+/* __AE_SHEET_START__ */
+@layer theme{:root{--color-white:#fff}}@layer utilities{.flex{display:flex;gap:12px}}
+/* __AE_SHEET_END__ */
+      </style>
+    </head><body><div class="flex"></div></body></html>`;
+    expect(deduplicateCapturedTailwindCss(minifiedNoSemiHtml, compiledBaseline)).toContain(
+      'gap:12px',
+    );
   });
 
   it('isolates Tailwind v4 compilation across artifacts, invalidates on imported theme.css edits, and respects explicit tailwindCssPath across multiple repos', async () => {

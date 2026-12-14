@@ -2246,6 +2246,21 @@ describe('local daemon server', () => {
       });
       expect(nullOriginNoToken.status).toBe(403);
 
+      // R4 #3: Public daemon.json must NOT leak sessionToken/controlToken; Electron main reads sessionToken from 0o600 daemon-control.json
+      const publicDiskInfo = await readDaemonInfo(homeDir);
+      expect(publicDiskInfo?.sessionToken).toBeUndefined();
+      const controlSecret = await readDaemonControlSecret(homeDir);
+      expect(controlSecret?.sessionToken).toBe(daemon.info.sessionToken);
+
+      // Electron dev-mode Origin (http://localhost:5173) WITH sessionToken from daemon-control.json succeeds on GET & PUT
+      const devModeGetTrust = await fetch(`${baseUrl}/api/studio/trusted-workspaces`, {
+        headers: {
+          Origin: 'http://localhost:5173',
+          'X-Antielement-Token': controlSecret!.sessionToken!,
+        },
+      });
+      expect(devModeGetTrust.status).toBe(200);
+
       // Origin: null WITH valid Desktop sessionToken succeeds
       const nullOriginWithToken = await fetch(`${baseUrl}/api/studio/trusted-workspaces`, {
         method: 'PUT',

@@ -339,7 +339,13 @@ describe('live page capture + outline inspect + surgical element patch', () => {
     });
     await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
     const addr = srv.address() as AddressInfo;
-    cleanupFns.push(() => new Promise<void>((resolve) => srv.close(() => resolve())));
+    cleanupFns.push(
+      () =>
+        new Promise<void>((resolve) => {
+          srv.closeAllConnections?.();
+          srv.close(() => resolve());
+        }),
+    );
     const targetUrl = `http://127.0.0.1:${addr.port}/dashboard`;
 
     // 1. Without mocks, redirects to /login -> authRequired: true with unmockedApiRequests diagnostics
@@ -746,7 +752,13 @@ describe('live page capture + outline inspect + surgical element patch', () => {
     });
     await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
     const port = (srv.address() as AddressInfo).port;
-    cleanupFns.push(() => new Promise<void>((resolve) => srv.close(() => resolve())));
+    cleanupFns.push(
+      () =>
+        new Promise<void>((resolve) => {
+          srv.closeAllConnections?.();
+          srv.close(() => resolve());
+        }),
+    );
 
     // Launch a persistent headless Chrome instance to simulate user's --remote-debugging-port browser
     const proc = spawn(
@@ -982,6 +994,54 @@ describe('live page capture + outline inspect + surgical element patch', () => {
     ]);
     expect((await inspectOriginState()).theme).toBe('dark');
 
+    // 1c. R4 #2: Cross-port concurrent cdpUrl captures on the same host (127.0.0.1:port vs 127.0.0.1:portB)
+    //     share cookies across ports and MUST serialize cleanly without leaving temp-A or temp-B in Chrome
+    const srvB = http.createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end('<!doctype html><html><head><title>Port B</title></head><body><main id="ok-root">Port B</main></body></html>');
+    });
+    await new Promise<void>((resolve) => srvB.listen(0, '127.0.0.1', resolve));
+    const portB = (srvB.address() as AddressInfo).port;
+    cleanupFns.push(
+      () =>
+        new Promise<void>((resolve) => {
+          srvB.closeAllConnections?.();
+          srvB.close(() => resolve());
+        }),
+    );
+
+    await Promise.all([
+      captureLivePageIntoArtifact(
+        'cdp-proj',
+        'cdp-xport-a',
+        {
+          url: `http://127.0.0.1:${port}/slow-a`,
+          cdpUrl: browserWsUrl,
+          cookies: [{ name: 'session_pref', value: 'temp-A', url: `http://127.0.0.1:${port}/slow-a` }],
+          waitMs: 40,
+        },
+        tmpHome,
+      ),
+      captureLivePageIntoArtifact(
+        'cdp-proj',
+        'cdp-xport-b',
+        {
+          url: `http://127.0.0.1:${portB}/fast-b`,
+          cdpUrl: browserWsUrl,
+          cookies: [{ name: 'session_pref', value: 'temp-B', url: `http://127.0.0.1:${portB}/fast-b` }],
+          waitMs: 40,
+        },
+        tmpHome,
+      ),
+    ]);
+    const afterCrossPort = await inspectOriginState();
+    expect(
+      afterCrossPort.cookies.find((c) => c.name === 'session_pref' && c.path === '/')?.value,
+    ).toBe('keep-me');
+    expect(
+      afterCrossPort.cookies.find((c) => c.name === 'session_pref' && c.path === '/reports')?.value,
+    ).toBe('keep-reports-cookie');
+
     // 2. Failed capture via cdpUrl (missing selector) must STILL restore theme='dark' & session_pref='keep-me' and remove temp_err_key
     await expect(
       captureLivePageIntoArtifact(
@@ -1085,18 +1145,19 @@ describe('live page capture + outline inspect + surgical element patch', () => {
     if (hasDesktopTw) {
       const parentWs = await fs.mkdtemp(path.join(os.tmpdir(), 'ae-r3-parent-'));
       cleanupFns.push(() => fs.rm(parentWs, { recursive: true, force: true }));
-      const childWs = path.join(parentWs, 'child-app');
+      const childWs = path.join(parentWs, 'apps', 'web');
       await fs.mkdir(path.join(childWs, 'src'), { recursive: true });
       await fs.symlink(desktopNodeModules, path.join(childWs, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
       await fs.writeFile(
         path.join(childWs, 'package.json'),
         JSON.stringify({ name: 'child-app', devDependencies: { tailwindcss: '^4.0.0' } }),
       );
-      await fs.writeFile(path.join(childWs, 'src/index.css'), '@import "tailwindcss";\n');
+      await fs.writeFile(
+        path.join(childWs, 'src/index.css'),
+        '@import "tailwindcss";\n@theme { --color-soft-accent: #339cff; }\n',
+      );
 
-      await createProject({ id: 'r3-proj', name: 'R3 Project', workspacePath: childWs }, tmpHome);
-
-      // Trust parent, then explicitly revoke child -> child MUST NOT compile
+      // Trust parent, then explicitly revoke child `apps/web` -> ALL 4 linking modes MUST skip compiling `apps/web` (R4 #1)
       await setWorkspaceTrust(parentWs, true, tmpHome);
       expect(await filterTrustedWorkspaceDirs([childWs], tmpHome)).toEqual([childWs]);
       await setWorkspaceTrust(childWs, false, tmpHome);
@@ -1105,11 +1166,66 @@ describe('live page capture + outline inspect + surgical element patch', () => {
 
       const snapCss = [
         '/* __AE_SHEET_START__ */',
-        '@layer theme { :root { --color-white: #fff; --tracking-hero: 7px; } }',
-        '@layer base { h1.custom-card { padding-left: 17px; letter-spacing: var(--tracking-hero); } }',
-        '@layer utilities { .flex { display: flex; gap: 12px; } }',
+        '@layer theme{:root{--color-white:#fff;--tracking-hero:7px}}',
+        '@layer base{h1.custom-card{padding-left:17px;letter-spacing:var(--tracking-hero)}}',
+        '@layer utilities{.flex{display:flex;gap:12px}.gap-4{gap:28px}}',
         '/* __AE_SHEET_END__ */',
       ].join('\n');
+      const snapPayload = {
+        pageTitle: 'Drift Check',
+        finalUrl: 'http://127.0.0.1:3000/drift',
+        viewportWidth: 1200,
+        viewportHeight: 800,
+        scrollHeight: 800,
+        capturedCss: snapCss,
+        rootHtml:
+          '<main data-dc-id="hero-wrap"><h1 data-dc-id="hero-title" class="custom-card flex"><span>Original</span><span>Sub</span></h1><div data-dc-id="gap-box" class="flex gap-4"><span>A</span><span>B</span></div></main>',
+      };
+
+      const r4LinkModes: Array<{
+        id: string;
+        workspacePath?: string;
+        workspacePaths?: string[];
+        tailwindCssPath?: string;
+      }> = [
+        { id: 'r4-child-only', workspacePath: childWs },
+        { id: 'r4-parent-only', workspacePath: parentWs },
+        { id: 'r4-both', workspacePaths: [parentWs, childWs] },
+        { id: 'r4-parent-explicit-css', workspacePath: parentWs, tailwindCssPath: 'apps/web/src/index.css' },
+      ];
+      for (const mode of r4LinkModes) {
+        await createProject(
+          {
+            id: mode.id,
+            name: mode.id,
+            ...(mode.workspacePath ? { workspacePath: mode.workspacePath } : {}),
+            ...(mode.workspacePaths ? { workspacePaths: mode.workspacePaths } : {}),
+            ...(mode.tailwindCssPath ? { tailwindCssPath: mode.tailwindCssPath } : {}),
+          },
+          tmpHome,
+        );
+        const capRes = await captureSnapshotIntoArtifact(
+          mode.id,
+          'revoked-check',
+          { compileTailwind: true, createProposalFrame: true, lockBaseline: true, snapshot: snapPayload },
+          tmpHome,
+        );
+        expect(capRes.result.tailwindCompiled, `capture mode=${mode.id}`).toBe(false);
+        const patchRes = await patchArtifactElement(
+          mode.id,
+          'revoked-check',
+          'proposal',
+          'hero-title',
+          { mode: 'replace_inner', html: '<span>Revoked Edit</span><span>Sub</span>' },
+          tmpHome,
+        );
+        expect(patchRes.tailwindCompiled, `patch mode=${mode.id}`).toBe(false);
+      }
+
+      // Now explicitly trust childWs, capture with compileTailwind: false, then edit ONLY proposal
+      // (adding a new Tailwind utility `grid grid-cols-3` too) so workspace Tailwind v4 compiles!
+      await setWorkspaceTrust(childWs, true, tmpHome);
+      await createProject({ id: 'r3-proj', name: 'R3 Project', workspacePath: childWs }, tmpHome);
       await captureSnapshotIntoArtifact(
         'r3-proj',
         'baseline-drift-check',
@@ -1117,46 +1233,33 @@ describe('live page capture + outline inspect + surgical element patch', () => {
           compileTailwind: false,
           createProposalFrame: true,
           lockBaseline: true,
-          snapshot: {
-            pageTitle: 'Drift Check',
-            finalUrl: 'http://127.0.0.1:3000/drift',
-            viewportWidth: 1200,
-            viewportHeight: 800,
-            scrollHeight: 800,
-            capturedCss: snapCss,
-            rootHtml:
-              '<main data-dc-id="hero-wrap"><h1 data-dc-id="hero-title" class="custom-card flex"><span>Original</span><span>Sub</span></h1></main>',
-          },
+          snapshot: snapPayload,
         },
         tmpHome,
       );
-
-      // Revoked child workspace skips compilation
-      const revokedPatch = await patchArtifactElement(
-        'r3-proj',
-        'baseline-drift-check',
-        'proposal',
-        'hero-title',
-        { mode: 'replace_inner', html: '<span>Revoked Edit</span><span>Sub</span>' },
-        tmpHome,
-      );
-      expect(revokedPatch.tailwindCompiled).toBe(false);
-
-      // Now explicitly trust childWs and edit ONLY proposal text with default Tailwind compilation
-      await setWorkspaceTrust(childWs, true, tmpHome);
       const trustedPatch = await patchArtifactElement(
         'r3-proj',
         'baseline-drift-check',
         'proposal',
         'hero-title',
-        { mode: 'replace_inner', html: '<span>Updated Proposal</span><span>Sub</span>' },
+        {
+          mode: 'replace_inner',
+          html: '<span class="grid grid-cols-3 text-soft-accent">Updated Proposal</span><span>Sub</span>',
+        },
         tmpHome,
       );
       expect(trustedPatch.tailwindCompiled).toBe(true);
 
       const afterDriftHtml = (await getArtifact('r3-proj', 'baseline-drift-check', tmpHome)).html;
       let driftTargetId = '';
-      let baselineComputed = { letterSpacing: '', paddingLeft: '', gap: '' };
+      let computedCheck = {
+        baselineLetterSpacing: '',
+        baselinePaddingLeft: '',
+        baselineFlexGap: '',
+        baselineGap4: '',
+        proposalGap4: '',
+        proposalNewGridDisplay: '',
+      };
       await cdpCall(browserWsUrl, async (send) => {
         const created = await send('Target.createTarget', { url: 'about:blank' });
         driftTargetId = String(created.targetId);
@@ -1170,22 +1273,37 @@ describe('live page capture + outline inspect + surgical element patch', () => {
           await new Promise((r) => setTimeout(r, 100));
           const evalRes = await send('Runtime.evaluate', {
             expression: `(() => {
-              const h1 = document.querySelector('[data-ae-frame="baseline"] h1.custom-card');
-              const cs = getComputedStyle(h1);
-              return { letterSpacing: cs.letterSpacing, paddingLeft: cs.paddingLeft, gap: cs.gap };
+              const baseH1 = document.querySelector('[data-ae-frame="baseline"] h1.custom-card');
+              const baseGap4 = document.querySelector('[data-ae-frame="baseline"] [data-dc-id="gap-box"]');
+              const propGap4 = document.querySelector('[data-ae-frame="proposal"] [data-dc-id="gap-box"]');
+              const propGrid = document.querySelector('[data-ae-frame="proposal"] .grid-cols-3');
+              const csBaseH1 = getComputedStyle(baseH1);
+              return {
+                baselineLetterSpacing: csBaseH1.letterSpacing,
+                baselinePaddingLeft: csBaseH1.paddingLeft,
+                baselineFlexGap: csBaseH1.gap,
+                baselineGap4: getComputedStyle(baseGap4).gap,
+                proposalGap4: getComputedStyle(propGap4).gap,
+                proposalNewGridDisplay: getComputedStyle(propGrid).display,
+              };
             })()`,
             returnByValue: true,
           });
-          baselineComputed = ((evalRes.result as { value?: typeof baselineComputed })?.value) ?? baselineComputed;
+          computedCheck = ((evalRes.result as { value?: typeof computedCheck })?.value) ?? computedCheck;
         });
       } finally {
         await cdpCall(browserWsUrl, async (send) => {
           await send('Target.closeTarget', { targetId: driftTargetId });
         }).catch(() => {});
       }
-      expect(baselineComputed.letterSpacing).toBe('7px');
-      expect(baselineComputed.paddingLeft).toBe('17px');
-      expect(baselineComputed.gap).toBe('12px');
+      // R3 #4 + R4 #4 + R4 #5: Locked baseline preserves EVERY captured style (7px, 17px, 12px, AND 28px gap-4!)
+      expect(computedCheck.baselineLetterSpacing).toBe('7px');
+      expect(computedCheck.baselinePaddingLeft).toBe('17px');
+      expect(computedCheck.baselineFlexGap).toBe('12px');
+      expect(computedCheck.baselineGap4).toBe('28px');
+      // Unlocked proposal receives freshly compiled workspace Tailwind (16px gap-4 + newly added grid-cols-3!)
+      expect(computedCheck.proposalGap4).toBe('16px');
+      expect(computedCheck.proposalNewGridDisplay).toBe('grid');
     }
   }, 60_000);
 });

@@ -2523,7 +2523,10 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
     mode: runMode,
   };
 
-  await writeDaemonControlSecret({ pid: process.pid, instanceId, controlToken }, homeDir);
+  await writeDaemonControlSecret(
+    { pid: process.pid, instanceId, controlToken, sessionToken },
+    homeDir,
+  );
   await writeDaemonInfo(info, homeDir);
 
   let closePromise: Promise<void> | null = null;

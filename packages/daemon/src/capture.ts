@@ -1157,7 +1157,9 @@ export async function captureLivePageBundle(
   const targetOrigin = new URL(rawUrl).origin;
   if (input.cdpUrl?.trim()) {
     const resolvedCdpWsUrl = await resolveExternalCdpBrowserWsUrl(input.cdpUrl);
-    return withCdpOriginLock(`${resolvedCdpWsUrl}::${targetOrigin}`, () =>
+    // Serialize external CDP captures per browser session (not per origin/port) because
+    // HTTP cookies are shared across ports and matching domains in the same Chrome profile.
+    return withCdpOriginLock(resolvedCdpWsUrl, () =>
       captureLivePageBundleInternal(input, rawUrl, targetOrigin, resolvedCdpWsUrl),
     );
   }

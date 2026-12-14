@@ -1393,7 +1393,12 @@ export const App: React.FC = () => {
           setDeniedWorkspaces(state.deniedWorkspaces);
         }
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (!cancelled) {
+          console.error('Failed to load workspace trust state:', err);
+          setDialogError(sanitizeErrorForUser(err, 'save', localeRef.current));
+        }
+      });
     return () => {
       cancelled = true;
     };
