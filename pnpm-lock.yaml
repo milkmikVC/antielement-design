@@ -110,6 +110,9 @@ importers:
 
   packages/daemon:
     dependencies:
+      '@antielement/font-forge':
+        specifier: workspace:*
+        version: link:../font-forge
       '@antielement/shared':
         specifier: workspace:*
         version: link:../shared

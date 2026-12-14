@@ -2858,6 +2858,7 @@ export async function injectWorkspaceFonts(
         ...(rawEntry.weight?.trim() ? { weight: rawEntry.weight.trim() } : {}),
         ...(rawEntry.style?.trim() ? { style: rawEntry.style.trim() } : {}),
         ...(rawEntry.unicodeRange?.trim() ? { unicodeRange: rawEntry.unicodeRange.trim() } : {}),
+        ...(rawEntry.forge ? { forge: rawEntry.forge } : prev?.forge ? { forge: prev.forge } : {}),
         createdAt: prev?.createdAt ?? now,
         updatedAt: now,
       };

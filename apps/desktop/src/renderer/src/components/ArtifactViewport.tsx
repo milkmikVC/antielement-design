@@ -91,6 +91,7 @@ interface ArtifactViewportProps {
   pageFonts?: string[];
   systemFonts?: string[];
   fontsLoading?: boolean;
+  onExportWorkspaceFont?: (font: WorkspaceFontEntry) => Promise<void> | void;
   onRemoveWorkspaceFont?: (font: WorkspaceFontEntry) => Promise<void> | void;
   totalFrames: number;
   frames?: CanvasFrameInfo[];
@@ -168,6 +169,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
   pageFonts = [],
   systemFonts = [],
   fontsLoading = false,
+  onExportWorkspaceFont,
   onRemoveWorkspaceFont,
   totalFrames,
   frames = [],
@@ -926,6 +928,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
           pageFonts={pageFonts}
           systemFonts={systemFonts}
           fontsLoading={fontsLoading}
+          onExportWorkspaceFont={onExportWorkspaceFont}
           onRemoveWorkspaceFont={onRemoveWorkspaceFont}
           onLiveUpdate={(patch: DesignSystemTokenPatch, typeView?: DsTypeLiveView) => {
             iframeRef.current?.contentWindow?.postMessage(

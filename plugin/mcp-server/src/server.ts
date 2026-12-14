@@ -913,6 +913,177 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
   );
 
   server.registerTool(
+    'prepare_font_grid',
+    {
+      title: 'Prepare Aligned Skeleton Grid for Custom AI Display Font',
+      description:
+        'Render an aligned cyan/pink glyph grid PNG + GridSpec + copyright-safe prompt template from a built-in SIL OFL skeleton (or an audited custom font path) for AI display font redesign (English A-Z / a-z / digits or 8-16 character Chinese Hero subsets). Blocks commercial-risk custom font skeletons unless allowCommercialRisk is explicitly confirmed.',
+      inputSchema: {
+        projectId: z.string().min(1),
+        jobId: z
+          .string()
+          .optional()
+          .describe('Optional safe job identifier (auto-generated if omitted)'),
+        skeletonPreset: z
+          .enum([
+            'inter-bold',
+            'space-grotesk-bold',
+            'plus-jakarta-sans-bold',
+            'playfair-display-bold',
+            'instrument-serif',
+          ])
+          .optional()
+          .describe('Built-in SIL OFL open-source skeleton preset (default: inter-bold)'),
+        fontPath: z
+          .string()
+          .optional()
+          .describe('Optional local path to a .ttf/.otf/.woff/.woff2/.ttc skeleton font (audited for commercial copyright risk)'),
+        ttcIndex: z.number().int().min(0).optional().describe('Optional face index inside a .ttc collection'),
+        weight: z.number().min(100).max(900).optional().describe('Optional variable font weight axis coordinate (default: 700)'),
+        charsetPreset: z
+          .enum(['latin-upper', 'latin-lower', 'digits-punct'])
+          .optional()
+          .describe('Preset character grid when customText is omitted (default: latin-upper = A-Z & !)'),
+        customText: z
+          .string()
+          .optional()
+          .describe('Custom Hero headline characters (deduplicated automatically; up to 16 CJK chars per 1:1 4x4 batch or 28 Latin chars per 3:2 7x4 batch)'),
+        mode: z.enum(['latin', 'cjk']).optional().describe('Optional explicit grid mode (auto-inferred from characters when omitted)'),
+        styleBrief: z
+          .string()
+          .optional()
+          .describe('Abstract typographic style direction (do NOT name trademarked commercial fonts)'),
+        allowCommercialRisk: z
+          .boolean()
+          .optional()
+          .describe('Only set true after explicitly warning the user and receiving confirmation for a commercial-risk custom fontPath'),
+      },
+    },
+    ({
+      projectId,
+      jobId,
+      skeletonPreset,
+      fontPath,
+      ttcIndex,
+      weight,
+      charsetPreset,
+      customText,
+      mode,
+      styleBrief,
+      allowCommercialRisk,
+    }) =>
+      runTool(async () => {
+        const result = await proxy.prepareFontGrid(projectId, {
+          jobId,
+          skeletonPreset,
+          fontPath,
+          ttcIndex,
+          weight,
+          charsetPreset,
+          customText,
+          mode,
+          styleBrief,
+          allowCommercialRisk,
+        });
+        return toolSuccess(
+          `Prepared ${result.mode.toUpperCase()} font grid (${result.chars.length} glyphs, ${result.aspectRatio}) for job "${result.jobId}" at ${result.gridInputPath}. License audit: ${result.licenseAudit.status} (${result.licenseAudit.fullName}).`,
+          { ...result },
+        );
+      }),
+  );
+
+  server.registerTool(
+    'compile_font_from_grid',
+    {
+      title: 'Compile Custom Display Font (TTF + WOFF2) from Generated Grid Image',
+      description:
+        'Slice and sub-pixel vectorize a generated glyph grid image (PNG/JPEG from Nano Banana 3 or any compatible image editor) into real installable .ttf + lightweight .woff2 + LICENSE-OFL-DERIVED.txt, and auto-inject it into the Antielement workspace for immediate live canvas use and FontPicker export.',
+      inputSchema: {
+        projectId: z.string().min(1),
+        jobId: z.string().min(1).describe('jobId returned by prepare_font_grid'),
+        familyName: z.string().min(1).describe('Original CSS font-family name for the compiled typeface (never reuse a commercial trademark or upstream OFL reserved font name)'),
+        styleName: z.string().optional().describe('Optional style subfamily name (default: "Regular")'),
+        gridImagePath: z
+          .string()
+          .optional()
+          .describe('Absolute local path to the generated grid PNG/JPEG image'),
+        gridImageBase64: z
+          .string()
+          .optional()
+          .describe('Optional base64-encoded PNG/JPEG image payload (alternative to gridImagePath)'),
+        scope: z
+          .enum(['project', 'artifact'])
+          .optional()
+          .describe('Workspace injection scope (default: "project", shared across Antigravity and Codex)'),
+        artifactId: z.string().optional().describe('Required when scope is "artifact"'),
+        fontId: z.string().optional().describe('Optional stable fontId for in-place refinement updates'),
+        label: z.string().optional().describe('Optional short badge/label shown in FontPicker'),
+        fallback: z
+          .enum(['sans-serif', 'serif', 'monospace', 'cursive', 'fantasy', 'system-ui'])
+          .optional()
+          .describe('Generic CSS fallback family'),
+        note: z.string().optional().describe('Optional designer note shown in FontPicker'),
+        styleSummary: z.string().optional().describe('Abstract style description recorded in LICENSE-OFL-DERIVED.txt'),
+        autoInject: z
+          .boolean()
+          .optional()
+          .describe('Whether to immediately inject the compiled .woff2 into the workspace (default: true)'),
+        mapLowercaseToUppercase: z
+          .boolean()
+          .optional()
+          .describe('For all-caps Latin display fonts, map lowercase a-z -> A-Z so mixed-case text has zero tofu boxes (default: true for latin-upper)'),
+        synthesizePunctuation: z
+          .boolean()
+          .optional()
+          .describe('Synthesize matching geometric punctuation (. , : - – ·) if not in the grid (default: true)'),
+      },
+    },
+    ({
+      projectId,
+      jobId,
+      familyName,
+      styleName,
+      gridImagePath,
+      gridImageBase64,
+      scope,
+      artifactId,
+      fontId,
+      label,
+      fallback,
+      note,
+      styleSummary,
+      autoInject,
+      mapLowercaseToUppercase,
+      synthesizePunctuation,
+    }) =>
+      runTool(async () => {
+        const result = await proxy.compileFontFromGrid(projectId, {
+          jobId,
+          familyName,
+          styleName,
+          gridImagePath,
+          gridImageBase64,
+          scope,
+          artifactId,
+          fontId,
+          label,
+          fallback,
+          note,
+          styleSummary,
+          autoInject,
+          mapLowercaseToUppercase,
+          synthesizePunctuation,
+        });
+        const warnNote =
+          result.warnings.length > 0 ? ` Warnings: ${result.warnings.join(' | ')}` : '';
+        return toolSuccess(
+          `Compiled "${result.familyName}" (${result.coveredChars.length} glyphs, TTF ${Math.round(result.ttfBytes / 1024)} KB, WOFF2 ${Math.round(result.woff2Bytes / 1024)} KB, alignment: ${result.alignmentMethod}, maxDrift: ${result.maxLineDriftPx}px)${result.autoInjected ? ` and injected into ${result.scope ?? 'project'} workspace` : ''}.${warnNote}`,
+          { ...result },
+        );
+      }),
+  );
+
+  server.registerTool(
     'open_studio_pane',
     {
       title: 'Antielement Studio',

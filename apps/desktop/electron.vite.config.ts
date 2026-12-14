@@ -9,7 +9,20 @@ export default defineConfig(({ command }) => {
     main: {
       plugins: [
         externalizeDepsPlugin({
-          exclude: ['@antielement/shared', '@antielement/daemon', 'fflate', 'pdf-lib', 'ws'],
+          exclude: [
+            '@antielement/shared',
+            '@antielement/font-forge',
+            '@antielement/daemon',
+            '@resvg/resvg-wasm',
+            'fflate',
+            'fontkit',
+            'jpeg-js',
+            'pdf-lib',
+            'pngjs',
+            'svg2ttf',
+            'wawoff2',
+            'ws',
+          ],
         }),
       ],
       build: {

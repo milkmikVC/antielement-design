@@ -1,6 +1,6 @@
 # ADR 0006: 按需 AI 定制展示字体工坊（`packages/font-forge`）与多宿主解耦协议
 
-> Status: Accepted (Phase 1 Core Engine in progress; Daemon/MCP/Skill integration follows ADR-0005 merge)
+> Status: Current (Implemented across font-forge, daemon, MCP, custom-font skill, and desktop FontPicker)
 > Last reviewed: 2026-12-14
 > Applies to: On-demand AI custom display font generation, copyright guardrails, pure-TS/WASM compilation, and multi-host (Antigravity + Codex) workflow integration.
 
@@ -60,4 +60,4 @@ Accepted（遵循 [ADR-0003](./0003-antigravity-as-sole-ai-brain.md) 与多宿�
 
 - **正向收益**：彻底打通「开源骨架 → AI 原创字形 → 真实 `.ttf`/`.woff2` → Antielement 画布实时排版 & 可导出商用」闭环；完全兼容 ADR-0005 多宿主平级架构；`packages/font-forge` 作为独立包开发，与正在进行中的 `integrate_chatgpt_codex` 分支零文件冲突。
 - **额外成本**：引入 `@resvg/resvg-wasm` 与 `wawoff2` 两个 WASM 包（约数 MB），需要针对 Daemon 打包路径做好静态资源加载测试；亚像素矢量化参数需通过真实英文与复杂汉字回归测试持续守护。
-- **后续阶段**：待 `integrate_chatgpt_codex` 合入 `dev` 后，在 Daemon/MCP 层暴露 `prepare_font_grid` 与 `compile_font_from_grid`，补齐 `plugin/skills/custom-font/SKILL.md` 及桌面端 `FontPicker` 子集标签与字体包导出按钮。
+- **落地状态**：已完成全链路落地——`packages/font-forge` 核心引擎、Daemon Protocol v3（`prepare`/`compile`/`export`）、MCP 工具 `prepare_font_grid` & `compile_font_from_grid`、宿主中立 `plugin/skills/custom-font/SKILL.md` 及 Electron `FontPicker` 徽章与一键导出字体包均已合入并通过端到端集成测试。

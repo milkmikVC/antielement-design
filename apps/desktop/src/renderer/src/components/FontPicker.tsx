@@ -46,6 +46,7 @@ interface FontPickerProps {
   onOpenChange?: (open: boolean) => void;
   onSelectFont: (cssFontFamily: string) => void;
   onPreviewFont?: (cssFontFamily: string | null) => void;
+  onExportWorkspaceFont?: (font: WorkspaceFontEntry) => Promise<void> | void;
   onRemoveWorkspaceFont?: (font: WorkspaceFontEntry) => Promise<void> | void;
 }
 
@@ -80,6 +81,7 @@ export const FontPicker: React.FC<FontPickerProps> = ({
   onOpenChange,
   onSelectFont,
   onPreviewFont,
+  onExportWorkspaceFont,
   onRemoveWorkspaceFont,
 }) => {
   const { locale, t } = useI18n();
@@ -87,7 +89,8 @@ export const FontPicker: React.FC<FontPickerProps> = ({
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState<number>(-1);
   const [removingId, setRemovingId] = useState<string | null>(null);
-  const [removeError, setRemoveError] = useState<string | null>(null);
+  const [exportingId, setExportingId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const committedOnCloseRef = useRef(false);
 
@@ -160,17 +163,30 @@ export const FontPicker: React.FC<FontPickerProps> = ({
       }
       seenLower.add(lower);
       const builtin = getBuiltinFontByFamily(fam);
+      const forgeSample = wf.forge
+        ? wf.forge.mode === 'cjk'
+          ? wf.forge.coveredChars.slice(0, 2).join('')
+          : 'Aa'
+        : undefined;
+      const forgeBadge = wf.forge
+        ? t('fontPicker.forgeBadge', { summary: wf.forge.charsetSummary })
+        : undefined;
       const item: FontOptionItem = {
         key: `ws:${wf.id}`,
         family: fam,
         cssValue: formatFontFamilyCss(fam, wf.fallback ?? 'sans-serif'),
         group: 'project',
-        label: wf.label ?? (builtin ? resolveBuiltinLabel(builtin.displayName[locale], fam) : undefined),
+        badge: forgeBadge,
+        label: wf.forge
+          ? undefined
+          : (wf.label ?? (builtin ? resolveBuiltinLabel(builtin.displayName[locale], fam) : undefined)),
         note: wf.note,
-        sampleText: builtin?.sampleText,
-        searchKeywords: builtin
-          ? [builtin.displayName.en, builtin.displayName['zh-CN'], ...builtin.aliases]
-          : undefined,
+        sampleText: forgeSample ?? builtin?.sampleText,
+        searchKeywords: wf.forge
+          ? ['ai', 'custom', 'forge', wf.forge.skeletonFamily, wf.forge.charsetSummary]
+          : builtin
+            ? [builtin.displayName.en, builtin.displayName['zh-CN'], ...builtin.aliases]
+            : undefined,
         scope: wf.scope,
         workspaceEntry: wf,
       };
@@ -290,7 +306,7 @@ export const FontPicker: React.FC<FontPickerProps> = ({
       committedOnCloseRef.current = false;
       setQuery('');
       setActiveIndex(-1);
-      setRemoveError(null);
+      setActionError(null);
       requestAnimationFrame(() => {
         searchInputRef.current?.focus({ preventScroll: true });
       });
@@ -317,13 +333,28 @@ export const FontPicker: React.FC<FontPickerProps> = ({
     e.stopPropagation();
     if (!onRemoveWorkspaceFont || removingId) return;
     setRemovingId(entry.id);
-    setRemoveError(null);
+    setActionError(null);
     try {
       await onRemoveWorkspaceFont(entry);
     } catch (err) {
-      setRemoveError(err instanceof Error ? err.message : t('fontPicker.removeError'));
+      setActionError(err instanceof Error ? err.message : t('fontPicker.removeError'));
     } finally {
       setRemovingId(null);
+    }
+  };
+
+  const handleExport = async (e: React.MouseEvent, entry: WorkspaceFontEntry) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!onExportWorkspaceFont || exportingId) return;
+    setExportingId(entry.id);
+    setActionError(null);
+    try {
+      await onExportWorkspaceFont(entry);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : t('fontPicker.exportError'));
+    } finally {
+      setExportingId(null);
     }
   };
 
@@ -336,6 +367,11 @@ export const FontPicker: React.FC<FontPickerProps> = ({
   const renderRow = (opt: FontOptionItem, globalIdx: number) => {
     const isSelected = activePrimaryName.toLowerCase() === opt.family.toLowerCase();
     const isHighlighted = globalIdx === activeIndex;
+    const isForged = Boolean(opt.workspaceEntry?.forge);
+    const canExport =
+      Boolean(onExportWorkspaceFont) &&
+      opt.workspaceEntry &&
+      opt.workspaceEntry.kind === 'file';
     const canDelete =
       Boolean(onRemoveWorkspaceFont) &&
       opt.workspaceEntry &&
@@ -368,7 +404,13 @@ export const FontPicker: React.FC<FontPickerProps> = ({
               {opt.family}
             </span>
             {opt.badge || opt.scope ? (
-              <span className="shrink-0 rounded bg-surface-elevated px-1 py-0.2 text-[9.5px] font-medium text-muted-foreground">
+              <span
+                className={`shrink-0 rounded px-1 py-0.2 text-[9.5px] font-medium ${
+                  isForged
+                    ? 'bg-[#e8f0fe] text-[#1a73e8]'
+                    : 'bg-surface-elevated text-muted-foreground'
+                }`}
+              >
                 {opt.badge ?? scopeBadgeLabel(opt.scope)}
               </span>
             ) : null}
@@ -380,13 +422,32 @@ export const FontPicker: React.FC<FontPickerProps> = ({
             <div className="truncate text-[10.5px] text-subtle-foreground">{opt.note}</div>
           ) : null}
         </div>
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1">
           <span
             className="text-[12px] text-muted-foreground"
             style={{ fontFamily: opt.cssValue }}
           >
             {opt.sampleText ?? t('fontPicker.samplePreview')}
           </span>
+          {canExport && opt.workspaceEntry ? (
+            <button
+              type="button"
+              disabled={exportingId === opt.workspaceEntry.id}
+              onClick={(e) => void handleExport(e, opt.workspaceEntry!)}
+              aria-label={t('fontPicker.exportAria', { family: opt.family })}
+              title={t('fontPicker.exportTitle')}
+              className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-subtle-foreground opacity-0 transition-opacity hover:bg-surface-elevated hover:text-foreground group-hover:opacity-100 disabled:opacity-40"
+            >
+              <Icon
+                icon={
+                  exportingId === opt.workspaceEntry.id
+                    ? 'heroicons:arrow-path'
+                    : 'heroicons:arrow-down-tray'
+                }
+                className={`h-3 w-3 ${exportingId === opt.workspaceEntry.id ? 'animate-spin' : ''}`}
+              />
+            </button>
+          ) : null}
           {canDelete && opt.workspaceEntry ? (
             <button
               type="button"
@@ -486,9 +547,9 @@ export const FontPicker: React.FC<FontPickerProps> = ({
           </div>
         </div>
 
-        {removeError ? (
+        {actionError ? (
           <div className="border-b border-danger/20 bg-danger/10 px-3 py-1.5 text-[11px] text-danger">
-            {removeError}
+            {actionError}
           </div>
         ) : null}
 

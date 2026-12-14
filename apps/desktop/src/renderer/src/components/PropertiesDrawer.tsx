@@ -20,6 +20,7 @@ interface PropertiesDrawerProps {
   fontsLoading?: boolean;
   onApplyStyle: (patch: Record<string, string | null>) => void;
   onPreviewStyle?: (patch: Record<string, string> | null) => void;
+  onExportWorkspaceFont?: (font: WorkspaceFontEntry) => Promise<void> | void;
   onRemoveWorkspaceFont?: (font: WorkspaceFontEntry) => Promise<void> | void;
   onResetElement: () => void;
   onToggleLock?: () => void;
@@ -77,6 +78,7 @@ export const PropertiesDrawer: React.FC<PropertiesDrawerProps> = ({
   fontsLoading = false,
   onApplyStyle,
   onPreviewStyle,
+  onExportWorkspaceFont,
   onRemoveWorkspaceFont,
   onResetElement,
   onToggleLock,
@@ -236,6 +238,7 @@ export const PropertiesDrawer: React.FC<PropertiesDrawerProps> = ({
                 onPreviewFont={(cssFontFamily) =>
                   onPreviewStyle?.(cssFontFamily ? { fontFamily: cssFontFamily } : null)
                 }
+                onExportWorkspaceFont={onExportWorkspaceFont}
                 onRemoveWorkspaceFont={onRemoveWorkspaceFont}
               />
             </div>

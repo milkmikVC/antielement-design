@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { strToU8, zipSync } from 'fflate';
 import { WebSocket } from 'ws';
 import {
+  DAEMON_PROTOCOL_VERSION,
   getArtifactArchivePath,
   getArtifactDir,
   getDaemonControlPath,
@@ -2302,7 +2303,7 @@ describe('local daemon server', () => {
     const baseUrl = `http://${daemonA.info.host}:${daemonA.info.port}`;
     expect(typeof daemonA.info.instanceId).toBe('string');
     expect('controlToken' in daemonA.info).toBe(false);
-    expect(daemonA.info.protocolVersion).toBe(2);
+    expect(daemonA.info.protocolVersion).toBe(DAEMON_PROTOCOL_VERSION);
 
     // Public daemon.json must never contain controlToken; private daemon-control.json holds it.
     const rawDaemonJson = await fs.readFile(getDaemonInfoPath(homeDir), 'utf8');

@@ -35,10 +35,25 @@ const BUILTIN_SKELETON_FILES: Record<BuiltinSkeletonId, { file: string; defaultW
 
 let resvgInitPromise: Promise<void> | null = null;
 
+function resolveResvgWasmPath(): string {
+  const envPath = process.env.ANTIELEMENT_RESVG_WASM_PATH?.trim();
+  if (envPath && fs.existsSync(envPath)) {
+    return envPath;
+  }
+  const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+  if (resourcesPath) {
+    const packaged = path.join(resourcesPath, 'font-forge', 'resvg.wasm');
+    if (fs.existsSync(packaged)) {
+      return packaged;
+    }
+  }
+  return require.resolve('@resvg/resvg-wasm/index_bg.wasm');
+}
+
 async function ensureResvgInitialized(): Promise<void> {
   if (!resvgInitPromise) {
     resvgInitPromise = (async () => {
-      const wasmPath = require.resolve('@resvg/resvg-wasm/index_bg.wasm');
+      const wasmPath = resolveResvgWasmPath();
       const wasmBytes = fs.readFileSync(wasmPath);
       await initWasm(wasmBytes);
     })();
@@ -47,8 +62,28 @@ async function ensureResvgInitialized(): Promise<void> {
 }
 
 function resolveDefaultBuiltinFontsDir(): string {
-  // Works from both packages/font-forge/src and packages/font-forge/dist
-  return path.resolve(__dirname, '../../../apps/desktop/src/renderer/src/assets/fonts');
+  const envDir = process.env.ANTIELEMENT_BUILTIN_FONTS_DIR?.trim();
+  if (envDir && fs.existsSync(envDir)) {
+    return envDir;
+  }
+  const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+  if (resourcesPath) {
+    const packaged = path.join(resourcesPath, 'font-forge', 'skeletons');
+    if (fs.existsSync(packaged)) {
+      return packaged;
+    }
+  }
+  // Works from packages/font-forge/src, packages/font-forge/dist, and bundled apps/desktop/out/main
+  const candidates = [
+    path.resolve(__dirname, '../../../apps/desktop/src/renderer/src/assets/fonts'),
+    path.resolve(__dirname, '../../src/renderer/src/assets/fonts'),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return candidates[0]!;
 }
 
 function isFontCollection(font: FontkitFont | FontkitCollection): font is FontkitCollection {

@@ -13,7 +13,7 @@
 | [product/vision.md](./product/vision.md) | 已确立产品边界 | 项目愿景、核心原则与明确的非目标（Non-goals） |
 | [architecture/overview.md](./architecture/overview.md) | 已确立系统架构 | 多 AI 宿主插件（AGY + Codex）+ Shared MCP Runtime + Local Daemon + Electron 独立应用的系统拓扑、组件职责与数据流 |
 | [architecture/artifact-and-protocol.md](./architecture/artifact-and-protocol.md) | 已验证协议契约 (`Current`) | Artifact 目录契约、`DESIGN.md`、`EDITMODE` + `postMessage` 协议、批注 Schema、Daemon API 与 Phase 1 MCP/Skills 契约 |
-| [adr/](./adr/0001-record-architecture-decisions.md) | 已拍板长期决策 (`Accepted`) | 长期架构决策记录（ADR-0001 至 ADR-0005） |
+| [adr/](./adr/0001-record-architecture-decisions.md) | 已拍板长期决策 (`Accepted`) | 长期架构决策记录（ADR-0001 至 ADR-0006） |
 | [planning/roadmap.md](./planning/roadmap.md) | 阶段路线图 | Phase 1（MVP 核心黄金闭环）与 Phase 2（扩展与交付）的优先级与排期 |
 | [planning/implementation-status.md](./planning/implementation-status.md) | 当前代码真值 | 对比文档期望与仓库真实代码状态，禁止把规划或草案写成已实现 |
 | [contributing/documentation.md](./contributing/documentation.md) | 文档治理规范 | 本项目的文档工作流、分类隔离规则、状态标记规范与完成自检清单 |
