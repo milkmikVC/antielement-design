@@ -35,8 +35,8 @@ Accepted（扩展 [ADR-0003](./0003-antigravity-as-sole-ai-brain.md)）
    - 在保留 Antigravity `aux_pane` 一键 `app.sendMessage()` 的同时，于 Electron 桌面端 `NotesDrawer` 提供**一键复制结构化批注 Prompt**，让无 `aux_pane` 的 Codex（及未开侧栏的 Antigravity）同样具备无损批注迭代闭环。
 5. **完整进程与连接治理（防脑裂、自动接管、故障转移）**：
    - 桌面端启用 `app.requestSingleInstanceLock()` 防止同源重复启动；
-   - Local Daemon 启动握手受跨进程排他锁 `~/.antielement-design/daemon.lock`（含死 PID/陈旧锁恢复）保护，`daemon.json`（`0600` 权限）持久化 `instanceId`、`protocolVersion`（当前 `2`）、`mode` 与本地 `controlToken`；`removeDaemonInfo` 双重校验 `pid + instanceId` 防误删；
-   - 新版/新协议应用启动时自动通过 `POST /api/daemon/shutdown`（或对历史无 token 旧版 Daemon 校验身份后温和 `SIGTERM`）优雅接管旧 Daemon；桌面端通过 `fs.watch(daemon.json)` + WebSocket `daemon.replacing`/断线故障转移自动跟随新 Daemon，MCP Proxy 在连接切换瞬间自动重读 `daemon.json` 短退避重试；
+   - Local Daemon 启动握手受跨进程排他锁 `~/.antielement-design/daemon.lock`（含死 PID/陈旧锁恢复）保护；公开服务发现文件 `daemon.json` 仅持久化 `instanceId`、`protocolVersion`（当前 `2`）、`mode` 等非敏感信息，私有 `controlToken` 隔离保存于 `0600` 权限的 `~/.antielement-design/daemon-control.json` 且永不向 MCP Server 或 AI 宿主透出；`removeDaemonInfo` 与 `removeDaemonControlSecret` 均双重校验 `pid + instanceId` 防误删；
+   - 新版/新协议应用启动时自动通过 `POST /api/daemon/shutdown`（先排空在途 HTTP 写请求与项目写锁再释放端口与退出；对历史无 token 旧版 Daemon 仅确认独立 `antielement-daemon` 进程后温和 `SIGTERM`，绝不误杀旧版 Electron 桌面窗口）优雅接管旧 Daemon；桌面端通过 `fs.watch(daemon.json)` + WebSocket `daemon.replacing`/断线故障转移自动跟随新 Daemon，并在重连补存时基于最新版本合并待保存样式（配合 `expectedUpdatedAt` 乐观锁防覆盖）；MCP Proxy 仅对安全可重试场景（发现失败、`503`、读请求及建连前失败）自动重读 `daemon.json` 重试；
    - MCP 客户端按 `instanceId` + 35s 心跳 TTL + PID 存活双重清理，支持同宿主多线程并行与跨宿主 `agent.activity` 隔离，并在接入弹窗内提供可折叠的「本地服务与连接诊断」与一键「重启本地服务」自愈入口。
 
 ## Consequences

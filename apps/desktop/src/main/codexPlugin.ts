@@ -867,54 +867,119 @@ export async function installCodexPlugin(
     };
   }
 
-  // Register (or re-register if root changed) the local marketplace.
+  const codexHome = getCodexHomeDir(userHome, env);
+  const configPath = path.join(codexHome, 'config.toml');
+  const pluginCacheRoot = path.join(
+    codexHome,
+    'plugins',
+    'cache',
+    CODEX_MARKETPLACE_NAME,
+    CODEX_PLUGIN_NAME,
+  );
+
+  // Snapshot existing Codex config & plugin cache BEFORE mutating so a failed upgrade
+  // or reinstall rolls back cleanly instead of leaving the user with no plugin installed.
+  const prevConfigRaw = await fs.readFile(configPath, 'utf8').catch(() => null);
+  const prevCached = await inspectCodexPluginCache(codexHome);
+  const prevParsed = prevConfigRaw !== null ? parseCodexConfigToml(prevConfigRaw) : null;
+  const wasPreviouslyInstalled = Boolean(prevCached?.valid || prevParsed?.pluginEntryFound);
+
+  let backupDir: string | null = null;
+  let backupCacheDir: string | null = null;
+  if (wasPreviouslyInstalled) {
+    try {
+      const stat = await fs.stat(pluginCacheRoot).catch(() => null);
+      if (stat?.isDirectory()) {
+        backupDir = await fs.mkdtemp(path.join(os.tmpdir(), 'antielement-codex-backup-'));
+        backupCacheDir = path.join(backupDir, 'plugin-cache');
+        await fs.cp(pluginCacheRoot, backupCacheDir, { recursive: true, force: true });
+      }
+    } catch {
+      backupCacheDir = null;
+    }
+  }
+
+  const restorePreviousInstallation = async (): Promise<void> => {
+    if (!wasPreviouslyInstalled) {
+      return;
+    }
+    try {
+      if (backupCacheDir) {
+        await fs
+          .rm(pluginCacheRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 })
+          .catch(() => {});
+        await fs.mkdir(path.dirname(pluginCacheRoot), { recursive: true });
+        await fs.cp(backupCacheDir, pluginCacheRoot, { recursive: true, force: true });
+      }
+      if (prevConfigRaw !== null) {
+        await fs.mkdir(path.dirname(configPath), { recursive: true });
+        await fs.writeFile(configPath, prevConfigRaw, 'utf8');
+      }
+    } catch {
+      // Best-effort rollback.
+    }
+  };
+
   try {
-    await runCodexCliCommand(
-      cliPath,
-      ['plugin', 'marketplace', 'add', marketplaceDir, '--json'],
-      { platform, execFileFn: options.execFileFn },
-    );
-  } catch (err) {
-    const msg = formatExecError(err);
-    const alreadyExists = /already\s+(?:exists|configured|registered)/i.test(msg);
-    if (!alreadyExists) {
-      // Retry cleanly by removing any stale marketplace registration with the same name first.
-      await runCodexCliCommand(
-        cliPath,
-        ['plugin', 'marketplace', 'remove', CODEX_MARKETPLACE_NAME],
-        { platform, execFileFn: options.execFileFn },
-      ).catch(() => {});
+    // Register (or re-register if root changed) the local marketplace.
+    try {
       await runCodexCliCommand(
         cliPath,
         ['plugin', 'marketplace', 'add', marketplaceDir, '--json'],
         { platform, execFileFn: options.execFileFn },
       );
+    } catch (err) {
+      const msg = formatExecError(err);
+      const alreadyExists = /already\s+(?:exists|configured|registered)/i.test(msg);
+      if (!alreadyExists) {
+        // Retry cleanly by removing any stale marketplace registration with the same name first.
+        await runCodexCliCommand(
+          cliPath,
+          ['plugin', 'marketplace', 'remove', CODEX_MARKETPLACE_NAME],
+          { platform, execFileFn: options.execFileFn },
+        ).catch(() => {});
+        await runCodexCliCommand(
+          cliPath,
+          ['plugin', 'marketplace', 'add', marketplaceDir, '--json'],
+          { platform, execFileFn: options.execFileFn },
+        );
+      }
+    }
+
+    // Only remove existing installation when upgrading/reinstalling, and roll back if `add` fails.
+    if (wasPreviouslyInstalled) {
+      await runCodexCliCommand(
+        cliPath,
+        ['plugin', 'remove', CODEX_PLUGIN_ID, '--json'],
+        { platform, execFileFn: options.execFileFn },
+      ).catch(() => {});
+    }
+
+    // Install & enable the plugin via official Codex CLI.
+    await runCodexCliCommand(
+      cliPath,
+      ['plugin', 'add', CODEX_PLUGIN_ID, '--json'],
+      { platform, execFileFn: options.execFileFn },
+    );
+
+    const cached = await inspectCodexPluginCache(codexHome);
+    return {
+      ok: true,
+      host: 'codex',
+      mode: 'codex-cli',
+      installPath: cached?.cacheDir ?? marketplaceDir,
+      marketplacePath: marketplaceDir,
+    };
+  } catch (err) {
+    await restorePreviousInstallation();
+    throw err;
+  } finally {
+    if (backupDir) {
+      await fs
+        .rm(backupDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 })
+        .catch(() => {});
     }
   }
-
-  // Best-effort remove existing cached installation so same-version reinstalls refresh cleanly.
-  await runCodexCliCommand(
-    cliPath,
-    ['plugin', 'remove', CODEX_PLUGIN_ID, '--json'],
-    { platform, execFileFn: options.execFileFn },
-  ).catch(() => {});
-
-  // Install & enable the plugin via official Codex CLI.
-  await runCodexCliCommand(
-    cliPath,
-    ['plugin', 'add', CODEX_PLUGIN_ID, '--json'],
-    { platform, execFileFn: options.execFileFn },
-  );
-
-  const codexHome = getCodexHomeDir(userHome, env);
-  const cached = await inspectCodexPluginCache(codexHome);
-  return {
-    ok: true,
-    host: 'codex',
-    mode: 'codex-cli',
-    installPath: cached?.cacheDir ?? marketplaceDir,
-    marketplacePath: marketplaceDir,
-  };
 }
 
 export interface UninstallCodexPluginOptions {
@@ -1020,8 +1085,16 @@ export async function uninstallCodexPlugin(
   } catch (err) {
     const formatted = formatExecError(err);
     if (!/not\s+(?:configured|found|installed)/i.test(formatted)) {
-      marketplaceRemoveError = formatted;
+      marketplaceRemoveError = formatted || 'Failed to remove Codex plugin marketplace.';
     }
+  }
+
+  if (marketplaceRemoveError) {
+    // Do NOT delete the local marketplace folder while Codex still holds a registration pointing to it.
+    return {
+      ok: false,
+      error: marketplaceRemoveError,
+    };
   }
 
   const marketplaceDir = getCodexMarketplaceDir(options.antielementHome);
@@ -1029,12 +1102,6 @@ export async function uninstallCodexPlugin(
     .rm(marketplaceDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 80 })
     .catch(() => {});
 
-  if (marketplaceRemoveError) {
-    return {
-      ok: true,
-      error: marketplaceRemoveError,
-    };
-  }
   return { ok: true };
 }
 

@@ -304,6 +304,8 @@ export interface UpsertArtifactInput {
   designSystemId?: string | null;
   html: string;
   preserveStyleOverrides?: boolean;
+  /** Optional optimistic concurrency check: rejects with 409 VERSION_CONFLICT if disk updatedAt differs. */
+  expectedUpdatedAt?: string;
 }
 
 export interface UpdateArtifactMetaInput {

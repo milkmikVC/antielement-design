@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { strToU8, zipSync } from 'fflate';
 import { WebSocket } from 'ws';
 import {
@@ -2565,5 +2565,165 @@ describe('local daemon server', () => {
       projectId: 'agy-proj',
       phase: 'working',
     });
+  });
+
+  it('drains in-flight artifact/manifest writes before shutdown completes, rejects slow healthz false-stop, and enforces expectedUpdatedAt 409 conflicts', async () => {
+    // 1. P1 #1: Graceful takeover waits for an in-flight slow manifest write so no .tmp or missing manifest entry occurs.
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'antielement-drain-test-'));
+    tempDirs.push(homeDir);
+    const daemon = await startDaemon({ port: 0, homeDir, mode: 'standalone' });
+    daemons.push(daemon);
+    const baseUrl = `http://${daemon.info.host}:${daemon.info.port}`;
+
+    const createProj = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'drain-proj', name: 'Drain Project' }),
+    });
+    expect(createProj.status).toBe(201);
+
+    // Verify P1 #2 backend support: expectedUpdatedAt rejects stale writes with 409 VERSION_CONFLICT.
+    const putV1 = await fetch(`${baseUrl}/api/projects/drain-proj/artifacts/ver-test`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'V1', html: '<html><body>V1</body></html>' }),
+    });
+    expect(putV1.status).toBe(200);
+    const v1Json = (await putV1.json()) as { meta: { updatedAt: string } };
+
+    // Ensure timestamp advances before V2 write.
+    await new Promise((r) => setTimeout(r, 15));
+    const putV2 = await fetch(`${baseUrl}/api/projects/drain-proj/artifacts/ver-test`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'V2',
+        html: '<html><body>V2</body></html>',
+        expectedUpdatedAt: v1Json.meta.updatedAt,
+      }),
+    });
+    expect(putV2.status).toBe(200);
+
+    const stalePut = await fetch(`${baseUrl}/api/projects/drain-proj/artifacts/ver-test`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Stale',
+        html: '<html><body>Stale</body></html>',
+        expectedUpdatedAt: v1Json.meta.updatedAt,
+      }),
+    });
+    expect(stalePut.status).toBe(409);
+    expect(await stalePut.json()).toMatchObject({ code: 'VERSION_CONFLICT' });
+
+    // Simulate a 350ms delay on writing manifest.json during an artifact creation, then request takeover mid-write.
+    const realRename = fs.rename.bind(fs);
+    const manifestPath = path.join(homeDir, 'projects', 'drain-proj', 'manifest.json');
+    const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async (oldPath, newPath) => {
+      if (String(newPath) === manifestPath) {
+        await new Promise((r) => setTimeout(r, 350));
+      }
+      return realRename(oldPath, newPath);
+    });
+
+    try {
+      const writePromise = fetch(`${baseUrl}/api/projects/drain-proj/artifacts/slow-art`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Slow Write Artifact',
+          html: '<!doctype html><html><body>Slow Write</body></html>',
+        }),
+      });
+
+      await new Promise((r) => setTimeout(r, 50));
+      const shutdownStart = Date.now();
+      const shutdownPromise = requestDaemonShutdown(daemon.info, {
+        homeDir,
+        reason: 'upgrade-takeover',
+        timeoutMs: 4000,
+      });
+
+      // While draining, new non-healthz requests are rejected with 503.
+      await new Promise((r) => setTimeout(r, 40));
+      const rejectedWhileDraining = await fetch(`${baseUrl}/api/projects`).catch(() => null);
+      if (rejectedWhileDraining) {
+        expect(rejectedWhileDraining.status).toBe(503);
+      }
+
+      const [writeRes, stopRes] = await Promise.all([writePromise, shutdownPromise]);
+      const shutdownElapsed = Date.now() - shutdownStart;
+
+      expect(writeRes.status).toBe(200);
+      expect(stopRes.stopped).toBe(true);
+      expect(stopRes.method).toBe('http-shutdown');
+      expect(shutdownElapsed).toBeGreaterThanOrEqual(250);
+
+      // Verify manifest.json recorded slow-art, index.html exists, and NO orphaned .tmp files remain.
+      const diskManifest = JSON.parse(await fs.readFile(manifestPath, 'utf8')) as ProjectManifest;
+      expect(diskManifest.artifacts.some((a) => a.id === 'slow-art')).toBe(true);
+      const htmlOnDisk = await fs.readFile(
+        path.join(homeDir, 'projects', 'drain-proj', 'artifacts', 'slow-art', 'index.html'),
+        'utf8',
+      );
+      expect(htmlOnDisk).toContain('Slow Write');
+      const projectEntries = await fs.readdir(path.join(homeDir, 'projects', 'drain-proj'));
+      expect(projectEntries.some((f) => f.endsWith('.tmp'))).toBe(false);
+    } finally {
+      renameSpy.mockRestore();
+    }
+
+    // 2. P1 #3: Slow /healthz (480ms) on a live Daemon must NEVER be mistaken as stopped.
+    const slowServer = http.createServer((req, res) => {
+      if (req.method === 'POST' && req.url === '/api/daemon/shutdown') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      if (req.method === 'GET' && req.url === '/healthz') {
+        setTimeout(() => {
+          if (!res.writableEnded) {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(
+              JSON.stringify({
+                ok: true,
+                service: 'antielement-daemon',
+                pid: process.pid,
+                protocolVersion: 2,
+                instanceId: 'slow-live-inst',
+                uptimeMs: 500,
+              }),
+            );
+          }
+        }, 480);
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => slowServer.listen(0, '127.0.0.1', () => resolve()));
+    const slowPort = (slowServer.address() as net.AddressInfo).port;
+    try {
+      const slowStop = await requestDaemonShutdown(
+        {
+          host: '127.0.0.1',
+          port: slowPort,
+          pid: process.pid,
+          startedAt: new Date().toISOString(),
+          version: '0.1.6',
+          protocolVersion: 2,
+          instanceId: 'slow-live-inst',
+        },
+        {
+          controlToken: 'test-token',
+          timeoutMs: 900,
+        },
+      );
+      expect(slowStop.stopped).toBe(false);
+      expect(slowStop.method).toBe('failed');
+    } finally {
+      slowServer.closeAllConnections?.();
+      await new Promise<void>((resolve) => slowServer.close(() => resolve()));
+    }
   });
 });

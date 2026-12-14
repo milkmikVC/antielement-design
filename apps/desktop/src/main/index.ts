@@ -780,6 +780,43 @@ interface InternalProbeResult {
   health?: DaemonHealthPayload;
 }
 
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return false;
+  }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    return code === 'EPERM';
+  }
+}
+
+function isConnRefusedError(err: unknown): boolean {
+  const queue: unknown[] = [err];
+  const seen = new Set<unknown>();
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    if (!cur || seen.has(cur)) continue;
+    seen.add(cur);
+    if (typeof cur === 'object') {
+      const obj = cur as { code?: unknown; name?: unknown; message?: unknown; cause?: unknown };
+      if (obj.name === 'TimeoutError' || obj.name === 'AbortError') {
+        return false;
+      }
+      if (obj.code === 'ECONNREFUSED' || obj.code === 'ENOTFOUND' || obj.code === 'EHOSTUNREACH') {
+        return true;
+      }
+      if (typeof obj.message === 'string' && /\bECONNREFUSED\b/i.test(obj.message)) {
+        return true;
+      }
+      if (obj.cause) queue.push(obj.cause);
+    }
+  }
+  return false;
+}
+
 async function probeDaemonStatusInternal(opts?: {
   forceProcessProbe?: boolean;
 }): Promise<InternalProbeResult> {
@@ -819,16 +856,19 @@ async function probeDaemonStatusInternal(opts?: {
   const safeInfo = sanitizeDaemonInfoForRenderer(info);
   const baseUrl = `http://${info.host}:${info.port}`;
 
+  // Step 1: Strictly isolate liveness check (/healthz) from business API fetches (/api/projects).
+  let healthJson: DaemonHealthPayload;
   try {
     const healthRes = await fetch(`${baseUrl}/healthz`, {
-      signal: AbortSignal.timeout(600),
+      signal: AbortSignal.timeout(1_200),
     });
     if (!healthRes.ok) {
+      const aliveByPid = isPidAlive(info.pid);
       return {
-        daemonAlive: false,
+        daemonAlive: aliveByPid,
         rawInfo: info,
         snapshot: {
-          state: 'disconnected',
+          state: aliveByPid ? 'error' : 'disconnected',
           daemonInfo: safeInfo,
           diagnostics: buildDisconnectedDiagnostics(),
           projects: [],
@@ -838,7 +878,7 @@ async function probeDaemonStatusInternal(opts?: {
       };
     }
 
-    const healthJson = (await healthRes.json()) as DaemonHealthPayload;
+    healthJson = (await healthRes.json()) as DaemonHealthPayload;
     if (!isAntielementDaemonHealthPayload(healthJson)) {
       return {
         daemonAlive: false,
@@ -853,18 +893,39 @@ async function probeDaemonStatusInternal(opts?: {
         },
       };
     }
+  } catch (error) {
+    // If /healthz timed out (not ECONNREFUSED) while the PID is still alive, fail-closed:
+    // keep daemonAlive = true so ensureDaemonRunning NEVER launches a second Daemon.
+    const aliveUnknown = !isConnRefusedError(error) && isPidAlive(info.pid);
+    return {
+      daemonAlive: aliveUnknown,
+      rawInfo: info,
+      snapshot: {
+        state: aliveUnknown ? 'error' : 'disconnected',
+        daemonInfo: safeInfo,
+        diagnostics: buildDisconnectedDiagnostics(),
+        projects: [],
+        hosts: await probeAllHostsStatus(emptyDaemonMcpHealth(), opts),
+        error: error instanceof Error ? error.message : 'Daemon unreachable',
+      },
+    };
+  }
 
-    const diagnostics = buildConnectedDiagnostics(info, healthJson);
+  // Step 2: /healthz confirmed an alive Antielement Daemon. Any subsequent /api/projects timeout
+  // or error MUST keep daemonAlive = true so we never start a duplicate Daemon.
+  const diagnostics = buildConnectedDiagnostics(info, healthJson);
+  const hostsPromise = probeAllHostsStatus(
+    {
+      mcpLastSeenAt: healthJson.mcpLastSeenAt ?? null,
+      mcpHosts: healthJson.mcpHosts ?? null,
+    },
+    opts,
+  );
+  try {
     const [hosts, projectsRes] = await Promise.all([
-      probeAllHostsStatus(
-        {
-          mcpLastSeenAt: healthJson.mcpLastSeenAt ?? null,
-          mcpHosts: healthJson.mcpHosts ?? null,
-        },
-        opts,
-      ),
+      hostsPromise,
       fetch(`${baseUrl}/api/projects`, {
-        signal: AbortSignal.timeout(600),
+        signal: AbortSignal.timeout(2_500),
       }),
     ]);
     if (!projectsRes.ok) {
@@ -897,16 +958,18 @@ async function probeDaemonStatusInternal(opts?: {
       },
     };
   } catch (error) {
+    const hosts = await hostsPromise.catch(() => probeAllHostsStatus(emptyDaemonMcpHealth(), opts));
     return {
-      daemonAlive: false,
+      daemonAlive: true,
       rawInfo: info,
+      health: healthJson,
       snapshot: {
-        state: 'disconnected',
+        state: 'error',
         daemonInfo: safeInfo,
-        diagnostics: buildDisconnectedDiagnostics(),
+        diagnostics,
         projects: [],
-        hosts: await probeAllHostsStatus(emptyDaemonMcpHealth(), opts),
-        error: error instanceof Error ? error.message : 'Daemon unreachable',
+        hosts,
+        error: error instanceof Error ? error.message : 'Daemon /api/projects timed out',
       },
     };
   }
@@ -987,6 +1050,13 @@ async function ensureDaemonRunning(opts?: {
 
     try {
       const existing = await probeDaemonStatusInternal({ forceProcessProbe: true });
+      if (existing.daemonAlive && existing.rawInfo && !existing.health) {
+        // PID is alive but /healthz timed out or errored -> status unknown; NEVER start a duplicate Daemon.
+        return {
+          ...existing.snapshot,
+          ...(opts?.forceRestart ? { restarted: false } : {}),
+        };
+      }
       if (existing.daemonAlive && existing.health && existing.rawInfo) {
         const decision = shouldTakeOverDaemon(existing.health, {
           protocolVersion: DAEMON_PROTOCOL_VERSION,
@@ -1013,7 +1083,7 @@ async function ensureDaemonRunning(opts?: {
             reason: opts?.forceRestart ? 'user-restart' : decision.reason ?? 'upgrade-takeover',
             replacedByVersion: APP_VERSION,
             allowLegacySigterm: true,
-            timeoutMs: 2_500,
+            timeoutMs: 6_000,
           });
           if (!stopResult.stopped) {
             // Existing Daemon did not exit cleanly — NEVER start a second Daemon alongside it.

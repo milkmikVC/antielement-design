@@ -98,5 +98,21 @@ describe('sanitizeErrorForUser', () => {
     const refusedZh = sanitizeErrorForUser('Daemon rejected graceful shutdown (HTTP 403).', 'setup', 'zh-CN');
     expect(refusedZh.message).toContain('未能自动重启');
     expect(refusedZh.message).not.toContain('403');
+
+    const conflictEn = sanitizeErrorForUser(
+      'Artifact "landing" was modified concurrently on disk (version conflict).',
+      'save',
+      'en',
+    );
+    expect(conflictEn.message).toContain('updated externally');
+    expect(conflictEn.message).not.toContain('archived');
+
+    const conflictZh = sanitizeErrorForUser(
+      'Artifact "landing" was modified concurrently on disk (version conflict).',
+      'save',
+      'zh-CN',
+    );
+    expect(conflictZh.message).toContain('已被外部更新');
+    expect(conflictZh.message).not.toContain('归档');
   });
 });

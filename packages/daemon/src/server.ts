@@ -79,6 +79,7 @@ import {
   upsertArtifactLocks,
   upsertDesignSystem,
   upsertDesignSystemPackage,
+  waitForPendingProjectLocks,
   writeDaemonControlSecret,
   writeDaemonInfo,
   writeStudioSettings,
@@ -111,6 +112,8 @@ export interface StartDaemonOptions {
   mode?: DaemonRunMode;
   /** Heartbeat staleness TTL for MCP clients (defaults to 35000ms). */
   mcpClientTtlMs?: number;
+  /** Maximum time (ms) `close()` waits for in-flight HTTP writes & project locks to drain. */
+  drainTimeoutMs?: number;
   /** Optional callback invoked when an authorized peer requests graceful shutdown via /api/daemon/shutdown. */
   onExternalShutdown?: (reason: string) => void;
 }
@@ -124,6 +127,7 @@ export interface DaemonHealthPayload {
   protocolVersion?: number;
   instanceId?: string;
   mode?: DaemonRunMode;
+  draining?: boolean;
   startedAt?: string;
   uptimeMs: number;
   mcpLastSeenAt?: string | null;
@@ -241,6 +245,40 @@ async function inspectProcessCommandLine(pid: number): Promise<string | null> {
   }
 }
 
+function isDaemonPortClosedError(err: unknown): boolean {
+  const queue: unknown[] = [err];
+  const seen = new Set<unknown>();
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    if (!cur || seen.has(cur)) {
+      continue;
+    }
+    seen.add(cur);
+    if (typeof cur === 'object') {
+      const obj = cur as { code?: unknown; name?: unknown; message?: unknown; cause?: unknown };
+      if (obj.name === 'TimeoutError' || obj.name === 'AbortError') {
+        return false;
+      }
+      if (typeof obj.code === 'string') {
+        if (
+          obj.code === 'ECONNREFUSED' ||
+          obj.code === 'ENOTFOUND' ||
+          obj.code === 'EHOSTUNREACH'
+        ) {
+          return true;
+        }
+      }
+      if (typeof obj.message === 'string' && /\bECONNREFUSED\b/i.test(obj.message)) {
+        return true;
+      }
+      if (obj.cause) {
+        queue.push(obj.cause);
+      }
+    }
+  }
+  return false;
+}
+
 async function waitForDaemonStopped(
   info: Pick<DaemonInfo, 'host' | 'port' | 'instanceId'>,
   timeoutMs: number,
@@ -248,19 +286,33 @@ async function waitForDaemonStopped(
   const deadline = Date.now() + Math.max(200, timeoutMs);
   const url = `http://${info.host}:${info.port}/healthz`;
   while (Date.now() < deadline) {
-    try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(250) });
-      if (!res.ok) {
-        return true;
-      }
-      const json = (await res.json().catch(() => null)) as { instanceId?: string } | null;
-      if (info.instanceId && json?.instanceId && json.instanceId !== info.instanceId) {
-        return true;
-      }
-    } catch {
-      return true;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      break;
     }
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    const perProbeTimeout = Math.min(1_000, Math.max(200, remaining));
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(perProbeTimeout) });
+      if (res.ok) {
+        const json = (await res.json().catch(() => null)) as Partial<DaemonHealthPayload> | null;
+        if (json && !isAntielementDaemonHealthPayload(json)) {
+          return true;
+        }
+        if (info.instanceId && json?.instanceId && json.instanceId !== info.instanceId) {
+          return true;
+        }
+      }
+      // Non-2xx (e.g. 503 draining or 500 under load) or matching live instance -> still running.
+    } catch (err) {
+      // ONLY treat definitive port-closed errors (ECONNREFUSED) as stopped; NEVER timeouts!
+      if (isDaemonPortClosedError(err)) {
+        return true;
+      }
+    }
+    const sleepMs = Math.min(60, Math.max(0, deadline - Date.now()));
+    if (sleepMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, sleepMs));
+    }
   }
   return false;
 }
@@ -276,7 +328,7 @@ export async function requestDaemonShutdown(
   info: DaemonInfo,
   options: RequestDaemonShutdownOptions = {},
 ): Promise<RequestDaemonShutdownResult> {
-  const timeoutMs = Math.max(400, options.timeoutMs ?? 2_500);
+  const timeoutMs = Math.max(400, options.timeoutMs ?? 6_000);
   const baseUrl = `http://${info.host}:${info.port}`;
 
   let resolvedToken = options.controlToken?.trim() || null;
@@ -1128,6 +1180,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
         protocolVersion: DAEMON_PROTOCOL_VERSION,
         instanceId,
         mode: runMode,
+        ...(shuttingDown ? { draining: true } : {}),
         startedAt: info?.startedAt ?? new Date(startedAtMs).toISOString(),
         uptimeMs: Date.now() - startedAtMs,
         mcpLastSeenAt: lastMcpSeenAt,
@@ -1975,8 +2028,15 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
     sendJson(res, 404, { error: 'Not found' });
   };
 
+  const drainTimeoutMs = Math.max(500, options.drainTimeoutMs ?? 10_000);
+  const inFlightRequests = new Set<Promise<void>>();
+
   const server = http.createServer((req, res) => {
-    void handleRequest(req, res).catch((error) => {
+    const rawPathname = (req.url ?? '/').split('?')[0];
+    const shouldTrackForDrain =
+      rawPathname !== '/healthz' && rawPathname !== '/api/daemon/shutdown';
+
+    const task = handleRequest(req, res).catch((error) => {
       const errMcpHost = parseMcpClientHost(req.headers);
       const liveAct = errMcpHost ? getLiveAgentActivity({ host: errMcpHost }) : null;
       if (errMcpHost && liveAct && liveAct.phase === 'working') {
@@ -1989,7 +2049,14 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
           message: error instanceof Error ? error.message : 'Operation failed',
         });
       }
-      if (error instanceof StoreError || error instanceof HttpRequestError) {
+      if (error instanceof StoreError) {
+        sendJson(res, error.statusCode, {
+          error: error.message,
+          ...(error.code ? { code: error.code } : {}),
+        });
+        return;
+      }
+      if (error instanceof HttpRequestError) {
         sendJson(res, error.statusCode, { error: error.message });
         return;
       }
@@ -1997,6 +2064,15 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
         error: error instanceof Error ? error.message : 'Internal server error',
       });
     });
+
+    if (shouldTrackForDrain) {
+      inFlightRequests.add(task);
+      void task.finally(() => {
+        inFlightRequests.delete(task);
+      });
+    } else {
+      void task;
+    }
   });
 
   const candidates = buildPortCandidates(requestedPort, portFallbackCount);
@@ -2083,39 +2159,67 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
   await writeDaemonControlSecret({ pid: process.pid, instanceId, controlToken }, homeDir);
   await writeDaemonInfo(info, homeDir);
 
-  let closed = false;
-  const close = async (): Promise<void> => {
-    if (closed) {
-      return;
+  let closePromise: Promise<void> | null = null;
+  const close = (): Promise<void> => {
+    if (closePromise) {
+      return closePromise;
     }
-    closed = true;
     shuttingDown = true;
-    clearInterval(pruneTimer);
+    closePromise = (async () => {
+      clearInterval(pruneTimer);
 
-    for (const entry of activitiesByKey.values()) {
-      clearTimeout(entry.timer);
-    }
-    activitiesByKey.clear();
-
-    await Promise.all([
-      removeDaemonInfo(process.pid, homeDir, instanceId),
-      removeDaemonControlSecret(process.pid, homeDir, instanceId),
-    ]);
-
-    if (wss) {
-      for (const client of wss.clients) {
-        client.terminate();
+      // Drain all in-flight HTTP write handlers and project write locks BEFORE closing sockets
+      // or removing discovery files, so an active artifact/manifest write never gets truncated.
+      const drainDeadline = Date.now() + drainTimeoutMs;
+      while (inFlightRequests.size > 0 && Date.now() < drainDeadline) {
+        const remaining = drainDeadline - Date.now();
+        if (remaining <= 0) {
+          break;
+        }
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        const timedOut = await Promise.race([
+          Promise.allSettled([...inFlightRequests]).then(() => false),
+          new Promise<boolean>((resolve) => {
+            timer = setTimeout(() => resolve(true), remaining);
+            timer.unref?.();
+          }),
+        ]);
+        if (timer) {
+          clearTimeout(timer);
+        }
+        if (timedOut) {
+          break;
+        }
       }
-      await new Promise<void>((resolve) => {
-        wss?.close(() => resolve());
+      const lockRemaining = Math.max(100, drainDeadline - Date.now());
+      await waitForPendingProjectLocks(homeDir, lockRemaining);
+
+      for (const entry of activitiesByKey.values()) {
+        clearTimeout(entry.timer);
+      }
+      activitiesByKey.clear();
+
+      await Promise.all([
+        removeDaemonInfo(process.pid, homeDir, instanceId),
+        removeDaemonControlSecret(process.pid, homeDir, instanceId),
+      ]);
+
+      if (wss) {
+        for (const client of wss.clients) {
+          client.terminate();
+        }
+        await new Promise<void>((resolve) => {
+          wss?.close(() => resolve());
+        });
+      }
+
+      server.closeAllConnections?.();
+
+      await new Promise<void>((resolve, reject) => {
+        server.close((err) => (err ? reject(err) : resolve()));
       });
-    }
-
-    server.closeAllConnections?.();
-
-    await new Promise<void>((resolve, reject) => {
-      server.close((err) => (err ? reject(err) : resolve()));
-    });
+    })();
+    return closePromise;
   };
   closeHandle = close;
 

@@ -202,6 +202,8 @@ interface LocalizedPatternCopy {
   lockedSuggestion: string;
   archivedMessage: string;
   archivedSuggestion: string;
+  conflictMessage: string;
+  conflictSuggestion: string;
   permissionMessage: string;
   permissionSuggestion: string;
   diskFullMessage: string;
@@ -227,6 +229,8 @@ const PATTERN_COPY_BY_LOCALE: Record<SupportedLocale, LocalizedPatternCopy> = {
     lockedSuggestion: 'Use the lock toggle on the canvas or home card to unlock it.',
     archivedMessage: 'This artifact is archived and compressed on disk.',
     archivedSuggestion: 'Unarchive it from Home before opening or editing.',
+    conflictMessage: 'This artifact was updated externally while your edits were being saved.',
+    conflictSuggestion: 'Try saving again to merge your style changes with the latest version.',
     permissionMessage: 'Access to the requested location is restricted.',
     permissionSuggestion: 'Choose a writable folder such as Downloads or Desktop and try again.',
     diskFullMessage: 'There is not enough free storage space to complete this action.',
@@ -254,6 +258,8 @@ const PATTERN_COPY_BY_LOCALE: Record<SupportedLocale, LocalizedPatternCopy> = {
     lockedSuggestion: '请在画布右上角或首页卡片菜单中点击解锁图标后再试。',
     archivedMessage: '该设计稿已归档压缩存储。',
     archivedSuggestion: '请先在首页取消归档恢复后再打开或编辑。',
+    conflictMessage: '该设计稿在保存期间已被外部更新。',
+    conflictSuggestion: '请重试保存，系统将自动把样式修改合并到最新版本。',
     permissionMessage: '没有权限访问目标位置。',
     permissionSuggestion: '请选择“下载”或“桌面”等可写文件夹后重试。',
     diskFullMessage: '可用磁盘空间不足，无法完成此操作。',
@@ -318,7 +324,15 @@ export function sanitizeErrorForUser(
     };
   }
 
-  if (/\b(409|archived)\b/.test(raw)) {
+  if (/version conflict|modified concurrently/.test(raw)) {
+    return {
+      title: base.title,
+      message: patternCopy.conflictMessage,
+      suggestion: patternCopy.conflictSuggestion,
+    };
+  }
+
+  if (/\barchived\b/.test(raw) || (/\b409\b/.test(raw) && !/conflict/.test(raw))) {
     return {
       title: base.title,
       message: patternCopy.archivedMessage,

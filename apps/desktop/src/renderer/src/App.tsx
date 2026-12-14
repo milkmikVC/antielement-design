@@ -92,6 +92,9 @@ import {
 import {
   decideArtifactActionOnClientOrSelectionChange,
   makeArtifactKey,
+  mergePendingStyleOps,
+  persistStyleEditsSafely,
+  type PendingStyleOp,
 } from './lib/daemonReconnect';
 import { sanitizeErrorForUser, type UserFacingError } from './lib/errorSanitizer';
 import { buildFullWindowHtml, buildFullWindowHtmlBatch } from './lib/singleCanvasRuntime';
@@ -262,23 +265,22 @@ export const App: React.FC = () => {
     artifactId: string;
     frameId: string;
   } | null>(null);
-  const pendingStyleOpsRef = useRef<
-    Map<
-      string,
-      {
-        projectId: string;
-        artifactId: string;
-        frameId: string;
-        selector: string;
-        patch: Record<string, string | null>;
-        reset: boolean;
-      }
-    >
-  >(new Map());
+  const pendingStyleOpsRef = useRef<Map<string, PendingStyleOp>>(new Map());
+  const unpersistedStyleOpsRef = useRef<Map<string, PendingStyleOp>>(new Map());
+  const styleEditSeqRef = useRef(0);
   const saveTimerRef = useRef<number | null>(null);
   const loadedArtifactKeyRef = useRef<string | null>(null);
   const hasUnsavedStyleEditsRef = useRef(false);
   const persistSeqRef = useRef(0);
+  const lastSyncedDiskRef = useRef<{
+    projectId: string;
+    artifactId: string;
+    updatedAt: string;
+    html: string;
+  } | null>(null);
+  const persistLatestHtmlRef = useRef<
+    ((opts?: { rebaseFromServer?: boolean }) => Promise<void>) | null
+  >(null);
   const lastSelfSavedRef = useRef<{
     projectId: string;
     artifactId: string;
@@ -853,6 +855,8 @@ export const App: React.FC = () => {
       if (!selectedProjectId || !selectedArtifactId) {
         loadedArtifactKeyRef.current = null;
         hasUnsavedStyleEditsRef.current = false;
+        unpersistedStyleOpsRef.current.clear();
+        lastSyncedDiskRef.current = null;
         setArtifactDetail(null);
         setDsState(null);
         setActiveDsDoc(null);
@@ -880,6 +884,7 @@ export const App: React.FC = () => {
           saveTimerRef.current = null;
         }
         pendingStyleOpsRef.current.clear();
+        unpersistedStyleOpsRef.current.clear();
         styleUndoBaselineRef.current = null;
         hasUnsavedStyleEditsRef.current = false;
         persistSeqRef.current += 1;
@@ -889,6 +894,12 @@ export const App: React.FC = () => {
           setHistoryCounts({ undo: 0, redo: 0 });
         }
         setArtifactDetail(detail);
+        lastSyncedDiskRef.current = {
+          projectId: selectedProjectId,
+          artifactId: selectedArtifactId,
+          updatedAt: detail.meta.updatedAt,
+          html: detail.html,
+        };
         latestHtmlRef.current = {
           projectId: selectedProjectId,
           artifactId: selectedArtifactId,
@@ -1100,6 +1111,14 @@ export const App: React.FC = () => {
                   : p,
               ),
             );
+            return;
+          }
+          if (
+            hasUnsavedStyleEditsRef.current ||
+            pendingStyleOpsRef.current.size > 0 ||
+            unpersistedStyleOpsRef.current.size > 0
+          ) {
+            void persistLatestHtmlRef.current?.({ rebaseFromServer: true });
             return;
           }
           void loadArtifact({ preserveState: true });
@@ -1852,6 +1871,16 @@ export const App: React.FC = () => {
     if (!snap || pendingStyleOpsRef.current.size === 0) {
       return;
     }
+    const mergedUnpersisted = mergePendingStyleOps(
+      unpersistedStyleOpsRef.current.values(),
+      pendingStyleOpsRef.current.values(),
+      { projectId: snap.projectId, artifactId: snap.artifactId },
+    );
+    unpersistedStyleOpsRef.current.clear();
+    for (const op of mergedUnpersisted) {
+      unpersistedStyleOpsRef.current.set(`${op.frameId}::${op.selector}`, op);
+    }
+
     let nextHtml = snap.html;
     for (const op of pendingStyleOpsRef.current.values()) {
       if (op.projectId !== snap.projectId || op.artifactId !== snap.artifactId) {
@@ -1888,59 +1917,99 @@ export const App: React.FC = () => {
     latestHtmlRef.current = { ...snap, html: nextHtml };
   }, []);
 
-  const persistLatestHtml = useCallback(async () => {
-    flushPendingStyleOpsToLatestHtml();
-    const snap = latestHtmlRef.current;
-    const activeClient = clientRef.current;
-    if (!activeClient || !snap) {
-      return;
-    }
-    if (saveTimerRef.current !== null) {
-      window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
-    const saveSeq = ++persistSeqRef.current;
-    setSaveState('saving');
-    setSaveError(null);
-    try {
-      const mutationId = beginSelfMutation();
-      const saved = await activeClient.upsertArtifact(
-        snap.projectId,
-        snap.artifactId,
-        {
-          html: snap.html,
-        },
-        { mutationId },
+  const persistLatestHtml = useCallback(
+    async (opts?: { rebaseFromServer?: boolean }) => {
+      const editVersionAtStart = styleEditSeqRef.current;
+      flushPendingStyleOpsToLatestHtml();
+      const snap = latestHtmlRef.current;
+      const activeClient = clientRef.current;
+      if (!activeClient || !snap) {
+        return;
+      }
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      const saveSeq = ++persistSeqRef.current;
+      const styleOps = mergePendingStyleOps(
+        unpersistedStyleOpsRef.current.values(),
+        [],
+        { projectId: snap.projectId, artifactId: snap.artifactId },
       );
-      lastSelfSavedRef.current = {
-        projectId: snap.projectId,
-        artifactId: snap.artifactId,
-        updatedAt: saved.meta.updatedAt,
-      };
-      const stillCurrentAndClean =
-        persistSeqRef.current === saveSeq &&
-        latestHtmlRef.current?.projectId === snap.projectId &&
-        latestHtmlRef.current?.artifactId === snap.artifactId &&
-        latestHtmlRef.current?.html === snap.html &&
-        pendingStyleOpsRef.current.size === 0 &&
-        saveTimerRef.current === null;
-      if (stillCurrentAndClean) {
-        hasUnsavedStyleEditsRef.current = false;
-        setSaveState('saved');
+      const diskBase =
+        lastSyncedDiskRef.current &&
+        lastSyncedDiskRef.current.projectId === snap.projectId &&
+        lastSyncedDiskRef.current.artifactId === snap.artifactId
+          ? lastSyncedDiskRef.current
+          : null;
+
+      setSaveState('saving');
+      setSaveError(null);
+      try {
+        const result = await persistStyleEditsSafely({
+          client: activeClient,
+          projectId: snap.projectId,
+          artifactId: snap.artifactId,
+          localHtml: snap.html,
+          localBaseUpdatedAt: diskBase?.updatedAt ?? null,
+          localBaseHtml: diskBase?.html ?? snap.html,
+          styleOps,
+          rebaseFromServer: Boolean(opts?.rebaseFromServer),
+          beginSelfMutation,
+        });
+        lastSelfSavedRef.current = {
+          projectId: snap.projectId,
+          artifactId: snap.artifactId,
+          updatedAt: result.meta.updatedAt,
+        };
+        lastSyncedDiskRef.current = {
+          projectId: snap.projectId,
+          artifactId: snap.artifactId,
+          updatedAt: result.meta.updatedAt,
+          html: result.finalHtml,
+        };
+        const stillSameArtifact =
+          latestHtmlRef.current?.projectId === snap.projectId &&
+          latestHtmlRef.current?.artifactId === snap.artifactId;
+        if (result.rebased && result.remoteDetail && stillSameArtifact) {
+          latestHtmlRef.current = {
+            projectId: snap.projectId,
+            artifactId: snap.artifactId,
+            html: result.finalHtml,
+          };
+          setArtifactDetail({
+            ...result.remoteDetail,
+            html: result.finalHtml,
+            meta: result.meta,
+          });
+        }
+        const stillCurrentAndClean =
+          persistSeqRef.current === saveSeq &&
+          styleEditSeqRef.current === editVersionAtStart &&
+          stillSameArtifact &&
+          pendingStyleOpsRef.current.size === 0 &&
+          saveTimerRef.current === null;
+        if (stillCurrentAndClean) {
+          unpersistedStyleOpsRef.current.clear();
+          hasUnsavedStyleEditsRef.current = false;
+          setSaveState('saved');
+        }
+      } catch (err) {
+        console.error('Failed to persist artifact edits:', err);
+        const stillCurrent =
+          persistSeqRef.current === saveSeq &&
+          latestHtmlRef.current?.projectId === snap.projectId &&
+          latestHtmlRef.current?.artifactId === snap.artifactId;
+        if (stillCurrent) {
+          hasUnsavedStyleEditsRef.current = true;
+          setSaveState('error');
+          setSaveError(sanitizeErrorForUser(err, 'save', localeRef.current).message);
+        }
       }
-    } catch (err) {
-      console.error('Failed to persist artifact edits:', err);
-      const stillCurrent =
-        persistSeqRef.current === saveSeq &&
-        latestHtmlRef.current?.projectId === snap.projectId &&
-        latestHtmlRef.current?.artifactId === snap.artifactId;
-      if (stillCurrent) {
-        hasUnsavedStyleEditsRef.current = true;
-        setSaveState('error');
-        setSaveError(sanitizeErrorForUser(err, 'save', localeRef.current).message);
-      }
-    }
-  }, [flushPendingStyleOpsToLatestHtml, beginSelfMutation]);
+    },
+    [flushPendingStyleOpsToLatestHtml, beginSelfMutation],
+  );
+  persistLatestHtmlRef.current = persistLatestHtml;
 
   useEffect(() => {
     const action = decideArtifactActionOnClientOrSelectionChange({
@@ -1949,12 +2018,15 @@ export const App: React.FC = () => {
       selectedArtifactId,
       loadedArtifactKey: loadedArtifactKeyRef.current,
       hasUnsavedEdits: hasUnsavedStyleEditsRef.current,
-      hasPendingStyleOps: pendingStyleOpsRef.current.size > 0,
+      hasPendingStyleOps:
+        pendingStyleOpsRef.current.size > 0 || unpersistedStyleOpsRef.current.size > 0,
       hasPendingSaveTimer: saveTimerRef.current !== null,
     });
     if (action === 'clear') {
       loadedArtifactKeyRef.current = null;
       hasUnsavedStyleEditsRef.current = false;
+      unpersistedStyleOpsRef.current.clear();
+      lastSyncedDiskRef.current = null;
       setArtifactDetail(null);
       setDsState(null);
       setActiveDsDoc(null);
@@ -1964,15 +2036,16 @@ export const App: React.FC = () => {
       return;
     }
     if (action === 'flush-pending') {
-      void persistLatestHtml();
+      void persistLatestHtml({ rebaseFromServer: true });
       return;
     }
     if (
       hasUnsavedStyleEditsRef.current ||
       pendingStyleOpsRef.current.size > 0 ||
+      unpersistedStyleOpsRef.current.size > 0 ||
       saveTimerRef.current !== null
     ) {
-      void persistLatestHtml();
+      void persistLatestHtml({ rebaseFromServer: true });
     }
     void loadArtifact();
   }, [client, selectedProjectId, selectedArtifactId, loadArtifact, persistLatestHtml]);
@@ -2045,6 +2118,7 @@ export const App: React.FC = () => {
       }
       const opKey = `${frameId}::${selector}`;
       const prevOp = pendingStyleOpsRef.current.get(opKey);
+      styleEditSeqRef.current += 1;
       pendingStyleOpsRef.current.set(opKey, {
         projectId: currentProject.id,
         artifactId: artifactDetail.meta.id,
@@ -2167,6 +2241,7 @@ export const App: React.FC = () => {
       styleUndoBaselineRef.current = latestHtmlRef.current.html;
     }
     const opKey = `${selectedElement.frameId}::${selectedElement.selector}`;
+    styleEditSeqRef.current += 1;
     pendingStyleOpsRef.current.set(opKey, {
       projectId: currentProject.id,
       artifactId: artifactDetail.meta.id,
@@ -2548,6 +2623,7 @@ export const App: React.FC = () => {
         saveTimerRef.current = null;
       }
       pendingStyleOpsRef.current.clear();
+      unpersistedStyleOpsRef.current.clear();
       styleUndoBaselineRef.current = null;
       persistSeqRef.current += 1;
       setSaveState('saving');
@@ -2563,6 +2639,12 @@ export const App: React.FC = () => {
           { mutationId },
         );
         hasUnsavedStyleEditsRef.current = false;
+        lastSyncedDiskRef.current = {
+          projectId: currentProject.id,
+          artifactId: artifactDetail.meta.id,
+          updatedAt: saved.meta.updatedAt,
+          html: nextHtml,
+        };
         if (
           opts?.recordHistory !== false &&
           typeof opts?.beforeHtml === 'string' &&

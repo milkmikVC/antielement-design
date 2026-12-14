@@ -894,7 +894,7 @@ describe('studio MCP server end-to-end', () => {
     );
 
     const server = createStudioMcpServer({
-      daemonHomeDir: homeDir,
+      homeDir,
       clientHost: 'antigravity',
       uiHtmlPath: BUILT_UI_HTML_PATH,
     });
@@ -910,6 +910,21 @@ describe('studio MCP server end-to-end', () => {
     const daemonStatus = await client.callTool({ name: 'get_daemon_status', arguments: {} });
     const paneOpen = await client.callTool({ name: 'open_studio_pane', arguments: {} });
     const paneState = await client.callTool({ name: 'app_get_studio_state', arguments: {} });
+
+    // Confirm all three tools actually connected ONLINE to our live test Daemon (never offline false-positive).
+    expect(daemonStatus.structuredContent).toMatchObject({
+      ok: true,
+      info: { port: daemon.info.port, instanceId: daemon.info.instanceId },
+      health: { ok: true, port: daemon.info.port, instanceId: daemon.info.instanceId },
+    });
+    expect(paneOpen.structuredContent).toMatchObject({
+      daemonOnline: true,
+      daemonInfo: { port: daemon.info.port, instanceId: daemon.info.instanceId },
+    });
+    expect(paneState.structuredContent).toMatchObject({
+      daemonOnline: true,
+      daemonInfo: { port: daemon.info.port, instanceId: daemon.info.instanceId },
+    });
 
     for (const payload of [daemonStatus, paneOpen, paneState]) {
       const serialized = JSON.stringify(payload);

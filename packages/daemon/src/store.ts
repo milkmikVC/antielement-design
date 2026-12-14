@@ -78,11 +78,15 @@ import { assertLocksPreserved, replaceOrAppendFrameInHtml } from './lockGuard.js
 
 export class StoreError extends Error {
   readonly statusCode: 400 | 404 | 409 | 423;
+  readonly code?: string;
 
-  constructor(statusCode: 400 | 404 | 409 | 423, message: string) {
+  constructor(statusCode: 400 | 404 | 409 | 423, message: string, code?: string) {
     super(message);
     this.name = 'StoreError';
     this.statusCode = statusCode;
+    if (code) {
+      this.code = code;
+    }
   }
 }
 
@@ -119,6 +123,48 @@ async function withProjectLock<T>(
     release();
     if (projectLocks.get(lockKey) === tail) {
       projectLocks.delete(lockKey);
+    }
+  }
+}
+
+/**
+ * Wait for all in-flight project write locks for the given `homeDir` (or all homeDirs if omitted)
+ * to finish committing before shutting down a Daemon process.
+ */
+export async function waitForPendingProjectLocks(
+  homeDir?: string,
+  timeoutMs = 10_000,
+): Promise<boolean> {
+  const prefix = homeDir !== undefined ? `${homeDir}::` : null;
+  const deadline = Date.now() + Math.max(100, timeoutMs);
+
+  while (true) {
+    const pending: Promise<void>[] = [];
+    for (const [key, promise] of projectLocks.entries()) {
+      if (prefix === null || key.startsWith(prefix)) {
+        pending.push(promise);
+      }
+    }
+    if (pending.length === 0) {
+      return true;
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      return false;
+    }
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const timedOut = await Promise.race([
+      Promise.allSettled(pending).then(() => false),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(true), remaining);
+        timer.unref?.();
+      }),
+    ]);
+    if (timer) {
+      clearTimeout(timer);
+    }
+    if (timedOut) {
+      return false;
     }
   }
 }
@@ -769,6 +815,19 @@ export async function upsertArtifact(
       throw new StoreError(
         423,
         `Artifact "${artifactId}" is locked by the user. Ask the user to unlock it in Antielement Design before editing.`,
+      );
+    }
+
+    if (
+      typeof input.expectedUpdatedAt === 'string' &&
+      input.expectedUpdatedAt.trim() &&
+      existing &&
+      existing.updatedAt !== input.expectedUpdatedAt.trim()
+    ) {
+      throw new StoreError(
+        409,
+        `Artifact "${artifactId}" was modified concurrently on disk (version conflict).`,
+        'VERSION_CONFLICT',
       );
     }
 

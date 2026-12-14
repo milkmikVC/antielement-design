@@ -108,6 +108,20 @@ export interface DaemonClient {
   deleteComment: (projectId: string, artifactId: string, commentId: string) => Promise<void>;
 }
 
+export class DaemonHttpError extends Error {
+  readonly status: number;
+  readonly code?: string;
+
+  constructor(status: number, message: string, code?: string) {
+    super(message);
+    this.name = 'DaemonHttpError';
+    this.status = status;
+    if (code) {
+      this.code = code;
+    }
+  }
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, {
     ...init,
@@ -119,15 +133,19 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 
   if (!response.ok) {
     let message = `HTTP ${response.status}`;
+    let code: string | undefined;
     try {
-      const errBody = (await response.json()) as { error?: string };
+      const errBody = (await response.json()) as { error?: string; code?: string };
       if (errBody.error) {
         message = errBody.error;
+      }
+      if (typeof errBody.code === 'string' && errBody.code.trim()) {
+        code = errBody.code.trim();
       }
     } catch {
       // Ignore non-JSON error payloads.
     }
-    throw new Error(message);
+    throw new DaemonHttpError(response.status, message, code);
   }
 
   return (await response.json()) as T;

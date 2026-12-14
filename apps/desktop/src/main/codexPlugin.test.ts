@@ -368,5 +368,131 @@ enabled = false
     expect(uninstallRes.error).toContain('Permission denied');
     // Marketplace directory must NOT be deleted when uninstall failed.
     await expect(fs.stat(stagedMarketJson)).resolves.toBeDefined();
+
+    // P2 #2 (marketplace remove failure): plugin remove succeeds, but marketplace remove fails ->
+    // MUST return ok: false and preserve local marketplace directory!
+    const partialUninstallExec = async (_file: string, args: string[]) => {
+      if (args[0] === 'plugin' && args[1] === 'remove') {
+        await fs.rm(path.join(codexHome, 'plugins', 'cache', CODEX_MARKETPLACE_NAME), {
+          recursive: true,
+          force: true,
+        });
+        await fs.writeFile(path.join(codexHome, 'config.toml'), '', 'utf8');
+        return { stdout: '{}', stderr: '' };
+      }
+      if (args[0] === 'plugin' && args[1] === 'marketplace' && args[2] === 'remove') {
+        const err = new Error('marketplace remove failed') as Error & { stderr?: string };
+        err.stderr = 'Marketplace locked by Codex';
+        throw err;
+      }
+      return { stdout: '{}', stderr: '' };
+    };
+    const partialRes = await uninstallCodexPlugin({
+      userHome,
+      antielementHome: aeHome,
+      env: { CODEX_HOME: codexHome, PATH: '' },
+      cliPathOverride: '/usr/local/bin/codex',
+      execFileFn: partialUninstallExec,
+    });
+    expect(partialRes.ok).toBe(false);
+    expect(partialRes.error).toContain('Marketplace locked');
+    await expect(fs.stat(stagedMarketJson)).resolves.toBeDefined();
+  });
+
+  it('rolls back existing Codex plugin cache and config.toml when an upgrade install fails', async () => {
+    const tmp = await makeTempDir('ae-codex-upgrade-rollback-');
+    const userHome = path.join(tmp, 'home');
+    const codexHome = path.join(userHome, '.codex');
+    const aeHome = path.join(userHome, '.antielement-design');
+    const sourceDirOld = await createFakePluginSource(path.join(tmp, 'v015'), '0.1.5');
+    const sourceDir = await createFakePluginSource(path.join(tmp, 'v016'), '0.1.6');
+
+    // Seed a complete valid v0.1.5 installation (shared runtime + cached plugin + config.toml).
+    await syncSharedMcpRuntime({
+      sourcePath: sourceDirOld,
+      version: '0.1.5',
+      antielementHome: aeHome,
+    });
+    const oldVersionRoot = path.join(
+      codexHome,
+      'plugins',
+      'cache',
+      CODEX_MARKETPLACE_NAME,
+      CODEX_PLUGIN_NAME,
+      '0.1.5',
+    );
+    await fs.mkdir(path.join(oldVersionRoot, '.codex-plugin'), { recursive: true });
+    await fs.mkdir(path.join(oldVersionRoot, 'skills', 'design-orchestrator'), { recursive: true });
+    await fs.writeFile(
+      path.join(oldVersionRoot, '.codex-plugin', 'plugin.json'),
+      JSON.stringify({ name: CODEX_PLUGIN_NAME, version: '0.1.5' }),
+      'utf8',
+    );
+    await fs.writeFile(path.join(oldVersionRoot, '.mcp.json'), JSON.stringify({ mcpServers: {} }), 'utf8');
+    await fs.writeFile(
+      path.join(oldVersionRoot, 'skills', 'design-orchestrator', 'SKILL.md'),
+      '# v0.1.5 skill\n',
+      'utf8',
+    );
+    const originalConfig = `[plugins."${CODEX_PLUGIN_ID}"]\nenabled = true\n`;
+    await fs.writeFile(path.join(codexHome, 'config.toml'), originalConfig, 'utf8');
+
+    const beforeUpgrade = await probeCodexStatus({
+      pluginSourcePath: sourceDir,
+      pluginBundledVersion: '0.1.6',
+      mcpLastSeenAt: null,
+      userHome,
+      antielementHome: aeHome,
+      env: { CODEX_HOME: codexHome, PATH: '' },
+    });
+    expect(beforeUpgrade.state).toBe('configured');
+    expect(beforeUpgrade.pluginInstalledVersion).toBe('0.1.5');
+
+    // Simulate CLI removing v0.1.5 successfully, then failing during `plugin add` for v0.1.6.
+    const failingUpgradeExec = async (_file: string, args: string[]) => {
+      if (args[0] === 'plugin' && args[1] === 'marketplace' && args[2] === 'add') {
+        return { stdout: '{}', stderr: '' };
+      }
+      if (args[0] === 'plugin' && args[1] === 'remove') {
+        await fs.rm(
+          path.join(codexHome, 'plugins', 'cache', CODEX_MARKETPLACE_NAME, CODEX_PLUGIN_NAME),
+          { recursive: true, force: true },
+        );
+        await fs.writeFile(path.join(codexHome, 'config.toml'), '', 'utf8');
+        return { stdout: '{}', stderr: '' };
+      }
+      if (args[0] === 'plugin' && args[1] === 'add') {
+        const err = new Error('install failed') as Error & { stderr?: string };
+        err.stderr = 'Simulated install failure';
+        throw err;
+      }
+      return { stdout: '{}', stderr: '' };
+    };
+
+    await expect(
+      installCodexPlugin({
+        sourcePath: sourceDir,
+        version: '0.1.6',
+        userHome,
+        antielementHome: aeHome,
+        env: { CODEX_HOME: codexHome, PATH: '' },
+        cliPathOverride: '/usr/local/bin/codex',
+        execFileFn: failingUpgradeExec,
+      }),
+    ).rejects.toThrow();
+
+    // Probe must confirm the prior v0.1.5 installation was restored intact (NOT lost to not-installed).
+    const afterFailedUpgrade = await probeCodexStatus({
+      pluginSourcePath: sourceDir,
+      pluginBundledVersion: '0.1.6',
+      mcpLastSeenAt: null,
+      userHome,
+      antielementHome: aeHome,
+      env: { CODEX_HOME: codexHome, PATH: '' },
+    });
+    expect(afterFailedUpgrade.state).toBe('configured');
+    expect(afterFailedUpgrade.pluginInstalled).toBe(true);
+    expect(afterFailedUpgrade.pluginInstalledVersion).toBe('0.1.5');
+    expect(await fs.readFile(path.join(codexHome, 'config.toml'), 'utf8')).toBe(originalConfig);
   });
 });

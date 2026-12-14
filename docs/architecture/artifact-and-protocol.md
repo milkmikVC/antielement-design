@@ -98,7 +98,7 @@
 
 ## 4. MCP 工具与多宿主 Skills 契约（Antigravity / Codex）
 
-同一套 5 个设计 Skills 与共享 MCP Server 同时服务于 Antigravity 插件与 ChatGPT / Codex 原生插件（详见 [ADR-0005](../adr/0005-multi-ai-host-and-codex-plugin-architecture.md)）。其中 Antigravity 额外启用 MCP App 侧栏资源 `ui://antielement/studio-pane.html` 与 `open_studio_pane` 工具；Codex 插件自动跳过仅适用于 AGY 的 `open_studio_pane`，并通过 `ANTIELEMENT_AI_HOST=codex` 标识自身宿主身份。
+同一套 5 个设计 Skills 与共享 MCP Server 同时服务于 Antigravity 插件与 ChatGPT / Codex 原生插件（详见 [ADR-0005](../adr/0005-multi-ai-host-and-codex-plugin-architecture.md)）。其中 Antigravity 额外启用 MCP App 侧栏资源 `ui://antielement/studio-pane.html` 与 `open_studio_pane` 工具；Codex 插件自动跳过仅适用于 AGY 的 `open_studio_pane`，并通过 `ANTIELEMENT_CLIENT=codex`（或 `--client codex`）标识自身宿主身份。
 
 ### 4.1 核心 Skills（5 个）
 
@@ -131,10 +131,10 @@ Daemon 默认绑定 `127.0.0.1:47821`（端口冲突或被系统保留触发 `EA
 ### 5.1 服务发现、多进程治理与平滑接管协议（Protocol v2）
 
 - **启动互斥与防双活（Fail-Closed）**：Electron 桌面端与独立 CLI 启动前均须获取 `~/.antielement-design/daemon.lock`。获取锁超时、或现有健康 Daemon 拒绝退出时，调用方**严禁**绕过锁或并排拉起第二个 Daemon，确保同机同一 `ANTIELEMENT_HOME` 下永不出现双进程并发写盘。
-- **鉴权优雅停机与广播**：`POST /api/daemon/shutdown` 校验 `X-Antielement-Control-Token`（与 `daemon-control.json` 比对，拒绝返回 `403` 且不降级发送系统信号）；校验通过后立即广播 `daemon.replacing` 事件、进入 draining 状态（对新请求返回 `503` 以避免写操作半途落盘）、并在排空在途项目写锁后释放端口与自身 PID+`instanceId` 对应的 `daemon.json` / `daemon-control.json`。
+- **鉴权优雅停机与在途写排空**：`POST /api/daemon/shutdown` 校验 `X-Antielement-Control-Token`（与 `daemon-control.json` 比对，拒绝返回 `403` 且不降级发送系统信号）；校验通过后立即广播 `daemon.replacing` 事件、进入 draining 状态（对新写/业务请求返回 `503`，`/healthz` 返回 `draining: true`）、等待所有在途 HTTP 写请求与项目写锁（`projectLocks`）完整提交落盘后，再清理自身 `pid + instanceId` 对应的 `daemon.json` / `daemon-control.json`、释放端口并退出进程。接管方仅在明确收到端口关闭（`ECONNREFUSED`）或新实例接管时判定旧服务已退出，请求超时不误判停机。
 - **旧版无协议服务安全边界**：仅当 `/healthz` 明确返回 `protocolVersion < 2` 且匹配 PID、同时进程命令行被确认为独立 `antielement-daemon` 进程（非 `Antielement Design.app` / `Antielement Design.exe` / `Electron` 桌面窗口）时才发送温和 `SIGTERM`；若旧版服务宿主于打开的旧版 Electron 桌面窗口内，则安全拒绝接管并提示用户关闭旧窗口。
-- **MCP 身份追踪与安全重试边界**：MCP Server 每次请求均携带 `X-Antielement-Host`（`antigravity` / `codex` / `unknown`）、`X-Antielement-Client`（如 `antigravity-mcp`、`codex-mcp`）、`X-Antielement-Mcp-Instance` 与 `X-Antielement-Mcp-Pid`，Daemon 按 90 秒心跳 TTL 与进程存活校验实时维护 `mcpHosts` 与 `mcpClients`（返回于 `GET /healthz`），同时按宿主隔离 `agent.activity` 错误清理逻辑。MCP 代理在 Daemon 切换期间仅对发现失败、`503` draining 响应、读请求网络错误及明确的建连前失败（如 `ECONNREFUSED`）自动重连重试；对已建立连接后的写请求断连绝不自动重发，避免重复导入或重复创建。
-- **客户端平滑切换**：Electron 桌面端同时监听 `daemon.replacing`、WS 断连与 `daemon.json` 变化自动切换目标 Daemon，并在切服期间保留当前画布、撤销栈与未落盘样式微调，连上新服务后自动将待保存修改刷盘。
+- **MCP 身份追踪与安全重试边界**：MCP Server 每次请求均携带 `X-Antielement-Host`（`antigravity` / `codex` / `unknown`）、`X-Antielement-Client`（如 `antigravity-mcp`、`codex-mcp`）、`X-Antielement-Mcp-Instance` 与 `X-Antielement-Mcp-Pid`，Daemon 按 35 秒心跳 TTL（`DEFAULT_MCP_CLIENT_TTL_MS = 35_000`）与进程存活校验实时维护 `mcpHosts` 与 `mcpClients`（返回于 `GET /healthz`），同时按宿主隔离 `agent.activity` 错误清理逻辑。MCP 代理在 Daemon 切换期间仅对发现失败、`503` draining 响应、读请求网络错误及明确的建连前失败（如 `ECONNREFUSED`）自动重连重试；对已建立连接后的写请求断连绝不自动重发，避免重复导入或重复创建。
+- **客户端平滑切换与乐观锁合并**：Electron 桌面端将 `/healthz` 存活探测与 `/api/projects` 业务请求严格隔离（业务超时不触发双 Daemon），监听 `daemon.replacing`、WS 断连与 `daemon.json` 变化自动切换目标 Daemon，并在切服期间保留当前画布、撤销栈与未落盘样式操作；重连补存时先拉取远端最新 HTML 合并待保存样式，并携带 `expectedUpdatedAt`（版本冲突返回 `409 VERSION_CONFLICT` 自动重试合并），确保不覆盖外部 AI 宿主刚落盘的内容。
 
 - **健康、多宿主 MCP 在线状态与控制接口**：`GET /healthz`（返回 `service: "antielement-daemon"`、`version`、`protocolVersion`、`instanceId`、`mode`、`mcpLastSeenAt`、`mcpActiveCount`、`mcpHosts` 与 `mcpClients`）、`POST /api/daemon/shutdown`（需 `X-Antielement-Control-Token`）、`POST /api/mcp/disconnect`（MCP 进程退出时主动注销在线状态并广播 `mcp.disconnected`）、`GET|PUT /api/studio/context`、`GET|PUT /api/studio/activity`、`POST /api/studio/open`、`GET|POST /api/projects`、`GET|PATCH|DELETE /api/projects/:projectId`
 - **工作区字体与二进制字体服务**：
