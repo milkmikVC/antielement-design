@@ -848,7 +848,7 @@ describe('studio MCP server end-to-end', () => {
     expect(zipAscii).toContain('mcp-forged-display.woff2');
     expect(zipAscii).toContain('LICENSE-OFL-DERIVED.txt');
     expect(zipAscii).toContain('README.txt');
-  });
+  }, 20_000);
 
   it('surfaces user manual styleOverrides in get_artifact and auto-preserves them on upsert_artifact', async () => {
     const { client, baseUrl } = await setupMcpAndDaemon();

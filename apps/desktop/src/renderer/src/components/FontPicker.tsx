@@ -30,6 +30,8 @@ interface FontOptionItem {
   searchKeywords?: string[];
   scope?: WorkspaceFontEntry['scope'];
   workspaceEntry?: WorkspaceFontEntry;
+  exportEntry?: WorkspaceFontEntry;
+  exportStyleCount?: number;
 }
 
 interface FontPickerProps {
@@ -157,6 +159,12 @@ export const FontPicker: React.FC<FontPickerProps> = ({
         if (!existing.workspaceEntry && wf.scope !== 'design-system') {
           existing.workspaceEntry = wf;
         }
+        if (wf.kind === 'file') {
+          if (!existing.exportEntry) {
+            existing.exportEntry = wf;
+          }
+          existing.exportStyleCount = (existing.exportStyleCount ?? 0) + 1;
+        }
         if (!existing.note && wf.note) existing.note = wf.note;
         if (!existing.label && wf.label) existing.label = wf.label;
         continue;
@@ -189,6 +197,8 @@ export const FontPicker: React.FC<FontPickerProps> = ({
             : undefined,
         scope: wf.scope,
         workspaceEntry: wf,
+        exportEntry: wf.kind === 'file' ? wf : undefined,
+        exportStyleCount: wf.kind === 'file' ? 1 : 0,
       };
       projByLower.set(lower, item);
       projAll.push(item);
@@ -367,11 +377,11 @@ export const FontPicker: React.FC<FontPickerProps> = ({
   const renderRow = (opt: FontOptionItem, globalIdx: number) => {
     const isSelected = activePrimaryName.toLowerCase() === opt.family.toLowerCase();
     const isHighlighted = globalIdx === activeIndex;
-    const isForged = Boolean(opt.workspaceEntry?.forge);
-    const canExport =
-      Boolean(onExportWorkspaceFont) &&
-      opt.workspaceEntry &&
-      opt.workspaceEntry.kind === 'file';
+    const isForged = Boolean(opt.workspaceEntry?.forge || opt.exportEntry?.forge);
+    const exportTarget =
+      opt.exportEntry ?? (opt.workspaceEntry?.kind === 'file' ? opt.workspaceEntry : undefined);
+    const exportStyleCount = opt.exportStyleCount ?? (exportTarget ? 1 : 0);
+    const canExport = Boolean(onExportWorkspaceFont && exportTarget);
     const canDelete =
       Boolean(onRemoveWorkspaceFont) &&
       opt.workspaceEntry &&
@@ -429,22 +439,26 @@ export const FontPicker: React.FC<FontPickerProps> = ({
           >
             {opt.sampleText ?? t('fontPicker.samplePreview')}
           </span>
-          {canExport && opt.workspaceEntry ? (
+          {canExport && exportTarget ? (
             <button
               type="button"
-              disabled={exportingId === opt.workspaceEntry.id}
-              onClick={(e) => void handleExport(e, opt.workspaceEntry!)}
+              disabled={exportingId === exportTarget.id}
+              onClick={(e) => void handleExport(e, exportTarget)}
               aria-label={t('fontPicker.exportAria', { family: opt.family })}
-              title={t('fontPicker.exportTitle')}
+              title={
+                exportStyleCount > 1
+                  ? t('fontPicker.exportFamilyTitle', { count: exportStyleCount })
+                  : t('fontPicker.exportTitle')
+              }
               className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-subtle-foreground opacity-0 transition-opacity hover:bg-surface-elevated hover:text-foreground group-hover:opacity-100 disabled:opacity-40"
             >
               <Icon
                 icon={
-                  exportingId === opt.workspaceEntry.id
+                  exportingId === exportTarget.id
                     ? 'heroicons:arrow-path'
                     : 'heroicons:arrow-down-tray'
                 }
-                className={`h-3 w-3 ${exportingId === opt.workspaceEntry.id ? 'animate-spin' : ''}`}
+                className={`h-3 w-3 ${exportingId === exportTarget.id ? 'animate-spin' : ''}`}
               />
             </button>
           ) : null}

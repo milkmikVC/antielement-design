@@ -140,6 +140,15 @@ export interface GlyphCompileMetric {
   warnings: string[];
 }
 
+export interface GlyphSourceMeta {
+  fontFamily: string;
+  fullName: string;
+  licenseStatus: LicenseAuditStatus;
+  detectedLicense: string | null;
+  copyright: string | null;
+  licenseURL: string | null;
+}
+
 export interface CompiledGlyphRecord {
   char: string;
   glyphName: string;
@@ -148,6 +157,8 @@ export interface CompiledGlyphRecord {
   mode: FontGridMode;
   /** True for auto-synthesized lowercase fallback or punctuation (dropped on merge when real glyphs arrive). */
   synthesized?: boolean;
+  /** Skeleton provenance for this glyph so multi-batch cross-skeleton merges keep complete attribution. */
+  source?: GlyphSourceMeta;
 }
 
 export interface CompileFontOptions {
@@ -188,6 +199,8 @@ export interface CompiledFontResult {
   glyphMetrics: GlyphCompileMetric[];
   /** All real (non-synthesized) compiled glyphs for subsequent multi-batch merging. */
   compiledGlyphs: CompiledGlyphRecord[];
+  /** Deduplicated skeleton sources still actively represented in compiledGlyphs. */
+  activeSources: GlyphSourceMeta[];
   warnings: string[];
   /** Characters that actually compiled valid non-empty vector outlines (never includes blank cells). */
   coveredChars: string[];

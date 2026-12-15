@@ -2236,6 +2236,7 @@ export const App: React.FC = () => {
           family: font.family,
           scope: font.scope,
           artifactId: font.artifactId ?? selectedArtifactId ?? undefined,
+          includeFamilyStyles: true,
         });
         if (!res.ok) {
           if (!res.canceled) {
@@ -2254,6 +2255,7 @@ export const App: React.FC = () => {
       }
       const params = new URLSearchParams();
       params.set('scope', font.scope);
+      params.set('includeFamilyStyles', '1');
       const artId = font.artifactId ?? selectedArtifactId;
       if (artId) params.set('artifactId', artId);
       const url = `http://${daemonInfo.host}:${daemonInfo.port}/api/projects/${encodeURIComponent(currentProject.id)}/fonts/${encodeURIComponent(font.id)}/export?${params.toString()}`;

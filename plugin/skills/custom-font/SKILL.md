@@ -50,7 +50,7 @@ Because Antielement Design runs symmetrically across **Antigravity** and **ChatG
 1. Call `set_canvas_activity` (`phase: "working"`) before compiling when actively updating an open canvas.
 2. Call `compile_font_from_grid` with `{ projectId, jobId, familyName, styleName?, gridImagePath, scope: "project" | "artifact", artifactId?, mergeMode?: "auto" | "merge" | "replace", styleSummary, autoInject: true }`.
    - Prefer `scope: "project"` by default so both Antigravity and Codex can reuse the font across all canvases in the project.
-   - **Multi-batch merging (`mergeMode: "auto"`, default)**: When compiling a second batch for the same `familyName` + `styleName` (e.g., `latin-lower` after `latin-upper`, or Chinese characters 17–32 after 1–16) with a new `jobId`, `compile_font_from_grid` automatically merges the new batch into the existing font so both batches live together in one unified `.ttf` + `.woff2`. Pass `mergeMode: "replace"` only when replacing the entire font from scratch.
+   - **Multi-batch merging (`mergeMode: "auto"`, default)**: When compiling an additional batch for the same `familyName` + `styleName` (e.g., `latin-lower` after `latin-upper`, or Chinese characters 17–32 after 1–16) — or retrying/refining one batch of an already-merged font — `compile_font_from_grid` automatically preserves all glyphs outside the current batch so both batches stay together in one unified `.ttf` + `.woff2`. Pass `mergeMode: "replace"` only when intentionally clearing and replacing the entire font from scratch.
    - Check `warnings`, `missingChars`, and `alignmentMethod` in the response.
 3. Apply the new font immediately in CSS (`font-family: "<familyName>", serif`) inside the target Artifact (`patch_artifact_frame` / `upsert_artifact`) and call `open_artifact`.
    - **Direct workflow**: When designing a page, compile, inject, and apply directly to the Hero/display typography.
@@ -59,4 +59,4 @@ Because Antielement Design runs symmetrically across **Antigravity** and **ChatG
 
 ## Iterative Refinement
 
-Every forged job persists `grid_input.png`, `grid_output.*`, and `grid_spec.json` under `~/.antielement-design/projects/<projectId>/fonts/_forge/<jobId>/`. To refine specific glyphs later (e.g. tweak `Q` tail or adjust weight), edit `grid_output.*` and re-run `compile_font_from_grid` with the same `jobId` and `fontId` to hot-replace the workspace font in place.
+Every forged job persists `grid_input.png`, revisioned `grid_output-<revision>.<ext>`, `glyphs-<slug>-<revision>.json`, and `grid_spec.json` under `~/.antielement-design/projects/<projectId>/fonts/_forge/<jobId>/`. To refine specific glyphs later (e.g. tweak `Q` tail or adjust weight), edit the latest `grid_output-<revision>.<ext>` and re-run `compile_font_from_grid` with the same `jobId` (and optional `fontId`) to hot-update that batch in place while preserving any other merged batches.

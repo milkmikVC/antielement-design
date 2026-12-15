@@ -1,5 +1,5 @@
 import type { FontkitFont } from 'fontkit';
-import type { LicenseAuditResult } from './types.js';
+import type { GlyphSourceMeta, LicenseAuditResult } from './types.js';
 
 function pickEnglishRecord(record?: Record<string, string>): string | null {
   if (!record) return null;
@@ -155,26 +155,57 @@ export function buildDerivedLicenseText(params: {
   familyName: string;
   skeletonFamily: string;
   skeletonAudit: LicenseAuditResult;
+  skeletonSources?: Array<GlyphSourceMeta & { chars?: string[] }>;
   coveredChars: string[];
   generatedByHost?: string;
   styleSummary?: string;
 }): string {
+  const sources =
+    params.skeletonSources && params.skeletonSources.length > 0
+      ? params.skeletonSources
+      : [
+          {
+            fontFamily: params.skeletonFamily,
+            fullName: params.skeletonAudit.fullName,
+            licenseStatus: params.skeletonAudit.status,
+            detectedLicense: params.skeletonAudit.detectedLicense,
+            copyright: params.skeletonAudit.copyright,
+            licenseURL: params.skeletonAudit.licenseURL,
+            chars: params.coveredChars,
+          },
+        ];
+
   const lines = [
     `${params.familyName} — Derivative Display Font Provenance & License Notice`,
     '========================================================================',
     '',
     `Font Family: ${params.familyName}`,
     `Covered Characters (${params.coveredChars.length}): ${params.coveredChars.join(' ')}`,
-    `Skeleton Base: ${params.skeletonAudit.fullName} (${params.skeletonFamily})`,
-    `Skeleton License Status: ${params.skeletonAudit.status}${params.skeletonAudit.detectedLicense ? ` — ${params.skeletonAudit.detectedLicense}` : ''}`,
   ];
 
-  if (params.skeletonAudit.copyright) {
-    lines.push(`Skeleton Copyright: ${params.skeletonAudit.copyright}`);
+  if (sources.length === 1) {
+    const s = sources[0]!;
+    lines.push(`Skeleton Base: ${s.fullName} (${s.fontFamily})`);
+    lines.push(
+      `Skeleton License Status: ${s.licenseStatus}${s.detectedLicense ? ` — ${s.detectedLicense}` : ''}`,
+    );
+    if (s.copyright) lines.push(`Skeleton Copyright: ${s.copyright}`);
+    if (s.licenseURL) lines.push(`Skeleton License URL: ${s.licenseURL}`);
+  } else {
+    lines.push(`Skeleton Bases (${sources.length} merged sources):`);
+    for (let i = 0; i < sources.length; i += 1) {
+      const s = sources[i]!;
+      lines.push(
+        `  ${i + 1}. ${s.fullName} (${s.fontFamily}) — ${s.licenseStatus}${s.detectedLicense ? ` (${s.detectedLicense})` : ''}`,
+      );
+      if (s.chars && s.chars.length > 0) {
+        lines.push(`     Characters (${s.chars.length}): ${s.chars.join(' ')}`);
+      }
+      if (s.copyright) lines.push(`     Copyright: ${s.copyright}`);
+      if (s.licenseURL) lines.push(`     License URL: ${s.licenseURL}`);
+    }
   }
-  if (params.skeletonAudit.licenseURL) {
-    lines.push(`Skeleton License URL: ${params.skeletonAudit.licenseURL}`);
-  }
+
   if (params.generatedByHost) {
     lines.push(`Orchestrated By Host: ${params.generatedByHost}`);
   }
@@ -186,7 +217,7 @@ export function buildDerivedLicenseText(params: {
     '',
     'Notes:',
     '- Outlines were independently synthesized from aligned glyph grid rendering and re-vectorized into TrueType/WOFF2.',
-    '- This font does not use any Reserved Font Name from the upstream SIL OFL skeleton.',
+    '- This font does not use any Reserved Font Name from any upstream SIL OFL skeleton.',
     '- When redistributing SIL OFL derived fonts, retain this notice and comply with SIL Open Font License 1.1 terms.',
     '',
   );

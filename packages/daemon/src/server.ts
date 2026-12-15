@@ -1622,10 +1622,13 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
           ? scopeParam
           : undefined;
       const artifactIdParam = url.searchParams.get('artifactId') ?? undefined;
+      const includeFamilyStylesParam = url.searchParams.get('includeFamilyStyles');
+      const includeFamilyStyles =
+        includeFamilyStylesParam === '1' || includeFamilyStylesParam === 'true';
       const { zipBuffer, fileName } = await buildWorkspaceFontExportZip(
         projectId,
         fontId,
-        { scope, artifactId: artifactIdParam },
+        { scope, artifactId: artifactIdParam, includeFamilyStyles },
         homeDir,
       );
       setCorsHeaders(res);

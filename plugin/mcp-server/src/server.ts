@@ -1021,7 +1021,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
         mergeMode: z
           .enum(['auto', 'merge', 'replace'])
           .optional()
-          .describe('Multi-batch behavior: "auto" (default) merges disjoint character batches into the existing forged font with the same family/style while replacing when refining the same jobId; "merge" always merges; "replace" starts fresh'),
+          .describe('Multi-batch behavior: "auto" (default) preserves glyphs outside the current batch (merging disjoint batches and keeping other batches intact when retrying/refining one batch); "merge" always requires and merges into existing glyphs; "replace" clears and replaces the entire font'),
         label: z.string().optional().describe('Optional short badge/label shown in FontPicker'),
         fallback: z
           .enum(['sans-serif', 'serif', 'monospace', 'cursive', 'fantasy', 'system-ui'])

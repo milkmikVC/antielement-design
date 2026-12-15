@@ -612,6 +612,7 @@ export const zhCNMessages: DesktopMessages = {
   'fontPicker.forgeBadge': 'AI · {summary}',
   'fontPicker.exportAria': '导出字体包 {family}',
   'fontPicker.exportTitle': '导出字体包（.ttf / .woff2 / 授权说明）',
+  'fontPicker.exportFamilyTitle': '导出全部 {count} 款样式（.ttf / .woff2 / 授权说明）',
   'fontPicker.exportError': '导出字体包失败',
   'fontPicker.removeAria': '移除工作区字体 {family}',
   'fontPicker.removeTitle': '从工作区移除',

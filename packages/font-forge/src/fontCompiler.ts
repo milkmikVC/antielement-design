@@ -12,6 +12,7 @@ import type {
   CompiledGlyphRecord,
   CompileFontOptions,
   GlyphCompileMetric,
+  GlyphSourceMeta,
   Point2D,
 } from './types.js';
 import {
@@ -57,14 +58,33 @@ const DISPLAY_KERN_PAIRS: Array<[string, string, number]> = [
   ['A', 'F', 15], ['F', 'O', 25], ['R', 'M', 10], ['M', 'A', 20],
 ];
 
+function styleNameForWeight(weightClass: number): string {
+  const rounded = Math.max(100, Math.min(900, Math.round(weightClass)));
+  const standard: Record<number, string> = {
+    100: 'Thin',
+    200: 'ExtraLight',
+    300: 'Light',
+    400: 'Regular',
+    500: 'Medium',
+    600: 'SemiBold',
+    700: 'Bold',
+    800: 'ExtraBold',
+    900: 'Black',
+  };
+  return standard[rounded] ?? `W${rounded}`;
+}
+
 export function inferStyleMetrics(
-  styleName: string,
+  styleName?: string,
   explicitWeight?: number,
-): { weightClass: number; cssStyle: 'normal' | 'italic'; isItalic: boolean } {
-  const lower = styleName.trim().toLowerCase();
+): { resolvedStyleName: string; weightClass: number; cssStyle: 'normal' | 'italic'; isItalic: boolean } {
+  const rawStyle = styleName?.trim() ?? '';
+  const hasExplicitWeight = typeof explicitWeight === 'number' && Number.isFinite(explicitWeight);
+  const resolvedStyleName = rawStyle || (hasExplicitWeight ? styleNameForWeight(explicitWeight!) : 'Regular');
+  const lower = resolvedStyleName.toLowerCase();
   const isItalic = /\b(italic|oblique)\b/.test(lower);
-  let weightClass = explicitWeight;
-  if (typeof weightClass !== 'number' || !Number.isFinite(weightClass)) {
+  let weightClass = hasExplicitWeight ? explicitWeight! : undefined;
+  if (typeof weightClass !== 'number') {
     if (/thin|hairline/.test(lower)) weightClass = 100;
     else if (/extra[\s-]?light|ultra[\s-]?light/.test(lower)) weightClass = 200;
     else if (/\blight\b/.test(lower)) weightClass = 300;
@@ -77,6 +97,7 @@ export function inferStyleMetrics(
   }
   weightClass = Math.max(100, Math.min(900, Math.round(weightClass)));
   return {
+    resolvedStyleName,
     weightClass,
     cssStyle: isItalic ? 'italic' : 'normal',
     isItalic,
@@ -84,13 +105,18 @@ export function inferStyleMetrics(
 }
 
 export function buildPostscriptName(familyName: string, styleName: string): string {
-  const asciiFamily = familyName.replace(/[^A-Za-z0-9]/g, '').slice(0, 36);
-  const asciiStyle = styleName.replace(/[^A-Za-z0-9]/g, '').slice(0, 16) || 'Regular';
-  const hasNonAscii = /[^\x20-\x7e]/.test(familyName) || /[^\x20-\x7e]/.test(styleName);
-  if (!asciiFamily || hasNonAscii) {
+  const trimmedFamily = familyName.trim();
+  const trimmedStyle = styleName.trim() || 'Regular';
+  const asciiFamily = trimmedFamily.replace(/[^A-Za-z0-9]/g, '').slice(0, 36);
+  const asciiStyle = trimmedStyle.replace(/[^A-Za-z0-9]/g, '').slice(0, 16) || 'Regular';
+  // Hash whenever family/style contains anything beyond simple single-space ASCII words
+  // so distinct names like "Demo_Sans", "Demo-Sans", and "Demo Sans" never collide on PostScript name.
+  const isSimpleAscii = (value: string): boolean => /^[A-Za-z0-9]+(?: [A-Za-z0-9]+)*$/.test(value);
+  const hasNonSimpleChars = !isSimpleAscii(trimmedFamily) || !isSimpleAscii(trimmedStyle);
+  if (!asciiFamily || hasNonSimpleChars) {
     const hash = crypto
       .createHash('sha256')
-      .update(`${familyName}\0${styleName}`)
+      .update(`${trimmedFamily}\0${trimmedStyle}`)
       .digest('hex')
       .slice(0, 8);
     return `${asciiFamily || 'NanoFont'}_${hash}-${asciiStyle}`.slice(0, 62);
@@ -216,13 +242,23 @@ interface BuiltSvgGlyph {
 export async function compileFontFromGrid(options: CompileFontOptions): Promise<CompiledFontResult> {
   const { gridSpec } = options;
   const familyName = options.familyName.trim();
-  const styleName = (options.styleName ?? 'Regular').trim() || 'Regular';
   if (!familyName) {
     throw new Error('familyName is required.');
   }
 
-  const { weightClass, cssStyle, isItalic } = inferStyleMetrics(styleName, options.weightClass);
+  const { resolvedStyleName: styleName, weightClass, cssStyle, isItalic } = inferStyleMetrics(
+    options.styleName,
+    options.weightClass,
+  );
   const postscriptName = buildPostscriptName(familyName, styleName);
+  const currentSourceMeta: GlyphSourceMeta = {
+    fontFamily: gridSpec.skeleton.fontFamily,
+    fullName: gridSpec.skeleton.fullName,
+    licenseStatus: gridSpec.skeleton.licenseAudit.status,
+    detectedLicense: gridSpec.skeleton.licenseAudit.detectedLicense,
+    copyright: gridSpec.skeleton.licenseAudit.copyright,
+    licenseURL: gridSpec.skeleton.licenseAudit.licenseURL,
+  };
 
   const image = decodeImageBuffer(options.gridImageBuffer);
   const alignment = detectGridLayout(image, gridSpec);
@@ -397,6 +433,7 @@ export async function compileFontFromGrid(options: CompileFontOptions): Promise<
       d: pathD,
       mode: gridSpec.mode,
       synthesized: false,
+      source: currentSourceMeta,
     });
 
     glyphMetrics.push({
@@ -536,22 +573,39 @@ export async function compileFontFromGrid(options: CompileFontOptions): Promise<
   xmlLines.push('</font>', '</defs>', '</svg>');
   const svgFontString = xmlLines.join('\n');
 
+  // Aggregate deduplicated skeleton sources still actively represented in compiledGlyphs
+  const sourceMap = new Map<string, GlyphSourceMeta & { chars: string[] }>();
+  for (const g of compiledGlyphs) {
+    const src = g.source ?? currentSourceMeta;
+    const key = `${src.fullName}\0${src.fontFamily}\0${src.licenseStatus}\0${src.licenseURL ?? ''}`;
+    let bucket = sourceMap.get(key);
+    if (!bucket) {
+      bucket = { ...src, chars: [] };
+      sourceMap.set(key, bucket);
+    }
+    bucket.chars.push(g.char);
+  }
+  const activeSourcesWithChars = Array.from(sourceMap.values());
+  const activeSources: GlyphSourceMeta[] = activeSourcesWithChars.map(({ chars: _c, ...meta }) => meta);
+
   const licenseText = buildDerivedLicenseText({
     familyName,
     skeletonFamily: gridSpec.skeleton.fontFamily,
     skeletonAudit: gridSpec.skeleton.licenseAudit,
+    skeletonSources: activeSourcesWithChars,
     coveredChars,
     generatedByHost: options.generatedByHost,
     styleSummary: options.styleSummary,
   });
 
+  const copyrightSourcesLabel = activeSources.map((s) => `${s.fullName} (${s.licenseStatus})`).join(' + ');
   const rawTtf = Buffer.from(
     svg2ttf(svgFontString, {
       id: postscriptName,
       familyname: familyName,
       subfamilyname: styleName,
       fullname: fullName,
-      copyright: `Derived via Antielement Font Forge from ${gridSpec.skeleton.fullName} (${gridSpec.skeleton.licenseAudit.status})`,
+      copyright: `Derived via Antielement Font Forge from ${copyrightSourcesLabel}`,
       description: `Custom display font "${fullName}" compiled by @antielement/font-forge.`,
       version: options.version ?? 'Version 1.0',
     }).buffer,
@@ -595,6 +649,7 @@ export async function compileFontFromGrid(options: CompileFontOptions): Promise<
     alignment,
     glyphMetrics,
     compiledGlyphs,
+    activeSources,
     warnings,
     coveredChars,
     missingChars,

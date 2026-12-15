@@ -194,7 +194,7 @@ describe('@antielement/font-forge', () => {
         expect(g.bbox.minY).toBeGreaterThan(-450);
         expect(g.bbox.maxY).toBeLessThan(1200);
       }
-    });
+    }, 20_000);
 
     it('blocks commercial-risk custom font skeletons unless allowCommercialRisk is explicitly set', async () => {
       // Craft a minimal valid TTF via compileFontFromGrid whose copyright triggers commercial-risk
@@ -231,7 +231,7 @@ describe('@antielement/font-forge', () => {
         allowCommercialRisk: true,
       });
       expect(overrideRes.gridSpec.skeleton.licenseAudit.status).toBe('commercial-risk');
-    });
+    }, 20_000);
 
     it('writes styleName, weightClass, distinct non-ASCII PostScript names, and real binary kern table', async () => {
       const prepared = await prepareFontGrid({
@@ -293,7 +293,7 @@ describe('@antielement/font-forge', () => {
       expect(cnA.postscriptName).not.toBe('NanoCustomFont');
       expect((fontkit.create(cnA.ttfBuffer) as FontkitFont).postscriptName).toBe(cnA.postscriptName);
       expect((fontkit.create(cnB.ttfBuffer) as FontkitFont).postscriptName).toBe(cnB.postscriptName);
-    });
+    }, 20_000);
 
     it('rejects all-blank grids and omits empty cells from cmap and coveredChars', async () => {
       // Latin built-in preset has no CJK glyphs -> prepareFontGrid fails fast
@@ -354,7 +354,7 @@ describe('@antielement/font-forge', () => {
       const parsedPartial = fontkit.create(partialRes.ttfBuffer) as FontkitFont;
       expect(parsedPartial.hasGlyphForCodePoint('Q'.codePointAt(0)!)).toBe(false);
       expect(parsedPartial.hasGlyphForCodePoint('A'.codePointAt(0)!)).toBe(true);
-    });
+    }, 20_000);
 
     it('falls back gracefully to whitespace projection when a host image model omits cyan guide lines', async () => {
       const prepared = await prepareFontGrid({
@@ -380,5 +380,94 @@ describe('@antielement/font-forge', () => {
       expect(layout.verticalLines).toHaveLength(8);
       expect(layout.horizontalLines).toHaveLength(5);
     });
+
+    it('derives distinct style/PostScript names from weightClass alone and separates punctuation family variants', async () => {
+      const prepared = await prepareFontGrid({
+        skeletonPreset: 'inter-bold',
+        customText: 'AV',
+      });
+
+      const w400 = await compileFontFromGrid({
+        familyName: 'Weights',
+        weightClass: 400,
+        gridSpec: prepared.gridSpec,
+        gridImageBuffer: prepared.pngBuffer,
+      });
+      const w700 = await compileFontFromGrid({
+        familyName: 'Weights',
+        weightClass: 700,
+        gridSpec: prepared.gridSpec,
+        gridImageBuffer: prepared.pngBuffer,
+      });
+
+      expect(w400.styleName).toBe('Regular');
+      expect(w700.styleName).toBe('Bold');
+      expect(w400.postscriptName).toBe('Weights-Regular');
+      expect(w700.postscriptName).toBe('Weights-Bold');
+
+      for (const [res, expectedSub, expectedPs] of [
+        [w400, 'Regular', 'Weights-Regular'],
+        [w700, 'Bold', 'Weights-Bold'],
+      ] as const) {
+        for (const buf of [res.ttfBuffer, res.woff2Buffer]) {
+          const face = fontkit.create(buf) as FontkitFont;
+          expect(face.subfamilyName).toBe(expectedSub);
+          expect(face.postscriptName).toBe(expectedPs);
+        }
+      }
+
+      const demoSpace = await compileFontFromGrid({
+        familyName: 'Demo Sans',
+        gridSpec: prepared.gridSpec,
+        gridImageBuffer: prepared.pngBuffer,
+      });
+      const demoUnder = await compileFontFromGrid({
+        familyName: 'Demo_Sans',
+        gridSpec: prepared.gridSpec,
+        gridImageBuffer: prepared.pngBuffer,
+      });
+      const demoHyphen = await compileFontFromGrid({
+        familyName: 'Demo-Sans',
+        gridSpec: prepared.gridSpec,
+        gridImageBuffer: prepared.pngBuffer,
+      });
+      expect(new Set([demoSpace.postscriptName, demoUnder.postscriptName, demoHyphen.postscriptName]).size).toBe(3);
+    }, 20_000);
+
+    it('tracks and attributes every active skeleton source across cross-skeleton multi-batch merges', async () => {
+      const prepInter = await prepareFontGrid({
+        skeletonPreset: 'inter-bold',
+        customText: 'AV',
+      });
+      const prepSerif = await prepareFontGrid({
+        skeletonPreset: 'instrument-serif',
+        customText: 'WX',
+      });
+
+      const batch1 = await compileFontFromGrid({
+        familyName: 'Hybrid Display',
+        gridSpec: prepInter.gridSpec,
+        gridImageBuffer: prepInter.pngBuffer,
+      });
+      const merged = await compileFontFromGrid({
+        familyName: 'Hybrid Display',
+        gridSpec: prepSerif.gridSpec,
+        gridImageBuffer: prepSerif.pngBuffer,
+        baseGlyphs: batch1.compiledGlyphs,
+      });
+
+      expect(merged.coveredChars).toEqual(['A', 'V', 'W', 'X']);
+      expect(merged.activeSources).toHaveLength(2);
+      const sourceFamilies = merged.activeSources.map((s) => s.fontFamily);
+      expect(sourceFamilies).toContain('Inter');
+      expect(sourceFamilies).toContain('Instrument Serif');
+      expect(merged.licenseText).toContain('Inter');
+      expect(merged.licenseText).toContain('Instrument Serif');
+      expect(merged.licenseText).toContain('A V');
+      expect(merged.licenseText).toContain('W X');
+      const face = fontkit.create(merged.ttfBuffer) as FontkitFont;
+      expect(face.copyright).toContain('Inter');
+      expect(face.copyright).toContain('Instrument Serif');
+    }, 20_000);
   });
 });

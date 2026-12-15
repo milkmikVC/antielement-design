@@ -1491,7 +1491,11 @@ void app.whenReady().then(async () => {
         const { zipBuffer, fileName } = await buildWorkspaceFontExportZip(
           req.projectId,
           req.fontId,
-          { scope: req.scope, artifactId: req.artifactId },
+          {
+            scope: req.scope,
+            artifactId: req.artifactId,
+            includeFamilyStyles: req.includeFamilyStyles,
+          },
         );
         const dialogOpts: Electron.SaveDialogOptions = {
           defaultPath: path.join(app.getPath('downloads'), fileName),

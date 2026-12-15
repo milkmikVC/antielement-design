@@ -760,14 +760,25 @@ export type WorkspaceFontFallback =
   | 'fantasy'
   | 'system-ui';
 
+export interface WorkspaceFontForgeSource {
+  fontFamily: string;
+  fullName: string;
+  licenseStatus: 'open-source' | 'commercial-risk' | 'unknown';
+  detectedLicense?: string | null;
+  copyright?: string | null;
+  licenseURL?: string | null;
+}
+
 export interface WorkspaceFontForgeMeta {
   jobId: string;
   revision?: string;
   mode: 'latin' | 'cjk';
+  styleName?: string;
   coveredChars: string[];
   charsetSummary: string;
   skeletonFamily: string;
   licenseStatus: 'open-source' | 'commercial-risk' | 'unknown';
+  skeletonSources?: WorkspaceFontForgeSource[];
   generatedByHost?: AiHostId;
   ttfFile?: string;
   licenseFile?: string;
@@ -942,6 +953,7 @@ export interface ExportWorkspaceFontRequest {
   family: string;
   scope: WorkspaceFontScope;
   artifactId?: string;
+  includeFamilyStyles?: boolean;
 }
 
 export interface ExportWorkspaceFontResult {
