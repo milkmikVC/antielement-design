@@ -405,5 +405,13 @@ describe('tailwindCompiler', () => {
     expect(res.html).toContain('.bg-soft-surface');
     expect(res.html).toContain('.rounded-soft-card');
     expect(res.html).toContain('>svg');
+    // Captured pages already have their own base styles. Fresh designs still need Preflight.
+    expect(res.html).not.toMatch(/h1,\s*h2,\s*h3/);
+    const fresh = await compileAndInlineWorkspaceTailwind({
+      html: artifactHtml.replace('data-ae-captured="1"', ''),
+      workspacePath: tmpRoot,
+      compileTailwind: true,
+    });
+    expect(fresh.html).toMatch(/h1,\s*h2,\s*h3/);
   });
 });

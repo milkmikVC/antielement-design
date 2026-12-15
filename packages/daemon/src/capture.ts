@@ -703,7 +703,9 @@ export function buildCaptureBrowserScript(options: {
         color: bodyStyleComputed.color || '#111827',
         fontFamily: bodyStyleComputed.fontFamily || 'system-ui, sans-serif',
         fontSize: bodyStyleComputed.fontSize || '14px',
-        lineHeight: bodyStyleComputed.lineHeight || '1.5',
+        // getComputedStyle resolves unitless line-height to the body's pixel height.
+        lineHeight: document.body.computedStyleMap?.().get('line-height')?.toString()
+          || bodyStyleComputed.lineHeight,
       },
       capturedCss: cssChunks.join('\\n\\n'),
       externalStylesheetUrls: externalStylesheetUrls,

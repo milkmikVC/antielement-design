@@ -451,7 +451,9 @@
       color: bodyStyleComputed.color || '#111827',
       fontFamily: bodyStyleComputed.fontFamily || 'system-ui, sans-serif',
       fontSize: bodyStyleComputed.fontSize || '14px',
-      lineHeight: bodyStyleComputed.lineHeight || '1.5',
+      // Keep unitless line-height relative to each descendant's own font size.
+      lineHeight: document.body.computedStyleMap?.().get('line-height')?.toString()
+        || bodyStyleComputed.lineHeight,
     },
     capturedCss: cssChunks.join('\n\n'),
     externalStylesheetUrls: externalStylesheetUrls,

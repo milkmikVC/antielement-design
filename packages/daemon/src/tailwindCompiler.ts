@@ -870,6 +870,32 @@ async function compileTailwindV3(
   }
 }
 
+// Captures already include the page's base styles. Don't apply a second reset
+// from the workspace (unlayered in v3, @layer base in v4).
+function omitWorkspaceResets(css: string, inBase: boolean): string {
+  const rules: string[] = [];
+  for (const { prelude, body, isStatement } of scanCssTopLevelBlocks(css)) {
+    if (isStatement) {
+      rules.push(`${prelude};`);
+      continue;
+    }
+    let content = body;
+    if (/^@layer\s+base$/i.test(prelude)) {
+      content = omitWorkspaceResets(body, true);
+    } else if (
+      inBase &&
+      !prelude.startsWith('@') &&
+      !selectorHasClassOrId(prelude) &&
+      !/\[data-/i.test(prelude)
+    ) {
+      // Preserve theme tokens and v3's universal --tw-* utility defaults.
+      content = extractRawCustomPropertyDeclarations(body);
+    }
+    if (content) rules.push(`${prelude} {${content}}`);
+  }
+  return rules.join('\n');
+}
+
 function sanitizeCompiledTailwindCss(css: string): string {
   return css
     .replace(/@import\s+(?:url\([^)]*\)|['"][^'"]*['"])[^;]*;/gi, '')
@@ -2736,6 +2762,7 @@ export async function compileAndInlineWorkspaceTailwind(options: {
     // so responsive utilities match the artboard width rather than the outer iframe window.
     const isCapturedArtifact = /data-ae-captured\s*=\s*["']1["']/i.test(options.html);
     if (isCapturedArtifact) {
+      compiledCss = omitWorkspaceResets(compiledCss, discovered.version === 3);
       compiledCss = rewriteViewportMediaQueriesToContainer(compiledCss);
     }
 

@@ -109,6 +109,7 @@ describe('live page capture + outline inspect + surgical element patch', () => {
   <meta charset="utf-8" />
   <title>Venue Dashboard</title>
   <link rel="stylesheet" href="/styles.css" />
+  <style>body { font: 16px/1.5 system-ui } h1 { font-size: 40px }</style>
 </head>
 <body>
   <div class="session-watermark" style="position:fixed;inset:0;opacity:0.02;pointer-events:none;">SECRET WATERMARK</div>
@@ -175,6 +176,8 @@ describe('live page capture + outline inspect + surgical element patch', () => {
 
     // Verify captured HTML fidelity & sanitization
     const detail = await getArtifact('cap-proj', 'venue-redesign', tmpHome);
+    // The 40px heading must inherit a multiplier, not the body's resolved 24px.
+    expect(detail.html).toMatch(/<section data-ae-frame="baseline"[^>]*line-height: 1\.5"/);
     expect(detail.html).not.toContain('SECRET WATERMARK');
     expect(detail.html).not.toContain('SHOULD NOT BE CAPTURED');
     expect(detail.html).not.toContain('<script>\n    document.getElementById');
