@@ -12,6 +12,7 @@ import {
 } from '@antielement/font-forge';
 import {
   assertSafeId,
+  buildWorkspaceFontFaceRule,
   getFontForgeJobDir,
   getGlobalHomeDir,
   type AiHostId,
@@ -28,6 +29,7 @@ import {
   injectWorkspaceFonts,
   listWorkspaceFonts,
   readWorkspaceFontBinary,
+  readWorkspaceFontsManifestRaw,
   StoreError,
 } from './store.js';
 
@@ -207,12 +209,14 @@ function resolveExistingStyleName(entry: WorkspaceFontEntry): string {
   if (entry.forge?.styleName?.trim()) {
     return entry.forge.styleName.trim();
   }
-  const parsedWeight = entry.weight ? Number.parseInt(entry.weight, 10) : undefined;
-  const inferred = inferStyleMetrics(
-    entry.style === 'italic' ? 'Italic' : undefined,
-    Number.isFinite(parsedWeight) ? parsedWeight : undefined,
-  );
-  return inferred.resolvedStyleName;
+  const parsedWeight = entry.weight ? Number.parseInt(entry.weight, 10) : Number.NaN;
+  const isItalic = entry.style === 'italic';
+  if (Number.isFinite(parsedWeight)) {
+    const base = inferStyleMetrics(undefined, parsedWeight).resolvedStyleName;
+    if (!isItalic) return base;
+    return base === 'Regular' ? 'Italic' : `${base} Italic`;
+  }
+  return isItalic ? 'Italic' : 'Regular';
 }
 
 function hydrateLegacyGlyphSources(
@@ -305,7 +309,21 @@ async function loadSavedForgeGlyphsStrict(
       `Cannot merge into existing font "${entry.family}" (id "${entry.id}") because historical glyph archive "${forge.glyphsFile}" is empty or malformed. ${hint}`,
     );
   }
-  return parsed as CompiledGlyphRecord[];
+  const records = parsed as CompiledGlyphRecord[];
+  const validChars = new Set<string>();
+  for (const item of records) {
+    if (!item.synthesized && item.d.trim().length > 0) {
+      validChars.add(item.char);
+    }
+  }
+  const missingDeclared = (forge.coveredChars ?? []).filter((ch) => !validChars.has(ch));
+  if (missingDeclared.length > 0) {
+    throw new StoreError(
+      409,
+      `Cannot merge into existing font "${entry.family}" (id "${entry.id}") because historical glyph archive "${forge.glyphsFile}" is incomplete (missing valid outlines for: ${missingDeclared.slice(0, 12).join(', ')}). ${hint}`,
+    );
+  }
+  return records;
 }
 
 /**
@@ -336,8 +354,6 @@ export async function compileProjectFontFromGrid(
   if (!familyName) {
     throw new StoreError(400, 'familyName is required.');
   }
-  const styleMetrics = inferStyleMetrics(input.styleName, input.weightClass);
-  const styleName = styleMetrics.resolvedStyleName;
 
   const jobDir = getFontForgeJobDir(projectId, jobId, homeDir);
   const gridSpecPath = path.join(jobDir, 'grid_spec.json');
@@ -382,13 +398,39 @@ export async function compileProjectFontFromGrid(
     let mergedWithPrevious = false;
     let matchedExistingId: string | undefined;
 
-    const listed = await listWorkspaceFonts(projectId, input.artifactId, homeDir).catch(() => null);
-    const scopeEntries = (listed?.fonts ?? []).filter(
-      (f) => f.scope === scope && (scope !== 'artifact' || f.artifactId === input.artifactId),
+    // Read the raw manifest directly (never dropping entries whose display .woff2 was temporarily moved,
+    // and never silently swallowing manifest read/parse errors).
+    const scopeEntries = await readWorkspaceFontsManifestRaw(
+      projectId,
+      scope,
+      input.artifactId,
+      homeDir,
     );
 
-    const existing = explicitFontId
+    const existingById = explicitFontId
       ? scopeEntries.find((f) => f.id === explicitFontId)
+      : undefined;
+
+    // Inherit styleName & weightClass from the targeted fontId when the caller omits both
+    const hasExplicitStyleName = Boolean(input.styleName?.trim());
+    const hasExplicitWeight =
+      typeof input.weightClass === 'number' && Number.isFinite(input.weightClass);
+    let effectiveStyleInput = input.styleName?.trim() || undefined;
+    let effectiveWeightInput = hasExplicitWeight ? input.weightClass : undefined;
+    if (existingById && !hasExplicitStyleName && !hasExplicitWeight) {
+      effectiveStyleInput = resolveExistingStyleName(existingById);
+      const parsedExistingWeight = existingById.weight
+        ? Number.parseInt(existingById.weight, 10)
+        : Number.NaN;
+      if (Number.isFinite(parsedExistingWeight)) {
+        effectiveWeightInput = parsedExistingWeight;
+      }
+    }
+    const styleMetrics = inferStyleMetrics(effectiveStyleInput, effectiveWeightInput);
+    const styleName = styleMetrics.resolvedStyleName;
+
+    const existing = explicitFontId
+      ? existingById
       : scopeEntries.find(
           (f) =>
             Boolean(f.forge) &&
@@ -400,6 +442,14 @@ export async function compileProjectFontFromGrid(
 
     if (existing) {
       matchedExistingId = existing.id;
+    } else if (mergeMode === 'merge') {
+      const targetDesc = explicitFontId
+        ? `fontId "${explicitFontId}"`
+        : `${familyName} (${styleName}, weight ${styleMetrics.weightClass})`;
+      throw new StoreError(
+        404,
+        `Cannot merge because target workspace font ${targetDesc} was not found in ${scope} scope. Create it first with mergeMode: "auto" or "replace".`,
+      );
     }
 
     if (mergeMode !== 'replace' && existing) {
@@ -792,6 +842,7 @@ export async function buildWorkspaceFontExportZip(
     }
     if (item.weight) readmeLines.push(`Weight: ${item.weight}`);
     if (item.style) readmeLines.push(`Style: ${item.style}`);
+    if (item.unicodeRange) readmeLines.push(`Unicode Range: ${item.unicodeRange}`);
     readmeLines.push(`Scope: ${item.scope}`);
     if (item.forge) {
       readmeLines.push(`Mode: ${item.forge.mode}`);
@@ -809,16 +860,9 @@ export async function buildWorkspaceFontExportZip(
 
   readmeLines.push('', 'CSS @font-face usage:');
   for (const s of styleReadmes) {
-    const { item, primaryZipName, primaryExt } = s;
-    const fmt = primaryExt === '.ttf' ? 'truetype' : primaryExt === '.otf' ? 'opentype' : 'woff2';
+    const { item, primaryZipName } = s;
     readmeLines.push(
-      `@font-face {`,
-      `  font-family: ${JSON.stringify(item.family)};`,
-      `  src: url('./${primaryZipName}') format('${fmt}');`,
-      ...(item.weight ? [`  font-weight: ${item.weight};`] : []),
-      ...(item.style ? [`  font-style: ${item.style};`] : []),
-      `  font-display: swap;`,
-      `}`,
+      buildWorkspaceFontFaceRule({ ...item, file: primaryZipName }, `./${primaryZipName}`),
     );
   }
 

@@ -3473,4 +3473,325 @@ describe('local daemon server', () => {
     expect(legacySpace.fonts.some((f) => f.id === 'legacy-sans-400-normal' && f.family === 'Legacy_Sans')).toBe(true);
     expect(legacySpace.fonts.some((f) => f.family === 'Legacy Sans')).toBe(true);
   }, 20_000);
+
+  it('plain inject_fonts preserves distinct unicodeRange subsets and user-specified IDs, and exports unicode-range and .woff CSS format', async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'antielement-unicode-range-'));
+    tempDirs.push(homeDir);
+    const daemon = await startDaemon({ port: 0, homeDir });
+    daemons.push(daemon);
+    const baseUrl = `http://${daemon.info.host}:${daemon.info.port}`;
+
+    await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'range-proj', name: 'Unicode Range Project' }),
+    });
+
+    // 1. Inject basic-latin with explicit ID + unicodeRange
+    const res1 = await fetch(`${baseUrl}/api/projects/range-proj/fonts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        scope: 'project',
+        fonts: [
+          {
+            id: 'basic-latin',
+            family: 'Review Sans',
+            weight: '400',
+            style: 'normal',
+            unicodeRange: 'U+0000-00FF',
+            contentBase64: Buffer.from('wOF2-basic-latin').toString('base64'),
+            file: 'latin.woff2',
+          },
+        ],
+      }),
+    });
+    expect(res1.status).toBe(200);
+
+    // 2. Inject extended range omitting ID -> must NOT hijack basic-latin or delete latin.woff2
+    const res2 = await fetch(`${baseUrl}/api/projects/range-proj/fonts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        scope: 'project',
+        fonts: [
+          {
+            family: 'Review Sans',
+            weight: '400',
+            style: 'normal',
+            unicodeRange: 'U+0100-024F',
+            contentBase64: Buffer.from('wOF2-extended-v1').toString('base64'),
+            file: 'extended.woff2',
+          },
+        ],
+      }),
+    });
+    expect(res2.status).toBe(200);
+    const data2 = (await res2.json()) as {
+      injected: Array<{ id: string }>;
+      fonts: Array<{ id: string; file?: string; unicodeRange?: string }>;
+    };
+    const extId = data2.injected[0]!.id;
+    expect(extId).not.toBe('basic-latin');
+    expect(data2.fonts.find((f) => f.id === 'basic-latin')?.file).toBe('latin.woff2');
+    expect(data2.fonts.find((f) => f.id === extId)?.file).toBe('extended.woff2');
+
+    const fontsDir = path.join(homeDir, 'projects', 'range-proj', 'fonts');
+    expect(await fs.readFile(path.join(fontsDir, 'latin.woff2'), 'utf8')).toBe('wOF2-basic-latin');
+    expect(await fs.readFile(path.join(fontsDir, 'extended.woff2'), 'utf8')).toBe('wOF2-extended-v1');
+
+    // 3. Re-importing the SAME unicodeRange (omitting ID) updates that entry in place while keeping basic-latin intact
+    const res3 = await fetch(`${baseUrl}/api/projects/range-proj/fonts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        scope: 'project',
+        fonts: [
+          {
+            family: 'Review Sans',
+            weight: '400',
+            style: 'normal',
+            unicodeRange: 'U+0100-024F',
+            contentBase64: Buffer.from('wOF2-extended-v2').toString('base64'),
+            file: 'extended-v2.woff2',
+          },
+        ],
+      }),
+    });
+    expect(res3.status).toBe(200);
+    const data3 = (await res3.json()) as { injected: Array<{ id: string }>; fonts: Array<{ id: string }> };
+    expect(data3.injected[0]!.id).toBe(extId);
+    expect(data3.fonts.filter((f) => f.id === 'basic-latin' || f.id === extId)).toHaveLength(2);
+    expect(await fs.readFile(path.join(fontsDir, 'latin.woff2'), 'utf8')).toBe('wOF2-basic-latin');
+    expect(await fs.readFile(path.join(fontsDir, 'extended-v2.woff2'), 'utf8')).toBe('wOF2-extended-v2');
+
+    // 4. Family ZIP export preserves unicode-range on both @font-face rules
+    const famZipRes = await fetch(
+      `${baseUrl}/api/projects/range-proj/fonts/basic-latin/export?scope=project&includeFamilyStyles=1`,
+    );
+    expect(famZipRes.status).toBe(200);
+    const famZip = unzipSync(new Uint8Array(await famZipRes.arrayBuffer()));
+    const readme = Buffer.from(famZip['README.txt']!).toString('utf8');
+    expect(readme).toContain('unicode-range: U+0000-00FF;');
+    expect(readme).toContain('unicode-range: U+0100-024F;');
+
+    // 5. .woff font export emits format('woff'), not format('woff2')
+    await fetch(`${baseUrl}/api/projects/range-proj/fonts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        scope: 'project',
+        fonts: [
+          {
+            id: 'legacy-woff',
+            family: 'Legacy Woff',
+            contentBase64: Buffer.from('wOFF-legacy').toString('base64'),
+            file: 'legacy.woff',
+          },
+        ],
+      }),
+    });
+    const woffZipRes = await fetch(
+      `${baseUrl}/api/projects/range-proj/fonts/legacy-woff/export?scope=project`,
+    );
+    expect(woffZipRes.status).toBe(200);
+    const woffZip = unzipSync(new Uint8Array(await woffZipRes.arrayBuffer()));
+    const woffReadme = Buffer.from(woffZip['README.txt']!).toString('utf8');
+    expect(woffReadme).toContain("format('woff')");
+    expect(woffReadme).not.toContain("format('woff2')");
+  }, 15_000);
+
+  it('font-forge inherits Bold style on fontId merge, recovers missing display WOFF2 on merge, rejects nonexistent merge targets, and rejects truncated glyph archives', async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'antielement-forge-guard-'));
+    tempDirs.push(homeDir);
+    const daemon = await startDaemon({ port: 0, homeDir });
+    daemons.push(daemon);
+    const baseUrl = `http://${daemon.info.host}:${daemon.info.port}`;
+
+    await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'forge-guard', name: 'Forge Guard' }),
+    });
+
+    const prep = async (customText: string) => {
+      const res = await fetch(`${baseUrl}/api/projects/forge-guard/fonts/forge/prepare`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ skeletonPreset: 'inter-bold', customText }),
+      });
+      expect(res.status).toBe(200);
+      return (await res.json()) as { jobId: string; gridInputPath: string };
+    };
+
+    const jobAV = await prep('AV');
+    const jobHQ = await prep('HQ');
+    const jobWX = await prep('WX');
+
+    // 1. Compile Regular 400 and Bold 700, then merge HQ into Bold by fontId omitting styleName/weightClass
+    await fetch(`${baseUrl}/api/projects/forge-guard/fonts/forge/compile`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jobId: jobAV.jobId,
+        familyName: 'Example',
+        weightClass: 400,
+        gridImagePath: jobAV.gridInputPath,
+        mapLowercaseToUppercase: false,
+      }),
+    });
+    const boldInit = (await (
+      await fetch(`${baseUrl}/api/projects/forge-guard/fonts/forge/compile`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jobId: jobAV.jobId,
+          familyName: 'Example',
+          weightClass: 700,
+          gridImagePath: jobAV.gridInputPath,
+          mapLowercaseToUppercase: false,
+        }),
+      })
+    ).json()) as { injected: Array<{ id: string; file: string; forge?: { jobId: string; glyphsFile?: string } }> };
+    const boldId = boldInit.injected[0]!.id;
+
+    // Merge HQ via Bold's fontId omitting BOTH styleName and weightClass -> must stay Bold 700
+    const boldMerged = (await (
+      await fetch(`${baseUrl}/api/projects/forge-guard/fonts/forge/compile`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jobId: jobHQ.jobId,
+          familyName: 'Example',
+          fontId: boldId,
+          gridImagePath: jobHQ.gridInputPath,
+          mapLowercaseToUppercase: false,
+        }),
+      })
+    ).json()) as {
+      styleName: string;
+      weightClass: number;
+      postscriptName: string;
+      mergedWithPrevious: boolean;
+      coveredChars: string[];
+      injected: Array<{ id: string; weight?: string; file: string; forge?: { jobId: string; glyphsFile?: string } }>;
+    };
+    expect(boldMerged.mergedWithPrevious).toBe(true);
+    expect(boldMerged.styleName).toBe('Bold');
+    expect(boldMerged.weightClass).toBe(700);
+    expect(boldMerged.postscriptName).toBe('Example-Bold');
+    expect(boldMerged.coveredChars).toEqual(['A', 'V', 'H', 'Q']);
+    expect(boldMerged.injected[0]!.weight).toBe('700');
+
+    const boldZipRes = await fetch(
+      `${baseUrl}/api/projects/forge-guard/fonts/${encodeURIComponent(boldId)}/export?scope=project`,
+    );
+    const boldZip = unzipSync(new Uint8Array(await boldZipRes.arrayBuffer()));
+    const boldTtfBuf = Buffer.from(boldZip[Object.keys(boldZip).find((k) => k.endsWith('.ttf'))!]!);
+    let boldOs2Weight = -1;
+    const boldNumTables = boldTtfBuf.readUInt16BE(4);
+    for (let i = 0; i < boldNumTables; i += 1) {
+      const recOff = 12 + i * 16;
+      if (boldTtfBuf.subarray(recOff, recOff + 4).toString('ascii') === 'OS/2') {
+        boldOs2Weight = boldTtfBuf.readUInt16BE(boldTtfBuf.readUInt32BE(recOff + 8) + 4);
+      }
+    }
+    expect(boldOs2Weight).toBe(700);
+    for (const ext of ['.ttf', '.woff2']) {
+      const face = loadFontkitFace(boldZip[Object.keys(boldZip).find((k) => k.endsWith(ext))!]!);
+      expect(face.subfamilyName).toBe('Bold');
+      expect(face.postscriptName).toBe('Example-Bold');
+      expect(face.hasGlyphForCodePoint('A'.codePointAt(0)!)).toBe(true);
+      expect(face.hasGlyphForCodePoint('H'.codePointAt(0)!)).toBe(true);
+    }
+
+    // 2. Move display .woff2 away while keeping fonts.json + intact glyphs-*.json -> explicit merge recovers AVHQ + WX
+    const displayWoff2Path = path.join(
+      homeDir,
+      'projects',
+      'forge-guard',
+      'fonts',
+      boldMerged.injected[0]!.file,
+    );
+    await fs.unlink(displayWoff2Path);
+
+    const recoveredRes = await fetch(`${baseUrl}/api/projects/forge-guard/fonts/forge/compile`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jobId: jobWX.jobId,
+        familyName: 'Example',
+        fontId: boldId,
+        mergeMode: 'merge',
+        gridImagePath: jobWX.gridInputPath,
+        mapLowercaseToUppercase: false,
+      }),
+    });
+    expect(recoveredRes.status).toBe(200);
+    const recovered = (await recoveredRes.json()) as {
+      mergedWithPrevious: boolean;
+      coveredChars: string[];
+      weightClass: number;
+      injected: Array<{ forge?: { jobId: string; glyphsFile?: string } }>;
+    };
+    expect(recovered.mergedWithPrevious).toBe(true);
+    expect(recovered.weightClass).toBe(700);
+    expect(recovered.coveredChars).toEqual(['A', 'V', 'H', 'Q', 'W', 'X']);
+
+    // 3. Explicit mergeMode: "merge" with nonexistent fontId returns 404 and does NOT create bogus entry
+    const bogusRes = await fetch(`${baseUrl}/api/projects/forge-guard/fonts/forge/compile`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jobId: jobHQ.jobId,
+        familyName: 'Example',
+        fontId: 'bogus-fontid',
+        mergeMode: 'merge',
+        gridImagePath: jobHQ.gridInputPath,
+      }),
+    });
+    expect(bogusRes.status).toBe(404);
+    const listAfterBogus = (await (await fetch(`${baseUrl}/api/projects/forge-guard/fonts`)).json()) as {
+      fonts: Array<{ id: string }>;
+    };
+    expect(listAfterBogus.fonts.some((f) => f.id === 'bogus-fontid')).toBe(false);
+
+    // 4. Truncated historical glyphs-*.json (missing declared coveredChars) returns 409 & keeps font untouched
+    const archivePath = path.join(
+      homeDir,
+      'projects',
+      'forge-guard',
+      'fonts',
+      '_forge',
+      recovered.injected[0]!.forge!.jobId,
+      recovered.injected[0]!.forge!.glyphsFile!,
+    );
+    const fullGlyphs = JSON.parse(await fs.readFile(archivePath, 'utf8')) as Array<{ char: string }>;
+    await fs.writeFile(archivePath, JSON.stringify(fullGlyphs.slice(0, 1)) + '\n');
+
+    const truncatedRes = await fetch(`${baseUrl}/api/projects/forge-guard/fonts/forge/compile`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jobId: jobHQ.jobId,
+        familyName: 'Example',
+        fontId: boldId,
+        mergeMode: 'merge',
+        gridImagePath: jobHQ.gridInputPath,
+      }),
+    });
+    expect(truncatedRes.status).toBe(409);
+    const truncatedErr = (await truncatedRes.json()) as { error: string };
+    expect(truncatedErr.error).toContain('incomplete');
+
+    // Existing published font still exports all 6 chars AVHQWX untouched
+    const intactRes = await fetch(
+      `${baseUrl}/api/projects/forge-guard/fonts/${encodeURIComponent(boldId)}/export?scope=project`,
+    );
+    const intactZip = unzipSync(new Uint8Array(await intactRes.arrayBuffer()));
+    const intactTtf = loadFontkitFace(intactZip[Object.keys(intactZip).find((k) => k.endsWith('.ttf'))!]!);
+    for (const ch of ['A', 'V', 'H', 'Q', 'W', 'X']) {
+      expect(intactTtf.hasGlyphForCodePoint(ch.codePointAt(0)!)).toBe(true);
+    }
+  }, 25_000);
 });

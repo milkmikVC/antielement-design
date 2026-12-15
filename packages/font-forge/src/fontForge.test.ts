@@ -247,14 +247,14 @@ describe('@antielement/font-forge', () => {
       });
       expect(boldCompiled.weightClass).toBe(700);
       expect(boldCompiled.cssStyle).toBe('normal');
-      expect(boldCompiled.postscriptName).toBe('StudioEditorial-Bold');
+      expect(boldCompiled.postscriptName).toMatch(/^StudioEditorial_[a-f0-9]{8}-Bold$/);
 
       for (const buf of [boldCompiled.ttfBuffer, boldCompiled.woff2Buffer]) {
         const parsed = fontkit.create(buf) as FontkitFont;
         expect(parsed.familyName).toBe('Studio Editorial');
         expect(parsed.subfamilyName).toBe('Bold');
         expect(parsed.fullName).toBe('Studio Editorial Bold');
-        expect(parsed.postscriptName).toBe('StudioEditorial-Bold');
+        expect(parsed.postscriptName).toBe(boldCompiled.postscriptName);
 
         // Verify real binary TrueType kern table reduces 'AV' total advance width
         const kerned = parsed.layout('AV');
@@ -416,6 +416,11 @@ describe('@antielement/font-forge', () => {
         }
       }
 
+      const demoNoSpace = await compileFontFromGrid({
+        familyName: 'DemoSans',
+        gridSpec: prepared.gridSpec,
+        gridImageBuffer: prepared.pngBuffer,
+      });
       const demoSpace = await compileFontFromGrid({
         familyName: 'Demo Sans',
         gridSpec: prepared.gridSpec,
@@ -431,7 +436,85 @@ describe('@antielement/font-forge', () => {
         gridSpec: prepared.gridSpec,
         gridImageBuffer: prepared.pngBuffer,
       });
-      expect(new Set([demoSpace.postscriptName, demoUnder.postscriptName, demoHyphen.postscriptName]).size).toBe(3);
+      const longA = await compileFontFromGrid({
+        familyName: 'VeryLongEditorialDisplayFamilyNameOneAlpha',
+        gridSpec: prepared.gridSpec,
+        gridImageBuffer: prepared.pngBuffer,
+      });
+      const longB = await compileFontFromGrid({
+        familyName: 'VeryLongEditorialDisplayFamilyNameOneBeta',
+        gridSpec: prepared.gridSpec,
+        gridImageBuffer: prepared.pngBuffer,
+      });
+      expect(demoNoSpace.postscriptName).toBe('DemoSans-Regular');
+      expect(
+        new Set([
+          demoNoSpace.postscriptName,
+          demoSpace.postscriptName,
+          demoUnder.postscriptName,
+          demoHyphen.postscriptName,
+        ]).size,
+      ).toBe(4);
+      expect(longA.postscriptName).not.toBe(longB.postscriptName);
+      expect(longA.postscriptName.length).toBeLessThanOrEqual(62);
+      expect(longB.postscriptName.length).toBeLessThanOrEqual(62);
+    }, 20_000);
+
+    it('reports preserved glyphs truthfully when a retry grid has an empty cell', async () => {
+      const prepAV = await prepareFontGrid({
+        skeletonPreset: 'inter-bold',
+        customText: 'AV',
+      });
+      const prepHQ = await prepareFontGrid({
+        skeletonPreset: 'inter-bold',
+        customText: 'HQ',
+      });
+      const first = await compileFontFromGrid({
+        familyName: 'RetryBlank',
+        gridSpec: prepAV.gridSpec,
+        gridImageBuffer: prepAV.pngBuffer,
+        mapLowercaseToUppercase: false,
+      });
+      const merged = await compileFontFromGrid({
+        familyName: 'RetryBlank',
+        gridSpec: prepHQ.gridSpec,
+        gridImageBuffer: prepHQ.pngBuffer,
+        baseGlyphs: first.compiledGlyphs,
+        mapLowercaseToUppercase: false,
+      });
+
+      // Erase ONLY cell 'V' (row 0, col 1) in AV grid and recompile with merged baseGlyphs
+      const blankV = decodeImageBuffer(prepAV.pngBuffer);
+      const g = prepAV.gridSpec.geometry;
+      const vx0 = g.marginX + g.cellWidth + 4;
+      const vy0 = g.marginY + 4;
+      const vx1 = g.marginX + 2 * g.cellWidth - 4;
+      const vy1 = g.marginY + g.cellHeight - 4;
+      for (let y = vy0; y < vy1; y += 1) {
+        for (let x = vx0; x < vx1; x += 1) {
+          const idx = (y * blankV.width + x) * 4;
+          blankV.data[idx] = 255;
+          blankV.data[idx + 1] = 255;
+          blankV.data[idx + 2] = 255;
+        }
+      }
+
+      const retried = await compileFontFromGrid({
+        familyName: 'RetryBlank',
+        gridSpec: prepAV.gridSpec,
+        gridImageBuffer: encodePngBuffer(blankV),
+        baseGlyphs: merged.compiledGlyphs,
+        mapLowercaseToUppercase: false,
+      });
+      expect(retried.missingChars).toEqual([]);
+      expect(retried.coveredChars).toEqual(['A', 'V', 'H', 'Q']);
+      expect(retried.warnings.some((w) => w.includes('kept the existing glyph'))).toBe(true);
+      expect(retried.warnings.some((w) => w.includes('omitted from cmap'))).toBe(false);
+      for (const buf of [retried.ttfBuffer, retried.woff2Buffer]) {
+        const face = fontkit.create(buf) as FontkitFont;
+        expect(face.hasGlyphForCodePoint('V'.codePointAt(0)!)).toBe(true);
+        expect(face.hasGlyphForCodePoint('A'.codePointAt(0)!)).toBe(true);
+      }
     }, 20_000);
 
     it('tracks and attributes every active skeleton source across cross-skeleton multi-batch merges', async () => {

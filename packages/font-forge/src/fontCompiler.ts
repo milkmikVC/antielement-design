@@ -107,13 +107,15 @@ export function inferStyleMetrics(
 export function buildPostscriptName(familyName: string, styleName: string): string {
   const trimmedFamily = familyName.trim();
   const trimmedStyle = styleName.trim() || 'Regular';
-  const asciiFamily = trimmedFamily.replace(/[^A-Za-z0-9]/g, '').slice(0, 36);
+  const asciiFamily = trimmedFamily.replace(/[^A-Za-z0-9]/g, '').slice(0, 32);
   const asciiStyle = trimmedStyle.replace(/[^A-Za-z0-9]/g, '').slice(0, 16) || 'Regular';
-  // Hash whenever family/style contains anything beyond simple single-space ASCII words
-  // so distinct names like "Demo_Sans", "Demo-Sans", and "Demo Sans" never collide on PostScript name.
-  const isSimpleAscii = (value: string): boolean => /^[A-Za-z0-9]+(?: [A-Za-z0-9]+)*$/.test(value);
-  const hasNonSimpleChars = !isSimpleAscii(trimmedFamily) || !isSimpleAscii(trimmedStyle);
-  if (!asciiFamily || hasNonSimpleChars) {
+  // Only omit the hash when stripping non-alphanumerics and length clamping lose zero information
+  // (e.g. "Weights" + "Bold" -> "Weights-Bold"). Any spaces ("Demo Sans" vs "DemoSans"),
+  // punctuation ("Demo_Sans"), non-ASCII ("晨雾"), or truncation appends a deterministic hash
+  // so distinct names never collide on their installable PostScript name.
+  const familyLossless = asciiFamily.length > 0 && asciiFamily === trimmedFamily;
+  const styleLossless = asciiStyle.length > 0 && asciiStyle === trimmedStyle;
+  if (!familyLossless || !styleLossless) {
     const hash = crypto
       .createHash('sha256')
       .update(`${trimmedFamily}\0${trimmedStyle}`)
@@ -359,6 +361,7 @@ export async function compileFontFromGrid(options: CompileFontOptions): Promise<
 
   const glyphMetrics: GlyphCompileMetric[] = [];
   const missingChars: string[] = [];
+  const emptyCellChars: string[] = [];
   let newValidCount = 0;
 
   for (const item of extractions) {
@@ -367,6 +370,25 @@ export async function compileFontFromGrid(options: CompileFontOptions): Promise<
     const cp = item.char.codePointAt(0) ?? 0;
 
     if (item.contours.length === 0) {
+      emptyCellChars.push(item.char);
+      const preservedPrev = realGlyphsByChar.get(item.char);
+      if (preservedPrev) {
+        // Previous batch already supplied a valid outline for this char and it remains in the compiled font.
+        const msg = `Glyph "${item.char}" produced 0 contours in this grid image; kept the existing glyph from the previous version.`;
+        cellWarnings.push(msg);
+        warnings.push(msg);
+        glyphMetrics.push({
+          char: item.char,
+          unicode: cp,
+          glyphName: preservedPrev.glyphName,
+          contourCount: 0,
+          holeCount: 0,
+          advanceWidth: preservedPrev.advanceWidth,
+          bbox: { minX: 0, minY: 0, maxX: 0, maxY: 0 },
+          warnings: cellWarnings,
+        });
+        continue;
+      }
       // Do NOT emit an invisible blank glyph into cmap — omit it so CSS falls back cleanly!
       missingChars.push(item.char);
       const msg = `Glyph "${item.char}" produced 0 contours (empty or faint cell) and was omitted from cmap so fallback fonts can render it.`;
@@ -455,7 +477,7 @@ export async function compileFontFromGrid(options: CompileFontOptions): Promise<
 
   if (newValidCount === 0) {
     throw new Error(
-      `No valid glyph contours were extracted from the grid image (${missingChars.length}/${gridSpec.chars.length} cells empty: ${missingChars.slice(0, 12).join('')}). ` +
+      `No valid glyph contours were extracted from the grid image (${emptyCellChars.length}/${gridSpec.chars.length} cells empty: ${emptyCellChars.slice(0, 12).join('')}). ` +
         'Check that the generated image contains crisp black glyphs aligned inside the cells before compiling.',
     );
   }

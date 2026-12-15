@@ -2683,6 +2683,73 @@ async function listDesignSystemWorkspaceFonts(
   return out;
 }
 
+function normalizeUnicodeRangeKey(range?: string): string {
+  return (range ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+export async function readWorkspaceFontsManifestRaw(
+  projectId: string,
+  scope: 'project' | 'artifact',
+  artifactId?: string,
+  homeDir?: string,
+): Promise<WorkspaceFontEntry[]> {
+  assertSafeIdOrThrow(projectId, 'projectId');
+  const manifest = await readManifestOrThrow(projectId, homeDir);
+  if (scope === 'artifact') {
+    if (!artifactId?.trim()) {
+      throw new StoreError(400, 'artifactId is required when scope is "artifact".');
+    }
+    assertSafeIdOrThrow(artifactId.trim(), 'artifactId');
+    const meta = manifest.artifacts.find((a) => a.id === artifactId.trim());
+    if (!meta) {
+      throw new StoreError(404, `Artifact "${artifactId}" not found in project "${projectId}".`);
+    }
+    assertArtifactNotArchived(meta, 'read artifact fonts');
+  }
+
+  const manifestPath =
+    scope === 'artifact' && artifactId
+      ? getArtifactFontsManifestPath(projectId, artifactId.trim(), homeDir)
+      : getProjectFontsManifestPath(projectId, homeDir);
+
+  let raw: string;
+  try {
+    raw = await fs.readFile(manifestPath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return [];
+    }
+    throw new StoreError(
+      409,
+      `Failed to read workspace fonts manifest (${error instanceof Error ? error.message : String(error)}).`,
+    );
+  }
+
+  let parsed: Partial<WorkspaceFontsManifestFile>;
+  try {
+    parsed = JSON.parse(raw) as Partial<WorkspaceFontsManifestFile>;
+  } catch (error) {
+    throw new StoreError(
+      409,
+      `Workspace fonts manifest is corrupted JSON (${error instanceof Error ? error.message : String(error)}).`,
+    );
+  }
+
+  const list = Array.isArray(parsed.fonts) ? parsed.fonts : [];
+  const entries: WorkspaceFontEntry[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object' || typeof item.family !== 'string' || typeof item.id !== 'string') {
+      continue;
+    }
+    entries.push({
+      ...item,
+      scope,
+      ...(scope === 'artifact' && artifactId ? { artifactId: artifactId.trim() } : {}),
+    });
+  }
+  return entries;
+}
+
 export async function listWorkspaceFonts(
   projectId: string,
   artifactId?: string,
@@ -2901,34 +2968,51 @@ export async function injectWorkspaceFonts(
       const weightNorm = rawEntry.weight?.trim() ?? '';
       const styleNorm = rawEntry.style?.trim() ?? '';
       const forgeStyleNorm = rawEntry.forge?.styleName?.trim().toLowerCase() ?? '';
+      const unicodeRangeKey = normalizeUnicodeRangeKey(rawEntry.unicodeRange);
       let id = rawEntry.id?.trim() || '';
       if (!id) {
-        // Reuse an existing entry's ID when exact family + style/weight match (preserves updates to historical IDs)
-        const exactExisting = Array.from(byId.values()).find(
-          (entry) =>
-            entry.family.toLowerCase() === family.toLowerCase() &&
-            (entry.weight ?? '') === weightNorm &&
-            (entry.style ?? '') === styleNorm &&
-            (entry.forge?.styleName?.trim().toLowerCase() ?? '') === forgeStyleNorm,
-        );
-        if (exactExisting) {
-          id = exactExisting.id;
+        // Only reuse an existing historical ID when it matches a legacy auto-ID algorithm
+        // (never hijack a user-supplied custom ID like "basic-latin" or merge distinct unicodeRanges).
+        const weightSlug = sanitizeDesignSystemSlug(weightNorm || 'any');
+        const styleSlug = sanitizeDesignSystemSlug(styleNorm || 'normal');
+        const legacyAsciiFamily =
+          family
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-+|-+$/g, '')
+            .slice(0, 48) || 'font';
+        const legacyAutoIds = [
+          `${sanitizeDesignSystemSlug(family)}-${weightSlug}-${styleSlug}`,
+          `${legacyAsciiFamily}-${weightSlug}-${styleSlug}`,
+        ];
+        const matchesSameDescriptor = (entry: WorkspaceFontEntry): boolean =>
+          entry.family.toLowerCase() === family.toLowerCase() &&
+          (entry.weight ?? '') === weightNorm &&
+          (entry.style ?? '') === styleNorm &&
+          normalizeUnicodeRangeKey(entry.unicodeRange) === unicodeRangeKey &&
+          (entry.forge?.styleName?.trim().toLowerCase() ?? '') === forgeStyleNorm;
+
+        const legacyMatch = legacyAutoIds
+          .map((legacyId) => byId.get(legacyId))
+          .find((entry): entry is WorkspaceFontEntry => Boolean(entry && matchesSameDescriptor(entry)));
+
+        if (legacyMatch) {
+          id = legacyMatch.id;
         } else {
           const stylePart = rawEntry.forge?.styleName?.trim()
             ? `-${stableFontSlug(rawEntry.forge.styleName)}`
             : '';
-          let candidateId = `${stableFontSlug(family)}${stylePart}-${sanitizeDesignSystemSlug(weightNorm || 'any')}-${sanitizeDesignSystemSlug(styleNorm || 'normal')}`;
+          const rangePart = unicodeRangeKey
+            ? `-u${crypto.createHash('sha256').update(unicodeRangeKey).digest('hex').slice(0, 8)}`
+            : '';
+          let candidateId = `${stableFontSlug(family)}${stylePart}-${sanitizeDesignSystemSlug(weightNorm || 'any')}-${sanitizeDesignSystemSlug(styleNorm || 'normal')}${rangePart}`;
           const collision = byId.get(candidateId);
-          if (
-            collision &&
-            (collision.family.toLowerCase() !== family.toLowerCase() ||
-              (collision.weight ?? '') !== weightNorm ||
-              (collision.style ?? '') !== styleNorm ||
-              (collision.forge?.styleName?.trim().toLowerCase() ?? '') !== forgeStyleNorm)
-          ) {
+          if (collision && !matchesSameDescriptor(collision)) {
             const disambig = crypto
               .createHash('sha256')
-              .update(`${family.toLowerCase()}\0${forgeStyleNorm}\0${weightNorm}\0${styleNorm}`)
+              .update(
+                `${family.toLowerCase()}\0${forgeStyleNorm}\0${weightNorm}\0${styleNorm}\0${unicodeRangeKey}`,
+              )
               .digest('hex')
               .slice(0, 8);
             candidateId = `${candidateId}-${disambig}`;
