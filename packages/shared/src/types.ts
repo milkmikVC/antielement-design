@@ -9,6 +9,8 @@ export interface DaemonInfo {
   host: string;
   startedAt: string;
   version: string;
+  /** Per-session loopback token used by the local Electron Desktop renderer to authenticate even under `file://` (`Origin: null`). */
+  sessionToken?: string;
   instanceId?: string;
   protocolVersion?: number;
   mode?: DaemonRunMode;
@@ -64,14 +66,39 @@ export interface ArchiveArtifactResult {
   savedBytes: number;
 }
 
+export interface LinkedWorkspaceEntry {
+  path: string;
+  /** Canonical shared `.git` directory resolved from `path` (matches main repo + all Git worktrees). */
+  gitCommonDir?: string;
+  /** Main Git repository root resolved from `gitCommonDir` (fallback if a bound worktree is deleted). */
+  gitRepoRoot?: string;
+}
+
 export interface ProjectManifest {
   id: string;
   name: string;
+  /** Primary linked workspace path (mirrored from `workspaces[0].path` for backwards compatibility). */
   workspacePath?: string;
+  /** Canonical shared `.git` directory resolved from `workspacePath` (matches main repo + all Git worktrees). */
+  gitCommonDir?: string;
+  /** Main Git repository root resolved from `gitCommonDir` (fallback if a bound worktree is deleted). */
+  gitRepoRoot?: string;
+  /** All code repositories linked to this design project (supports multi-repo + Git worktrees). */
+  workspaces?: LinkedWorkspaceEntry[];
+  tailwindCssPath?: string;
   designSystemLocked?: boolean;
   createdAt: string;
   updatedAt: string;
   artifacts: ArtifactMeta[];
+}
+
+export type WorkspaceMatchReason = 'exact' | 'git-worktree' | 'subdir';
+
+export interface WorkspaceMatchResult {
+  projectId: string;
+  reason: WorkspaceMatchReason;
+  matchedPath: string;
+  gitRepoRoot?: string;
 }
 
 export interface LockedElementEntry {
@@ -95,6 +122,7 @@ export interface PatchArtifactFrameInput {
   height?: number;
   createIfMissing?: boolean;
   preserveStyleOverrides?: boolean;
+  compileTailwind?: boolean;
 }
 
 export interface StyleOverrideRule {
@@ -286,12 +314,16 @@ export interface CreateProjectInput {
   id: string;
   name: string;
   workspacePath?: string;
+  workspacePaths?: string[];
+  tailwindCssPath?: string;
   designSystem?: string;
 }
 
 export interface UpdateProjectInput {
   name?: string;
   workspacePath?: string | null;
+  workspacePaths?: string[] | null;
+  tailwindCssPath?: string | null;
   designSystemLocked?: boolean;
 }
 
@@ -304,6 +336,7 @@ export interface UpsertArtifactInput {
   designSystemId?: string | null;
   html: string;
   preserveStyleOverrides?: boolean;
+  compileTailwind?: boolean;
   /** Optional optimistic concurrency check: rejects with 409 VERSION_CONFLICT if disk updatedAt differs. */
   expectedUpdatedAt?: string;
 }
@@ -605,7 +638,16 @@ export type StudioActiveView = 'home' | 'canvas' | 'full-window';
 
 export interface StudioSettings {
   locale?: SupportedLocale;
+  /** Canonical workspace directories explicitly authorized by the user in Desktop to run workspace Tailwind CSS compilation. */
+  trustedWorkspaces?: string[];
+  /** Canonical workspace subdirectories explicitly revoked/denied by the user (overrides inherited parent trust). */
+  deniedWorkspaces?: string[];
   updatedAt?: string;
+}
+
+export interface WorkspaceTrustState {
+  trustedWorkspaces: string[];
+  deniedWorkspaces: string[];
 }
 
 export interface ActiveStudioContext {
@@ -847,6 +889,196 @@ export interface InjectFontsResult {
   injected: WorkspaceFontEntry[];
   fonts: WorkspaceFontEntry[];
   updatedAt: string;
+}
+
+export interface CaptureCookieInput {
+  name: string;
+  value: string;
+  domain?: string;
+  path?: string;
+  url?: string;
+}
+
+export interface CaptureMockRouteInput {
+  /** Glob or substring matched against request URL (e.g. "* /api/auth/me*", "http://127.0.0.1:29316/api/venues*") */
+  urlPattern: string;
+  /** Optional HTTP method filter (e.g. "GET", "POST"); defaults to matching any non-OPTIONS method */
+  method?: string;
+  /** HTTP status code to return (default: 200) */
+  status?: number;
+  /** Content-Type header (default: "application/json; charset=utf-8" for objects/arrays, "text/plain; charset=utf-8" for strings) */
+  contentType?: string;
+  /** Optional extra response headers */
+  headers?: Record<string, string>;
+  /** JSON-serializable payload or raw string body */
+  body?: unknown;
+}
+
+export interface CaptureLivePageInput {
+  url: string;
+  title?: string;
+  description?: string;
+  frameId?: string;
+  frameTitle?: string;
+  frameNote?: string;
+  createProposalFrame?: boolean;
+  proposalFrameId?: string;
+  proposalFrameTitle?: string;
+  proposalFrameNote?: string;
+  lockBaseline?: boolean;
+  width?: number;
+  height?: number;
+  selector?: string;
+  waitForSelector?: string;
+  waitMs?: number;
+  cdpUrl?: string;
+  cookies?: CaptureCookieInput[];
+  headers?: Record<string, string>;
+  localStorage?: Record<string, string>;
+  /** Optional network-level API mocks fulfilled via CDP Fetch (works with dev DB real data or synthetic data without logging in) */
+  mockRoutes?: CaptureMockRouteInput[];
+  /** When false (default), abort before writing if a non-login URL redirected to a login/auth gate and return authRequired: true */
+  allowAuthPage?: boolean;
+  excludeSelectors?: string[];
+  compileTailwind?: boolean;
+  onConflict?: 'overwrite' | 'unique' | 'error';
+}
+
+export interface CaptureSnapshotPayload {
+  pageTitle: string;
+  finalUrl: string;
+  viewportWidth: number;
+  viewportHeight: number;
+  scrollHeight: number;
+  htmlClass?: string;
+  htmlStyle?: string;
+  bodyClass?: string;
+  bodyStyle?: string;
+  bodyComputed?: {
+    backgroundColor: string;
+    color: string;
+    fontFamily: string;
+    fontSize: string;
+    lineHeight: string;
+  };
+  capturedCss: string;
+  externalStylesheetUrls?: string[];
+  rootHtml: string;
+  dcIdCount?: number;
+  sourceMappedCount?: number;
+  warnings?: string[];
+  hasPasswordForm?: boolean;
+}
+
+export interface CaptureSnapshotInput {
+  snapshot: CaptureSnapshotPayload;
+  title?: string;
+  description?: string;
+  frameId?: string;
+  frameTitle?: string;
+  frameNote?: string;
+  createProposalFrame?: boolean;
+  proposalFrameId?: string;
+  proposalFrameTitle?: string;
+  proposalFrameNote?: string;
+  lockBaseline?: boolean;
+  width?: number;
+  height?: number;
+  compileTailwind?: boolean;
+  openInStudio?: boolean;
+  /** How to handle an existing artifact with the same ID: 'overwrite' (default, enforces locks), 'unique' (auto-suffix -2, -3), or 'error' (409). */
+  onConflict?: 'overwrite' | 'unique' | 'error';
+}
+
+export interface ArtifactOutlineNode {
+  dcId: string;
+  tag: string;
+  source?: string;
+  classes?: string;
+  textPreview?: string;
+  childCount: number;
+  htmlBytes: number;
+  locked?: boolean;
+  children?: ArtifactOutlineNode[];
+}
+
+export interface ArtifactFrameOutline {
+  frameId: string;
+  title: string;
+  note?: string;
+  width: number;
+  height: number;
+  locked: boolean;
+  capturedFrom?: string;
+  htmlBytes: number;
+  nodes: ArtifactOutlineNode[];
+}
+
+export interface ArtifactOutlineResponse {
+  projectId: string;
+  artifactId: string;
+  title: string;
+  locked: boolean;
+  tailwindCompiled: boolean;
+  tailwindCssPath?: string | null;
+  totalHtmlBytes: number;
+  frames: ArtifactFrameOutline[];
+  element?: {
+    frameId: string;
+    dcId: string;
+    tag: string;
+    source?: string;
+    locked: boolean;
+    outerHtml: string;
+    innerHtml: string;
+  };
+}
+
+export type ElementPatchMode =
+  | 'replace_inner'
+  | 'replace_outer'
+  | 'insert_before'
+  | 'insert_after'
+  | 'append'
+  | 'prepend'
+  | 'remove';
+
+export interface PatchArtifactElementInput {
+  mode?: ElementPatchMode;
+  html?: string;
+  className?: string;
+  preserveStyleOverrides?: boolean;
+  compileTailwind?: boolean;
+}
+
+export interface CaptureLivePageResult {
+  projectId: string;
+  artifactId: string;
+  /** True when target URL hit a login/auth gate and allowAuthPage was not set; artifact was NOT overwritten */
+  authRequired?: boolean;
+  authReason?: string;
+  requestedUrl?: string;
+  mockedRequestCount?: number;
+  networkDiagnostics?: {
+    failedRequests: Array<{ method: string; url: string; reason: string }>;
+    unmockedApiRequests?: Array<{
+      method: string;
+      url: string;
+      status?: number;
+      reason?: string;
+    }>;
+    pageErrors: string[];
+  };
+  meta?: ArtifactMeta;
+  capturedUrl: string;
+  pageTitle: string;
+  baselineFrameId?: string;
+  proposalFrameId?: string;
+  baselineLocked?: boolean;
+  tailwindCompiled?: boolean;
+  tailwindCssPath?: string | null;
+  warnings: string[];
+  outline?: ArtifactOutlineResponse;
 }
 
 export type FontForgeSkeletonPreset =

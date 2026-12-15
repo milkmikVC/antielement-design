@@ -17,6 +17,8 @@ import {
   isNewerVersion,
   SUPPORTED_LOCALES,
   type ActiveStudioContext,
+  type CaptureLivePageInput,
+  type CaptureSnapshotInput,
   type CompileFontFromGridRequest,
   type CreateCommentInput,
   type CreateProjectInput,
@@ -29,6 +31,7 @@ import {
   type InjectFontsRequest,
   type ImportArtifactInput,
   type OpenArtifactResult,
+  type PatchArtifactElementInput,
   type PatchArtifactFrameInput,
   type PrepareFontGridRequest,
   type SetAgentActivityRequest,
@@ -43,6 +46,11 @@ import {
   type WorkspaceFontScope,
 } from '@antielement/shared';
 import {
+  buildCapturePickerScript,
+  buildStandaloneCaptureClientScript,
+} from './capture.js';
+import { matchProjectForWorkspace } from './gitWorkspace.js';
+import {
   buildWorkspaceFontExportZip,
   compileProjectFontFromGrid,
   prepareProjectFontGrid,
@@ -51,6 +59,8 @@ import { importClaudeArtifact } from './importer.js';
 import {
   StoreError,
   archiveArtifact,
+  captureLivePageIntoArtifact,
+  captureSnapshotIntoArtifact,
   createComment,
   createProject,
   deleteArtifact,
@@ -60,10 +70,12 @@ import {
   getArtifact,
   getArtifactDesignSystem,
   getArtifactLocks,
+  getArtifactOutline,
   getDesignSystem,
   getProjectDesignSystemPackage,
   getProjectManifest,
   getProjectSnapshot,
+  getWorkspaceTrustState,
   hasPendingProjectLocks,
   injectWorkspaceFonts,
   isProjectDesignSystemLocked,
@@ -71,6 +83,7 @@ import {
   listProjects,
   listWorkspaceFonts,
   patchArtifactEditMode,
+  patchArtifactElement,
   patchArtifactFrame,
   patchDesignSystemToken,
   readDaemonControlSecret,
@@ -80,6 +93,7 @@ import {
   removeDaemonControlSecret,
   removeDaemonInfo,
   removeWorkspaceFont,
+  setWorkspaceTrust,
   unarchiveArtifact,
   updateArtifactMeta,
   updateComment,
@@ -99,7 +113,8 @@ const execFileAsync = promisify(execFileCb);
 export const DAEMON_VERSION = APP_VERSION;
 export const DAEMON_SERVICE_NAME = 'antielement-daemon';
 
-const MAX_JSON_BODY_BYTES = 10 * 1024 * 1024;
+const MAX_JSON_BODY_BYTES = 24 * 1024 * 1024;
+const MAX_CAPTURE_SNAPSHOT_BODY_BYTES = 8 * 1024 * 1024;
 const MAX_TCP_PORT = 65535;
 const MCP_PRUNE_INTERVAL_MS = 10_000;
 const DEFAULT_MCP_CLIENT_TTL_MS = 35_000;
@@ -564,12 +579,75 @@ class HttpRequestError extends Error {
   }
 }
 
-function setCorsHeaders(res: http.ServerResponse): void {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+function isTrustedStudioOrigin(originHeader: string | undefined): boolean {
+  if (!originHeader || !originHeader.trim()) {
+    return true; // Non-browser clients (MCP, Node CLI, curl) send no Origin header
+  }
+  const trimmed = originHeader.trim();
+  if (
+    trimmed.startsWith('file://') ||
+    trimmed.startsWith('chrome-extension://') ||
+    trimmed.startsWith('edge-extension://') ||
+    trimmed.startsWith('moz-extension://')
+  ) {
+    return true;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === '127.0.0.1' ||
+        parsed.hostname === 'localhost' ||
+        parsed.hostname === '[::1]')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isTrustedWorkspaceControlCaller(
+  originHeader: string | undefined,
+  hasValidSessionToken: boolean,
+): boolean {
+  if (hasValidSessionToken) {
+    return true;
+  }
+  // Browser requests (including ordinary local dev servers on http://localhost:*) MUST present
+  // the Desktop session token (`X-Antielement-Token`) to read or change workspace trust.
+  // Only non-browser local clients with no Origin header (CLI/tests) may omit it; MCP is separately blocked on PUT.
+  return !originHeader || !originHeader.trim();
+}
+
+function isPublicCrossOriginCaptureEndpoint(method: string, pathname: string): boolean {
+  if (method === 'OPTIONS') return true;
+  if (method === 'GET') {
+    if (
+      pathname === '/healthz' ||
+      pathname === '/capture-client.js' ||
+      pathname === '/capture-picker.js' ||
+      pathname === '/api/projects' ||
+      /^\/api\/projects\/[^/]+\/(?:fonts|artifacts\/[^/]+\/fonts|design-system\/fonts)\/files\/[^/]+$/.test(
+        pathname,
+      )
+    ) {
+      return true;
+    }
+  }
+  if (
+    method === 'POST' &&
+    /^\/api\/projects\/[^/]+\/artifacts\/[^/]+\/capture-snapshot$/.test(pathname)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function setCorsHeaders(res: http.ServerResponse, allowOrigin = '*'): void {
+  res.setHeader('Access-Control-Allow-Origin', allowOrigin);
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
   res.setHeader(
     'Access-Control-Allow-Headers',
-    'Content-Type, X-Antielement-Mutation-Id, X-Antielement-Client, X-Antielement-Host, X-Antielement-Mcp-Pid, X-Antielement-Mcp-Version, X-Antielement-Mcp-Instance, X-Antielement-Control-Token',
+    'Content-Type, X-Antielement-Token, X-Antielement-Mutation-Id, X-Antielement-Client, X-Antielement-Host, X-Antielement-Mcp-Pid, X-Antielement-Mcp-Version, X-Antielement-Mcp-Instance, X-Antielement-Control-Token',
   );
 }
 
@@ -745,6 +823,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
   const instanceId = crypto.randomUUID();
   const controlToken = crypto.randomBytes(24).toString('hex');
   const startedAtMs = Date.now();
+  const sessionToken = crypto.randomBytes(24).toString('hex');
 
   await ensureGlobalDirs(homeDir);
 
@@ -1070,15 +1149,48 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
     res: http.ServerResponse,
   ): Promise<void> => {
     const method = (req.method ?? 'GET').toUpperCase();
+    const url = new URL(req.url ?? '/', `http://${host}`);
+    const pathname = url.pathname;
+    const rawOrigin = Array.isArray(req.headers.origin)
+      ? req.headers.origin[0]
+      : req.headers.origin;
+    const rawSessionToken = Array.isArray(req.headers['x-antielement-token'])
+      ? req.headers['x-antielement-token'][0]
+      : req.headers['x-antielement-token'];
+    const hasValidSessionToken = Boolean(
+      rawSessionToken && rawSessionToken.trim() === sessionToken,
+    );
+    const isTrustedOrigin = isTrustedStudioOrigin(rawOrigin) || hasValidSessionToken;
+
     if (method === 'OPTIONS') {
-      setCorsHeaders(res);
-      res.writeHead(204);
+      // Packaged Electron `file://` renderer sends `Origin: null` on preflight before attaching
+      // `X-Antielement-Token`; allow the preflight and enforce the token on the actual request.
+      if (
+        isTrustedOrigin ||
+        rawOrigin?.trim() === 'null' ||
+        isPublicCrossOriginCaptureEndpoint('POST', pathname) ||
+        isPublicCrossOriginCaptureEndpoint('GET', pathname)
+      ) {
+        setCorsHeaders(res, rawOrigin || '*');
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      res.writeHead(403);
       res.end();
       return;
     }
 
-    const url = new URL(req.url ?? '/', `http://${host}`);
-    const pathname = url.pathname;
+    if (
+      rawOrigin &&
+      !isTrustedOrigin &&
+      !isPublicCrossOriginCaptureEndpoint(method, pathname)
+    ) {
+      throw new HttpRequestError(
+        403,
+        `Cross-origin request from "${rawOrigin}" is not permitted on ${method} ${pathname}.`,
+      );
+    }
     const rawMutationId = req.headers['x-antielement-mutation-id'];
     const mutationId =
       typeof rawMutationId === 'string' && rawMutationId.trim() ? rawMutationId.trim() : undefined;
@@ -1132,6 +1244,30 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
 
     if (shuttingDown && pathname !== '/healthz') {
       sendJson(res, 503, { error: 'Daemon is shutting down for replacement.' });
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/capture-client.js') {
+      const script = buildStandaloneCaptureClientScript(baseUrl);
+      setCorsHeaders(res);
+      res.writeHead(200, {
+        'Content-Type': 'application/javascript; charset=utf-8',
+        'Content-Length': Buffer.byteLength(script),
+        'Cache-Control': 'no-store',
+      });
+      res.end(script);
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/capture-picker.js') {
+      const script = buildCapturePickerScript(baseUrl);
+      setCorsHeaders(res);
+      res.writeHead(200, {
+        'Content-Type': 'application/javascript; charset=utf-8',
+        'Content-Length': Buffer.byteLength(script),
+        'Cache-Control': 'no-store',
+      });
+      res.end(script);
       return;
     }
 
@@ -1341,6 +1477,40 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
       }
     }
 
+    if (pathname === '/api/studio/trusted-workspaces') {
+      if (!isTrustedWorkspaceControlCaller(rawOrigin, hasValidSessionToken)) {
+        throw new HttpRequestError(
+          403,
+          'Workspace trust settings require Antielement Design desktop authentication.',
+        );
+      }
+      if (method === 'GET') {
+        const trustState = await getWorkspaceTrustState(homeDir);
+        sendJson(res, 200, trustState);
+        return;
+      }
+      if (method === 'PUT') {
+        if (isMcpRequest) {
+          throw new HttpRequestError(
+            403,
+            'Workspace trust can only be changed by the user in Antielement Design.',
+          );
+        }
+        const body = await readJsonBody(req);
+        const workspacePath =
+          typeof body.workspacePath === 'string' ? body.workspacePath.trim() : '';
+        if (!workspacePath || typeof body.trusted !== 'boolean') {
+          throw new HttpRequestError(
+            400,
+            '"workspacePath" (string) and "trusted" (boolean) are required.',
+          );
+        }
+        const trustState = await setWorkspaceTrust(workspacePath, body.trusted, homeDir);
+        sendJson(res, 200, trustState);
+        return;
+      }
+    }
+
     if (pathname === '/api/studio/open' && method === 'POST') {
       const body = await readJsonBody(req);
       const projectId = typeof body.projectId === 'string' ? body.projectId.trim() : '';
@@ -1443,6 +1613,19 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
     if (pathname === '/api/projects') {
       if (method === 'GET') {
         const projects = await listProjects(homeDir);
+        if (rawOrigin && !isTrustedOrigin) {
+          // Cross-origin bookmarklet/page callers only need minimal picker fields (never leak paths/artifacts).
+          sendJson(res, 200, {
+            projects: projects.map((p) => ({ id: p.id, name: p.name })),
+          });
+          return;
+        }
+        const workspacePathParam = url.searchParams.get('workspacePath')?.trim();
+        if (workspacePathParam) {
+          const workspaceMatch = await matchProjectForWorkspace(projects, workspacePathParam);
+          sendJson(res, 200, { projects, workspaceMatch });
+          return;
+        }
         sendJson(res, 200, { projects });
         return;
       }
@@ -1996,7 +2179,159 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
           created: result.created,
           editModeDefaults: result.editModeDefaults,
           preservedStyleOverridesCount: result.preservedStyleOverridesCount,
+          tailwindCompiled: result.tailwindCompiled,
+          tailwindCssPath: result.tailwindCssPath,
         });
+        return;
+      }
+
+      if (parts.length === 6 && parts[5] === 'outline' && method === 'GET') {
+        const frameId = url.searchParams.get('frameId') || undefined;
+        const dcId = url.searchParams.get('dcId') || undefined;
+        const query = url.searchParams.get('query') || undefined;
+        const rawDepth = url.searchParams.get('maxDepth');
+        const maxDepth = rawDepth ? Number.parseInt(rawDepth, 10) : undefined;
+        const outline = await getArtifactOutline(
+          projectId,
+          artifactId,
+          {
+            frameId,
+            dcId,
+            query,
+            ...(Number.isInteger(maxDepth) ? { maxDepth } : {}),
+          },
+          homeDir,
+        );
+        sendJson(res, 200, outline);
+        return;
+      }
+
+      if (
+        parts.length === 9 &&
+        parts[5] === 'frames' &&
+        parts[6] &&
+        parts[7] === 'elements' &&
+        parts[8] &&
+        method === 'PATCH'
+      ) {
+        const frameId = decodeSegment(parts[6]);
+        const dcId = decodeSegment(parts[8]);
+        const body = await readJsonBody(req);
+        const result = await patchArtifactElement(
+          projectId,
+          artifactId,
+          frameId,
+          dcId,
+          body as unknown as PatchArtifactElementInput,
+          homeDir,
+        );
+        broadcast({
+          type: 'artifact.updated',
+          projectId,
+          artifactId,
+          updatedAt: result.manifest.updatedAt,
+          ...(mutationId ? { mutationId } : {}),
+        });
+        broadcast({ type: 'project.updated', projectId, manifest: result.manifest });
+        if (isMcpRequest) {
+          setAgentActivity({
+            projectId,
+            artifactId,
+            frameId: result.frameId,
+            phase: 'done',
+            operation: 'patch_artifact_element',
+          });
+        }
+        sendJson(res, 200, {
+          meta: result.meta,
+          frameId: result.frameId,
+          dcId: result.dcId,
+          mode: result.mode,
+          preservedStyleOverridesCount: result.preservedStyleOverridesCount,
+          tailwindCompiled: result.tailwindCompiled,
+          tailwindCssPath: result.tailwindCssPath,
+        });
+        return;
+      }
+
+      if (parts.length === 6 && parts[5] === 'capture' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const { result, locks, manifest } = await captureLivePageIntoArtifact(
+          projectId,
+          artifactId,
+          body as unknown as CaptureLivePageInput,
+          homeDir,
+        );
+        if (!result.authRequired && manifest) {
+          const savedArtifactId = result.artifactId;
+          broadcast({
+            type: 'artifact.updated',
+            projectId,
+            artifactId: savedArtifactId,
+            updatedAt: manifest.updatedAt,
+            ...(mutationId ? { mutationId } : {}),
+          });
+          broadcast({ type: 'project.updated', projectId, manifest });
+          if (result.baselineLocked && locks) {
+            broadcast({ type: 'locks.updated', projectId, artifactId: savedArtifactId, locks });
+          }
+          if (isMcpRequest) {
+            setAgentActivity({
+              projectId,
+              artifactId: savedArtifactId,
+              frameId: result.proposalFrameId ?? result.baselineFrameId ?? null,
+              phase: 'done',
+              operation: 'capture_live_page',
+            });
+          }
+        }
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (parts.length === 6 && parts[5] === 'capture-snapshot' && method === 'POST') {
+        const body = await readJsonBody(req, MAX_CAPTURE_SNAPSHOT_BODY_BYTES);
+        const rawInput = body as unknown as CaptureSnapshotInput;
+        const input: CaptureSnapshotInput =
+          rawOrigin && !isTrustedOrigin
+            ? { ...rawInput, onConflict: 'unique' }
+            : rawInput;
+        const { result, locks, manifest } = await captureSnapshotIntoArtifact(
+          projectId,
+          artifactId,
+          input,
+          homeDir,
+        );
+        const savedArtifactId = result.artifactId;
+        broadcast({
+          type: 'artifact.updated',
+          projectId,
+          artifactId: savedArtifactId,
+          updatedAt: manifest.updatedAt,
+          ...(mutationId ? { mutationId } : {}),
+        });
+        broadcast({ type: 'project.updated', projectId, manifest });
+        if (result.baselineLocked) {
+          broadcast({ type: 'locks.updated', projectId, artifactId: savedArtifactId, locks });
+        }
+        if (input.openInStudio === true) {
+          const alreadyActive = Boolean(
+            activeContext &&
+              activeContext.projectId === projectId &&
+              activeContext.artifactId === savedArtifactId &&
+              (activeContext.view === 'canvas' || activeContext.view === 'full-window'),
+          );
+          broadcast({
+            type: 'studio.openArtifact',
+            projectId,
+            artifactId: savedArtifactId,
+            frameId: result.proposalFrameId ?? result.baselineFrameId ?? null,
+            focusWindow: true,
+            alreadyActive,
+            manifest,
+          });
+        }
+        sendJson(res, 200, result);
         return;
       }
 
@@ -2298,12 +2633,16 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
     host,
     startedAt: new Date(startedAtMs).toISOString(),
     version: DAEMON_VERSION,
+    sessionToken,
     instanceId,
     protocolVersion: DAEMON_PROTOCOL_VERSION,
     mode: runMode,
   };
 
-  await writeDaemonControlSecret({ pid: process.pid, instanceId, controlToken }, homeDir);
+  await writeDaemonControlSecret(
+    { pid: process.pid, instanceId, controlToken, sessionToken },
+    homeDir,
+  );
   await writeDaemonInfo(info, homeDir);
 
   let closePromise: Promise<void> | null = null;

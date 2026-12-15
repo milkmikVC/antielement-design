@@ -12,6 +12,7 @@ export const MANIFEST_PATHS = [
   'packages/shared/package.json',
   'packages/font-forge/package.json',
   'packages/daemon/package.json',
+  'packages/browser-extension/manifest.json',
   'apps/desktop/package.json',
   'plugin/plugin.json',
   'plugin/mcp-server/package.json',

@@ -36,6 +36,7 @@ import {
 } from './lib/builtinFontsRuntime';
 import { AiHostsSetupDialog } from './components/AiHostsSetupDialog';
 import { ArtifactExportPopover } from './components/ArtifactExportPopover';
+import { BrowserCaptureDialog } from './components/BrowserCaptureDialog';
 import {
   ArtifactViewport,
   type CanvasContextAction,
@@ -220,6 +221,7 @@ export const App: React.FC = () => {
 
   const [importOpen, setImportOpen] = useState(false);
   const [droppedImportFile, setDroppedImportFile] = useState<File | null>(null);
+  const [captureOpen, setCaptureOpen] = useState(false);
 
   const [hostsStatus, setHostsStatus] = useState<AiHostsIntegrationStatus | null>(null);
   const [daemonDiagnostics, setDaemonDiagnostics] = useState<DaemonDiagnostics | null>(null);
@@ -238,6 +240,8 @@ export const App: React.FC = () => {
   const failoverInFlightRef = useRef(false);
 
   const [busyAction, setBusyAction] = useState(false);
+  const [trustedWorkspaces, setTrustedWorkspaces] = useState<string[]>([]);
+  const [deniedWorkspaces, setDeniedWorkspaces] = useState<string[]>([]);
   const [dialogError, setDialogError] = useState<DialogErrorState | null>(null);
   const [exporting, setExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState<ExportProgressEvent | null>(null);
@@ -437,6 +441,7 @@ export const App: React.FC = () => {
           prev.host === nextInfo.host &&
           prev.port === nextInfo.port &&
           prev.pid === nextInfo.pid &&
+          prev.sessionToken === nextInfo.sessionToken &&
           (prev.instanceId ?? '') === (nextInfo.instanceId ?? '')
             ? prev
             : nextInfo,
@@ -571,6 +576,7 @@ export const App: React.FC = () => {
           prev.host === nextInfo.host &&
           prev.port === nextInfo.port &&
           prev.pid === nextInfo.pid &&
+          prev.sessionToken === nextInfo.sessionToken &&
           (prev.instanceId ?? '') === (nextInfo.instanceId ?? '')
             ? prev
             : nextInfo,
@@ -1369,6 +1375,67 @@ export const App: React.FC = () => {
       setDialogError(sanitizeErrorForUser(err, 'create-project', locale));
     } finally {
       setBusyAction(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!client) {
+      setTrustedWorkspaces([]);
+      setDeniedWorkspaces([]);
+      return;
+    }
+    let cancelled = false;
+    void client
+      .getTrustedWorkspaces()
+      .then((state) => {
+        if (!cancelled) {
+          setTrustedWorkspaces(state.trustedWorkspaces);
+          setDeniedWorkspaces(state.deniedWorkspaces);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          console.error('Failed to load workspace trust state:', err);
+          setDialogError(sanitizeErrorForUser(err, 'save', localeRef.current));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [client]);
+
+  const handleUpdateProjectWorkspaces = async (
+    projectId: string,
+    workspacePaths: string[],
+  ): Promise<boolean> => {
+    if (!client) {
+      return false;
+    }
+    try {
+      await client.updateProject(projectId, { workspacePaths });
+      await refreshProjects(client);
+      return true;
+    } catch (err) {
+      console.error('Failed to update project workspaces:', err);
+      setDialogError(sanitizeErrorForUser(err, 'save', locale));
+      return false;
+    }
+  };
+
+  const handleToggleWorkspaceTrust = async (
+    workspacePath: string,
+    trusted: boolean,
+  ): Promise<void> => {
+    if (!client) {
+      return;
+    }
+    try {
+      const nextState = await client.setWorkspaceTrust(workspacePath, trusted);
+      setTrustedWorkspaces(nextState.trustedWorkspaces);
+      setDeniedWorkspaces(nextState.deniedWorkspaces);
+    } catch (err) {
+      console.error('Failed to update workspace trust:', err);
+      setDialogError(sanitizeErrorForUser(err, 'save', locale));
     }
   };
 
@@ -3603,6 +3670,9 @@ export const App: React.FC = () => {
           wsConnected={wsConnected}
           daemonPort={daemonInfo?.port}
           daemonBaseUrl={client?.baseUrl}
+          daemonSessionToken={client?.sessionToken}
+          trustedWorkspaces={trustedWorkspaces}
+          deniedWorkspaces={deniedWorkspaces}
           hostsStatus={hostsStatus}
           agentActivity={visibleAgentActivity}
           updateState={updateState}
@@ -3617,11 +3687,14 @@ export const App: React.FC = () => {
           onMoveArtifact={handleMoveArtifact}
           onDeleteArtifact={handleDeleteArtifact}
           onCreateProject={handleCreateProject}
+          onUpdateProjectWorkspaces={handleUpdateProjectWorkspaces}
+          onToggleWorkspaceTrust={handleToggleWorkspaceTrust}
           onCreateStarterArtifact={handleCreateStarterArtifact}
           onOpenImport={(file) => {
             setDroppedImportFile(file ?? null);
             setImportOpen(true);
           }}
+          onOpenCapture={() => setCaptureOpen(true)}
           onOpenHostsGuide={() => {
             setSetupCheckError(null);
             setInstallNotice(null);
@@ -3639,6 +3712,11 @@ export const App: React.FC = () => {
             setDroppedImportFile(null);
           }}
           onImport={handleImportSubmit}
+        />
+        <BrowserCaptureDialog
+          open={captureOpen}
+          daemonPort={daemonInfo?.port}
+          onClose={() => setCaptureOpen(false)}
         />
         <AiHostsSetupDialog
           open={setupOpen}

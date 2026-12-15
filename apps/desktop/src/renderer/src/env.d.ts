@@ -34,6 +34,9 @@ declare global {
         pluginId?: string;
         error?: string;
       }>;
+      getBrowserExtensionDir?: () => Promise<{ ok: boolean; dir?: string; error?: string }>;
+      openBrowserExtensionDir?: () => Promise<{ ok: boolean; dir?: string; error?: string }>;
+      pickWorkspaceDir?: (defaultPath?: string) => Promise<{ canceled: boolean; path?: string }>;
       getUpdateState?: () => Promise<AppUpdateState>;
       checkForUpdates?: (opts?: { silent?: boolean }) => Promise<AppUpdateActionResult>;
       downloadUpdate?: () => Promise<AppUpdateActionResult>;

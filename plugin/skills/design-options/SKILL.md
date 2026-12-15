@@ -49,7 +49,7 @@ Place each option inside `<body>` as a `<section data-ae-frame>` element—the s
 
 ## 3. Iterative Refinement & Follow-up Variations
 
-When the user responds with feedback on an option or wants follow-up variations (for example, refining Option C into C1, C2, and C3), **never create a new Artifact just to keep the old one untouched**:
+When the user responds in the current iteration with feedback on an option or wants follow-up variations (for example, refining Option C into C1, C2, and C3), reuse that active `artifactId` rather than creating duplicate v2/v3 canvases (while never silently appending to an unrelated or unopened historical/imported canvas from a different task):
 
 1. Call `get_artifact` on the current `artifactId` first to read the latest HTML, `meta.locked`, `locks` (`frames`, `elements`), `styleOverrides` (user manual element edits), and `/*EDITMODE-BEGIN*/` defaults. Respect any locked frames/elements and preserve the user's manual `styleOverrides` unless explicitly asked to change or revert them (if the user asks to edit a locked target, ask them to unlock it in **Antielement Design** first).
 2. Call `set_canvas_activity` (`{ projectId, artifactId, frameId?, phase: "working", message }`) so the user sees live progress on the canvas, then prefer `patch_artifact_frame` to update a single unlocked `<section data-ae-frame>` or append a new variation frame (`createIfMissing: true`) without touching locked/untouched sibling frames; or use `upsert_artifact` when revising multiple unlocked frames together.

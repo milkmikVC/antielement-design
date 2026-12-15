@@ -14,6 +14,7 @@ import {
 import { acquireDaemonStartupLock, readDaemonInfo } from './store.js';
 
 export * from './designSystemBuilder.js';
+export * from './gitWorkspace.js';
 export * from './fontForgeService.js';
 export * from './importer.js';
 export * from './server.js';
