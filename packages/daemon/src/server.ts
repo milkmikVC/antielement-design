@@ -19,6 +19,7 @@ import {
   type ActiveStudioContext,
   type CaptureLivePageInput,
   type CaptureSnapshotInput,
+  type CompileFontFromGridRequest,
   type CreateCommentInput,
   type CreateProjectInput,
   type DaemonInfo,
@@ -32,6 +33,7 @@ import {
   type OpenArtifactResult,
   type PatchArtifactElementInput,
   type PatchArtifactFrameInput,
+  type PrepareFontGridRequest,
   type SetAgentActivityRequest,
   type StudioActiveView,
   type SupportedLocale,
@@ -41,12 +43,18 @@ import {
   type UpsertArtifactInput,
   type UpsertDesignSystemPackageInput,
   type WorkspaceFontEntry,
+  type WorkspaceFontScope,
 } from '@antielement/shared';
 import {
   buildCapturePickerScript,
   buildStandaloneCaptureClientScript,
 } from './capture.js';
 import { matchProjectForWorkspace } from './gitWorkspace.js';
+import {
+  buildWorkspaceFontExportZip,
+  compileProjectFontFromGrid,
+  prepareProjectFontGrid,
+} from './fontForgeService.js';
 import { importClaudeArtifact } from './importer.js';
 import {
   StoreError,
@@ -703,24 +711,32 @@ function attachFontFileUrls(
       return font;
     }
     const encFile = encodeURIComponent(font.file);
+    const versionTag = font.forge?.revision || font.updatedAt || '';
+    const vParam = versionTag ? `v=${encodeURIComponent(versionTag)}` : '';
     if (font.scope === 'artifact') {
       const targetArt = font.artifactId ?? artifactId;
       if (!targetArt) return font;
+      const qs = vParam ? `?${vParam}` : '';
       return {
         ...font,
-        fileUrl: `${baseUrl}/api/projects/${encProj}/artifacts/${encodeURIComponent(targetArt)}/fonts/files/${encFile}`,
+        fileUrl: `${baseUrl}/api/projects/${encProj}/artifacts/${encodeURIComponent(targetArt)}/fonts/files/${encFile}${qs}`,
       };
     }
     if (font.scope === 'design-system') {
-      const qs = artifactId ? `?artifactId=${encodeURIComponent(artifactId)}` : '';
+      const params = new URLSearchParams();
+      if (artifactId) params.set('artifactId', artifactId);
+      if (versionTag) params.set('v', versionTag);
+      const qStr = params.toString();
+      const qs = qStr ? `?${qStr}` : '';
       return {
         ...font,
         fileUrl: `${baseUrl}/api/projects/${encProj}/design-system/fonts/files/${encFile}${qs}`,
       };
     }
+    const qs = vParam ? `?${vParam}` : '';
     return {
       ...font,
-      fileUrl: `${baseUrl}/api/projects/${encProj}/fonts/files/${encFile}`,
+      fileUrl: `${baseUrl}/api/projects/${encProj}/fonts/files/${encFile}${qs}`,
     };
   });
 }
@@ -1708,6 +1724,106 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
         });
         return;
       }
+    }
+
+    // /api/projects/:projectId/fonts/forge/prepare
+    if (
+      parts.length === 6 &&
+      parts[3] === 'fonts' &&
+      parts[4] === 'forge' &&
+      parts[5] === 'prepare' &&
+      method === 'POST'
+    ) {
+      const body = await readJsonBody(req, 4 * 1024 * 1024);
+      const result = await prepareProjectFontGrid(
+        projectId,
+        body as unknown as PrepareFontGridRequest,
+        homeDir,
+      );
+      sendJson(res, 200, result);
+      return;
+    }
+
+    // /api/projects/:projectId/fonts/forge/compile
+    if (
+      parts.length === 6 &&
+      parts[3] === 'fonts' &&
+      parts[4] === 'forge' &&
+      parts[5] === 'compile' &&
+      method === 'POST'
+    ) {
+      const body = await readJsonBody(req, 32 * 1024 * 1024);
+      const result = await compileProjectFontFromGrid(
+        projectId,
+        body as unknown as CompileFontFromGridRequest,
+        { host: mcpHost ?? undefined, homeDir },
+      );
+      if (result.autoInjected && result.scope) {
+        broadcast({
+          type: 'fonts.updated',
+          projectId,
+          ...(result.artifactId ? { artifactId: result.artifactId } : {}),
+          scope: result.scope,
+          updatedAt: result.updatedAt,
+        });
+        if (isMcpRequest && getLiveAgentActivity({ host: mcpHost })?.phase !== 'working') {
+          setAgentActivity({
+            projectId,
+            artifactId: result.artifactId ?? null,
+            host: mcpHost,
+            phase: 'done',
+            operation: 'compile_font_from_grid',
+          });
+        }
+      }
+      sendJson(res, 200, {
+        ...result,
+        ...(result.injected
+          ? { injected: attachFontFileUrls(result.injected, baseUrl, projectId, result.artifactId) }
+          : {}),
+        ...(result.fonts
+          ? { fonts: attachFontFileUrls(result.fonts, baseUrl, projectId, result.artifactId) }
+          : {}),
+      });
+      return;
+    }
+
+    // /api/projects/:projectId/fonts/:fontId/export
+    if (
+      parts.length === 6 &&
+      parts[3] === 'fonts' &&
+      parts[4] &&
+      parts[4] !== 'files' &&
+      parts[4] !== 'forge' &&
+      parts[5] === 'export' &&
+      method === 'GET'
+    ) {
+      const fontId = decodeSegment(parts[4]);
+      const scopeParam = url.searchParams.get('scope');
+      const scope: WorkspaceFontScope | undefined =
+        scopeParam === 'project' || scopeParam === 'artifact' || scopeParam === 'design-system'
+          ? scopeParam
+          : undefined;
+      const artifactIdParam = url.searchParams.get('artifactId') ?? undefined;
+      const includeFamilyStylesParam = url.searchParams.get('includeFamilyStyles');
+      const includeFamilyStyles =
+        includeFamilyStylesParam === '1' || includeFamilyStylesParam === 'true';
+      const { zipBuffer, fileName } = await buildWorkspaceFontExportZip(
+        projectId,
+        fontId,
+        { scope, artifactId: artifactIdParam, includeFamilyStyles },
+        homeDir,
+      );
+      setCorsHeaders(res);
+      res.writeHead(200, {
+        'Content-Type': 'application/zip',
+        'Content-Length': zipBuffer.byteLength,
+        'Content-Disposition': `attachment; filename="${fileName}"`,
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      res.end(zipBuffer);
+      return;
     }
 
     // /api/projects/:projectId/fonts/files/:fileName

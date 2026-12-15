@@ -17,6 +17,8 @@ import {
   type CaptureLivePageInput,
   type CaptureLivePageResult,
   type CommentItem,
+  type CompileFontFromGridRequest,
+  type CompileFontFromGridResult,
   type CreateProjectInput,
   type DaemonInfo,
   type DesignSystemFilePayload,
@@ -29,6 +31,8 @@ import {
   type OpenArtifactResult,
   type PatchArtifactElementInput,
   type PatchArtifactFrameInput,
+  type PrepareFontGridRequest,
+  type PrepareFontGridResult,
   type ProjectManifest,
   type ProjectSnapshot,
   type SetAgentActivityRequest,
@@ -664,6 +668,36 @@ export function createDaemonProxy(homeDirOrOptions?: string | DaemonProxyOptions
       }>(
         `/api/projects/${encodeURIComponent(projectId)}/fonts/${encodeURIComponent(fontId)}${suffix}`,
         { method: 'DELETE' },
+      );
+      return data;
+    },
+
+    async prepareFontGrid(
+      projectId: string,
+      input: PrepareFontGridRequest,
+    ): Promise<PrepareFontGridResult> {
+      const { data } = await requestJson<PrepareFontGridResult>(
+        `/api/projects/${encodeURIComponent(projectId)}/fonts/forge/prepare`,
+        {
+          method: 'POST',
+          body: JSON.stringify(input),
+        },
+        30000,
+      );
+      return data;
+    },
+
+    async compileFontFromGrid(
+      projectId: string,
+      input: CompileFontFromGridRequest,
+    ): Promise<CompileFontFromGridResult> {
+      const { data } = await requestJson<CompileFontFromGridResult>(
+        `/api/projects/${encodeURIComponent(projectId)}/fonts/forge/compile`,
+        {
+          method: 'POST',
+          body: JSON.stringify(input),
+        },
+        60000,
       );
       return data;
     },

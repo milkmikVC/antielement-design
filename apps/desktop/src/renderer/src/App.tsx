@@ -2291,6 +2291,46 @@ export const App: React.FC = () => {
     [client, currentProject, selectedArtifactId, loadWorkspaceFonts],
   );
 
+  const handleExportWorkspaceFont = useCallback(
+    async (font: WorkspaceFontEntry) => {
+      if (!currentProject || font.kind !== 'file') {
+        return;
+      }
+      if (window.antielement?.exportWorkspaceFont) {
+        const res = await window.antielement.exportWorkspaceFont({
+          projectId: currentProject.id,
+          fontId: font.id,
+          family: font.family,
+          scope: font.scope,
+          artifactId: font.artifactId ?? selectedArtifactId ?? undefined,
+          includeFamilyStyles: true,
+        });
+        if (!res.ok) {
+          if (!res.canceled) {
+            throw new Error(res.error || t('fontPicker.exportError'));
+          }
+          return;
+        }
+        if (res.filePath) {
+          const filename = res.filePath.split(/[/\\]/).pop() ?? `${font.family}.zip`;
+          showCanvasNotice(t('canvas.exportedNotice', { filename }));
+        }
+        return;
+      }
+      if (!daemonInfo) {
+        throw new Error(t('fontPicker.exportError'));
+      }
+      const params = new URLSearchParams();
+      params.set('scope', font.scope);
+      params.set('includeFamilyStyles', '1');
+      const artId = font.artifactId ?? selectedArtifactId;
+      if (artId) params.set('artifactId', artId);
+      const url = `http://${daemonInfo.host}:${daemonInfo.port}/api/projects/${encodeURIComponent(currentProject.id)}/fonts/${encodeURIComponent(font.id)}/export?${params.toString()}`;
+      window.open(url, '_blank', 'noopener,noreferrer');
+    },
+    [currentProject, selectedArtifactId, daemonInfo, showCanvasNotice, t],
+  );
+
   const handleResetElementStyle = useCallback(() => {
     if (
       !selectedElement ||
@@ -4402,6 +4442,7 @@ export const App: React.FC = () => {
                 pageFonts={pageFonts}
                 systemFonts={systemFonts}
                 fontsLoading={fontsLoading}
+                onExportWorkspaceFont={handleExportWorkspaceFont}
                 onRemoveWorkspaceFont={handleRemoveWorkspaceFont}
                 totalFrames={Math.max(1, frames.length)}
                 frames={frames}
@@ -4483,6 +4524,7 @@ export const App: React.FC = () => {
                 fontsLoading={fontsLoading}
                 onApplyStyle={handleApplyElementStyle}
                 onPreviewStyle={handlePreviewElementStyle}
+                onExportWorkspaceFont={handleExportWorkspaceFont}
                 onRemoveWorkspaceFont={handleRemoveWorkspaceFont}
                 onResetElement={handleResetElementStyle}
                 onToggleLock={

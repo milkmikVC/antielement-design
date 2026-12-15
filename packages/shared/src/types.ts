@@ -802,6 +802,32 @@ export type WorkspaceFontFallback =
   | 'fantasy'
   | 'system-ui';
 
+export interface WorkspaceFontForgeSource {
+  fontFamily: string;
+  fullName: string;
+  licenseStatus: 'open-source' | 'commercial-risk' | 'unknown';
+  detectedLicense?: string | null;
+  copyright?: string | null;
+  licenseURL?: string | null;
+}
+
+export interface WorkspaceFontForgeMeta {
+  jobId: string;
+  revision?: string;
+  mode: 'latin' | 'cjk';
+  styleName?: string;
+  coveredChars: string[];
+  charsetSummary: string;
+  skeletonFamily: string;
+  licenseStatus: 'open-source' | 'commercial-risk' | 'unknown';
+  skeletonSources?: WorkspaceFontForgeSource[];
+  generatedByHost?: AiHostId;
+  ttfFile?: string;
+  licenseFile?: string;
+  glyphsFile?: string;
+  styleSummary?: string;
+}
+
 export interface WorkspaceFontEntry {
   id: string;
   family: string;
@@ -818,6 +844,7 @@ export interface WorkspaceFontEntry {
   unicodeRange?: string;
   cssUrl?: string;
   fileUrl?: string;
+  forge?: WorkspaceFontForgeMeta;
   createdAt: string;
   updatedAt: string;
 }
@@ -838,6 +865,7 @@ export interface InjectFontInput {
   weight?: string;
   style?: string;
   unicodeRange?: string;
+  forge?: WorkspaceFontForgeMeta;
 }
 
 export interface InjectFontsRequest {
@@ -1051,4 +1079,118 @@ export interface CaptureLivePageResult {
   tailwindCssPath?: string | null;
   warnings: string[];
   outline?: ArtifactOutlineResponse;
+}
+
+export type FontForgeSkeletonPreset =
+  | 'inter-bold'
+  | 'space-grotesk-bold'
+  | 'plus-jakarta-sans-bold'
+  | 'playfair-display-bold'
+  | 'instrument-serif';
+
+export type FontForgeCharsetPreset = 'latin-upper' | 'latin-lower' | 'digits-punct';
+
+export interface FontForgeLicenseAuditSummary {
+  status: 'open-source' | 'commercial-risk' | 'unknown';
+  fontFamily: string;
+  fullName: string;
+  detectedLicense: string | null;
+  copyright: string | null;
+  licenseURL: string | null;
+  manufacturer: string | null;
+  warnings: string[];
+  recommendedAction: string;
+}
+
+export interface PrepareFontGridRequest {
+  jobId?: string;
+  skeletonPreset?: FontForgeSkeletonPreset;
+  fontPath?: string;
+  ttcIndex?: number;
+  weight?: number;
+  charsetPreset?: FontForgeCharsetPreset;
+  customText?: string;
+  mode?: 'latin' | 'cjk';
+  styleBrief?: string;
+  allowCommercialRisk?: boolean;
+}
+
+export interface PrepareFontGridResult {
+  projectId: string;
+  jobId: string;
+  mode: 'latin' | 'cjk';
+  aspectRatio: '3:2' | '1:1';
+  chars: string[];
+  gridInputPath: string;
+  gridSpecPath: string;
+  promptPath: string;
+  promptTemplate: string;
+  missingSkeletonChars: string[];
+  licenseAudit: FontForgeLicenseAuditSummary;
+  createdAt: string;
+}
+
+export interface CompileFontFromGridRequest {
+  jobId: string;
+  familyName: string;
+  styleName?: string;
+  weightClass?: number;
+  gridImagePath?: string;
+  gridImageBase64?: string;
+  scope?: 'project' | 'artifact';
+  artifactId?: string;
+  fontId?: string;
+  mergeMode?: 'auto' | 'merge' | 'replace';
+  label?: string;
+  fallback?: WorkspaceFontFallback;
+  note?: string;
+  styleSummary?: string;
+  autoInject?: boolean;
+  mapLowercaseToUppercase?: boolean;
+  synthesizePunctuation?: boolean;
+}
+
+export interface CompileFontFromGridResult {
+  projectId: string;
+  jobId: string;
+  revision: string;
+  familyName: string;
+  styleName: string;
+  postscriptName: string;
+  weightClass: number;
+  cssStyle: 'normal' | 'italic';
+  ttfPath: string;
+  woff2Path: string;
+  licensePath: string;
+  ttfBytes: number;
+  woff2Bytes: number;
+  coveredChars: string[];
+  missingChars: string[];
+  charsetSummary: string;
+  mergedWithPrevious: boolean;
+  alignmentMethod: 'guide-lines' | 'projection-fallback';
+  maxLineDriftPx: number;
+  warnings: string[];
+  autoInjected: boolean;
+  scope?: 'project' | 'artifact';
+  artifactId?: string;
+  injected?: WorkspaceFontEntry[];
+  fonts?: WorkspaceFontEntry[];
+  updatedAt: string;
+}
+
+export interface ExportWorkspaceFontRequest {
+  projectId: string;
+  fontId: string;
+  family: string;
+  scope: WorkspaceFontScope;
+  artifactId?: string;
+  includeFamilyStyles?: boolean;
+}
+
+export interface ExportWorkspaceFontResult {
+  ok: boolean;
+  canceled?: boolean;
+  filePath?: string;
+  error?: string;
 }
