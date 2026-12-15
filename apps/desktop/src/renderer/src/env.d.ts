@@ -9,6 +9,8 @@ import type {
   ExportArtifactRequest,
   ExportArtifactResult,
   ExportProgressEvent,
+  ExportWorkspaceFontRequest,
+  ExportWorkspaceFontResult,
   PluginInstallResult,
   PluginUninstallResult,
   ThumbnailLookupRequest,
@@ -41,6 +43,7 @@ declare global {
       onUpdateState?: (cb: (state: AppUpdateState) => void) => () => void;
       onOpenUpdatesDialog?: (cb: () => void) => () => void;
       exportArtifact: (req: ExportArtifactRequest) => Promise<ExportArtifactResult>;
+      exportWorkspaceFont?: (req: ExportWorkspaceFontRequest) => Promise<ExportWorkspaceFontResult>;
       copyPngToClipboard?: (req: CopyPngToClipboardRequest) => Promise<CopyPngToClipboardResult>;
       onHistoryAction?: (cb: (action: 'undo' | 'redo') => void) => () => void;
       nativeEditAction?: (action: 'undo' | 'redo') => Promise<void>;

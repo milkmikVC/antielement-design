@@ -98,9 +98,9 @@
 
 ## 4. MCP 工具与多宿主 Skills 契约（Antigravity / Codex）
 
-同一套 5 个设计 Skills 与共享 MCP Server 同时服务于 Antigravity 插件与 ChatGPT / Codex 原生插件（详见 [ADR-0005](../adr/0005-multi-ai-host-and-codex-plugin-architecture.md)）。MCP App 侧栏资源 `ui://antielement/studio-pane.html` 与 `open_studio_pane` 工具同时声明了 Antigravity（`_meta["com.google.antigravity/ui"]`: `aux_pane` / `global`）与 OpenAI / Codex（`_meta["openai/ui"]`: `thread` / `global`）双宿主入口，并按宿主自动切换批注指令前缀（`/design-comments` 与 `$design-comments`）；Codex 插件通过 `ANTIELEMENT_CLIENT=codex`（或 `--client codex`）标识自身宿主身份。
+同一套 6 个设计 Skills 与共享 MCP Server 同时服务于 Antigravity 插件与 ChatGPT / Codex 原生插件（详见 [ADR-0005](../adr/0005-multi-ai-host-and-codex-plugin-architecture.md) 与 [ADR-0006](../adr/0006-on-demand-ai-font-forge.md)）。MCP App 侧栏资源 `ui://antielement/studio-pane.html` 与 `open_studio_pane` 工具同时声明了 Antigravity（`_meta["com.google.antigravity/ui"]`: `aux_pane` / `global`）与 OpenAI / Codex（`_meta["openai/ui"]`: `thread` / `global`）双宿主入口，并按宿主自动切换批注指令前缀（`/design-comments` 与 `$design-comments`）；Codex 插件通过 `ANTIELEMENT_CLIENT=codex`（或 `--client codex`）标识自身宿主身份。
 
-### 4.1 核心 Skills（5 个）
+### 4.1 核心 Skills（6 个）
 
 | Skill 名称 | 核心职责 |
 | --- | --- |
@@ -109,14 +109,15 @@
 | `design-system-extract` | 扫描当前代码库（CSS 变量、Tailwind 配置、组件）或品牌描述，生成并写入双层 `DESIGN.md` |
 | `design-options` | 在同一个 Artifact 内并排组织 2–3 个信息架构显著不同的 `1440px`/`390px` `[data-ae-frame]` 候选方案供对比与 1:1 聚焦；后续方案迭代在同一 `artifactId` 内就地修订或追加变体画板 |
 | `frontend-prototype` | 按 `DESIGN.md` 与 Anti-Slop 纪律产出单文件自包含 HTML Artifact，强制注入 `[data-ae-frame]`、`TWEAK_DEFAULTS` 区块、`postMessage` 握手、`antielement:tweaks` 监听与 `data-dc-id` 锚点 |
+| `custom-font` | 宿主中立的按需 AI 展示字体工坊：基于 SIL OFL 开源骨架通过 `prepare_font_grid` → 宿主参考图重构（Antigravity Nano Banana 3 / Codex 生图工具 / 外部接力与跨宿主共享）→ `compile_font_from_grid` 编译 `.ttf`/`.woff2` 并热注入画布与 `FontPicker` |
 
 ### 4.2 Phase 1 MCP 资源与工具组（已实现并验证）
 
 - **UI 资源**：`ui://antielement/studio-pane.html`（MIME `text/html;profile=mcp-app`，由 `esbuild` 打包为单文件 HTML `dist/studio-pane.html`）
-- **模型可见工具（24 个）**：
+- **模型可见工具（26 个）**：
   - 健康与项目：`get_daemon_status`、`list_projects`、`create_project`、`get_project_state`、`get_active_artifact`
   - 设计系统：`get_design_system`、`upsert_design_system`、`get_design_system_package`、`get_design_system_file`、`upsert_design_system_package`
-  - 字体系统：`list_fonts`（返回工作区/设计系统字体以及 12 款开箱即用的预置中英精选字体清单，Agent 可直接在 CSS `font-family` 引用预置字体而无需注入）、`inject_fonts`（为额外自定义/品牌字体支持 `project` / `artifact` 作用域注入本地字体路径 `sourcePath`、Base64、`https://` `fontUrl`、`googleFont` 或 `cssUrl`，实时推送至桌面端选字器与画布）、`remove_font`
+  - 字体系统与字体工坊：`list_fonts`（返回工作区/设计系统字体以及 12 款开箱即用的预置中英精选字体清单，Agent 可直接在 CSS `font-family` 引用预置字体而无需注入）、`inject_fonts`（为额外自定义/品牌字体支持 `project` / `artifact` 作用域注入本地字体路径 `sourcePath`、Base64、`https://` `fontUrl`、`googleFont` 或 `cssUrl`，实时推送至桌面端选字器与画布）、`remove_font`、`prepare_font_grid`（渲染带青/粉定位线的 SIL OFL 骨架网格图并审查外部字体版权）、`compile_font_from_grid`（切格、亚像素贝塞尔矢量化、打包 `.ttf`/`.woff2` + `LICENSE-OFL-DERIVED.txt` 并自动注入工作区）
   - Artifact 管理与实时状态：`get_artifact`（除源码、`EDITMODE`、批注与锁外，显式解析并返回用户在桌面端手动修改的元素样式覆盖 `styleOverrides`）、`upsert_artifact`、`patch_artifact_frame`（局部替换或追加单个 `[data-ae-frame]` 画板，保留未改动画板、`EDITMODE` 与锁定区域；MCP 写入默认自动保留省略的 `<style data-ae-overrides="1">` 用户手动样式覆盖，除非显式传 `preserveStyleOverrides: false`）、`patch_artifact_editmode`、`delete_artifact`、`open_artifact`（先比对桌面端当前活跃画布，若已在目标 Artifact 则跳过跳转且不重置缩放/平移/视图状态，否则跳转打开目标 Artifact 与可选 `[data-ae-frame]`）、`set_canvas_activity`（向桌面端画布广播 Agent 实时工作进度与目标画板，写操作落盘时自动流转为更新完成动效并支持安全 TTL 自动回收）
   - 导入与批注联动：`import_claude_bundle`、`list_comments`、`resolve_comment`
   - 侧边栏入口：`open_studio_pane`（同时声明 `com.google.antigravity/ui` 的 `aux_pane`/`global` 与 `openai/ui` 的 `thread`/`global` 入口，关联 `ui://antielement/studio-pane.html`，支持切项目/设计稿、一键唤起桌面端画布与批注回传对话）
@@ -124,7 +125,7 @@
 
 ---
 
-## 5. Local Daemon HTTP + WebSocket API（Protocol v2，已实现并验证）
+## 5. Local Daemon HTTP + WebSocket API（Protocol v3，已实现并验证）
 
 Daemon 默认绑定 `127.0.0.1:47821`（端口冲突或被系统保留触发 `EADDRINUSE` / `EACCES` 时自动顺延尝试 `47822..47841`，最终兜底使用 OS 随机空闲端口），并将公开发现信息写入 `~/.antielement-design/daemon.json`、将私有控制密钥以 `0o600` 写入 `~/.antielement-design/daemon-control.json`；`/ws` 端点广播 `projects.updated`、`project.updated`、`designSystem.updated`、`artifact.updated`、`artifact.deleted`、`comments.updated`、`locks.updated`、`fonts.updated`、`mcp.connected`、`mcp.disconnected`、`daemon.replacing`、`agent.activity` 与 `studio.openArtifact` 事件（新连入的桌面端客户端会立即收到当前未过期的 `agent.activity` 状态）。其中写请求可携带 `X-Antielement-Mutation-Id` 请求头，Daemon 在 `artifact.updated` 与 `designSystem.updated` 事件中原样透传 `mutationId`，供桌面端准确忽略自身发起的保存回响（避免刷新画布与丢失当前选中状态）。
 

@@ -10,6 +10,8 @@ import type {
   ExportArtifactRequest,
   ExportArtifactResult,
   ExportProgressEvent,
+  ExportWorkspaceFontRequest,
+  ExportWorkspaceFontResult,
   PluginInstallResult,
   PluginUninstallResult,
   ThumbnailLookupRequest,
@@ -40,6 +42,7 @@ export interface AntielementBridge {
   onUpdateState: (cb: (state: AppUpdateState) => void) => () => void;
   onOpenUpdatesDialog: (cb: () => void) => () => void;
   exportArtifact: (req: ExportArtifactRequest) => Promise<ExportArtifactResult>;
+  exportWorkspaceFont: (req: ExportWorkspaceFontRequest) => Promise<ExportWorkspaceFontResult>;
   copyPngToClipboard: (req: CopyPngToClipboardRequest) => Promise<CopyPngToClipboardResult>;
   onHistoryAction: (cb: (action: 'undo' | 'redo') => void) => () => void;
   nativeEditAction: (action: 'undo' | 'redo') => Promise<void>;
@@ -113,6 +116,8 @@ const bridge: AntielementBridge = {
   },
   exportArtifact: (req) =>
     ipcRenderer.invoke('antielement:export-artifact', req) as Promise<ExportArtifactResult>,
+  exportWorkspaceFont: (req) =>
+    ipcRenderer.invoke('antielement:export-workspace-font', req) as Promise<ExportWorkspaceFontResult>,
   copyPngToClipboard: (req) =>
     ipcRenderer.invoke(
       'antielement:copy-png-to-clipboard',

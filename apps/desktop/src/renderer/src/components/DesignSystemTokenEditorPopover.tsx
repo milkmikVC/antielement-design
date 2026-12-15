@@ -50,6 +50,7 @@ interface DesignSystemTokenEditorPopoverProps {
   pageFonts?: string[];
   systemFonts?: string[];
   fontsLoading?: boolean;
+  onExportWorkspaceFont?: (font: WorkspaceFontEntry) => Promise<void> | void;
   onRemoveWorkspaceFont?: (font: WorkspaceFontEntry) => Promise<void> | void;
   onLiveUpdate: (patch: DesignSystemTokenPatch, typeView?: DsTypeLiveView) => void;
   onCommit: (patch: DesignSystemTokenPatch) => void;
@@ -193,6 +194,7 @@ export const DesignSystemTokenEditorPopover: React.FC<DesignSystemTokenEditorPop
   pageFonts = [],
   systemFonts = [],
   fontsLoading = false,
+  onExportWorkspaceFont,
   onRemoveWorkspaceFont,
   onLiveUpdate,
   onCommit,
@@ -697,6 +699,7 @@ export const DesignSystemTokenEditorPopover: React.FC<DesignSystemTokenEditorPop
           onOpenChange={setFontPickerOpen}
           onSelectFont={handleSelectTypeFont}
           onPreviewFont={previewTypeFont}
+          onExportWorkspaceFont={onExportWorkspaceFont}
           onRemoveWorkspaceFont={onRemoveWorkspaceFont}
         />
       </div>

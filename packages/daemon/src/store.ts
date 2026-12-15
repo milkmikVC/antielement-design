@@ -2475,6 +2475,75 @@ interface WorkspaceFontsManifestFile {
   fonts: WorkspaceFontEntry[];
 }
 
+function stableFontSlug(raw: string): string {
+  const trimmed = raw.trim();
+  const ascii = trimmed
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  // Keep simple single-space alphanumeric ASCII names backward-compatible (e.g. "Editorial Display"),
+  // while hashing non-ASCII, punctuation/underscores/hyphens/extra spaces, or long truncated names
+  // so distinct names like "Demo_Sans", "Demo-Sans", and "Demo Sans" never collide.
+  const isSimpleSpaceAscii =
+    trimmed.length > 0 && trimmed.length <= 48 && /^[a-z0-9]+(?: [a-z0-9]+)*$/i.test(trimmed);
+  if (!ascii || !isSimpleSpaceAscii) {
+    const hash = crypto.createHash('sha256').update(trimmed.toLowerCase()).digest('hex').slice(0, 8);
+    return ascii ? `${ascii}-${hash}` : `font-${hash}`;
+  }
+  return ascii;
+}
+
+async function unlinkUnreferencedFontFiles(
+  fontsDir: string,
+  candidateFiles: string[],
+  activeEntries: WorkspaceFontEntry[],
+): Promise<void> {
+  const referencedFiles = new Set(
+    activeEntries.filter((f) => f.kind === 'file' && f.file).map((f) => f.file!),
+  );
+  const referencedFilesLower = new Set(
+    Array.from(referencedFiles).map((fileName) => fileName.toLowerCase()),
+  );
+  const referencedInodes = new Set<string>();
+  for (const refFile of referencedFiles) {
+    const st = await fs.stat(path.join(fontsDir, refFile)).catch(() => null);
+    if (st && (st.dev !== 0 || st.ino !== 0)) {
+      referencedInodes.add(`${st.dev}:${st.ino}`);
+    }
+  }
+  let dirEntriesCache: string[] | null = null;
+  for (const candidateFile of new Set(candidateFiles)) {
+    if (!candidateFile || referencedFiles.has(candidateFile)) {
+      continue;
+    }
+    const candidatePath = path.join(fontsDir, candidateFile);
+    const candidateStat = await fs.stat(candidatePath).catch(() => null);
+    if (!candidateStat) {
+      continue;
+    }
+    // Never unlink if the old filename resolves to the same underlying inode as an active file
+    // (e.g. case-only filename changes like Name.woff2 -> name.woff2 on APFS / NTFS).
+    if (
+      (candidateStat.dev !== 0 || candidateStat.ino !== 0) &&
+      referencedInodes.has(`${candidateStat.dev}:${candidateStat.ino}`)
+    ) {
+      continue;
+    }
+    // Additional case-insensitive filesystem guard (when dev/ino may be synthetic or 0):
+    // only unlink a case-variant name if the directory actually contains that exact spelling.
+    if (referencedFilesLower.has(candidateFile.toLowerCase())) {
+      if (!dirEntriesCache) {
+        dirEntriesCache = await fs.readdir(fontsDir).catch(() => []);
+      }
+      if (!dirEntriesCache.includes(candidateFile)) {
+        continue;
+      }
+    }
+    await fs.unlink(candidatePath).catch(() => {});
+  }
+}
+
 function sanitizeSafeFontFileName(rawName: string, defaultExt = '.woff2'): string {
   const baseOnly = path.posix.basename(rawName.replace(/\\/g, '/'));
   const extRaw = path.posix.extname(baseOnly).toLowerCase();
@@ -2614,6 +2683,73 @@ async function listDesignSystemWorkspaceFonts(
   return out;
 }
 
+function normalizeUnicodeRangeKey(range?: string): string {
+  return (range ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+export async function readWorkspaceFontsManifestRaw(
+  projectId: string,
+  scope: 'project' | 'artifact',
+  artifactId?: string,
+  homeDir?: string,
+): Promise<WorkspaceFontEntry[]> {
+  assertSafeIdOrThrow(projectId, 'projectId');
+  const manifest = await readManifestOrThrow(projectId, homeDir);
+  if (scope === 'artifact') {
+    if (!artifactId?.trim()) {
+      throw new StoreError(400, 'artifactId is required when scope is "artifact".');
+    }
+    assertSafeIdOrThrow(artifactId.trim(), 'artifactId');
+    const meta = manifest.artifacts.find((a) => a.id === artifactId.trim());
+    if (!meta) {
+      throw new StoreError(404, `Artifact "${artifactId}" not found in project "${projectId}".`);
+    }
+    assertArtifactNotArchived(meta, 'read artifact fonts');
+  }
+
+  const manifestPath =
+    scope === 'artifact' && artifactId
+      ? getArtifactFontsManifestPath(projectId, artifactId.trim(), homeDir)
+      : getProjectFontsManifestPath(projectId, homeDir);
+
+  let raw: string;
+  try {
+    raw = await fs.readFile(manifestPath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return [];
+    }
+    throw new StoreError(
+      409,
+      `Failed to read workspace fonts manifest (${error instanceof Error ? error.message : String(error)}).`,
+    );
+  }
+
+  let parsed: Partial<WorkspaceFontsManifestFile>;
+  try {
+    parsed = JSON.parse(raw) as Partial<WorkspaceFontsManifestFile>;
+  } catch (error) {
+    throw new StoreError(
+      409,
+      `Workspace fonts manifest is corrupted JSON (${error instanceof Error ? error.message : String(error)}).`,
+    );
+  }
+
+  const list = Array.isArray(parsed.fonts) ? parsed.fonts : [];
+  const entries: WorkspaceFontEntry[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object' || typeof item.family !== 'string' || typeof item.id !== 'string') {
+      continue;
+    }
+    entries.push({
+      ...item,
+      scope,
+      ...(scope === 'artifact' && artifactId ? { artifactId: artifactId.trim() } : {}),
+    });
+  }
+  return entries;
+}
+
 export async function listWorkspaceFonts(
   projectId: string,
   artifactId?: string,
@@ -2702,7 +2838,7 @@ async function resolveWorkspaceFontSource(
     }
     const inferredExt = inferFontExtFromBytesOrHeader(buffer, null, entry.file ?? '');
     const fileName = sanitizeSafeFontFileName(
-      entry.file?.trim() || `${sanitizeDesignSystemSlug(family)}${inferredExt}`,
+      entry.file?.trim() || `${stableFontSlug(family)}${inferredExt}`,
       inferredExt,
     );
     const finalExt = path.posix.extname(fileName).toLowerCase();
@@ -2749,7 +2885,7 @@ async function resolveWorkspaceFontSource(
       res.headers.get('content-type'),
       parsedUrl.pathname,
     );
-    const fallbackName = `${sanitizeDesignSystemSlug(family)}${ext}`;
+    const fallbackName = `${stableFontSlug(family)}${ext}`;
     const urlBase = path.posix.basename(parsedUrl.pathname || '') || fallbackName;
     const fileName = sanitizeSafeFontFileName(entry.file?.trim() || urlBase, ext);
     const finalExt = path.posix.extname(fileName).toLowerCase();
@@ -2829,9 +2965,61 @@ export async function injectWorkspaceFonts(
         throw new StoreError(400, 'Each font entry must provide family or googleFont.');
       }
       const resolved = await resolveWorkspaceFontSource(rawEntry, family);
-      const id =
-        rawEntry.id?.trim() ||
-        `${sanitizeDesignSystemSlug(family)}-${sanitizeDesignSystemSlug(rawEntry.weight || 'any')}-${sanitizeDesignSystemSlug(rawEntry.style || 'normal')}`;
+      const weightNorm = rawEntry.weight?.trim() ?? '';
+      const styleNorm = rawEntry.style?.trim() ?? '';
+      const forgeStyleNorm = rawEntry.forge?.styleName?.trim().toLowerCase() ?? '';
+      const unicodeRangeKey = normalizeUnicodeRangeKey(rawEntry.unicodeRange);
+      let id = rawEntry.id?.trim() || '';
+      if (!id) {
+        // Only reuse an existing historical ID when it matches a legacy auto-ID algorithm
+        // (never hijack a user-supplied custom ID like "basic-latin" or merge distinct unicodeRanges).
+        const weightSlug = sanitizeDesignSystemSlug(weightNorm || 'any');
+        const styleSlug = sanitizeDesignSystemSlug(styleNorm || 'normal');
+        const legacyAsciiFamily =
+          family
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-+|-+$/g, '')
+            .slice(0, 48) || 'font';
+        const legacyAutoIds = [
+          `${sanitizeDesignSystemSlug(family)}-${weightSlug}-${styleSlug}`,
+          `${legacyAsciiFamily}-${weightSlug}-${styleSlug}`,
+        ];
+        const matchesSameDescriptor = (entry: WorkspaceFontEntry): boolean =>
+          entry.family.toLowerCase() === family.toLowerCase() &&
+          (entry.weight ?? '') === weightNorm &&
+          (entry.style ?? '') === styleNorm &&
+          normalizeUnicodeRangeKey(entry.unicodeRange) === unicodeRangeKey &&
+          (entry.forge?.styleName?.trim().toLowerCase() ?? '') === forgeStyleNorm;
+
+        const legacyMatch = legacyAutoIds
+          .map((legacyId) => byId.get(legacyId))
+          .find((entry): entry is WorkspaceFontEntry => Boolean(entry && matchesSameDescriptor(entry)));
+
+        if (legacyMatch) {
+          id = legacyMatch.id;
+        } else {
+          const stylePart = rawEntry.forge?.styleName?.trim()
+            ? `-${stableFontSlug(rawEntry.forge.styleName)}`
+            : '';
+          const rangePart = unicodeRangeKey
+            ? `-u${crypto.createHash('sha256').update(unicodeRangeKey).digest('hex').slice(0, 8)}`
+            : '';
+          let candidateId = `${stableFontSlug(family)}${stylePart}-${sanitizeDesignSystemSlug(weightNorm || 'any')}-${sanitizeDesignSystemSlug(styleNorm || 'normal')}${rangePart}`;
+          const collision = byId.get(candidateId);
+          if (collision && !matchesSameDescriptor(collision)) {
+            const disambig = crypto
+              .createHash('sha256')
+              .update(
+                `${family.toLowerCase()}\0${forgeStyleNorm}\0${weightNorm}\0${styleNorm}\0${unicodeRangeKey}`,
+              )
+              .digest('hex')
+              .slice(0, 8);
+            candidateId = `${candidateId}-${disambig}`;
+          }
+          id = candidateId;
+        }
+      }
       const prev = byId.get(id);
       const fallback =
         rawEntry.fallback && VALID_FONT_FALLBACKS.has(rawEntry.fallback)
@@ -2858,6 +3046,7 @@ export async function injectWorkspaceFonts(
         ...(rawEntry.weight?.trim() ? { weight: rawEntry.weight.trim() } : {}),
         ...(rawEntry.style?.trim() ? { style: rawEntry.style.trim() } : {}),
         ...(rawEntry.unicodeRange?.trim() ? { unicodeRange: rawEntry.unicodeRange.trim() } : {}),
+        ...(rawEntry.forge ? { forge: rawEntry.forge } : {}),
         createdAt: prev?.createdAt ?? now,
         updatedAt: now,
       };
@@ -2865,12 +3054,20 @@ export async function injectWorkspaceFonts(
       injected.push(nextEntry);
     }
 
+    const nextEntries = Array.from(byId.values());
     const nextManifest: WorkspaceFontsManifestFile = {
       version: 1,
       updatedAt: now,
-      fonts: Array.from(byId.values()),
+      fonts: nextEntries,
     };
     await writeFileAtomic(manifestPath, JSON.stringify(nextManifest, null, 2) + '\n');
+
+    // Clean up replaced binary files no longer referenced by any entry in this manifest
+    await unlinkUnreferencedFontFiles(
+      fontsDir,
+      existing.fonts.filter((f) => f.kind === 'file' && f.file).map((f) => f.file!),
+      nextEntries,
+    );
 
     const listed = await listWorkspaceFonts(projectId, artifactId, homeDir);
     return {
@@ -2969,12 +3166,8 @@ export async function removeWorkspaceFont(
         target.manifestPath,
         JSON.stringify({ version: 1, updatedAt: now, fonts: remaining }, null, 2) + '\n',
       );
-      if (
-        removed.kind === 'file' &&
-        removed.file &&
-        !remaining.some((f) => f.kind === 'file' && f.file === removed.file)
-      ) {
-        await fs.unlink(path.join(target.fontsDir, removed.file)).catch(() => undefined);
+      if (removed.kind === 'file' && removed.file) {
+        await unlinkUnreferencedFontFiles(target.fontsDir, [removed.file], remaining);
       }
       return {
         deleted: true,

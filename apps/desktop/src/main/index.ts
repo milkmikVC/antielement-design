@@ -5,9 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, nativeTheme, type MenuItemConstructorOptions } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, type MenuItemConstructorOptions } from 'electron';
 import {
   acquireDaemonStartupLock,
+  buildWorkspaceFontExportZip,
   isAntielementDaemonHealthPayload,
   listProjects,
   requestDaemonShutdown,
@@ -35,6 +36,8 @@ import {
   type DaemonMcpHostStatus,
   type DesktopStatusSnapshot,
   type ExportArtifactRequest,
+  type ExportWorkspaceFontRequest,
+  type ExportWorkspaceFontResult,
   type PluginInstallResult,
   type PluginUninstallResult,
   type ProjectManifest,
@@ -1480,6 +1483,40 @@ void app.whenReady().then(async () => {
       }
     });
   });
+  ipcMain.handle(
+    'antielement:export-workspace-font',
+    async (event, req: ExportWorkspaceFontRequest): Promise<ExportWorkspaceFontResult> => {
+      try {
+        const owner = BrowserWindow.fromWebContents(event.sender);
+        const { zipBuffer, fileName } = await buildWorkspaceFontExportZip(
+          req.projectId,
+          req.fontId,
+          {
+            scope: req.scope,
+            artifactId: req.artifactId,
+            includeFamilyStyles: req.includeFamilyStyles,
+          },
+        );
+        const dialogOpts: Electron.SaveDialogOptions = {
+          defaultPath: path.join(app.getPath('downloads'), fileName),
+          filters: [{ name: 'ZIP Archive', extensions: ['zip'] }],
+        };
+        const chosen = owner
+          ? await dialog.showSaveDialog(owner, dialogOpts)
+          : await dialog.showSaveDialog(dialogOpts);
+        if (chosen.canceled || !chosen.filePath) {
+          return { ok: false, canceled: true };
+        }
+        await fs.writeFile(chosen.filePath, zipBuffer);
+        return { ok: true, filePath: chosen.filePath };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to export font package.',
+        };
+      }
+    },
+  );
   ipcMain.handle(
     'antielement:copy-png-to-clipboard',
     async (_event, req: CopyPngToClipboardRequest) => copyFramePngToClipboard(req),

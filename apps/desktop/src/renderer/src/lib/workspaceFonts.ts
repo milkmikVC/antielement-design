@@ -1,4 +1,8 @@
-import type { WorkspaceFontEntry, WorkspaceFontFallback } from '@antielement/shared';
+import {
+  buildWorkspaceFontFaceRule,
+  type WorkspaceFontEntry,
+  type WorkspaceFontFallback,
+} from '@antielement/shared';
 
 export interface WorkspaceFontAssets {
   fontFaceCss: string;
@@ -23,28 +27,8 @@ const GENERIC_FONT_FAMILIES = new Set([
   'unset',
 ]);
 
-function inferCssFontFormat(fileOrMime?: string): string {
-  const lower = (fileOrMime ?? '').toLowerCase();
-  if (lower.includes('woff2') || lower.endsWith('.woff2')) return 'woff2';
-  if (lower.includes('woff') || lower.endsWith('.woff')) return 'woff';
-  if (lower.includes('otf') || lower.includes('opentype') || lower.endsWith('.otf')) return 'opentype';
-  if (lower.includes('ttf') || lower.includes('truetype') || lower.endsWith('.ttf')) return 'truetype';
-  return 'woff2';
-}
-
 function buildFontFaceRule(font: WorkspaceFontEntry, srcUrl: string): string {
-  const format = inferCssFontFormat(font.file ?? font.mimeType);
-  const lines = [
-    `@font-face {`,
-    `  font-family: ${JSON.stringify(font.family)};`,
-    `  src: url(${JSON.stringify(srcUrl)}) format('${format}');`,
-  ];
-  if (font.weight) lines.push(`  font-weight: ${font.weight};`);
-  if (font.style) lines.push(`  font-style: ${font.style};`);
-  if (font.unicodeRange) lines.push(`  unicode-range: ${font.unicodeRange};`);
-  lines.push(`  font-display: swap;`);
-  lines.push(`}`);
-  return lines.join('\n');
+  return buildWorkspaceFontFaceRule(font, srcUrl);
 }
 
 function arrayBufferToBase64(buf: ArrayBuffer): string {

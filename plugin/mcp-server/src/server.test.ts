@@ -104,6 +104,8 @@ describe('studio MCP server end-to-end', () => {
     expect(byName.has('patch_artifact_frame')).toBe(true);
     expect(byName.has('list_comments')).toBe(true);
     expect(byName.has('resolve_comment')).toBe(true);
+    expect(byName.has('prepare_font_grid')).toBe(true);
+    expect(byName.has('compile_font_from_grid')).toBe(true);
 
     const openPane = byName.get('open_studio_pane');
     expect(openPane?._meta).toMatchObject({
@@ -748,6 +750,105 @@ describe('studio MCP server end-to-end', () => {
     expect(afterStruct.fonts.some((f) => f.id === 'hero-sans')).toBe(false);
     expect(afterStruct.fonts.some((f) => f.id === 'noto-serif-sc')).toBe(true);
   });
+
+  it('forges a custom display font end-to-end (prepare -> compile -> auto-inject -> export zip)', async () => {
+    const { client, baseUrl } = await setupMcpAndDaemon();
+
+    await client.callTool({
+      name: 'create_project',
+      arguments: { id: 'mcp-forge', name: 'MCP Font Forge Project' },
+    });
+
+    const prepRes = await client.callTool({
+      name: 'prepare_font_grid',
+      arguments: {
+        projectId: 'mcp-forge',
+        skeletonPreset: 'inter-bold',
+        charsetPreset: 'latin-upper',
+        styleBrief: 'Sculptural high-contrast editorial serif',
+      },
+    });
+    expect(prepRes.isError).toBeFalsy();
+    const prep = prepRes.structuredContent as {
+      jobId: string;
+      mode: string;
+      aspectRatio: string;
+      chars: string[];
+      gridInputPath: string;
+      licenseAudit: { status: string };
+    };
+    expect(prep.mode).toBe('latin');
+    expect(prep.aspectRatio).toBe('3:2');
+    expect(prep.chars).toHaveLength(28);
+    expect(prep.licenseAudit.status).toBe('open-source');
+    const gridStat = await fs.stat(prep.gridInputPath);
+    expect(gridStat.size).toBeGreaterThan(10_000);
+
+    const compileRes = await client.callTool({
+      name: 'compile_font_from_grid',
+      arguments: {
+        projectId: 'mcp-forge',
+        jobId: prep.jobId,
+        familyName: 'MCP Forged Display',
+        gridImagePath: prep.gridInputPath,
+        scope: 'project',
+        styleSummary: 'Sculptural high-contrast editorial serif',
+      },
+    });
+    expect(compileRes.isError).toBeFalsy();
+    const compiled = compileRes.structuredContent as {
+      familyName: string;
+      ttfPath: string;
+      woff2Path: string;
+      licensePath: string;
+      ttfBytes: number;
+      woff2Bytes: number;
+      autoInjected: boolean;
+      alignmentMethod: string;
+      injected: Array<{
+        id: string;
+        family: string;
+        fileUrl?: string;
+        forge?: { jobId: string; charsetSummary: string; mode: string };
+      }>;
+    };
+    expect(compiled.familyName).toBe('MCP Forged Display');
+    expect(compiled.autoInjected).toBe(true);
+    expect(compiled.alignmentMethod).toBe('guide-lines');
+    expect(compiled.ttfBytes).toBeGreaterThan(2_000);
+    expect(compiled.woff2Bytes).toBeGreaterThan(1_000);
+    expect(compiled.injected).toHaveLength(1);
+    const fontEntry = compiled.injected[0]!;
+    expect(fontEntry.forge?.jobId).toBe(prep.jobId);
+    expect(fontEntry.forge?.mode).toBe('latin');
+    expect(fontEntry.fileUrl).toContain('/fonts/files/');
+
+    // Verify cross-host list_fonts returns the forged font with forge metadata
+    const listRes = await client.callTool({
+      name: 'list_fonts',
+      arguments: { projectId: 'mcp-forge' },
+    });
+    const listStruct = listRes.structuredContent as {
+      fonts: Array<{ id: string; forge?: { jobId: string } }>;
+    };
+    expect(listStruct.fonts.some((f) => f.id === fontEntry.id && f.forge?.jobId === prep.jobId)).toBe(
+      true,
+    );
+
+    // Verify Daemon export ZIP endpoint packages .ttf + .woff2 + LICENSE-OFL-DERIVED.txt + README.txt
+    const exportHttp = await fetch(
+      `${baseUrl}/api/projects/mcp-forge/fonts/${encodeURIComponent(fontEntry.id)}/export?scope=project`,
+    );
+    expect(exportHttp.status).toBe(200);
+    expect(exportHttp.headers.get('content-type')).toBe('application/zip');
+    const zipBytes = Buffer.from(await exportHttp.arrayBuffer());
+    expect([...zipBytes.subarray(0, 4)]).toEqual([0x50, 0x4b, 0x03, 0x04]);
+    const zipAscii = zipBytes.toString('latin1');
+    expect(zipAscii).toContain('mcp-forged-display.ttf');
+    expect(zipAscii).toContain('mcp-forged-display.woff2');
+    expect(zipAscii).toContain('LICENSE-OFL-DERIVED.txt');
+    expect(zipAscii).toContain('README.txt');
+  }, 20_000);
 
   it('surfaces user manual styleOverrides in get_artifact and auto-preserves them on upsert_artifact', async () => {
     const { client, baseUrl } = await setupMcpAndDaemon();

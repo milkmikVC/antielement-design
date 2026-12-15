@@ -8,7 +8,7 @@ export const DEFAULT_DAEMON_PORT_FALLBACK_COUNT = 20;
  * Bump whenever new Daemon endpoints/payload fields (e.g. mcpHosts, graceful shutdown)
  * require a newer Daemon process to supersede an older running one.
  */
-export const DAEMON_PROTOCOL_VERSION = 2;
+export const DAEMON_PROTOCOL_VERSION = 3;
 
 const SAFE_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 
@@ -114,6 +114,19 @@ export function getProjectFontsDir(projectId: string, homeDir?: string): string 
 
 export function getProjectFontsManifestPath(projectId: string, homeDir?: string): string {
   return path.join(getProjectFontsDir(projectId, homeDir), 'fonts.json');
+}
+
+export function getProjectFontForgeDir(projectId: string, homeDir?: string): string {
+  return path.join(getProjectFontsDir(projectId, homeDir), '_forge');
+}
+
+export function getFontForgeJobDir(
+  projectId: string,
+  jobId: string,
+  homeDir?: string,
+): string {
+  assertSafeId(jobId, 'jobId');
+  return path.join(getProjectFontForgeDir(projectId, homeDir), jobId);
 }
 
 export function getProjectArtifactsDir(projectId: string, homeDir?: string): string {
