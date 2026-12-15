@@ -2009,10 +2009,35 @@ function expandSelectorForInclusiveScopeRoot(selectorPrelude: string): string {
   return expanded.join(', ');
 }
 
+const DOCUMENT_ROOT_SELECTOR_RE = /^(?:html|:root|:host|:scope)$/i;
+
+function extractRawCustomPropertyDeclarations(body: string): string {
+  const directNodes = scanCssTopLevelBlocks(body);
+  const statements = directNodes.filter((n) => n.isStatement);
+  if (statements.length > 0) {
+    const kept = statements
+      .map((n) => n.prelude.trim())
+      .filter((stmt) => /^--[a-zA-Z0-9_-]+\s*:/.test(stmt));
+    return kept.map((s) => `${s};`).join(' ');
+  }
+  if (!body.includes('{')) {
+    const trimmed = body.trim();
+    if (/^--[a-zA-Z0-9_-]+\s*:/.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return '';
+}
+
 /**
  * Inside `@scope (lockedElement)`, Chrome matches selectors without `:scope` only against strict
  * descendants of the scope root. Expanding each rule with zero-specificity `:where(:scope)` ensures
  * frozen snapshot styles match BOTH the locked element itself AND all of its descendants.
+ *
+ * Document/artboard-root selectors (`html`, `:root`, `:host`, standalone `:scope`) are stripped
+ * from non-custom-property rules (such as Tailwind Preflight's `html, :host { font-family; line-height: 1.5 }`)
+ * so nested locked elements keep inheriting typography from their parent container, while `:scope`
+ * custom-property (`--*`) declarations in `@layer theme` are preserved verbatim.
  */
 function rewriteSelectorsForInclusiveScopeRoot(css: string): string {
   const out: string[] = [];
@@ -2029,8 +2054,29 @@ function rewriteSelectorsForInclusiveScopeRoot(css: string): string {
       }
       continue;
     }
-    const expandedPrelude = expandSelectorForInclusiveScopeRoot(node.prelude);
-    out.push(`${expandedPrelude} {${node.body}}`);
+    const rawParts = splitCssSelectorListRaw(node.prelude);
+    const rootParts: string[] = [];
+    const nonRootParts: string[] = [];
+    for (const part of rawParts) {
+      if (DOCUMENT_ROOT_SELECTOR_RE.test(part.trim())) {
+        rootParts.push(part);
+      } else {
+        nonRootParts.push(part);
+      }
+    }
+    if (rootParts.length === 0) {
+      const expandedPrelude = expandSelectorForInclusiveScopeRoot(node.prelude);
+      out.push(`${expandedPrelude} {${node.body}}`);
+      continue;
+    }
+    if (nonRootParts.length > 0) {
+      const expandedNonRoot = expandSelectorForInclusiveScopeRoot(nonRootParts.join(', '));
+      out.push(`${expandedNonRoot} {${node.body}}`);
+    }
+    const customPropDecls = extractRawCustomPropertyDeclarations(node.body);
+    if (customPropDecls) {
+      out.push(`:scope { ${customPropDecls} }`);
+    }
   }
   return out.join('\n');
 }
@@ -2186,44 +2232,131 @@ function insertBeforeTailwindOrOverrides(html: string, block: string): string {
 
 /**
  * Preserve frozen Tailwind style tags from `oldHtml` into `newHtml` for any locked frame/element
- * whose frozen style tag was omitted during a full-document `upsert_artifact` write.
+ * whose frozen style tag was omitted during a full-document `upsert_artifact` write, and
+ * statically materialize frozen tags from `oldHtml`'s existing compiled CSS when `newHtml` omits
+ * `<style data-ae-tailwind="1">` (so locked styles survive even when workspace trust is revoked
+ * or Tailwind dependencies are unavailable and recompilation cannot run).
  */
 export function preserveFrozenTailwindStylesInHtml(
   oldHtml: string,
   newHtml: string,
   locks: { frames: string[]; elements: LockedElementScopeTarget[] },
 ): string {
-  const wantedFrameKeys = new Set(locks.frames.map(lockedFrameFrozenAttrKey));
-  const wantedElKeys = new Set(locks.elements.map(lockedElementFrozenAttrKey));
-  if (wantedFrameKeys.size === 0 && wantedElKeys.size === 0) {
+  const cleanFrames = Array.from(new Set(locks.frames.map((id) => id.trim()).filter(Boolean)));
+  const cleanElements = locks.elements.filter((el) => Boolean(el?.frameId?.trim()));
+  if (cleanFrames.length === 0 && cleanElements.length === 0) {
     return newHtml;
   }
 
+  const wantedFrameKeys = new Set(cleanFrames.map(lockedFrameFrozenAttrKey));
+  const wantedElKeys = new Set(cleanElements.map(lockedElementFrozenAttrKey));
+  const excludeFrameSet = new Set(cleanFrames);
+
   const missingTags: string[] = [];
+  const oldFrozenFrameCssByKey = new Map<string, string>();
+  const preservedFrameKeys = new Set<string>();
+  const preservedElKeys = new Set<string>();
+
+  const hasFrameTagInNew = (key: string) =>
+    newHtml.includes(`data-ae-tailwind-frozen-frame="${key}"`) ||
+    newHtml.includes(`data-ae-tailwind-frozen-frame='${key}'`);
+  const hasElTagInNew = (key: string) =>
+    newHtml.includes(`data-ae-tailwind-frozen-el="${key}"`) ||
+    newHtml.includes(`data-ae-tailwind-frozen-el='${key}'`);
+
   const frameTagRe =
-    /<style\b[^>]*\bdata-ae-tailwind-frozen-frame=["']([^"']+)["'][^>]*>[\s\S]*?<\/style>/gi;
+    /<style\b[^>]*\bdata-ae-tailwind-frozen-frame=["']([^"']+)["'][^>]*>([\s\S]*?)<\/style>/gi;
   let m: RegExpExecArray | null;
   while ((m = frameTagRe.exec(oldHtml)) !== null) {
     const key = m[1] ?? '';
-    if (
-      wantedFrameKeys.has(key) &&
-      !newHtml.includes(`data-ae-tailwind-frozen-frame="${key}"`) &&
-      !newHtml.includes(`data-ae-tailwind-frozen-frame='${key}'`)
-    ) {
-      missingTags.push(m[0]);
+    const innerCss = (m[2] ?? '').trim();
+    if (key && innerCss) {
+      oldFrozenFrameCssByKey.set(key, innerCss);
+    }
+    if (wantedFrameKeys.has(key)) {
+      preservedFrameKeys.add(key);
+      if (!hasFrameTagInNew(key)) {
+        missingTags.push(m[0]);
+      }
     }
   }
 
   const elTagRe =
-    /<style\b[^>]*\bdata-ae-tailwind-frozen-el=["']([^"']+)["'][^>]*>[\s\S]*?<\/style>/gi;
+    /<style\b[^>]*\bdata-ae-tailwind-frozen-el=["']([^"']+)["'][^>]*>([\s\S]*?)<\/style>/gi;
   while ((m = elTagRe.exec(oldHtml)) !== null) {
     const key = m[1] ?? '';
-    if (
-      wantedElKeys.has(key) &&
-      !newHtml.includes(`data-ae-tailwind-frozen-el="${key}"`) &&
-      !newHtml.includes(`data-ae-tailwind-frozen-el='${key}'`)
-    ) {
-      missingTags.push(m[0]);
+    if (wantedElKeys.has(key)) {
+      preservedElKeys.add(key);
+      if (!hasElTagInNew(key)) {
+        missingTags.push(m[0]);
+      }
+    }
+  }
+
+  const oldTwCss = extractExistingCompiledTailwindCss(oldHtml);
+  const newTwCss = extractExistingCompiledTailwindCss(newHtml);
+
+  for (const frameId of cleanFrames) {
+    const key = lockedFrameFrozenAttrKey(frameId);
+    if (preservedFrameKeys.has(key) || hasFrameTagInNew(key)) continue;
+    const newAlreadyStylesFrame =
+      Boolean(newTwCss) && !wasFrameExcludedInTailwindCss(newTwCss!, frameId);
+    if (newAlreadyStylesFrame) continue;
+    if (oldTwCss && !wasFrameExcludedInTailwindCss(oldTwCss, frameId)) {
+      const targetRoot = `[data-ae-frame="${escapeCssAttrSelectorValue(frameId)}"]`;
+      const frozenCss = sanitizeCompiledTailwindCss(
+        rescopeCompiledCssForFrozenTarget(oldTwCss, targetRoot),
+      );
+      if (frozenCss) {
+        missingTags.push(
+          `<style data-ae-tailwind-frozen-frame="${key}">\n${frozenCss}\n</style>`,
+        );
+        preservedFrameKeys.add(key);
+      }
+    }
+  }
+
+  for (const el of cleanElements) {
+    const frameId = el.frameId.trim();
+    if (excludeFrameSet.has(frameId)) continue;
+    const key = lockedElementFrozenAttrKey(el);
+    if (preservedElKeys.has(key) || hasElTagInNew(key)) continue;
+    const elSelector = buildLockedElementTargetSelector(el);
+    const elScopeLimit = buildLockedElementScopeLimitSelector(el);
+    if (!elSelector || !elScopeLimit) continue;
+
+    const newAlreadyStylesEl =
+      Boolean(newTwCss) &&
+      !wasFrameExcludedInTailwindCss(newTwCss!, frameId) &&
+      !wasElementExcludedInTailwindCss(newTwCss!, elScopeLimit) &&
+      !wasElementExcludedInTailwindCss(newTwCss!, elSelector);
+    if (newAlreadyStylesEl) continue;
+
+    const oldParentFrozenCss = oldFrozenFrameCssByKey.get(lockedFrameFrozenAttrKey(frameId));
+    const sourceCss =
+      oldParentFrozenCss &&
+      !wasElementExcludedInTailwindCss(oldParentFrozenCss, elScopeLimit) &&
+      !wasElementExcludedInTailwindCss(oldParentFrozenCss, elSelector)
+        ? oldParentFrozenCss
+        : oldTwCss &&
+            !wasFrameExcludedInTailwindCss(oldTwCss, frameId) &&
+            !wasElementExcludedInTailwindCss(oldTwCss, elScopeLimit) &&
+            !wasElementExcludedInTailwindCss(oldTwCss, elSelector)
+          ? oldTwCss
+          : null;
+
+    if (sourceCss) {
+      const frozenCss = sanitizeCompiledTailwindCss(
+        rescopeCompiledCssForFrozenTarget(sourceCss, elSelector, {
+          matchScopeRootToo: true,
+        }),
+      );
+      if (frozenCss) {
+        missingTags.push(
+          `<style data-ae-tailwind-frozen-el="${key}" data-ae-tailwind-frozen-mode="snapshot">\n${frozenCss}\n</style>`,
+        );
+        preservedElKeys.add(key);
+      }
     }
   }
 
@@ -2235,6 +2368,7 @@ export function preserveFrozenTailwindStylesInHtml(
 
 function syncFrozenTailwindStyles(options: {
   html: string;
+  previousHtml?: string;
   prevTailwindCss: string | null;
   unscopedCompiledCss: string;
   excludeFrames: string[];
@@ -2246,18 +2380,37 @@ function syncFrozenTailwindStyles(options: {
   const activeElKeys = new Set(allLockedElements.map(lockedElementFrozenAttrKey));
 
   // 1. Prune frozen <style> tags for frames/elements that have since been unlocked,
-  //    and catalog surviving frozen tags.
+  //    capturing any removed frozen-frame CSS so elements that REMAIN locked inside a
+  //    just-unlocked frame can inherit their exact pre-unlock styles seamlessly.
   const existingFrameKeys = new Set<string>();
+  const removedFrozenFrameCssByKey = new Map<string, string>();
   let updatedHtml = options.html.replace(
-    /<style\b[^>]*\bdata-ae-tailwind-frozen-frame=["']([^"']+)["'][^>]*>[\s\S]*?<\/style>\n?/gi,
-    (full, key: string) => {
+    /<style\b[^>]*\bdata-ae-tailwind-frozen-frame=["']([^"']+)["'][^>]*>([\s\S]*?)<\/style>\n?/gi,
+    (full, key: string, innerCss: string) => {
       if (!activeFrameKeys.has(key)) {
+        const cleanInner = (innerCss ?? '').trim();
+        if (cleanInner) {
+          removedFrozenFrameCssByKey.set(key, cleanInner);
+        }
         return '';
       }
       existingFrameKeys.add(key);
       return full;
     },
   );
+
+  if (options.previousHtml) {
+    const prevFrameTagRe =
+      /<style\b[^>]*\bdata-ae-tailwind-frozen-frame=["']([^"']+)["'][^>]*>([\s\S]*?)<\/style>/gi;
+    let m: RegExpExecArray | null;
+    while ((m = prevFrameTagRe.exec(options.previousHtml)) !== null) {
+      const key = m[1] ?? '';
+      const cleanInner = (m[2] ?? '').trim();
+      if (key && cleanInner && !activeFrameKeys.has(key) && !removedFrozenFrameCssByKey.has(key)) {
+        removedFrozenFrameCssByKey.set(key, cleanInner);
+      }
+    }
+  }
 
   const existingSnapshotElKeys = new Set<string>();
   updatedHtml = updatedHtml.replace(
@@ -2311,15 +2464,29 @@ function syncFrozenTailwindStyles(options: {
     const elScopeLimit = buildLockedElementScopeLimitSelector(el);
     if (!elSelector || !elScopeLimit) continue;
 
+    const removedParentFrozenCss = removedFrozenFrameCssByKey.get(
+      lockedFrameFrozenAttrKey(el.frameId),
+    );
+    const wasStyledByRemovedParentFrame =
+      Boolean(removedParentFrozenCss) &&
+      !wasElementExcludedInTailwindCss(removedParentFrozenCss!, elScopeLimit) &&
+      !wasElementExcludedInTailwindCss(removedParentFrozenCss!, elSelector);
+
     const wasStyledByPrev =
       Boolean(prevTailwindCss) &&
       !wasFrameExcludedInTailwindCss(prevTailwindCss!, el.frameId.trim()) &&
       !wasElementExcludedInTailwindCss(prevTailwindCss!, elScopeLimit) &&
       !wasElementExcludedInTailwindCss(prevTailwindCss!, elSelector);
 
-    if (wasStyledByPrev) {
+    const sourceCssForEl = wasStyledByRemovedParentFrame
+      ? removedParentFrozenCss!
+      : wasStyledByPrev
+        ? prevTailwindCss!
+        : null;
+
+    if (sourceCssForEl) {
       const frozenCss = sanitizeCompiledTailwindCss(
-        rescopeCompiledCssForFrozenTarget(prevTailwindCss!, elSelector, {
+        rescopeCompiledCssForFrozenTarget(sourceCssForEl, elSelector, {
           matchScopeRootToo: true,
         }),
       );
@@ -2586,6 +2753,7 @@ export async function compileAndInlineWorkspaceTailwind(options: {
 
     let baseHtml = syncFrozenTailwindStyles({
       html: options.html,
+      previousHtml: options.previousHtml,
       prevTailwindCss,
       unscopedCompiledCss,
       excludeFrames,

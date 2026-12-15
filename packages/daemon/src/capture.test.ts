@@ -1904,6 +1904,236 @@ describe('live page capture + outline inspect + surgical element patch', () => {
 
       expect(r6LayerRes.baselineGap).toBe('31px');
       expect(r6LayerRes.baselinePaddingTop).toBe('31px');
+
+      // 12. R7 #1 (P1) + R7 #2 (P2):
+      //     (a) Lock element, immediately lock its parent frame (no save between locks), add another frame,
+      //         then unlock ONLY the parent frame (keeping element lock) and edit the other frame ->
+      //         locked element MUST keep 3-col grid, 16px padding/gap, and red bg!
+      //     (b) Locked element nested inside `font-mono text-2xl leading-10` MUST inherit parent's
+      //         monospace font-family, 40px line-height, and 72px height (never overridden to 36px/68px
+      //         by Tailwind Preflight's `html, :host { font-family; line-height: 1.5 }`)!
+      await captureSnapshotIntoArtifact(
+        'r3-proj',
+        'r7-unlock-handoff',
+        {
+          compileTailwind: true,
+          createProposalFrame: true,
+          lockBaseline: true,
+          snapshot: snapPayload,
+        },
+        tmpHome,
+      );
+      await patchArtifactElement(
+        'r3-proj',
+        'r7-unlock-handoff',
+        'proposal',
+        'hero-title',
+        {
+          mode: 'replace_inner',
+          html: '<div data-dc-id="r7-typo-parent" class="font-mono text-2xl leading-10"><div data-dc-id="r7-grid" class="grid grid-cols-3 p-4 gap-4 bg-red-500"><span data-dc-id="r7-cell">Cell 1</span><span>Cell 2</span><span>Cell 3</span></div></div>',
+        },
+        tmpHome,
+      );
+      // Lock element first, then immediately lock parent frame (no HTML write in between)
+      await upsertArtifactLocks(
+        'r3-proj',
+        'r7-unlock-handoff',
+        {
+          frames: ['baseline'],
+          elements: [{ frameId: 'proposal', dcId: 'r7-grid', selector: '[data-dc-id="r7-grid"]' }],
+        },
+        tmpHome,
+      );
+      await upsertArtifactLocks(
+        'r3-proj',
+        'r7-unlock-handoff',
+        {
+          frames: ['baseline', 'proposal'],
+          elements: [{ frameId: 'proposal', dcId: 'r7-grid', selector: '[data-dc-id="r7-grid"]' }],
+        },
+        tmpHome,
+      );
+      // Add another frame while both frame & element are locked -> creates frozen-frame for `proposal`
+      await patchArtifactFrame(
+        'r3-proj',
+        'r7-unlock-handoff',
+        'proposal-r7',
+        {
+          html: '<section data-ae-frame="proposal-r7" data-title="Proposal R7"><div data-dc-id="r7-other" class="p-4">V1</div></section>',
+          createIfMissing: true,
+          compileTailwind: true,
+        },
+        tmpHome,
+      );
+      // Unlock ONLY `proposal` frame, keeping element lock on `r7-grid`
+      await upsertArtifactLocks(
+        'r3-proj',
+        'r7-unlock-handoff',
+        {
+          frames: ['baseline'],
+          elements: [{ frameId: 'proposal', dcId: 'r7-grid', selector: '[data-dc-id="r7-grid"]' }],
+        },
+        tmpHome,
+      );
+      // Edit the other frame -> `proposal`'s frozen-frame is removed and handed off to `r7-grid` snapshot
+      await patchArtifactFrame(
+        'r3-proj',
+        'r7-unlock-handoff',
+        'proposal-r7',
+        {
+          html: '<section data-ae-frame="proposal-r7" data-title="Proposal R7"><div data-dc-id="r7-other" class="p-8 bg-blue-500">V2</div></section>',
+          compileTailwind: true,
+        },
+        tmpHome,
+      );
+      const r7HandoffHtml = (await getArtifact('r3-proj', 'r7-unlock-handoff', tmpHome)).html;
+
+      // 13. R7 #3 (P2): Revoke workspace trust BEFORE first full-page save after locking a frame;
+      //     `upsertArtifact` omitting `<style data-ae-tailwind="1">` MUST still preserve locked frame
+      //     styles purely from old on-disk CSS without accessing the revoked workspace!
+      await captureSnapshotIntoArtifact(
+        'r3-proj',
+        'r7-revoked-omit-save',
+        {
+          compileTailwind: true,
+          createProposalFrame: true,
+          lockBaseline: true,
+          snapshot: snapPayload,
+        },
+        tmpHome,
+      );
+      await patchArtifactElement(
+        'r3-proj',
+        'r7-revoked-omit-save',
+        'proposal',
+        'hero-title',
+        {
+          mode: 'replace_inner',
+          html: '<div data-dc-id="r7-revoked-grid" class="grid grid-cols-3 p-4 gap-4 bg-red-500"><span>1</span><span>2</span><span>3</span></div>',
+        },
+        tmpHome,
+      );
+      await upsertArtifactLocks(
+        'r3-proj',
+        'r7-revoked-omit-save',
+        { frames: ['baseline', 'proposal'], elements: [] },
+        tmpHome,
+      );
+      await setWorkspaceTrust(childWs, false, tmpHome);
+      const htmlRevokedWithoutTw = (
+        await getArtifact('r3-proj', 'r7-revoked-omit-save', tmpHome)
+      ).html.replace(/<style\b[^>]*\bdata-ae-tailwind=["']1["'][^>]*>[\s\S]*?<\/style>\n?/gi, '');
+      const r7RevokedSave = await upsertArtifact(
+        'r3-proj',
+        'r7-revoked-omit-save',
+        { html: htmlRevokedWithoutTw },
+        tmpHome,
+      );
+      expect(r7RevokedSave.tailwindCompiled).toBe(false);
+      const r7RevokedHtml = (await getArtifact('r3-proj', 'r7-revoked-omit-save', tmpHome)).html;
+      expect(r7RevokedHtml).toContain('data-ae-tailwind-frozen-frame="proposal"');
+      await setWorkspaceTrust(childWs, true, tmpHome);
+
+      let r7TargetId = '';
+      let r7HandoffRes = {
+        display: '',
+        paddingTop: '',
+        gap: '',
+        bg: '',
+        parentFont: '',
+        gridFont: '',
+        cellFont: '',
+        gridLineHeight: '',
+        cellLineHeight: '',
+        gridHeight: 0,
+      };
+      let r7RevokedRes = {
+        display: '',
+        paddingTop: '',
+        gap: '',
+        bg: '',
+      };
+      await cdpCall(browserWsUrl, async (send) => {
+        const created = await send('Target.createTarget', { url: 'about:blank' });
+        r7TargetId = String(created.targetId);
+      });
+      try {
+        await cdpCall(`ws://${hostPort}/devtools/page/${r7TargetId}`, async (send) => {
+          await send('Page.enable');
+          const frameTree = await send('Page.getFrameTree');
+          const frameId = ((frameTree.frameTree as { frame?: { id?: string } })?.frame?.id) ?? '';
+
+          // Verify R7 #1 & R7 #2 in Chrome
+          await send('Page.setDocumentContent', { frameId, html: r7HandoffHtml });
+          await new Promise((r) => setTimeout(r, 80));
+          const eval1 = await send('Runtime.evaluate', {
+            expression: `(() => {
+              const parent = document.querySelector('[data-ae-frame="proposal"] [data-dc-id="r7-typo-parent"]');
+              const grid = document.querySelector('[data-ae-frame="proposal"] [data-dc-id="r7-grid"]');
+              const cell = document.querySelector('[data-ae-frame="proposal"] [data-dc-id="r7-cell"]');
+              const csParent = getComputedStyle(parent);
+              const csGrid = getComputedStyle(grid);
+              const csCell = getComputedStyle(cell);
+              return {
+                display: csGrid.display,
+                paddingTop: csGrid.paddingTop,
+                gap: csGrid.gap,
+                bg: csGrid.backgroundColor,
+                parentFont: csParent.fontFamily,
+                gridFont: csGrid.fontFamily,
+                cellFont: csCell.fontFamily,
+                gridLineHeight: csGrid.lineHeight,
+                cellLineHeight: csCell.lineHeight,
+                gridHeight: Math.round(grid.getBoundingClientRect().height),
+              };
+            })()`,
+            returnByValue: true,
+          });
+          r7HandoffRes =
+            (eval1.result as { value?: typeof r7HandoffRes })?.value ?? r7HandoffRes;
+
+          // Verify R7 #3 in Chrome
+          await send('Page.setDocumentContent', { frameId, html: r7RevokedHtml });
+          await new Promise((r) => setTimeout(r, 80));
+          const eval2 = await send('Runtime.evaluate', {
+            expression: `(() => {
+              const grid = document.querySelector('[data-ae-frame="proposal"] [data-dc-id="r7-revoked-grid"]');
+              const cs = getComputedStyle(grid);
+              return {
+                display: cs.display,
+                paddingTop: cs.paddingTop,
+                gap: cs.gap,
+                bg: cs.backgroundColor,
+              };
+            })()`,
+            returnByValue: true,
+          });
+          r7RevokedRes =
+            (eval2.result as { value?: typeof r7RevokedRes })?.value ?? r7RevokedRes;
+        });
+      } finally {
+        await cdpCall(browserWsUrl, async (send) => {
+          await send('Target.closeTarget', { targetId: r7TargetId });
+        }).catch(() => {});
+      }
+
+      // R7 #1: Handoff from unlocked parent frame preserves locked element's layout & bg
+      expect(r7HandoffRes.display).toBe('grid');
+      expect(r7HandoffRes.paddingTop).toBe('16px');
+      expect(r7HandoffRes.gap).toBe('16px');
+      expect(r7HandoffRes.bg).not.toBe('rgba(0, 0, 0, 0)');
+      // R7 #2: Inherited monospace font, 40px line-height, and 72px total height preserved!
+      expect(r7HandoffRes.gridFont).toBe(r7HandoffRes.parentFont);
+      expect(r7HandoffRes.cellFont).toBe(r7HandoffRes.parentFont);
+      expect(r7HandoffRes.gridLineHeight).toBe('40px');
+      expect(r7HandoffRes.cellLineHeight).toBe('40px');
+      expect(r7HandoffRes.gridHeight).toBe(72);
+
+      // R7 #3: Revoked workspace full-page save omitting auto-generated Tailwind still preserves locked frame!
+      expect(r7RevokedRes.display).toBe('grid');
+      expect(r7RevokedRes.paddingTop).toBe('16px');
+      expect(r7RevokedRes.gap).toBe('16px');
+      expect(r7RevokedRes.bg).not.toBe('rgba(0, 0, 0, 0)');
     }
   }, 90_000);
 });
