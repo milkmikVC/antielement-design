@@ -1772,9 +1772,278 @@ function replaceScopePreludeRoot(scopePrelude: string, newRoot: string): string 
   return suffix ? `@scope (${newRoot}) ${suffix}` : `@scope (${newRoot})`;
 }
 
-function rescopeCompiledCssForFrozenTarget(prevCss: string, targetRootSelector: string): string {
+function splitCssSelectorListRaw(selector: string): string[] {
+  const parts: string[] = [];
+  let cur = '';
+  let quote: string | null = null;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  for (let i = 0; i < selector.length; i += 1) {
+    const ch = selector[i]!;
+    if (ch === '\\' && i + 1 < selector.length) {
+      cur += ch + selector[i + 1]!;
+      i += 1;
+      continue;
+    }
+    if (quote) {
+      cur += ch;
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+    } else if (ch === '(') {
+      parenDepth += 1;
+      cur += ch;
+    } else if (ch === ')') {
+      parenDepth = Math.max(0, parenDepth - 1);
+      cur += ch;
+    } else if (ch === '[') {
+      bracketDepth += 1;
+      cur += ch;
+    } else if (ch === ']') {
+      bracketDepth = Math.max(0, bracketDepth - 1);
+      cur += ch;
+    } else if (ch === ',' && parenDepth === 0 && bracketDepth === 0) {
+      const trimmed = cur.trim();
+      if (trimmed) parts.push(trimmed);
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  const tail = cur.trim();
+  if (tail) parts.push(tail);
+  return parts;
+}
+
+function selectorHasUnescapedScopeOrAmpersand(sel: string): boolean {
+  let quote: string | null = null;
+  let bracketDepth = 0;
+  for (let i = 0; i < sel.length; i += 1) {
+    const ch = sel[i]!;
+    if (ch === '\\' && i + 1 < sel.length) {
+      i += 1;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === '[') {
+      bracketDepth += 1;
+      continue;
+    }
+    if (ch === ']') {
+      bracketDepth = Math.max(0, bracketDepth - 1);
+      continue;
+    }
+    if (bracketDepth > 0) continue;
+    if (ch === '&') return true;
+    if (
+      ch === ':' &&
+      sel.slice(i, i + 6).toLowerCase() === ':scope' &&
+      !/[a-zA-Z0-9_-]/.test(sel[i + 6] ?? '')
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function splitComplexSelectorSegments(sel: string): {
+  compounds: string[];
+  combinators: string[];
+} {
+  const compounds: string[] = [];
+  const combinators: string[] = [];
+  let cur = '';
+  let quote: string | null = null;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let i = 0;
+  while (i < sel.length) {
+    const ch = sel[i]!;
+    if (ch === '\\' && i + 1 < sel.length) {
+      cur += ch + sel[i + 1]!;
+      i += 2;
+      continue;
+    }
+    if (quote) {
+      cur += ch;
+      if (ch === quote) quote = null;
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === '(') {
+      parenDepth += 1;
+      cur += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === ')') {
+      parenDepth = Math.max(0, parenDepth - 1);
+      cur += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === '[') {
+      bracketDepth += 1;
+      cur += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === ']') {
+      bracketDepth = Math.max(0, bracketDepth - 1);
+      cur += ch;
+      i += 1;
+      continue;
+    }
+    if (parenDepth === 0 && bracketDepth === 0 && (/\s/.test(ch) || ch === '>' || ch === '+' || ch === '~')) {
+      let combEnd = i;
+      while (
+        combEnd < sel.length &&
+        (/\s/.test(sel[combEnd]!) ||
+          sel[combEnd] === '>' ||
+          sel[combEnd] === '+' ||
+          sel[combEnd] === '~')
+      ) {
+        combEnd += 1;
+      }
+      const trimmedCur = cur.trim();
+      const comb = sel.slice(i, combEnd);
+      if (trimmedCur) {
+        compounds.push(trimmedCur);
+        combinators.push(comb);
+      }
+      cur = '';
+      i = combEnd;
+      continue;
+    }
+    cur += ch;
+    i += 1;
+  }
+  const tail = cur.trim();
+  if (tail) {
+    compounds.push(tail);
+  } else if (combinators.length >= compounds.length && combinators.length > 0) {
+    combinators.pop();
+  }
+  return { compounds, combinators };
+}
+
+function attachWhereScopeToCompound(compound: string): string | null {
+  const c = compound.trim();
+  if (!c || selectorHasUnescapedScopeOrAmpersand(c)) return null;
+  if (c.startsWith('::')) {
+    return `:where(:scope)${c}`;
+  }
+  if (c.startsWith('*')) {
+    return `:where(:scope)${c.slice(1)}`;
+  }
+  const typeMatch = c.match(
+    /^((?:[a-zA-Z_-]|\\[^\s])(?:[a-zA-Z0-9_-]|\\[^\s])*(?:\|(?:[a-zA-Z_-]|\\[^\s])(?:[a-zA-Z0-9_-]|\\[^\s])*)?)([\s\S]*)$/,
+  );
+  if (typeMatch?.[1]) {
+    return `${typeMatch[1]}:where(:scope)${typeMatch[2] ?? ''}`;
+  }
+  return `:where(:scope)${c}`;
+}
+
+function expandSelectorForInclusiveScopeRoot(selectorPrelude: string): string {
+  const expanded: string[] = [];
+  const seen = new Set<string>();
+  const pushUnique = (s: string) => {
+    const clean = s.trim();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      expanded.push(clean);
+    }
+  };
+
+  for (const rawSel of splitCssSelectorListRaw(selectorPrelude)) {
+    if (!rawSel) continue;
+    if (selectorHasUnescapedScopeOrAmpersand(rawSel)) {
+      pushUnique(rawSel);
+      continue;
+    }
+    const { compounds, combinators } = splitComplexSelectorSegments(rawSel);
+    if (compounds.length === 1) {
+      const scoped = attachWhereScopeToCompound(compounds[0]!);
+      if (scoped) pushUnique(scoped);
+      pushUnique(rawSel);
+      continue;
+    }
+    if (compounds.length > 1) {
+      const rebuild = (idx: number, replacement: string): string => {
+        let out = '';
+        for (let k = 0; k < compounds.length; k += 1) {
+          out += k === idx ? replacement : compounds[k]!;
+          if (k < combinators.length) {
+            out += combinators[k]!;
+          }
+        }
+        return out;
+      };
+      const firstScoped = attachWhereScopeToCompound(compounds[0]!);
+      if (firstScoped) pushUnique(rebuild(0, firstScoped));
+      const lastIdx = compounds.length - 1;
+      const lastScoped = attachWhereScopeToCompound(compounds[lastIdx]!);
+      if (lastScoped) pushUnique(rebuild(lastIdx, lastScoped));
+      pushUnique(rawSel);
+      continue;
+    }
+    pushUnique(rawSel);
+  }
+  return expanded.join(', ');
+}
+
+/**
+ * Inside `@scope (lockedElement)`, Chrome matches selectors without `:scope` only against strict
+ * descendants of the scope root. Expanding each rule with zero-specificity `:where(:scope)` ensures
+ * frozen snapshot styles match BOTH the locked element itself AND all of its descendants.
+ */
+function rewriteSelectorsForInclusiveScopeRoot(css: string): string {
+  const out: string[] = [];
+  for (const node of scanCssTopLevelBlocks(css)) {
+    if (node.isStatement) {
+      out.push(`${node.prelude};`);
+      continue;
+    }
+    if (node.prelude.startsWith('@')) {
+      if (/^@(?:media|container|supports|layer|scope|starting-style)\b/i.test(node.prelude)) {
+        out.push(`${node.prelude} {\n${rewriteSelectorsForInclusiveScopeRoot(node.body)}\n}`);
+      } else {
+        out.push(`${node.prelude} {\n${node.body}\n}`);
+      }
+      continue;
+    }
+    const expandedPrelude = expandSelectorForInclusiveScopeRoot(node.prelude);
+    out.push(`${expandedPrelude} {${node.body}}`);
+  }
+  return out.join('\n');
+}
+
+function rescopeCompiledCssForFrozenTarget(
+  prevCss: string,
+  targetRootSelector: string,
+  options: { matchScopeRootToo?: boolean } = {},
+): string {
+  const matchRoot = options.matchScopeRootToo === true;
   if (!hasScopeAtRule(prevCss)) {
-    return scopeCompiledTailwindCssWithRoot(prevCss, targetRootSelector, []);
+    const baseScoped = scopeCompiledTailwindCssWithRoot(prevCss, targetRootSelector, []);
+    return matchRoot ? rewriteSelectorsForInclusiveScopeRoot(baseScoped) : baseScoped;
   }
 
   const rewriteScopeNodes = (chunk: string): string => {
@@ -1785,7 +2054,8 @@ function rescopeCompiledCssForFrozenTarget(prevCss: string, targetRootSelector: 
         continue;
       }
       if (/^@scope\b/i.test(node.prelude)) {
-        out.push(`${replaceScopePreludeRoot(node.prelude, targetRootSelector)} {\n${node.body}\n}`);
+        const body = matchRoot ? rewriteSelectorsForInclusiveScopeRoot(node.body) : node.body;
+        out.push(`${replaceScopePreludeRoot(node.prelude, targetRootSelector)} {\n${body}\n}`);
         continue;
       }
       if (/^@(?:property|keyframes|font-face|counter-style)\b/i.test(node.prelude)) {
@@ -1796,12 +2066,41 @@ function rescopeCompiledCssForFrozenTarget(prevCss: string, targetRootSelector: 
         out.push(`${node.prelude} {\n${rewriteScopeNodes(node.body)}\n}`);
         continue;
       }
-      out.push(`@scope (${targetRootSelector}) {\n${node.prelude} {${node.body}}\n}`);
+      const ruleText = `${node.prelude} {${node.body}}`;
+      const body = matchRoot ? rewriteSelectorsForInclusiveScopeRoot(ruleText) : ruleText;
+      out.push(`@scope (${targetRootSelector}) {\n${body}\n}`);
     }
     return out.join('\n');
   };
 
   return rewriteScopeNodes(prevCss);
+}
+
+function extractCapturedDeclaredLayerNames(html: string): Set<string> {
+  const declared = new Set<string>();
+  const capturedRe = /<style\b[^>]*\bdata-ae-captured-css=["']1["'][^>]*>([\s\S]*?)<\/style>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = capturedRe.exec(html)) !== null) {
+    const css = match[1] ?? '';
+    for (const node of scanCssTopLevelBlocks(css)) {
+      if (node.isStatement) {
+        const stmtMatch = node.prelude.match(/^@layer\s+(.+)$/i);
+        if (stmtMatch?.[1]) {
+          for (const rawName of stmtMatch[1].split(',')) {
+            const top = rawName.trim().split('.')[0]?.trim().toLowerCase();
+            if (top) declared.add(top);
+          }
+        }
+        continue;
+      }
+      const blockMatch = node.prelude.match(/^@layer\s+([^\s{]+)$/i);
+      if (blockMatch?.[1]) {
+        const top = blockMatch[1].trim().split('.')[0]?.trim().toLowerCase();
+        if (top) declared.add(top);
+      }
+    }
+  }
+  return declared;
 }
 
 function isRootLikeSelector(selectorPrelude: string): boolean {
@@ -2020,7 +2319,9 @@ function syncFrozenTailwindStyles(options: {
 
     if (wasStyledByPrev) {
       const frozenCss = sanitizeCompiledTailwindCss(
-        rescopeCompiledCssForFrozenTarget(prevTailwindCss!, elSelector),
+        rescopeCompiledCssForFrozenTarget(prevTailwindCss!, elSelector, {
+          matchScopeRootToo: true,
+        }),
       );
       if (frozenCss) {
         newFrozenTags.push(
@@ -2164,6 +2465,8 @@ export function scopeCompiledTailwindCssExcludingFrames(
  */
 export async function compileAndInlineWorkspaceTailwind(options: {
   html: string;
+  /** Previous on-disk Artifact HTML used as fallback source for pre-lock compiled Tailwind styles when full-document saves omit `<style data-ae-tailwind="1">`. */
+  previousHtml?: string;
   workspacePath?: string;
   workspacePaths?: string[];
   tailwindCssPath?: string;
@@ -2193,7 +2496,11 @@ export async function compileAndInlineWorkspaceTailwind(options: {
     };
   }
 
-  if (!shouldCompileWorkspaceTailwind(options.html, options.compileTailwind)) {
+  const shouldCompile =
+    shouldCompileWorkspaceTailwind(options.html, options.compileTailwind) ||
+    (options.compileTailwind !== false &&
+      Boolean(options.previousHtml && extractExistingCompiledTailwindCss(options.previousHtml)));
+  if (!shouldCompile) {
     return {
       html: options.html,
       compiled: false,
@@ -2266,7 +2573,9 @@ export async function compileAndInlineWorkspaceTailwind(options: {
     }
 
     const unscopedCompiledCss = compiledCss;
-    const prevTailwindCss = extractExistingCompiledTailwindCss(options.html);
+    const prevTailwindCss =
+      extractExistingCompiledTailwindCss(options.html) ??
+      (options.previousHtml ? extractExistingCompiledTailwindCss(options.previousHtml) : null);
     const excludeFrames = Array.from(
       new Set((options.excludeFrameIds ?? []).map((id) => id.trim()).filter(Boolean)),
     );
@@ -2283,18 +2592,26 @@ export async function compileAndInlineWorkspaceTailwind(options: {
       allLockedElements,
     });
 
-    // Ensure standard Tailwind layer precedence (`properties < theme < base < components < utilities`)
-    // is registered before `<style data-ae-captured-css="1">` when captured CSS uses `@layer` without
-    // declaring `@layer base`, so workspace Tailwind's `@layer base` never overrides `@layer utilities`.
-    if (
-      /@layer\s+theme\s*,\s*base\s*,\s*components\s*,\s*utilities\s*;/i.test(unscopedCompiledCss) &&
-      !/<style\b[^>]*\bdata-ae-layer-order=["']1["']/i.test(baseHtml)
-    ) {
-      const capturedIdx = baseHtml.search(/<style\b[^>]*\bdata-ae-captured-css=["']1["'][^>]*>/i);
-      if (capturedIdx !== -1) {
-        const layerOrderTag =
-          '<style data-ae-layer-order="1">@layer properties, theme, base, components, utilities;</style>\n';
-        baseHtml = `${baseHtml.slice(0, capturedIdx)}${layerOrderTag}${baseHtml.slice(capturedIdx)}`;
+    // Remove any previously injected layer-order shim and only register missing `properties` / `base`
+    // layers when `<style data-ae-captured-css="1">` defines `@layer utilities` without declaring
+    // `@layer base` at all. Because the injected names are strictly disjoint from the captured CSS's
+    // declared layers, any custom captured layer order (e.g. `theme, base, utilities, components`)
+    // remains 100% unchanged on locked baselines while workspace `@layer base` never overrides utilities.
+    baseHtml = baseHtml.replace(
+      /<style\b[^>]*\bdata-ae-layer-order=["']1["'][^>]*>[\s\S]*?<\/style>\n?/gi,
+      '',
+    );
+    if (/@layer\s+base\b/i.test(unscopedCompiledCss)) {
+      const capturedLayers = extractCapturedDeclaredLayerNames(baseHtml);
+      if (capturedLayers.has('utilities') && !capturedLayers.has('base')) {
+        const missingEarlyLayers = ['properties', 'base'].filter(
+          (name) => !capturedLayers.has(name),
+        );
+        const capturedIdx = baseHtml.search(/<style\b[^>]*\bdata-ae-captured-css=["']1["'][^>]*>/i);
+        if (capturedIdx !== -1 && missingEarlyLayers.length > 0) {
+          const layerOrderTag = `<style data-ae-layer-order="1">@layer ${missingEarlyLayers.join(', ')};</style>\n`;
+          baseHtml = `${baseHtml.slice(0, capturedIdx)}${layerOrderTag}${baseHtml.slice(capturedIdx)}`;
+        }
       }
     }
 

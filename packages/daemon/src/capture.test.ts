@@ -1647,6 +1647,263 @@ describe('live page capture + outline inspect + surgical element patch', () => {
       // Locked baseline also stays 28px
       expect(elCheck.baselineGap).toBe('28px');
       expect(elCheck.baselinePaddingTop).toBe('28px');
+
+      // 9. R6 #1 (P1): Locking an ALREADY-COMPILED element (not the whole frame), then adding another frame
+      //    MUST preserve styles on BOTH the locked element itself (grid/16px padding/16px gap/red bg)
+      //    AND its descendants (8px padding/blue bg)!
+      await captureSnapshotIntoArtifact(
+        'r3-proj',
+        'r6-compiled-el-lock',
+        {
+          compileTailwind: true,
+          createProposalFrame: true,
+          lockBaseline: true,
+          snapshot: snapPayload,
+        },
+        tmpHome,
+      );
+      const r6ElEdit = await patchArtifactElement(
+        'r3-proj',
+        'r6-compiled-el-lock',
+        'proposal',
+        'hero-title',
+        {
+          mode: 'replace_inner',
+          html: '<div data-dc-id="r6-grid" class="grid grid-cols-3 p-4 gap-4 bg-red-500"><span data-dc-id="r6-child" class="p-2 bg-blue-500">Item 1</span><span>Item 2</span><span>Item 3</span></div>',
+        },
+        tmpHome,
+      );
+      expect(r6ElEdit.tailwindCompiled).toBe(true);
+      await upsertArtifactLocks(
+        'r3-proj',
+        'r6-compiled-el-lock',
+        {
+          frames: ['baseline'],
+          elements: [
+            {
+              frameId: 'proposal',
+              dcId: 'r6-grid',
+              selector: '[data-dc-id="r6-grid"]',
+            },
+          ],
+        },
+        tmpHome,
+      );
+      const r6AddFrame = await patchArtifactFrame(
+        'r3-proj',
+        'r6-compiled-el-lock',
+        'proposal-r6',
+        {
+          html: '<section data-ae-frame="proposal-r6" data-title="Proposal R6"><div data-dc-id="r6-p2" class="p-8 bg-emerald-500">Other Frame</div></section>',
+          createIfMissing: true,
+          compileTailwind: true,
+        },
+        tmpHome,
+      );
+      expect(r6AddFrame.tailwindCompiled).toBe(true);
+      const r6ElHtml = (await getArtifact('r3-proj', 'r6-compiled-el-lock', tmpHome)).html;
+
+      // 10. R6 #2 (P2): Directly after locking an edited frame (before any frozen tag exists on disk),
+      //     a full-page `upsertArtifact` that OMITS `<style data-ae-tailwind="1">` MUST still freeze
+      //     and preserve the locked frame's layout from the previous on-disk compiled Tailwind styles!
+      await captureSnapshotIntoArtifact(
+        'r3-proj',
+        'r6-omit-tw-save',
+        {
+          compileTailwind: true,
+          createProposalFrame: true,
+          lockBaseline: true,
+          snapshot: snapPayload,
+        },
+        tmpHome,
+      );
+      await patchArtifactElement(
+        'r3-proj',
+        'r6-omit-tw-save',
+        'proposal',
+        'hero-title',
+        {
+          mode: 'replace_inner',
+          html: '<div data-dc-id="r6-omit-grid" class="grid grid-cols-3 p-4 gap-4 bg-red-500"><span>A</span><span>B</span><span>C</span></div>',
+        },
+        tmpHome,
+      );
+      await upsertArtifactLocks(
+        'r3-proj',
+        'r6-omit-tw-save',
+        { frames: ['baseline', 'proposal'], elements: [] },
+        tmpHome,
+      );
+      const htmlWithoutAutoTw = (await getArtifact('r3-proj', 'r6-omit-tw-save', tmpHome)).html.replace(
+        /<style\b[^>]*\bdata-ae-tailwind=["']1["'][^>]*>[\s\S]*?<\/style>\n?/gi,
+        '',
+      );
+      expect(htmlWithoutAutoTw).not.toContain('data-ae-tailwind="1"');
+      const r6OmitSave = await upsertArtifact(
+        'r3-proj',
+        'r6-omit-tw-save',
+        { html: htmlWithoutAutoTw },
+        tmpHome,
+      );
+      expect(r6OmitSave.tailwindCompiled).toBe(true);
+      const r6OmitHtml = (await getArtifact('r3-proj', 'r6-omit-tw-save', tmpHome)).html;
+      expect(r6OmitHtml).toContain('data-ae-tailwind-frozen-frame="proposal"');
+
+      // 11. R6 #3 (P2): Captured page with custom `@layer theme, base, utilities, components;`
+      //     (where `components` intentionally overrides `utilities`: 31px vs 28px) MUST keep 31px
+      //     on locked baseline after workspace Tailwind compiles for `proposal`!
+      const customLayerCss = [
+        '/* __AE_SHEET_START__ */',
+        '@layer theme, base, utilities, components;',
+        '@layer theme { :root { --spacing: 7px; } }',
+        '@layer utilities { .flex { display: flex; } .gap-4 { gap: 28px; } .p-4 { padding: 28px; } }',
+        '@layer components { .priority-card { gap: 31px; padding: 31px; } }',
+        '/* __AE_SHEET_END__ */',
+      ].join('\n');
+      await captureSnapshotIntoArtifact(
+        'r3-proj',
+        'r6-layer-order',
+        {
+          compileTailwind: false,
+          createProposalFrame: true,
+          lockBaseline: true,
+          snapshot: {
+            pageTitle: 'Custom Layer Order',
+            finalUrl: 'http://127.0.0.1:3000/layers',
+            viewportWidth: 1200,
+            viewportHeight: 800,
+            scrollHeight: 800,
+            capturedCss: customLayerCss,
+            rootHtml:
+              '<main data-dc-id="board"><h1 data-dc-id="layer-title">Title</h1><div data-dc-id="layer-card" class="flex priority-card gap-4 p-4"><span>1</span><span>2</span></div></main>',
+          },
+        },
+        tmpHome,
+      );
+      const r6LayerPatch = await patchArtifactElement(
+        'r3-proj',
+        'r6-layer-order',
+        'proposal',
+        'layer-title',
+        {
+          mode: 'replace_outer',
+          html: '<h1 data-dc-id="layer-title" class="text-soft-accent p-4">New Title</h1>',
+        },
+        tmpHome,
+      );
+      expect(r6LayerPatch.tailwindCompiled).toBe(true);
+      const r6LayerHtml = (await getArtifact('r3-proj', 'r6-layer-order', tmpHome)).html;
+      expect(r6LayerHtml).not.toContain('data-ae-layer-order="1"');
+
+      let r6TargetId = '';
+      let r6ElRes = {
+        gridDisplay: '',
+        gridPaddingTop: '',
+        gridGap: '',
+        gridBg: '',
+        childPaddingTop: '',
+        childBg: '',
+        p2PaddingTop: '',
+      };
+      let r6OmitRes = {
+        display: '',
+        paddingTop: '',
+        gap: '',
+        bg: '',
+      };
+      let r6LayerRes = {
+        baselineGap: '',
+        baselinePaddingTop: '',
+      };
+      await cdpCall(browserWsUrl, async (send) => {
+        const created = await send('Target.createTarget', { url: 'about:blank' });
+        r6TargetId = String(created.targetId);
+      });
+      try {
+        await cdpCall(`ws://${hostPort}/devtools/page/${r6TargetId}`, async (send) => {
+          await send('Page.enable');
+          const frameTree = await send('Page.getFrameTree');
+          const frameId = ((frameTree.frameTree as { frame?: { id?: string } })?.frame?.id) ?? '';
+
+          // Verify R6 #1 in Chrome
+          await send('Page.setDocumentContent', { frameId, html: r6ElHtml });
+          await new Promise((r) => setTimeout(r, 80));
+          const eval1 = await send('Runtime.evaluate', {
+            expression: `(() => {
+              const grid = document.querySelector('[data-ae-frame="proposal"] [data-dc-id="r6-grid"]');
+              const child = document.querySelector('[data-ae-frame="proposal"] [data-dc-id="r6-child"]');
+              const p2 = document.querySelector('[data-ae-frame="proposal-r6"] [data-dc-id="r6-p2"]');
+              const csGrid = getComputedStyle(grid);
+              const csChild = getComputedStyle(child);
+              return {
+                gridDisplay: csGrid.display,
+                gridPaddingTop: csGrid.paddingTop,
+                gridGap: csGrid.gap,
+                gridBg: csGrid.backgroundColor,
+                childPaddingTop: csChild.paddingTop,
+                childBg: csChild.backgroundColor,
+                p2PaddingTop: getComputedStyle(p2).paddingTop,
+              };
+            })()`,
+            returnByValue: true,
+          });
+          r6ElRes = (eval1.result as { value?: typeof r6ElRes })?.value ?? r6ElRes;
+
+          // Verify R6 #2 in Chrome
+          await send('Page.setDocumentContent', { frameId, html: r6OmitHtml });
+          await new Promise((r) => setTimeout(r, 80));
+          const eval2 = await send('Runtime.evaluate', {
+            expression: `(() => {
+              const grid = document.querySelector('[data-ae-frame="proposal"] [data-dc-id="r6-omit-grid"]');
+              const cs = getComputedStyle(grid);
+              return {
+                display: cs.display,
+                paddingTop: cs.paddingTop,
+                gap: cs.gap,
+                bg: cs.backgroundColor,
+              };
+            })()`,
+            returnByValue: true,
+          });
+          r6OmitRes = (eval2.result as { value?: typeof r6OmitRes })?.value ?? r6OmitRes;
+
+          // Verify R6 #3 in Chrome
+          await send('Page.setDocumentContent', { frameId, html: r6LayerHtml });
+          await new Promise((r) => setTimeout(r, 80));
+          const eval3 = await send('Runtime.evaluate', {
+            expression: `(() => {
+              const card = document.querySelector('[data-ae-frame="baseline"] [data-dc-id="layer-card"]');
+              const cs = getComputedStyle(card);
+              return {
+                baselineGap: cs.gap,
+                baselinePaddingTop: cs.paddingTop,
+              };
+            })()`,
+            returnByValue: true,
+          });
+          r6LayerRes = (eval3.result as { value?: typeof r6LayerRes })?.value ?? r6LayerRes;
+        });
+      } finally {
+        await cdpCall(browserWsUrl, async (send) => {
+          await send('Target.closeTarget', { targetId: r6TargetId });
+        }).catch(() => {});
+      }
+
+      expect(r6ElRes.gridDisplay).toBe('grid');
+      expect(r6ElRes.gridPaddingTop).toBe('16px');
+      expect(r6ElRes.gridGap).toBe('16px');
+      expect(r6ElRes.gridBg).not.toBe('rgba(0, 0, 0, 0)');
+      expect(r6ElRes.childPaddingTop).toBe('8px');
+      expect(r6ElRes.childBg).not.toBe('rgba(0, 0, 0, 0)');
+      expect(r6ElRes.p2PaddingTop).toBe('32px');
+
+      expect(r6OmitRes.display).toBe('grid');
+      expect(r6OmitRes.paddingTop).toBe('16px');
+      expect(r6OmitRes.gap).toBe('16px');
+      expect(r6OmitRes.bg).not.toBe('rgba(0, 0, 0, 0)');
+
+      expect(r6LayerRes.baselineGap).toBe('31px');
+      expect(r6LayerRes.baselinePaddingTop).toBe('31px');
     }
-  }, 60_000);
+  }, 90_000);
 });

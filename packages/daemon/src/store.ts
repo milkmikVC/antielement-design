@@ -935,6 +935,7 @@ export async function upsertArtifact(
     let preservedStyleOverridesCount = 0;
     let existingLockedFrameIds: string[] = [];
     let existingLockedElements: LockedElementEntry[] = [];
+    let existingHtmlOnDisk: string | undefined;
 
     if (existing) {
       const locks = await readArtifactLocks(projectId, artifactId, homeDir);
@@ -947,6 +948,7 @@ export async function upsertArtifact(
         const htmlPath = getArtifactHtmlPath(projectId, artifactId, homeDir);
         const oldHtml = await fs.readFile(htmlPath, 'utf8').catch(() => '');
         if (oldHtml) {
+          existingHtmlOnDisk = oldHtml;
           if (shouldPreserveOverrides) {
             const merged = preserveStyleOverridesInHtml(oldHtml, finalHtml);
             finalHtml = merged.html;
@@ -1011,6 +1013,7 @@ export async function upsertArtifact(
     ]);
     const twResult = await compileAndInlineWorkspaceTailwind({
       html: finalHtml,
+      ...(existingHtmlOnDisk ? { previousHtml: existingHtmlOnDisk } : {}),
       workspacePaths: trustedWorkspaceDirs,
       tailwindCssPath: manifest.tailwindCssPath,
       compileTailwind: input.compileTailwind,
