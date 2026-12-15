@@ -2,7 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '@iconify/react';
 import type {
   AgentActivityState,
-  AntigravityIntegrationStatus,
+  AiHostIntegrationStatus,
+  AiHostsIntegrationStatus,
   AppUpdateState,
   ArchiveArtifactResult,
   ArtifactDetail,
@@ -47,7 +48,10 @@ interface HomeViewProps {
   wsConnected: boolean;
   daemonPort?: number;
   daemonBaseUrl?: string;
-  antigravityStatus: AntigravityIntegrationStatus | null;
+  daemonSessionToken?: string;
+  trustedWorkspaces?: string[];
+  deniedWorkspaces?: string[];
+  hostsStatus: AiHostsIntegrationStatus | null;
   agentActivity?: AgentActivityState | null;
   updateState?: AppUpdateState | null;
   busyAction: boolean;
@@ -69,9 +73,12 @@ interface HomeViewProps {
   ) => Promise<void>;
   onDeleteArtifact: (projectId: string, artifact: ArtifactMeta) => Promise<void>;
   onCreateProject: (name: string) => Promise<void>;
+  onUpdateProjectWorkspaces: (projectId: string, workspacePaths: string[]) => Promise<boolean>;
+  onToggleWorkspaceTrust?: (workspacePath: string, trusted: boolean) => Promise<void>;
   onCreateStarterArtifact: (projectId: string, kind: ArtifactKind, title?: string) => Promise<void>;
   onOpenImport: (droppedFile?: File) => void;
-  onOpenAntigravityGuide: () => void;
+  onOpenCapture: () => void;
+  onOpenHostsGuide: () => void;
   onOpenChangelog: () => void;
 }
 
@@ -254,6 +261,7 @@ interface ArtifactThumbnailProps {
   projectId: string;
   artifact: ArtifactMeta;
   daemonBaseUrl?: string;
+  daemonSessionToken?: string;
   fontFaceCss: string;
   compact?: boolean;
 }
@@ -262,6 +270,7 @@ const ArtifactThumbnail: React.FC<ArtifactThumbnailProps> = ({
   projectId,
   artifact,
   daemonBaseUrl,
+  daemonSessionToken,
   fontFaceCss,
   compact = false,
 }) => {
@@ -377,7 +386,12 @@ const ArtifactThumbnail: React.FC<ArtifactThumbnailProps> = ({
       const detail = await withThumbFetchSlot(controller.signal, async () => {
         const res = await fetch(
           `${daemonBaseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifact.id)}`,
-          { signal: controller.signal },
+          {
+            signal: controller.signal,
+            ...(daemonSessionToken
+              ? { headers: { 'X-Antielement-Token': daemonSessionToken } }
+              : {}),
+          },
         );
         if (!res.ok) {
           throw new Error(`HTTP ${res.status}`);
@@ -432,7 +446,16 @@ const ArtifactThumbnail: React.FC<ArtifactThumbnailProps> = ({
     });
 
     return () => controller.abort();
-  }, [inView, daemonBaseUrl, projectId, artifact.id, artifact.updatedAt, cacheKey, fontFaceCss]);
+  }, [
+    inView,
+    daemonBaseUrl,
+    daemonSessionToken,
+    projectId,
+    artifact.id,
+    artifact.updatedAt,
+    cacheKey,
+    fontFaceCss,
+  ]);
 
   const iframeMetrics = useMemo(() => {
     if (!iframePayload) {
@@ -574,7 +597,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
   wsConnected,
   daemonPort,
   daemonBaseUrl,
-  antigravityStatus,
+  daemonSessionToken,
+  trustedWorkspaces = [],
+  deniedWorkspaces = [],
+  hostsStatus,
   agentActivity = null,
   updateState,
   busyAction,
@@ -588,9 +614,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onMoveArtifact,
   onDeleteArtifact,
   onCreateProject,
+  onUpdateProjectWorkspaces,
+  onToggleWorkspaceTrust,
   onCreateStarterArtifact,
   onOpenImport,
-  onOpenAntigravityGuide,
+  onOpenCapture,
+  onOpenHostsGuide,
   onOpenChangelog,
 }) => {
   const { t } = useI18n();
@@ -765,30 +794,78 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   const activeFiltersCount =
     (typeFilter !== 'any' ? 1 : 0) + (pinnedOnly ? 1 : 0) + (showArchived ? 1 : 0);
-  const agyState = antigravityStatus?.state ?? 'not-installed';
-  const agyConnected = agyState === 'connected';
-  const agyDotClass =
-    agyState === 'connected'
-      ? antigravityStatus?.pluginOutdated
-        ? 'bg-amber-500'
-        : 'bg-success'
-      : agyState === 'needs-restart'
-        ? 'bg-amber-500'
-        : 'bg-accent';
-  const agyTitle =
-    agyState === 'connected'
-      ? antigravityStatus?.pluginOutdated
-        ? t('home.agyConnectedOutdatedTooltip', {
-            version: antigravityStatus.pluginBundledVersion ?? '',
-          })
-        : t('home.agyConnectedTooltip', {
-            port: daemonPort ?? t('home.agyConnectedPortLive'),
-          })
-      : agyState === 'needs-restart'
-        ? t('home.agyNeedsRestartTooltip')
-        : agyState === 'disabled'
-          ? t('home.agyDisabledTooltip')
-          : t('home.agyNotInstalledTooltip');
+
+  const agyStatus = hostsStatus?.antigravity ?? null;
+  const codexStatus = hostsStatus?.codex ?? null;
+  const agyState = agyStatus?.state ?? 'not-installed';
+  const codexState = codexStatus?.state ?? 'not-installed';
+  const agyActive = agyState === 'connected';
+  const codexActive = codexState === 'connected' || codexState === 'configured';
+  const anyHostReady = agyActive || codexActive;
+  const anyOutdated = Boolean(
+    (agyStatus?.pluginInstalled && agyStatus.pluginOutdated) ||
+      (codexStatus?.pluginInstalled && codexStatus.pluginOutdated),
+  );
+
+  const hostDotColor = (s: AiHostIntegrationStatus | null): string => {
+    const st = s?.state ?? 'not-installed';
+    if (st === 'connected' || st === 'configured') {
+      return s?.pluginOutdated ? 'bg-amber-500' : 'bg-success';
+    }
+    if (st === 'needs-restart' || st === 'disabled') {
+      return 'bg-amber-500';
+    }
+    return 'bg-accent';
+  };
+
+  const formatHostStateSummary = (s: AiHostIntegrationStatus | null): string => {
+    const st = s?.state ?? 'not-installed';
+    if (st === 'connected') {
+      const base = t('home.hostStateConnected', {
+        port: daemonPort ?? t('home.agyConnectedPortLive'),
+      });
+      return s?.pluginOutdated && s.pluginBundledVersion
+        ? `${base} (${t('home.hostUpdateAvailable', { version: s.pluginBundledVersion })})`
+        : base;
+    }
+    if (st === 'configured') {
+      const base = t('home.hostStateReady');
+      return s?.pluginOutdated && s.pluginBundledVersion
+        ? `${base} (${t('home.hostUpdateAvailable', { version: s.pluginBundledVersion })})`
+        : base;
+    }
+    if (st === 'needs-restart') return t('home.hostStateNeedsRestart');
+    if (st === 'disabled') return t('home.hostStateDisabled');
+    return t('home.hostStateNotInstalled');
+  };
+
+  const hostsPillLabel =
+    agyActive && codexActive
+      ? t('home.aiHosts')
+      : agyActive
+        ? t('home.antigravity')
+        : codexActive
+          ? t('home.codex')
+          : agyState !== 'not-installed' && codexState === 'not-installed'
+            ? t('home.antigravity')
+            : codexState !== 'not-installed' && agyState === 'not-installed'
+              ? t('home.codex')
+              : t('home.connectAi');
+
+  const hostsSummaryDotClass = anyHostReady
+    ? anyOutdated
+      ? 'bg-amber-500'
+      : 'bg-success'
+    : agyState === 'needs-restart' ||
+        agyState === 'disabled' ||
+        codexState === 'disabled'
+      ? 'bg-amber-500'
+      : 'bg-accent';
+
+  const hostsTitle = t('home.hostsTooltip', {
+    antigravity: formatHostStateSummary(agyStatus),
+    codex: formatHostStateSummary(codexStatus),
+  });
   const hasUpdateBadge =
     updateState?.status === 'available' || updateState?.status === 'ready-to-install';
 
@@ -854,22 +931,38 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </div>
         </div>
 
-        {/* Right: Language Switcher + Antigravity Guide + Import + New */}
+        {/* Right: Language Switcher + AI Hosts Guide + Import + New */}
         <div className="flex items-center gap-2.5">
           <LanguageSwitcher variant="icon" />
           <Button
             variant="default"
             size="default"
-            title={agyTitle}
+            title={hostsTitle}
             className={`h-8.5 rounded-[10px] px-3 text-[13px] shadow-xs ${
-              agyConnected
+              anyHostReady
                 ? 'bg-surface text-foreground'
                 : 'border-border-strong bg-surface text-foreground'
             }`}
-            onClick={onOpenAntigravityGuide}
+            onClick={onOpenHostsGuide}
           >
-            <span className={`h-2 w-2 rounded-full ${agyDotClass}`} />
-            <span>{agyConnected ? t('home.antigravity') : t('home.startFromAntigravity')}</span>
+            {agyActive && codexActive ? (
+              <span className="inline-flex items-center gap-1" aria-hidden="true">
+                <span className={`h-2 w-2 rounded-full ${hostDotColor(agyStatus)}`} />
+                <span className={`h-2 w-2 rounded-full ${hostDotColor(codexStatus)}`} />
+              </span>
+            ) : (
+              <span className={`h-2 w-2 rounded-full ${hostsSummaryDotClass}`} />
+            )}
+            <span>{hostsPillLabel}</span>
+          </Button>
+          <Button
+            variant="default"
+            size="default"
+            className="h-8.5 rounded-[10px] bg-surface px-3.5 text-[13.5px] shadow-xs"
+            onClick={onOpenCapture}
+          >
+            <Icon icon="lucide:scan" className="h-4 w-4" />
+            <span>{t('home.capture')}</span>
           </Button>
           <Button
             variant="default"
@@ -1151,9 +1244,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   {t('home.emptyWorkspaceDesc')}
                 </p>
                 <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-                  <Button variant="default" onClick={onOpenAntigravityGuide}>
-                    <span className={`h-2 w-2 rounded-full ${agyDotClass}`} />
-                    {t('home.startFromAntigravity')}
+                  <Button variant="default" onClick={onOpenHostsGuide}>
+                    <span className={`h-2 w-2 rounded-full ${hostsSummaryDotClass}`} />
+                    {t('home.connectAi')}
                   </Button>
                   <Button variant="default" onClick={() => onOpenImport()}>
                     <Icon icon="heroicons:arrow-up-tray" className="h-4 w-4" />
@@ -1298,6 +1391,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                             projectId={project.id}
                             artifact={artifact}
                             daemonBaseUrl={daemonBaseUrl}
+                            daemonSessionToken={daemonSessionToken}
                             fontFaceCss={fontFaceCss}
                           />
                         )}
@@ -1323,6 +1417,19 @@ export const HomeView: React.FC<HomeViewProps> = ({
                               showToast(t('home.toastDuplicated', { title: artifact.title }));
                             }}
                             onCopyId={() => handleCopyArtifactId(project, artifact)}
+                            onUpdateProjectWorkspaces={async (nextPaths, action) => {
+                              const ok = await onUpdateProjectWorkspaces(project.id, nextPaths);
+                              if (ok) {
+                                showToast(
+                                  action === 'add'
+                                    ? t('actionMenu.repoToastAdded', { name: project.name })
+                                    : t('actionMenu.repoToastRemoved', { name: project.name }),
+                                );
+                              }
+                            }}
+                            trustedWorkspaces={trustedWorkspaces}
+                            deniedWorkspaces={deniedWorkspaces}
+                            onToggleWorkspaceTrust={onToggleWorkspaceTrust}
                             onMoveToProject={async (targetProjectId) => {
                               const targetName =
                                 projects.find((p) => p.id === targetProjectId)?.name ??
@@ -1424,6 +1531,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                               projectId={project.id}
                               artifact={artifact}
                               daemonBaseUrl={daemonBaseUrl}
+                              daemonSessionToken={daemonSessionToken}
                               fontFaceCss={fontFaceCss}
                               compact
                             />
@@ -1498,6 +1606,19 @@ export const HomeView: React.FC<HomeViewProps> = ({
                             showToast(t('home.toastDuplicated', { title: artifact.title }));
                           }}
                           onCopyId={() => handleCopyArtifactId(project, artifact)}
+                          onUpdateProjectWorkspaces={async (nextPaths, action) => {
+                            const ok = await onUpdateProjectWorkspaces(project.id, nextPaths);
+                            if (ok) {
+                              showToast(
+                                action === 'add'
+                                  ? t('actionMenu.repoToastAdded', { name: project.name })
+                                  : t('actionMenu.repoToastRemoved', { name: project.name }),
+                              );
+                            }
+                          }}
+                          trustedWorkspaces={trustedWorkspaces}
+                          deniedWorkspaces={deniedWorkspaces}
+                          onToggleWorkspaceTrust={onToggleWorkspaceTrust}
                           onMoveToProject={async (targetProjectId) => {
                             const targetName =
                               projects.find((p) => p.id === targetProjectId)?.name ??

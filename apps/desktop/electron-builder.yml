@@ -18,10 +18,26 @@ extraResources:
       - assets/**/*
       - bin/start-mcp.sh
       - bin/start-mcp.cmd
+      - bin/studio-cli.mjs
       - rules/**/*
       - skills/**/*
       - mcp-server/dist/index.mjs
       - mcp-server/dist/studio-pane.html
+  - from: ../../packages/browser-extension
+    to: browser-extension
+    filter:
+      - manifest.json
+      - background.js
+      - capture-page.js
+      - popup.html
+      - popup.js
+      - README.md
+  - from: ../../packages/font-forge/node_modules/@resvg/resvg-wasm/index_bg.wasm
+    to: font-forge/resvg.wasm
+  - from: src/renderer/src/assets/fonts
+    to: font-forge/skeletons
+    filter:
+      - "*.woff2"
 afterPack: scripts/after-pack.mjs
 mac:
   icon: build/icon.icns

@@ -1,14 +1,19 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
+  AiHostId,
   AppUpdateActionResult,
   AppUpdateState,
   CopyPngToClipboardRequest,
   CopyPngToClipboardResult,
+  DaemonInfo,
   DesktopStatusSnapshot,
   ExportArtifactRequest,
   ExportArtifactResult,
   ExportProgressEvent,
+  ExportWorkspaceFontRequest,
+  ExportWorkspaceFontResult,
   PluginInstallResult,
+  PluginUninstallResult,
   ThumbnailLookupRequest,
   ThumbnailRenderRequest,
   ThumbnailResult,
@@ -18,7 +23,19 @@ export interface AntielementBridge {
   platform: NodeJS.Platform;
   getStatus: () => Promise<DesktopStatusSnapshot>;
   ensureDaemon: () => Promise<DesktopStatusSnapshot>;
-  installPlugin: () => Promise<PluginInstallResult>;
+  restartDaemon: () => Promise<DesktopStatusSnapshot>;
+  onDaemonChanged: (cb: (info: DaemonInfo | null) => void) => () => void;
+  installPlugin: (host?: AiHostId) => Promise<PluginInstallResult>;
+  uninstallPlugin: (host: AiHostId) => Promise<PluginUninstallResult>;
+  prepareCodexMarketplace: () => Promise<{
+    ok: boolean;
+    marketplacePath?: string;
+    pluginId?: string;
+    error?: string;
+  }>;
+  getBrowserExtensionDir: () => Promise<{ ok: boolean; dir?: string; error?: string }>;
+  openBrowserExtensionDir: () => Promise<{ ok: boolean; dir?: string; error?: string }>;
+  pickWorkspaceDir: (defaultPath?: string) => Promise<{ canceled: boolean; path?: string }>;
   getUpdateState: () => Promise<AppUpdateState>;
   checkForUpdates: (opts?: { silent?: boolean }) => Promise<AppUpdateActionResult>;
   downloadUpdate: () => Promise<AppUpdateActionResult>;
@@ -28,6 +45,7 @@ export interface AntielementBridge {
   onUpdateState: (cb: (state: AppUpdateState) => void) => () => void;
   onOpenUpdatesDialog: (cb: () => void) => () => void;
   exportArtifact: (req: ExportArtifactRequest) => Promise<ExportArtifactResult>;
+  exportWorkspaceFont: (req: ExportWorkspaceFontRequest) => Promise<ExportWorkspaceFontResult>;
   copyPngToClipboard: (req: CopyPngToClipboardRequest) => Promise<CopyPngToClipboardResult>;
   onHistoryAction: (cb: (action: 'undo' | 'redo') => void) => () => void;
   nativeEditAction: (action: 'undo' | 'redo') => Promise<void>;
@@ -53,8 +71,43 @@ const bridge: AntielementBridge = {
   getStatus: () => ipcRenderer.invoke('antielement:get-status') as Promise<DesktopStatusSnapshot>,
   ensureDaemon: () =>
     ipcRenderer.invoke('antielement:ensure-daemon') as Promise<DesktopStatusSnapshot>,
-  installPlugin: () =>
-    ipcRenderer.invoke('antielement:install-plugin') as Promise<PluginInstallResult>,
+  restartDaemon: () =>
+    ipcRenderer.invoke('antielement:restart-daemon') as Promise<DesktopStatusSnapshot>,
+  onDaemonChanged: (cb) => {
+    const listener = (_event: Electron.IpcRendererEvent, info: DaemonInfo | null) => {
+      cb(info);
+    };
+    ipcRenderer.on('antielement:daemon-changed', listener);
+    return () => ipcRenderer.removeListener('antielement:daemon-changed', listener);
+  },
+  installPlugin: (host: AiHostId = 'antigravity') =>
+    ipcRenderer.invoke('antielement:install-plugin', host) as Promise<PluginInstallResult>,
+  uninstallPlugin: (host: AiHostId) =>
+    ipcRenderer.invoke('antielement:uninstall-plugin', host) as Promise<PluginUninstallResult>,
+  prepareCodexMarketplace: () =>
+    ipcRenderer.invoke('antielement:prepare-codex-marketplace') as Promise<{
+      ok: boolean;
+      marketplacePath?: string;
+      pluginId?: string;
+      error?: string;
+    }>,
+  getBrowserExtensionDir: () =>
+    ipcRenderer.invoke('antielement:get-browser-extension-dir') as Promise<{
+      ok: boolean;
+      dir?: string;
+      error?: string;
+    }>,
+  openBrowserExtensionDir: () =>
+    ipcRenderer.invoke('antielement:open-browser-extension-dir') as Promise<{
+      ok: boolean;
+      dir?: string;
+      error?: string;
+    }>,
+  pickWorkspaceDir: (defaultPath) =>
+    ipcRenderer.invoke('antielement:pick-workspace-dir', defaultPath) as Promise<{
+      canceled: boolean;
+      path?: string;
+    }>,
   getUpdateState: () =>
     ipcRenderer.invoke('antielement:get-update-state') as Promise<AppUpdateState>,
   checkForUpdates: (opts) =>
@@ -83,6 +136,8 @@ const bridge: AntielementBridge = {
   },
   exportArtifact: (req) =>
     ipcRenderer.invoke('antielement:export-artifact', req) as Promise<ExportArtifactResult>,
+  exportWorkspaceFont: (req) =>
+    ipcRenderer.invoke('antielement:export-workspace-font', req) as Promise<ExportWorkspaceFontResult>,
   copyPngToClipboard: (req) =>
     ipcRenderer.invoke(
       'antielement:copy-png-to-clipboard',

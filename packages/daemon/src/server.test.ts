@@ -1,14 +1,19 @@
+import http from 'node:http';
 import fs from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
-import { strToU8, zipSync } from 'fflate';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { strToU8, unzipSync, zipSync } from 'fflate';
+import { loadFontkitFace } from '@antielement/font-forge';
 import { WebSocket } from 'ws';
 import {
+  DAEMON_PROTOCOL_VERSION,
   getArtifactArchivePath,
   getArtifactDir,
+  getDaemonControlPath,
   getDaemonInfoPath,
+  getDaemonLockPath,
   getThumbnailArtifactPrefix,
   getThumbnailCacheDir,
   type ArchiveArtifactResult,
@@ -18,10 +23,16 @@ import {
   type ProjectManifest,
 } from '@antielement/shared';
 import {
+  acquireDaemonStartupLock,
   buildPortCandidates,
   isAntielementDaemonHealthPayload,
   isPortConflictError,
+  isStandaloneDaemonCommandLine,
+  readDaemonControlSecret,
   readDaemonInfo,
+  removeDaemonInfo,
+  requestDaemonShutdown,
+  shouldTakeOverDaemon,
   startDaemon,
   type DaemonInstance,
 } from './index.js';
@@ -2148,4 +2159,1958 @@ describe('local daemon server', () => {
       ws.close();
     }
   });
+
+  it('serves /capture-client.js and /capture-picker.js and broadcasts studio.openArtifact on capture-snapshot openInStudio', async () => {
+    const { daemon, baseUrl, homeDir } = await setupTestDaemon();
+    const { ws, events } = await connectWs(baseUrl);
+    try {
+      const clientRes = await fetch(`${baseUrl}/capture-client.js`);
+      expect(clientRes.status).toBe(200);
+      expect(clientRes.headers.get('content-type')).toContain('javascript');
+      const clientJs = await clientRes.text();
+      expect(clientJs).toContain('window.__aeCaptureToStudio');
+      expect(clientJs).toContain('window.__antielementCapture');
+      expect(clientJs).toContain('openInStudio');
+      expect(clientJs).toContain(baseUrl);
+
+      const pickerRes = await fetch(`${baseUrl}/capture-picker.js`);
+      expect(pickerRes.status).toBe(200);
+      expect(pickerRes.headers.get('content-type')).toContain('javascript');
+      const pickerJs = await pickerRes.text();
+      expect(pickerJs).toContain('ae-capture-picker-host');
+      expect(pickerJs).toContain('data-ae-ignore');
+      expect(pickerJs).toContain(baseUrl);
+
+      const createProj = await fetch(`${baseUrl}/api/projects`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'picker-proj', name: 'Picker Project' }),
+      });
+      expect(createProj.status).toBe(201);
+
+      const snapRes = await fetch(
+        `${baseUrl}/api/projects/picker-proj/artifacts/from-picker/capture-snapshot`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: 'From Picker',
+            openInStudio: true,
+            snapshot: {
+              pageTitle: 'Live Page',
+              finalUrl: 'http://localhost:3000/orders',
+              viewportWidth: 1440,
+              viewportHeight: 900,
+              scrollHeight: 1200,
+              capturedCss: '.pill { color: #222; }',
+              rootHtml: '<main data-dc-id="orders-root"><div class="pill">Orders</div></main>',
+            },
+          }),
+        },
+      );
+      expect(snapRes.status).toBe(200);
+      const snapJson = (await snapRes.json()) as {
+        artifactId: string;
+        baselineLocked: boolean;
+        proposalFrameId: string;
+      };
+      expect(snapJson.artifactId).toBe('from-picker');
+      expect(snapJson.baselineLocked).toBe(true);
+      expect(snapJson.proposalFrameId).toBe('proposal');
+
+      const openEv = await waitForEvent(
+        events,
+        (e) =>
+          e.type === 'studio.openArtifact' &&
+          e.projectId === 'picker-proj' &&
+          e.artifactId === 'from-picker',
+      );
+      expect(openEv.type).toBe('studio.openArtifact');
+
+      // #5 / R2 #3: Cross-origin untrusted website AND Origin: null without sessionToken cannot mutate project or trust settings (403)
+      const csrfRes = await fetch(`${baseUrl}/api/projects/picker-proj`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'https://evil.example',
+        },
+        body: JSON.stringify({ workspacePath: '/tmp/untrusted' }),
+      });
+      expect(csrfRes.status).toBe(403);
+
+      const nullOriginNoToken = await fetch(`${baseUrl}/api/projects/picker-proj`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'null',
+        },
+        body: JSON.stringify({ name: 'Hijacked' }),
+      });
+      expect(nullOriginNoToken.status).toBe(403);
+
+      // R4 #3: Public daemon.json must NOT leak sessionToken/controlToken; Electron main reads sessionToken from 0o600 daemon-control.json
+      const publicDiskInfo = await readDaemonInfo(homeDir);
+      expect(publicDiskInfo?.sessionToken).toBeUndefined();
+      const controlSecret = await readDaemonControlSecret(homeDir);
+      expect(controlSecret?.sessionToken).toBe(daemon.info.sessionToken);
+
+      // Electron dev-mode Origin (http://localhost:5173) WITH sessionToken from daemon-control.json succeeds on GET & PUT
+      const devModeGetTrust = await fetch(`${baseUrl}/api/studio/trusted-workspaces`, {
+        headers: {
+          Origin: 'http://localhost:5173',
+          'X-Antielement-Token': controlSecret!.sessionToken!,
+        },
+      });
+      expect(devModeGetTrust.status).toBe(200);
+
+      // Origin: null WITH valid Desktop sessionToken succeeds
+      const nullOriginWithToken = await fetch(`${baseUrl}/api/studio/trusted-workspaces`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'null',
+          'X-Antielement-Token': daemon.info.sessionToken!,
+        },
+        body: JSON.stringify({ workspacePath: homeDir, trusted: true }),
+      });
+      expect(nullOriginWithToken.status).toBe(200);
+
+      // R3 #3: Ordinary local dev webpage Origin (http://localhost:3000) WITHOUT Desktop sessionToken is rejected (403)
+      const localhostNoTokenPut = await fetch(`${baseUrl}/api/studio/trusted-workspaces`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'http://localhost:3000',
+        },
+        body: JSON.stringify({ workspacePath: '/tmp/untrusted-local', trusted: true }),
+      });
+      expect(localhostNoTokenPut.status).toBe(403);
+      const localhostNoTokenGet = await fetch(`${baseUrl}/api/studio/trusted-workspaces`, {
+        headers: { Origin: 'http://localhost:3000' },
+      });
+      expect(localhostNoTokenGet.status).toBe(403);
+
+      // R3 #3: Revoking a child directory under a trusted parent records it in deniedWorkspaces
+      const childDir = path.join(homeDir, 'untrusted-child');
+      const revokeChildRes = await fetch(`${baseUrl}/api/studio/trusted-workspaces`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'http://localhost:5173',
+          'X-Antielement-Token': daemon.info.sessionToken!,
+        },
+        body: JSON.stringify({ workspacePath: childDir, trusted: false }),
+      });
+      expect(revokeChildRes.status).toBe(200);
+      const revokeChildJson = (await revokeChildRes.json()) as {
+        trustedWorkspaces: string[];
+        deniedWorkspaces: string[];
+      };
+      expect(revokeChildJson.deniedWorkspaces.length).toBe(1);
+
+      // MCP client cannot modify workspace trust (403)
+      const mcpTrustRes = await fetch(`${baseUrl}/api/studio/trusted-workspaces`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Antielement-Client': 'antigravity-mcp',
+        },
+        body: JSON.stringify({ workspacePath: '/tmp/evil-repo', trusted: true }),
+      });
+      expect(mcpTrustRes.status).toBe(403);
+
+      // Cross-origin GET /api/projects returns only minimal { id, name } picker fields
+      const crossOriginProjectsRes = await fetch(`${baseUrl}/api/projects`, {
+        headers: { Origin: 'https://evil.example' },
+      });
+      expect(crossOriginProjectsRes.status).toBe(200);
+      const crossOriginProjects = (await crossOriginProjectsRes.json()) as {
+        projects: Array<Record<string, unknown>>;
+      };
+      expect(crossOriginProjects.projects.length).toBeGreaterThan(0);
+      expect(Object.keys(crossOriginProjects.projects[0]!).sort()).toEqual(['id', 'name']);
+
+      // Cross-origin capture-snapshot cannot force onConflict: 'overwrite' (forced to 'unique')
+      const crossOriginOverwriteRes = await fetch(
+        `${baseUrl}/api/projects/picker-proj/artifacts/from-picker/capture-snapshot`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Origin: 'https://evil.example',
+          },
+          body: JSON.stringify({
+            onConflict: 'overwrite',
+            snapshot: {
+              pageTitle: 'Evil Overwrite Attempt',
+              finalUrl: 'https://evil.example/p',
+              viewportWidth: 1440,
+              viewportHeight: 900,
+              scrollHeight: 900,
+              capturedCss: '',
+              rootHtml: '<main data-dc-id="evil">Attempt</main>',
+            },
+          }),
+        },
+      );
+      expect(crossOriginOverwriteRes.status).toBe(200);
+      const crossOriginSnapJson = (await crossOriginOverwriteRes.json()) as { artifactId: string };
+      expect(crossOriginSnapJson.artifactId).toBe('from-picker-2');
+
+      // #6 Large 5.5 MiB snapshot imported as dual-frame (~11 MiB) can still be saved back without 413
+      const bigInlinePayload = 'A'.repeat(5_500_000);
+      const bigSnapRes = await fetch(
+        `${baseUrl}/api/projects/picker-proj/artifacts/large-snap/capture-snapshot`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: 'Large Snap',
+            createProposalFrame: true,
+            lockBaseline: false,
+            snapshot: {
+              pageTitle: 'Big Page',
+              finalUrl: 'http://localhost:3000/big',
+              viewportWidth: 1440,
+              viewportHeight: 900,
+              scrollHeight: 900,
+              capturedCss: '',
+              rootHtml: `<main data-dc-id="big-root"><div data-blob="${bigInlinePayload}">Big</div></main>`,
+            },
+          }),
+        },
+      );
+      expect(bigSnapRes.status).toBe(200);
+      const fetchedBig = (await (
+        await fetch(`${baseUrl}/api/projects/picker-proj/artifacts/large-snap`)
+      ).json()) as ArtifactDetail;
+      expect(Buffer.byteLength(fetchedBig.html, 'utf8')).toBeGreaterThan(10_500_000);
+      const saveBackRes = await fetch(
+        `${baseUrl}/api/projects/picker-proj/artifacts/large-snap`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ html: fetchedBig.html }),
+        },
+      );
+      expect(saveBackRes.status).toBe(200);
+    } finally {
+      ws.close();
+    }
+  }, 15_000);
+
+  it('allocates a unique artifactId on POST /capture with onConflict: unique when existing artifact is locked and broadcasts the new artifactId', async () => {
+    const { findChromeExecutable } = await import('./capture.js');
+    if (!(await findChromeExecutable())) {
+      return;
+    }
+    const { baseUrl } = await setupTestDaemon();
+    const { ws, events } = await connectWs(baseUrl);
+    try {
+      const createProj = await fetch(`${baseUrl}/api/projects`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'cap-uniq-proj', name: 'Capture Unique Project' }),
+      });
+      expect(createProj.status).toBe(201);
+
+      const plainUpsert = await fetch(`${baseUrl}/api/projects/cap-uniq-proj/artifacts/plain`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Locked Plain',
+          html: '<!doctype html><html><body><section data-ae-frame="main"><p>Locked original</p></section></body></html>',
+        }),
+      });
+      expect(plainUpsert.status).toBe(200);
+      const lockPlain = await fetch(`${baseUrl}/api/projects/cap-uniq-proj/artifacts/plain`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ locked: true }),
+      });
+      expect(lockPlain.status).toBe(200);
+
+      const httpMod = await import('node:http');
+      const fixtureSrv = httpMod.createServer((_req, res) => {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end('<!doctype html><html><head><title>Plain 2</title></head><body><main id="p2">Unique capture</main></body></html>');
+      });
+      await new Promise<void>((resolve) => fixtureSrv.listen(0, '127.0.0.1', resolve));
+      const fixturePort = (fixtureSrv.address() as { port: number }).port;
+      try {
+        const capUniqueRes = await fetch(
+          `${baseUrl}/api/projects/cap-uniq-proj/artifacts/plain/capture`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              url: `http://127.0.0.1:${fixturePort}/`,
+              onConflict: 'unique',
+              waitMs: 50,
+            }),
+          },
+        );
+        const capUniqueRaw = await capUniqueRes.text();
+        expect(capUniqueRes.status, `capture response: ${capUniqueRaw}`).toBe(200);
+        const capUniqueJson = JSON.parse(capUniqueRaw) as { artifactId: string };
+        expect(capUniqueJson.artifactId).toBe('plain-2');
+
+        const updatedEv = await waitForEvent(
+          events,
+          (e) =>
+            e.type === 'artifact.updated' &&
+            e.projectId === 'cap-uniq-proj' &&
+            e.artifactId === 'plain-2',
+        );
+        expect(updatedEv.artifactId).toBe('plain-2');
+        const locksEv = await waitForEvent(
+          events,
+          (e) =>
+            e.type === 'locks.updated' &&
+            e.projectId === 'cap-uniq-proj' &&
+            e.artifactId === 'plain-2',
+        );
+        expect(locksEv.artifactId).toBe('plain-2');
+      } finally {
+        await new Promise<void>((resolve) => fixtureSrv.close(() => resolve()));
+      }
+    } finally {
+      ws.close();
+    }
+  }, 30_000);
+
+  it('tracks Antigravity and Codex MCP hosts independently, tags activity host, and enforces lock guards for Codex', async () => {
+    const { baseUrl } = await setupTestDaemon();
+    const { ws, events } = await connectWs(baseUrl);
+    try {
+      // Create a project + artifact so we can verify activity host + lock guard enforcement.
+      const projRes = await fetch(`${baseUrl}/api/projects`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'codex-proj', name: 'Codex Project' }),
+      });
+      expect(projRes.status).toBe(201);
+
+      // Connect both Antigravity and Codex MCP clients concurrently.
+      const agyHb = await fetch(`${baseUrl}/healthz`, {
+        headers: {
+          'X-Antielement-Client': 'antigravity-mcp',
+          'X-Antielement-Host': 'antigravity',
+          'X-Antielement-Mcp-Pid': String(process.pid),
+        },
+      });
+      expect(agyHb.status).toBe(200);
+
+      const codexHb = await fetch(`${baseUrl}/healthz`, {
+        headers: {
+          'X-Antielement-Client': 'codex-mcp',
+          'X-Antielement-Host': 'codex',
+          'X-Antielement-Mcp-Pid': String(process.pid),
+        },
+      });
+      expect(codexHb.status).toBe(200);
+      const codexHealth = (await codexHb.json()) as {
+        mcpActiveCount: number;
+        mcpHosts: Record<'antigravity' | 'codex', { connected: boolean; activeCount: number }>;
+      };
+      expect(codexHealth.mcpActiveCount).toBe(2);
+      expect(codexHealth.mcpHosts.antigravity.connected).toBe(true);
+      expect(codexHealth.mcpHosts.codex.connected).toBe(true);
+
+      const codexConnectedEv = await waitForEvent(
+        events,
+        (e) => e.type === 'mcp.connected' && e.host === 'codex',
+      );
+      expect(codexConnectedEv.type).toBe('mcp.connected');
+
+      // Codex activity tags host = 'codex'.
+      const actRes = await fetch(`${baseUrl}/api/studio/activity`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Antielement-Client': 'codex-mcp',
+          'X-Antielement-Host': 'codex',
+        },
+        body: JSON.stringify({
+          projectId: 'codex-proj',
+          phase: 'working',
+          message: 'Designing with Codex',
+        }),
+      });
+      expect(actRes.status).toBe(200);
+      const actJson = (await actRes.json()) as { activity: { host?: string } | null };
+      expect(actJson.activity?.host).toBe('codex');
+
+      // Codex MCP client must also be blocked (403) from mutating project designSystemLocked.
+      const lockAttempt = await fetch(`${baseUrl}/api/projects/codex-proj`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Antielement-Client': 'codex-mcp',
+          'X-Antielement-Host': 'codex',
+        },
+        body: JSON.stringify({ designSystemLocked: false }),
+      });
+      expect(lockAttempt.status).toBe(403);
+
+      // Disconnecting Codex leaves Antigravity connected.
+      const discCodex = await fetch(`${baseUrl}/api/mcp/disconnect`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Antielement-Client': 'codex-mcp',
+          'X-Antielement-Host': 'codex',
+        },
+        body: JSON.stringify({}),
+      });
+      expect(discCodex.status).toBe(200);
+    } finally {
+      ws.close();
+    }
+  });
+
+  it('serializes startup via daemon.lock and recovers stale dead-PID lock files', async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'antielement-lock-test-'));
+    tempDirs.push(homeDir);
+
+    // Pre-plant a stale lock from a guaranteed non-existent PID.
+    const lockPath = getDaemonLockPath(homeDir);
+    await fs.writeFile(
+      lockPath,
+      JSON.stringify({ pid: 99999999, token: 'dead', startedAt: new Date().toISOString() }),
+      'utf8',
+    );
+
+    const releaseFirst = await acquireDaemonStartupLock(homeDir, {
+      timeoutMs: 1500,
+      pollIntervalMs: 25,
+    });
+
+    // Second concurrent acquirer must wait until the first releases.
+    let secondAcquired = false;
+    const secondPromise = acquireDaemonStartupLock(homeDir, {
+      timeoutMs: 1500,
+      pollIntervalMs: 25,
+    }).then((rel) => {
+      secondAcquired = true;
+      return rel;
+    });
+
+    await new Promise((r) => setTimeout(r, 90));
+    expect(secondAcquired).toBe(false);
+
+    await releaseFirst();
+    const releaseSecond = await secondPromise;
+    expect(secondAcquired).toBe(true);
+    await releaseSecond();
+  });
+
+  it('evaluates takeover decisions, enforces controlToken on graceful shutdown, and guards instanceId on cleanup', async () => {
+    expect(
+      shouldTakeOverDaemon({ protocolVersion: 1, version: '0.1.6' }, { protocolVersion: 2, version: '0.1.6' }),
+    ).toEqual({ takeover: true, reason: 'protocol-outdated' });
+    expect(
+      shouldTakeOverDaemon({ protocolVersion: 2, version: '0.1.5' }, { protocolVersion: 2, version: '0.1.6' }),
+    ).toEqual({ takeover: true, reason: 'version-outdated' });
+    expect(
+      shouldTakeOverDaemon({ protocolVersion: 2, version: '0.1.6' }, { protocolVersion: 2, version: '0.1.6' }),
+    ).toEqual({ takeover: false });
+
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'antielement-shutdown-test-'));
+    tempDirs.push(homeDir);
+    const daemonA = await startDaemon({ port: 0, homeDir, mode: 'desktop-dev' });
+    daemons.push(daemonA);
+    const baseUrl = `http://${daemonA.info.host}:${daemonA.info.port}`;
+    expect(typeof daemonA.info.instanceId).toBe('string');
+    expect('controlToken' in daemonA.info).toBe(false);
+    expect(daemonA.info.protocolVersion).toBe(DAEMON_PROTOCOL_VERSION);
+
+    // Public daemon.json must never contain controlToken; private daemon-control.json holds it.
+    const rawDaemonJson = await fs.readFile(getDaemonInfoPath(homeDir), 'utf8');
+    expect(rawDaemonJson).not.toContain('controlToken');
+    const controlSecret = await readDaemonControlSecret(homeDir);
+    expect(controlSecret).toMatchObject({
+      pid: daemonA.info.pid,
+      instanceId: daemonA.info.instanceId,
+    });
+    expect(typeof controlSecret?.controlToken).toBe('string');
+    if (process.platform !== 'win32') {
+      const secretStat = await fs.stat(getDaemonControlPath(homeDir));
+      expect(secretStat.mode & 0o777).toBe(0o600);
+    }
+
+    const { ws, events } = await connectWs(baseUrl);
+    try {
+      // Unauthorized shutdown attempt is rejected with 403 and NEVER falls through to SIGTERM.
+      const unauth = await fetch(`${baseUrl}/api/daemon/shutdown`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Antielement-Control-Token': 'wrong-token',
+        },
+        body: JSON.stringify({ reason: 'test' }),
+      });
+      expect(unauth.status).toBe(403);
+
+      const rejectedTakeover = await requestDaemonShutdown(daemonA.info, {
+        homeDir,
+        controlToken: 'wrong-token',
+        allowLegacySigterm: true,
+        timeoutMs: 1000,
+      });
+      expect(rejectedTakeover.stopped).toBe(false);
+      expect(rejectedTakeover.method).toBe('failed');
+      expect((await fetch(`${baseUrl}/healthz`)).status).toBe(200);
+
+      // Authorized graceful takeover reads daemon-control.json, broadcasts daemon.replacing, and stops cleanly.
+      const shutdownRes = await requestDaemonShutdown(daemonA.info, {
+        homeDir,
+        reason: 'upgrade-takeover',
+        replacedByVersion: '0.2.0',
+        timeoutMs: 2500,
+      });
+      expect(shutdownRes.stopped).toBe(true);
+      expect(shutdownRes.method).toBe('http-shutdown');
+
+      const replacingEv = await waitForEvent(events, (e) => e.type === 'daemon.replacing');
+      expect(replacingEv.type).toBe('daemon.replacing');
+      expect(await readDaemonControlSecret(homeDir)).toBeNull();
+
+      // Instance-guarded removeDaemonInfo never deletes a newer daemon's daemon.json.
+      const daemonB = await startDaemon({ port: 0, homeDir, mode: 'desktop-dev' });
+      daemons.push(daemonB);
+      await removeDaemonInfo(daemonA.info.pid, homeDir, daemonA.info.instanceId);
+      const stillPresent = await readDaemonInfo(homeDir);
+      expect(stillPresent?.instanceId).toBe(daemonB.info.instanceId);
+    } finally {
+      ws.close();
+    }
+  });
+
+  it('tracks multi-instance MCP clients with heartbeat TTL expiry and isolates concurrent host activities', async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'antielement-ttl-test-'));
+    tempDirs.push(homeDir);
+    const daemon = await startDaemon({ port: 0, homeDir, mcpClientTtlMs: 550 });
+    daemons.push(daemon);
+    const baseUrl = `http://${daemon.info.host}:${daemon.info.port}`;
+
+    // Register 2 concurrent Codex MCP instances sharing the same PID.
+    await fetch(`${baseUrl}/healthz`, {
+      headers: {
+        'X-Antielement-Client': 'codex-mcp',
+        'X-Antielement-Host': 'codex',
+        'X-Antielement-Mcp-Pid': String(process.pid),
+        'X-Antielement-Mcp-Instance': 'codex-thread-1',
+      },
+    });
+    const secondHb = await fetch(`${baseUrl}/healthz`, {
+      headers: {
+        'X-Antielement-Client': 'codex-mcp',
+        'X-Antielement-Host': 'codex',
+        'X-Antielement-Mcp-Pid': String(process.pid),
+        'X-Antielement-Mcp-Instance': 'codex-thread-2',
+      },
+    });
+    const hbJson = (await secondHb.json()) as {
+      mcpActiveCount: number;
+      mcpHosts: Record<'antigravity' | 'codex', { activeCount: number }>;
+      mcpClients: Array<{ host: string; instanceId: string }>;
+    };
+    expect(hbJson.mcpActiveCount).toBe(2);
+    expect(hbJson.mcpHosts.codex.activeCount).toBe(2);
+    expect(hbJson.mcpClients.map((c) => c.instanceId).sort()).toEqual([
+      'codex-thread-1',
+      'codex-thread-2',
+    ]);
+
+    // Disconnecting thread-1 keeps thread-2 connected.
+    await fetch(`${baseUrl}/api/mcp/disconnect`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Antielement-Client': 'codex-mcp',
+        'X-Antielement-Host': 'codex',
+        'X-Antielement-Mcp-Instance': 'codex-thread-1',
+      },
+      body: JSON.stringify({ instanceId: 'codex-thread-1' }),
+    });
+    const afterOne = (await (await fetch(`${baseUrl}/healthz`)).json()) as {
+      mcpHosts: Record<'antigravity' | 'codex', { activeCount: number }>;
+    };
+    expect(afterOne.mcpHosts.codex.activeCount).toBe(1);
+
+    // Concurrent host activities remain isolated: Codex finishing does not wipe Antigravity working.
+    await fetch(`${baseUrl}/api/studio/activity`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Antielement-Client': 'antigravity-mcp',
+        'X-Antielement-Host': 'antigravity',
+      },
+      body: JSON.stringify({ projectId: 'p1', artifactId: 'a1', phase: 'working', message: 'AGY' }),
+    });
+    await fetch(`${baseUrl}/api/studio/activity`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Antielement-Client': 'codex-mcp',
+        'X-Antielement-Host': 'codex',
+      },
+      body: JSON.stringify({ projectId: 'p2', artifactId: 'a2', phase: 'working', message: 'Codex' }),
+    });
+    await fetch(`${baseUrl}/api/studio/activity`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Antielement-Client': 'codex-mcp',
+        'X-Antielement-Host': 'codex',
+      },
+      body: JSON.stringify({ projectId: 'p2', artifactId: 'a2', phase: 'idle' }),
+    });
+    const liveAct = (await (await fetch(`${baseUrl}/api/studio/activity`)).json()) as {
+      activity: { host?: string; projectId: string; phase: string } | null;
+    };
+    expect(liveAct.activity).toMatchObject({ host: 'antigravity', projectId: 'p1', phase: 'working' });
+
+    // Wait past mcpClientTtlMs so thread-2 expires automatically even though process.pid is alive.
+    await new Promise((r) => setTimeout(r, 650));
+    const afterTtl = (await (await fetch(`${baseUrl}/healthz`)).json()) as {
+      mcpActiveCount: number;
+      mcpHosts: Record<'antigravity' | 'codex', { connected: boolean }>;
+    };
+    expect(afterTtl.mcpActiveCount).toBe(0);
+    expect(afterTtl.mcpHosts.codex.connected).toBe(false);
+  });
+
+  it('refuses legacy SIGTERM for embedded Electron desktop windows and isolates host error activity', async () => {
+    expect(
+      isStandaloneDaemonCommandLine(
+        '/Applications/Antielement Design.app/Contents/MacOS/Antielement Design',
+      ),
+    ).toBe(false);
+    expect(
+      isStandaloneDaemonCommandLine(
+        'C:\\Program Files\\Antielement Design\\Antielement Design.exe',
+      ),
+    ).toBe(false);
+    expect(
+      isStandaloneDaemonCommandLine('/Users/dev/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron .'),
+    ).toBe(false);
+    expect(isStandaloneDaemonCommandLine('node /Users/dev/packages/daemon/dist/index.js')).toBe(true);
+    expect(isStandaloneDaemonCommandLine('node /usr/local/bin/antielement-daemon')).toBe(true);
+
+    // Mock a legacy pre-v2 Daemon hosted inside an older Electron desktop window.
+    const fakeLegacyPid = 424242;
+    const legacyServer = http.createServer((req, res) => {
+      if (req.url === '/healthz') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            ok: true,
+            service: 'antielement-daemon',
+            pid: fakeLegacyPid,
+            port: 0,
+            version: '0.1.4',
+            startedAt: new Date().toISOString(),
+            uptimeMs: 1000,
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => legacyServer.listen(0, '127.0.0.1', () => resolve()));
+    const legacyPort = (legacyServer.address() as net.AddressInfo).port;
+    try {
+      const legacyRes = await requestDaemonShutdown(
+        {
+          host: '127.0.0.1',
+          port: legacyPort,
+          pid: fakeLegacyPid,
+          startedAt: new Date().toISOString(),
+          version: '0.1.4',
+        },
+        {
+          allowLegacySigterm: true,
+          inspectProcessCommandFn: async () =>
+            '/Applications/Antielement Design.app/Contents/MacOS/Antielement Design',
+        },
+      );
+      expect(legacyRes.stopped).toBe(false);
+      expect(legacyRes.method).toBe('legacy-desktop-owner');
+      expect(legacyRes.reason).toContain('desktop window');
+    } finally {
+      await new Promise<void>((resolve) => legacyServer.close(() => resolve()));
+    }
+
+    // P2 #3: A failing Codex request must NOT overwrite Antigravity's active working project.
+    const { baseUrl } = await setupTestDaemon();
+    await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'agy-proj', name: 'AGY Project' }),
+    });
+    await fetch(`${baseUrl}/api/studio/activity`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Antielement-Client': 'antigravity-mcp',
+        'X-Antielement-Host': 'antigravity',
+      },
+      body: JSON.stringify({
+        projectId: 'agy-proj',
+        artifactId: 'screen-1',
+        phase: 'working',
+        message: 'Antigravity designing',
+      }),
+    });
+
+    // Send malformed JSON from Codex to trigger the top-level HTTP error handler.
+    const failedCodexReq = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Antielement-Client': 'codex-mcp',
+        'X-Antielement-Host': 'codex',
+      },
+      body: '{invalid-json',
+    });
+    expect(failedCodexReq.status).toBeGreaterThanOrEqual(400);
+
+    const activityAfterCodexError = (await (await fetch(`${baseUrl}/api/studio/activity`)).json()) as {
+      activity: { host?: string; projectId: string; phase: string } | null;
+    };
+    expect(activityAfterCodexError.activity).toMatchObject({
+      host: 'antigravity',
+      projectId: 'agy-proj',
+      phase: 'working',
+    });
+  });
+
+  it('drains in-flight artifact/manifest writes before shutdown completes, rejects slow healthz false-stop, and enforces expectedUpdatedAt 409 conflicts', async () => {
+    // 1. P1 #1: Graceful takeover waits for an in-flight slow manifest write so no .tmp or missing manifest entry occurs.
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'antielement-drain-test-'));
+    tempDirs.push(homeDir);
+    const daemon = await startDaemon({ port: 0, homeDir, mode: 'standalone' });
+    daemons.push(daemon);
+    const baseUrl = `http://${daemon.info.host}:${daemon.info.port}`;
+
+    const createProj = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'drain-proj', name: 'Drain Project' }),
+    });
+    expect(createProj.status).toBe(201);
+
+    // Verify P1 #2 backend support: expectedUpdatedAt rejects stale writes with 409 VERSION_CONFLICT.
+    const putV1 = await fetch(`${baseUrl}/api/projects/drain-proj/artifacts/ver-test`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'V1', html: '<html><body>V1</body></html>' }),
+    });
+    expect(putV1.status).toBe(200);
+    const v1Json = (await putV1.json()) as { meta: { updatedAt: string } };
+
+    // Ensure timestamp advances before V2 write.
+    await new Promise((r) => setTimeout(r, 15));
+    const putV2 = await fetch(`${baseUrl}/api/projects/drain-proj/artifacts/ver-test`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'V2',
+        html: '<html><body>V2</body></html>',
+        expectedUpdatedAt: v1Json.meta.updatedAt,
+      }),
+    });
+    expect(putV2.status).toBe(200);
+
+    const stalePut = await fetch(`${baseUrl}/api/projects/drain-proj/artifacts/ver-test`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Stale',
+        html: '<html><body>Stale</body></html>',
+        expectedUpdatedAt: v1Json.meta.updatedAt,
+      }),
+    });
+    expect(stalePut.status).toBe(409);
+    expect(await stalePut.json()).toMatchObject({ code: 'VERSION_CONFLICT' });
+
+    // Simulate a 350ms delay on writing manifest.json during an artifact creation, then request takeover mid-write.
+    const realRename = fs.rename.bind(fs);
+    const manifestPath = path.join(homeDir, 'projects', 'drain-proj', 'manifest.json');
+    const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async (oldPath, newPath) => {
+      if (String(newPath) === manifestPath) {
+        await new Promise((r) => setTimeout(r, 350));
+      }
+      return realRename(oldPath, newPath);
+    });
+
+    try {
+      const writePromise = fetch(`${baseUrl}/api/projects/drain-proj/artifacts/slow-art`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Slow Write Artifact',
+          html: '<!doctype html><html><body>Slow Write</body></html>',
+        }),
+      });
+
+      await new Promise((r) => setTimeout(r, 50));
+      const shutdownStart = Date.now();
+      const shutdownPromise = requestDaemonShutdown(daemon.info, {
+        homeDir,
+        reason: 'upgrade-takeover',
+        timeoutMs: 4000,
+      });
+
+      // While draining, new non-healthz requests are rejected with 503.
+      await new Promise((r) => setTimeout(r, 40));
+      const rejectedWhileDraining = await fetch(`${baseUrl}/api/projects`).catch(() => null);
+      if (rejectedWhileDraining) {
+        expect(rejectedWhileDraining.status).toBe(503);
+      }
+
+      const [writeRes, stopRes] = await Promise.all([writePromise, shutdownPromise]);
+      const shutdownElapsed = Date.now() - shutdownStart;
+
+      expect(writeRes.status).toBe(200);
+      expect(stopRes.stopped).toBe(true);
+      expect(stopRes.method).toBe('http-shutdown');
+      expect(shutdownElapsed).toBeGreaterThanOrEqual(250);
+
+      // Verify manifest.json recorded slow-art, index.html exists, and NO orphaned .tmp files remain.
+      const diskManifest = JSON.parse(await fs.readFile(manifestPath, 'utf8')) as ProjectManifest;
+      expect(diskManifest.artifacts.some((a) => a.id === 'slow-art')).toBe(true);
+      const htmlOnDisk = await fs.readFile(
+        path.join(homeDir, 'projects', 'drain-proj', 'artifacts', 'slow-art', 'index.html'),
+        'utf8',
+      );
+      expect(htmlOnDisk).toContain('Slow Write');
+      const projectEntries = await fs.readdir(path.join(homeDir, 'projects', 'drain-proj'));
+      expect(projectEntries.some((f) => f.endsWith('.tmp'))).toBe(false);
+    } finally {
+      renameSpy.mockRestore();
+    }
+
+    // 2. P1 #3: Slow /healthz (480ms) on a live Daemon must NEVER be mistaken as stopped.
+    const slowServer = http.createServer((req, res) => {
+      if (req.method === 'POST' && req.url === '/api/daemon/shutdown') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      if (req.method === 'GET' && req.url === '/healthz') {
+        setTimeout(() => {
+          if (!res.writableEnded) {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(
+              JSON.stringify({
+                ok: true,
+                service: 'antielement-daemon',
+                pid: process.pid,
+                protocolVersion: 2,
+                instanceId: 'slow-live-inst',
+                uptimeMs: 500,
+              }),
+            );
+          }
+        }, 480);
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => slowServer.listen(0, '127.0.0.1', () => resolve()));
+    const slowPort = (slowServer.address() as net.AddressInfo).port;
+    try {
+      const slowStop = await requestDaemonShutdown(
+        {
+          host: '127.0.0.1',
+          port: slowPort,
+          pid: process.pid,
+          startedAt: new Date().toISOString(),
+          version: '0.1.6',
+          protocolVersion: 2,
+          instanceId: 'slow-live-inst',
+        },
+        {
+          controlToken: 'test-token',
+          timeoutMs: 900,
+        },
+      );
+      expect(slowStop.stopped).toBe(false);
+      expect(slowStop.method).toBe('failed');
+    } finally {
+      slowServer.closeAllConnections?.();
+      await new Promise<void>((resolve) => slowServer.close(() => resolve()));
+    }
+  });
+
+  it('refuses takeover shutdown and keeps Daemon alive when an active write exceeds drainTimeoutMs', async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'antielement-drain-refuse-'));
+    tempDirs.push(homeDir);
+    let externalShutdownCount = 0;
+    const daemon = await startDaemon({
+      port: 0,
+      homeDir,
+      mode: 'standalone',
+      drainTimeoutMs: 500,
+      onExternalShutdown: () => {
+        externalShutdownCount += 1;
+      },
+    });
+    daemons.push(daemon);
+    const baseUrl = `http://${daemon.info.host}:${daemon.info.port}`;
+
+    const projRes = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'long-write-proj', name: 'Long Write Project' }),
+    });
+    expect(projRes.status).toBe(201);
+
+    // Delay manifest.json rename by 900ms (> 500ms drainTimeoutMs) to simulate an 11s write exceeding 10s drain.
+    const realRename = fs.rename.bind(fs);
+    const manifestPath = path.join(homeDir, 'projects', 'long-write-proj', 'manifest.json');
+    const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async (oldPath, newPath) => {
+      if (String(newPath) === manifestPath) {
+        await new Promise((r) => setTimeout(r, 900));
+      }
+      return realRename(oldPath, newPath);
+    });
+
+    try {
+      const writePromise = fetch(`${baseUrl}/api/projects/long-write-proj/artifacts/over-budget`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Over Drain Budget',
+          html: '<!doctype html><html><body>Over Budget Write</body></html>',
+        }),
+      });
+
+      await new Promise((r) => setTimeout(r, 50));
+      const refusedStop = await requestDaemonShutdown(daemon.info, {
+        homeDir,
+        reason: 'upgrade-takeover',
+        timeoutMs: 2000,
+      });
+
+      // Shutdown MUST be refused rather than aborting the in-flight write!
+      expect(refusedStop.stopped).toBe(false);
+      expect(refusedStop.method).toBe('failed');
+      expect(externalShutdownCount).toBe(0);
+
+      // In-flight write finishes cleanly with intact manifest and zero .tmp leftovers.
+      const writeRes = await writePromise;
+      expect(writeRes.status).toBe(200);
+
+      const diskManifest = JSON.parse(await fs.readFile(manifestPath, 'utf8')) as ProjectManifest;
+      expect(diskManifest.artifacts.some((a) => a.id === 'over-budget')).toBe(true);
+      const htmlOnDisk = await fs.readFile(
+        path.join(homeDir, 'projects', 'long-write-proj', 'artifacts', 'over-budget', 'index.html'),
+        'utf8',
+      );
+      expect(htmlOnDisk).toContain('Over Budget Write');
+      const entries = await fs.readdir(path.join(homeDir, 'projects', 'long-write-proj'));
+      expect(entries.some((f) => f.endsWith('.tmp'))).toBe(false);
+
+      // Daemon stayed healthy with discovery & control secret intact, and now shuts down cleanly once idle.
+      const healthAfterRefusal = (await (await fetch(`${baseUrl}/healthz`)).json()) as {
+        ok: boolean;
+        draining?: boolean;
+      };
+      expect(healthAfterRefusal.ok).toBe(true);
+      expect(healthAfterRefusal.draining).toBeFalsy();
+      expect(await readDaemonInfo(homeDir)).not.toBeNull();
+      expect(await readDaemonControlSecret(homeDir)).not.toBeNull();
+
+      const cleanStop = await requestDaemonShutdown(daemon.info, {
+        homeDir,
+        reason: 'upgrade-takeover',
+        timeoutMs: 2000,
+      });
+      expect(cleanStop.stopped).toBe(true);
+      expect(cleanStop.method).toBe('http-shutdown');
+      await new Promise((r) => setTimeout(r, 30));
+      expect(externalShutdownCount).toBe(1);
+    } finally {
+      renameSpy.mockRestore();
+    }
+  });
+
+  it('waits for writes exceeding drainTimeoutMs to finish cleanly during voluntary daemon.close() (CLI SIGTERM / desktop quit)', async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'antielement-voluntary-close-'));
+    tempDirs.push(homeDir);
+    const daemon = await startDaemon({
+      port: 0,
+      homeDir,
+      mode: 'desktop-dev',
+      drainTimeoutMs: 300,
+    });
+    daemons.push(daemon);
+    const baseUrl = `http://${daemon.info.host}:${daemon.info.port}`;
+
+    const projRes = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'quit-proj', name: 'Quit Project' }),
+    });
+    expect(projRes.status).toBe(201);
+
+    // Delay manifest.json rename by 750ms (> 300ms drainTimeoutMs) to simulate an 11s write on SIGTERM/quit.
+    const realRename = fs.rename.bind(fs);
+    const manifestPath = path.join(homeDir, 'projects', 'quit-proj', 'manifest.json');
+    const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async (oldPath, newPath) => {
+      if (String(newPath) === manifestPath) {
+        await new Promise((r) => setTimeout(r, 750));
+      }
+      return realRename(oldPath, newPath);
+    });
+
+    try {
+      const writePromise = fetch(`${baseUrl}/api/projects/quit-proj/artifacts/slow-quit-art`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Slow Quit Write',
+          html: '<!doctype html><html><body>Persisted Before Exit</body></html>',
+        }),
+      });
+
+      await new Promise((r) => setTimeout(r, 50));
+      const closeStart = Date.now();
+      const closePromise = daemon.close();
+
+      const [writeRes] = await Promise.all([writePromise, closePromise]);
+      const closeElapsed = Date.now() - closeStart;
+
+      expect(writeRes.status).toBe(200);
+      expect(closeElapsed).toBeGreaterThanOrEqual(650);
+
+      const diskManifest = JSON.parse(await fs.readFile(manifestPath, 'utf8')) as ProjectManifest;
+      expect(diskManifest.artifacts.some((a) => a.id === 'slow-quit-art')).toBe(true);
+      const htmlOnDisk = await fs.readFile(
+        path.join(homeDir, 'projects', 'quit-proj', 'artifacts', 'slow-quit-art', 'index.html'),
+        'utf8',
+      );
+      expect(htmlOnDisk).toContain('Persisted Before Exit');
+      const entries = await fs.readdir(path.join(homeDir, 'projects', 'quit-proj'));
+      expect(entries.some((f) => f.endsWith('.tmp'))).toBe(false);
+    } finally {
+      renameSpy.mockRestore();
+    }
+  });
+
+  it('font-forge isolates Chinese family names, punctuation variants, and custom styles with distinct IDs and names', async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'antielement-forge-names-'));
+    tempDirs.push(homeDir);
+    const daemon = await startDaemon({ port: 0, homeDir });
+    daemons.push(daemon);
+    const baseUrl = `http://${daemon.info.host}:${daemon.info.port}`;
+
+    await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'forge-names', name: 'Forge Naming Isolation' }),
+    });
+
+    const prepRes = await fetch(`${baseUrl}/api/projects/forge-names/fonts/forge/prepare`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ skeletonPreset: 'inter-bold', customText: 'AV' }),
+    });
+    expect(prepRes.status).toBe(200);
+    const job = (await prepRes.json()) as { jobId: string; gridInputPath: string };
+
+    // 1. Two pure-Chinese family names ("晨雾" and "山海") stay isolated in workspace & export ZIPs
+    const cn1 = (await (
+      await fetch(`${baseUrl}/api/projects/forge-names/fonts/forge/compile`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jobId: job.jobId, familyName: '晨雾', gridImagePath: job.gridInputPath }),
+      })
+    ).json()) as { postscriptName: string; injected: Array<{ id: string; file: string }> };
+    const cn2 = (await (
+      await fetch(`${baseUrl}/api/projects/forge-names/fonts/forge/compile`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jobId: job.jobId, familyName: '山海', gridImagePath: job.gridInputPath }),
+      })
+    ).json()) as { postscriptName: string; injected: Array<{ id: string; file: string }> };
+    expect(cn1.injected[0]!.id).not.toBe(cn2.injected[0]!.id);
+    expect(cn1.injected[0]!.file).not.toBe(cn2.injected[0]!.file);
+    expect(cn1.postscriptName).not.toBe(cn2.postscriptName);
+
+    for (const [entry, expectedFamily] of [
+      [cn1.injected[0]!, '晨雾'],
+      [cn2.injected[0]!, '山海'],
+    ] as const) {
+      const zipRes = await fetch(
+        `${baseUrl}/api/projects/forge-names/fonts/${encodeURIComponent(entry.id)}/export?scope=project`,
+      );
+      expect(zipRes.status).toBe(200);
+      const unzipped = unzipSync(new Uint8Array(await zipRes.arrayBuffer()));
+      const ttfKey = Object.keys(unzipped).find((k) => k.endsWith('.ttf'))!;
+      const woff2Key = Object.keys(unzipped).find((k) => k.endsWith('.woff2'))!;
+      expect(loadFontkitFace(unzipped[ttfKey]!).familyName).toBe(expectedFamily);
+      expect(loadFontkitFace(unzipped[woff2Key]!).familyName).toBe(expectedFamily);
+    }
+
+    // 2. Punctuation variants ("Demo_Sans" vs "Demo Sans") get distinct workspace IDs and do not overwrite
+    const ds1 = (await (
+      await fetch(`${baseUrl}/api/projects/forge-names/fonts/forge/compile`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jobId: job.jobId, familyName: 'Demo_Sans', gridImagePath: job.gridInputPath }),
+      })
+    ).json()) as { injected: Array<{ id: string; family: string }> };
+    const ds2 = (await (
+      await fetch(`${baseUrl}/api/projects/forge-names/fonts/forge/compile`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jobId: job.jobId, familyName: 'Demo Sans', gridImagePath: job.gridInputPath }),
+      })
+    ).json()) as { injected: Array<{ id: string; family: string }> };
+    expect(ds1.injected[0]!.id).not.toBe(ds2.injected[0]!.id);
+
+    // 3. Same family & weight with distinct styleName ("Regular" vs "Display") stay separate
+    const prepHq = (await (
+      await fetch(`${baseUrl}/api/projects/forge-names/fonts/forge/prepare`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ skeletonPreset: 'inter-bold', customText: 'HQ' }),
+      })
+    ).json()) as { jobId: string; gridInputPath: string };
+    const stReg = (await (
+      await fetch(`${baseUrl}/api/projects/forge-names/fonts/forge/compile`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jobId: job.jobId,
+          familyName: 'StyleSplit',
+          styleName: 'Regular',
+          gridImagePath: job.gridInputPath,
+        }),
+      })
+    ).json()) as { injected: Array<{ id: string }> };
+    const stDisp = (await (
+      await fetch(`${baseUrl}/api/projects/forge-names/fonts/forge/compile`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jobId: prepHq.jobId,
+          familyName: 'StyleSplit',
+          styleName: 'Display',
+          gridImagePath: prepHq.gridInputPath,
+        }),
+      })
+    ).json()) as { mergedWithPrevious: boolean; coveredChars: string[]; injected: Array<{ id: string }> };
+    expect(stDisp.mergedWithPrevious).toBe(false);
+    expect(stDisp.coveredChars).toEqual(['H', 'Q']);
+    expect(stDisp.injected[0]!.id).not.toBe(stReg.injected[0]!.id);
+
+    // 4. Weight-only styles (400 vs 700, styleName omitted) get distinct subfamily/PostScript names AND multi-style family ZIP exports both
+    const w400 = (await (
+      await fetch(`${baseUrl}/api/projects/forge-names/fonts/forge/compile`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jobId: job.jobId,
+          familyName: 'Weights',
+          weightClass: 400,
+          gridImagePath: job.gridInputPath,
+        }),
+      })
+    ).json()) as { styleName: string; postscriptName: string; injected: Array<{ id: string }> };
+    const w700 = (await (
+      await fetch(`${baseUrl}/api/projects/forge-names/fonts/forge/compile`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jobId: job.jobId,
+          familyName: 'Weights',
+          weightClass: 700,
+          gridImagePath: job.gridInputPath,
+        }),
+      })
+    ).json()) as { styleName: string; postscriptName: string; injected: Array<{ id: string }> };
+    expect(w400.styleName).toBe('Regular');
+    expect(w700.styleName).toBe('Bold');
+    expect(w400.postscriptName).toBe('Weights-Regular');
+    expect(w700.postscriptName).toBe('Weights-Bold');
+
+    const famZipRes = await fetch(
+      `${baseUrl}/api/projects/forge-names/fonts/${encodeURIComponent(w400.injected[0]!.id)}/export?scope=project&includeFamilyStyles=1`,
+    );
+    expect(famZipRes.status).toBe(200);
+    const famZip = unzipSync(new Uint8Array(await famZipRes.arrayBuffer()));
+    const ttfNames = Object.keys(famZip).filter((k) => k.endsWith('.ttf'));
+    const woff2Names = Object.keys(famZip).filter((k) => k.endsWith('.woff2'));
+    expect(ttfNames).toHaveLength(2);
+    expect(woff2Names).toHaveLength(2);
+    const psNames = ttfNames.map((k) => loadFontkitFace(famZip[k]!).postscriptName).sort();
+    expect(psNames).toEqual(['Weights-Bold', 'Weights-Regular']);
+    const readmeText = Buffer.from(famZip['README.txt']!).toString('utf8');
+    expect(readmeText).toContain('font-weight: 400');
+    expect(readmeText).toContain('font-weight: 700');
+  }, 20_000);
+
+  it('font-forge preserves all batches on retry/refine, serializes concurrent merges, refuses silent overwrite when glyph archive is missing, and tracks multi-skeleton licenses', async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'antielement-forge-merge-'));
+    tempDirs.push(homeDir);
+    const daemon = await startDaemon({ port: 0, homeDir });
+    daemons.push(daemon);
+    const baseUrl = `http://${daemon.info.host}:${daemon.info.port}`;
+
+    await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'forge-merge', name: 'Forge Merge Safety' }),
+    });
+
+    const prep = async (body: Record<string, unknown>) => {
+      const res = await fetch(`${baseUrl}/api/projects/forge-merge/fonts/forge/prepare`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      expect(res.status).toBe(200);
+      return (await res.json()) as { jobId: string; gridInputPath: string };
+    };
+
+    const jobAV = await prep({ skeletonPreset: 'inter-bold', customText: 'AV' });
+    const jobav = await prep({ skeletonPreset: 'inter-bold', customText: 'av' });
+    const jobHQ = await prep({ skeletonPreset: 'inter-bold', customText: 'HQ' });
+    const jobWX = await prep({ skeletonPreset: 'instrument-serif', customText: 'WX' });
+
+    // 1. Multi-batch merge (AV -> av) + retrying either batch in default auto mode preserves BOTH batches & busts fileUrl cache
+    const b1 = (await (
+      await fetch(`${baseUrl}/api/projects/forge-merge/fonts/forge/compile`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jobId: jobAV.jobId,
+          familyName: 'RetrySafe Display',
+          styleName: 'Bold',
+          gridImagePath: jobAV.gridInputPath,
+          mapLowercaseToUppercase: false,
+        }),
+      })
+    ).json()) as { weightClass: number; coveredChars: string[]; injected: Array<{ id: string; fileUrl: string }> };
+    expect(b1.weightClass).toBe(700);
+    expect(b1.coveredChars).toEqual(['A', 'V']);
+
+    const b2 = (await (
+      await fetch(`${baseUrl}/api/projects/forge-merge/fonts/forge/compile`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jobId: jobav.jobId,
+          familyName: 'RetrySafe Display',
+          styleName: 'Bold',
+          gridImagePath: jobav.gridInputPath,
+        }),
+      })
+    ).json()) as { mergedWithPrevious: boolean; coveredChars: string[]; injected: Array<{ id: string; fileUrl: string }> };
+    expect(b2.mergedWithPrevious).toBe(true);
+    expect(b2.coveredChars).toEqual(['A', 'V', 'a', 'v']);
+    expect(b2.injected[0]!.id).toBe(b1.injected[0]!.id);
+    expect(b2.injected[0]!.fileUrl).not.toBe(b1.injected[0]!.fileUrl);
+
+    // Retry second batch (av) and first batch (AV) with default auto mergeMode -> must keep all 4 chars!
+    for (const retryJob of [jobav, jobAV]) {
+      const retry = (await (
+        await fetch(`${baseUrl}/api/projects/forge-merge/fonts/forge/compile`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            jobId: retryJob.jobId,
+            familyName: 'RetrySafe Display',
+            styleName: 'Bold',
+            gridImagePath: retryJob.gridInputPath,
+          }),
+        })
+      ).json()) as { mergedWithPrevious: boolean; coveredChars: string[]; injected: Array<{ id: string; fileUrl: string }> };
+      expect(retry.mergedWithPrevious).toBe(true);
+      expect(retry.coveredChars).toEqual(['A', 'V', 'a', 'v']);
+      const woff2Buf = new Uint8Array(await (await fetch(retry.injected[0]!.fileUrl)).arrayBuffer());
+      const face = loadFontkitFace(woff2Buf);
+      expect(face.hasGlyphForCodePoint('A'.codePointAt(0)!)).toBe(true);
+      expect(face.hasGlyphForCodePoint('a'.codePointAt(0)!)).toBe(true);
+      expect(face.glyphForCodePoint('a'.codePointAt(0)!).id).not.toBe(
+        face.glyphForCodePoint('A'.codePointAt(0)!).id,
+      );
+    }
+
+    // 2. Concurrent multi-batch merges (Promise.all([HQ, WX]) onto AV, 3 runs) serialize cleanly without dropping either batch
+    //    AND cross-skeleton merge (Inter + Instrument Serif) attributes BOTH skeletons in exported LICENSE-OFL-DERIVED.txt
+    for (let run = 0; run < 3; run += 1) {
+      const fam = `ParallelMerge ${run}`;
+      const baseRes = await fetch(`${baseUrl}/api/projects/forge-merge/fonts/forge/compile`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jobId: jobAV.jobId,
+          familyName: fam,
+          gridImagePath: jobAV.gridInputPath,
+          mapLowercaseToUppercase: false,
+        }),
+      });
+      expect(baseRes.status).toBe(200);
+      const baseData = (await baseRes.json()) as { injected: Array<{ id: string }> };
+
+      const [r1, r2] = await Promise.all([
+        fetch(`${baseUrl}/api/projects/forge-merge/fonts/forge/compile`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            jobId: jobHQ.jobId,
+            familyName: fam,
+            gridImagePath: jobHQ.gridInputPath,
+            mergeMode: 'merge',
+            mapLowercaseToUppercase: false,
+          }),
+        }),
+        fetch(`${baseUrl}/api/projects/forge-merge/fonts/forge/compile`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            jobId: jobWX.jobId,
+            familyName: fam,
+            gridImagePath: jobWX.gridInputPath,
+            mergeMode: 'merge',
+            mapLowercaseToUppercase: false,
+          }),
+        }),
+      ]);
+      expect(r1.status).toBe(200);
+      expect(r2.status).toBe(200);
+
+      const zipRes = await fetch(
+        `${baseUrl}/api/projects/forge-merge/fonts/${encodeURIComponent(baseData.injected[0]!.id)}/export?scope=project`,
+      );
+      expect(zipRes.status).toBe(200);
+      const unzipped = unzipSync(new Uint8Array(await zipRes.arrayBuffer()));
+      const ttfFace = loadFontkitFace(unzipped[Object.keys(unzipped).find((k) => k.endsWith('.ttf'))!]!);
+      const woff2Face = loadFontkitFace(unzipped[Object.keys(unzipped).find((k) => k.endsWith('.woff2'))!]!);
+      for (const ch of ['A', 'V', 'H', 'Q', 'W', 'X']) {
+        expect(ttfFace.hasGlyphForCodePoint(ch.codePointAt(0)!)).toBe(true);
+        expect(woff2Face.hasGlyphForCodePoint(ch.codePointAt(0)!)).toBe(true);
+      }
+      if (run === 0) {
+        const licenseText = Buffer.from(unzipped['LICENSE-OFL-DERIVED.txt']!).toString('utf8');
+        expect(licenseText).toContain('Inter');
+        expect(licenseText).toContain('Instrument Serif');
+      }
+    }
+
+    // 3. Missing historical glyphs-*.json aborts explicit merge with 409 instead of silently overwriting
+    const missingBase = (await (
+      await fetch(`${baseUrl}/api/projects/forge-merge/fonts/forge/compile`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jobId: jobAV.jobId,
+          familyName: 'MissingArchive Guard',
+          gridImagePath: jobAV.gridInputPath,
+          mapLowercaseToUppercase: false,
+        }),
+      })
+    ).json()) as {
+      injected: Array<{ id: string; forge?: { jobId: string; glyphsFile?: string } }>;
+    };
+    const archivePath = path.join(
+      homeDir,
+      'projects',
+      'forge-merge',
+      'fonts',
+      '_forge',
+      missingBase.injected[0]!.forge!.jobId,
+      missingBase.injected[0]!.forge!.glyphsFile!,
+    );
+    await fs.unlink(archivePath);
+
+    const blockedMergeRes = await fetch(`${baseUrl}/api/projects/forge-merge/fonts/forge/compile`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jobId: jobHQ.jobId,
+        familyName: 'MissingArchive Guard',
+        gridImagePath: jobHQ.gridInputPath,
+        mergeMode: 'merge',
+        mapLowercaseToUppercase: false,
+      }),
+    });
+    expect(blockedMergeRes.status).toBe(409);
+    const blockedErr = (await blockedMergeRes.json()) as { error: string };
+    expect(blockedErr.error).toContain('mergeMode: "replace"');
+
+    // Original AV export remains completely untouched
+    const intactZipRes = await fetch(
+      `${baseUrl}/api/projects/forge-merge/fonts/${encodeURIComponent(missingBase.injected[0]!.id)}/export?scope=project`,
+    );
+    const intactZip = unzipSync(new Uint8Array(await intactZipRes.arrayBuffer()));
+    const intactFace = loadFontkitFace(intactZip[Object.keys(intactZip).find((k) => k.endsWith('.ttf'))!]!);
+    expect(intactFace.hasGlyphForCodePoint('A'.codePointAt(0)!)).toBe(true);
+    expect(intactFace.hasGlyphForCodePoint('H'.codePointAt(0)!)).toBe(false);
+  }, 25_000);
+
+  it('font-forge isolates drafts, cleans up plain inject_fonts replacements, and preserves case-only filename renames', async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'antielement-forge-cleanup-'));
+    tempDirs.push(homeDir);
+    const daemon = await startDaemon({ port: 0, homeDir });
+    daemons.push(daemon);
+    const baseUrl = `http://${daemon.info.host}:${daemon.info.port}`;
+
+    await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'forge-cleanup', name: 'Forge Cleanup Guard' }),
+    });
+
+    const prepDraft = (await (
+      await fetch(`${baseUrl}/api/projects/forge-cleanup/fonts/forge/prepare`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ skeletonPreset: 'inter-bold', customText: 'AV' }),
+      })
+    ).json()) as { jobId: string; gridInputPath: string };
+
+    // 1. Draft autoInject: false MUST NOT alter an already-published font's export ZIP
+    const pubData = (await (
+      await fetch(`${baseUrl}/api/projects/forge-cleanup/fonts/forge/compile`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jobId: prepDraft.jobId,
+          familyName: 'Draft Guard',
+          gridImagePath: prepDraft.gridInputPath,
+          mapLowercaseToUppercase: false,
+        }),
+      })
+    ).json()) as { woff2Path: string; injected: Array<{ id: string }> };
+    const pubId = pubData.injected[0]!.id;
+
+    const draftRes = await fetch(`${baseUrl}/api/projects/forge-cleanup/fonts/forge/compile`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jobId: prepDraft.jobId,
+        familyName: 'Draft Guard',
+        gridImagePath: prepDraft.gridInputPath,
+        mapLowercaseToUppercase: true,
+        autoInject: false,
+      }),
+    });
+    expect(draftRes.status).toBe(200);
+
+    const pubZipRes = await fetch(
+      `${baseUrl}/api/projects/forge-cleanup/fonts/${encodeURIComponent(pubId)}/export?scope=project`,
+    );
+    const pubZip = unzipSync(new Uint8Array(await pubZipRes.arrayBuffer()));
+    const pubTtf = loadFontkitFace(pubZip[Object.keys(pubZip).find((k) => k.endsWith('.ttf'))!]!);
+    const pubWoff2 = loadFontkitFace(pubZip[Object.keys(pubZip).find((k) => k.endsWith('.woff2'))!]!);
+    expect(pubTtf.hasGlyphForCodePoint('a'.codePointAt(0)!)).toBe(false);
+    expect(pubWoff2.hasGlyphForCodePoint('a'.codePointAt(0)!)).toBe(false);
+
+    // 2. Plain inject_fonts replacing the same fontId clears stale forge metadata & old TTF/license
+    const sampleWoff2 = await fs.readFile(pubData.woff2Path);
+    const plainRes = await fetch(`${baseUrl}/api/projects/forge-cleanup/fonts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        scope: 'project',
+        fonts: [
+          {
+            id: pubId,
+            family: 'Plain Replacement',
+            contentBase64: sampleWoff2.toString('base64'),
+            file: 'plain-replacement.woff2',
+          },
+        ],
+      }),
+    });
+    expect(plainRes.status).toBe(200);
+    const listAfter = (await (await fetch(`${baseUrl}/api/projects/forge-cleanup/fonts`)).json()) as {
+      fonts: Array<{ id: string; forge?: unknown }>;
+    };
+    expect(listAfter.fonts.find((f) => f.id === pubId)?.forge).toBeUndefined();
+
+    const plainZipRes = await fetch(
+      `${baseUrl}/api/projects/forge-cleanup/fonts/${encodeURIComponent(pubId)}/export?scope=project`,
+    );
+    const plainZip = unzipSync(new Uint8Array(await plainZipRes.arrayBuffer()));
+    expect(Object.keys(plainZip).sort()).toEqual(['README.txt', 'plain-replacement.woff2']);
+
+    // 3. Case-only filename change (Name.woff2 -> name.woff2) on same ID must NOT unlink the new file on case-insensitive FS
+    const caseFirst = await fetch(`${baseUrl}/api/projects/forge-cleanup/fonts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        scope: 'project',
+        fonts: [
+          {
+            id: 'case-only-font',
+            family: 'Case Test',
+            contentBase64: Buffer.from('wOF2-case-v1').toString('base64'),
+            file: 'Name.woff2',
+          },
+        ],
+      }),
+    });
+    expect(caseFirst.status).toBe(200);
+
+    const caseSecond = await fetch(`${baseUrl}/api/projects/forge-cleanup/fonts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        scope: 'project',
+        fonts: [
+          {
+            id: 'case-only-font',
+            family: 'Case Test',
+            contentBase64: Buffer.from('wOF2-case-v2').toString('base64'),
+            file: 'name.woff2',
+          },
+        ],
+      }),
+    });
+    expect(caseSecond.status).toBe(200);
+    const caseSecondJson = (await caseSecond.json()) as {
+      fonts: Array<{ id: string; file?: string; fileUrl?: string }>;
+    };
+    const surviving = caseSecondJson.fonts.find((f) => f.id === 'case-only-font');
+    expect(surviving).toBeTruthy();
+    expect(surviving?.file).toBe('name.woff2');
+    const fetchedBytes = Buffer.from(await (await fetch(surviving!.fileUrl!)).arrayBuffer()).toString();
+    expect(fetchedBytes).toBe('wOF2-case-v2');
+
+    // 4. Plain inject_fonts keeps Demo_Sans and Demo Sans separate AND preserves historical IDs on update
+    const plainUnder = (await (
+      await fetch(`${baseUrl}/api/projects/forge-cleanup/fonts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          scope: 'project',
+          fonts: [
+            {
+              family: 'Demo_Sans',
+              weight: '400',
+              style: 'normal',
+              contentBase64: Buffer.from('wOF2-under-v1').toString('base64'),
+              file: 'demo-under.woff2',
+            },
+          ],
+        }),
+      })
+    ).json()) as { injected: Array<{ id: string }> };
+    const plainSpace = (await (
+      await fetch(`${baseUrl}/api/projects/forge-cleanup/fonts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          scope: 'project',
+          fonts: [
+            {
+              family: 'Demo Sans',
+              weight: '400',
+              style: 'normal',
+              contentBase64: Buffer.from('wOF2-space-v1').toString('base64'),
+              file: 'demo-space.woff2',
+            },
+          ],
+        }),
+      })
+    ).json()) as { injected: Array<{ id: string }> };
+    expect(plainUnder.injected[0]!.id).not.toBe(plainSpace.injected[0]!.id);
+
+    // 5. Historical plain-injected entry with legacy slug ID keeps its original ID on update & won't be overwritten
+    const legacyManifestPath = path.join(homeDir, 'projects', 'forge-cleanup', 'fonts', 'fonts.json');
+    const legacyManifest = JSON.parse(await fs.readFile(legacyManifestPath, 'utf8')) as {
+      version: number;
+      updatedAt: string;
+      fonts: Array<Record<string, unknown>>;
+    };
+    const legacyFile = path.join(homeDir, 'projects', 'forge-cleanup', 'fonts', 'legacy-under.woff2');
+    await fs.writeFile(legacyFile, Buffer.from('wOF2-legacy-v1'));
+    legacyManifest.fonts.push({
+      id: 'legacy-sans-400-normal',
+      family: 'Legacy_Sans',
+      scope: 'project',
+      kind: 'file',
+      file: 'legacy-under.woff2',
+      mimeType: 'font/woff2',
+      weight: '400',
+      style: 'normal',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    await fs.writeFile(legacyManifestPath, JSON.stringify(legacyManifest, null, 2) + '\n');
+
+    const legacyUpdate = (await (
+      await fetch(`${baseUrl}/api/projects/forge-cleanup/fonts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          scope: 'project',
+          fonts: [
+            {
+              family: 'Legacy_Sans',
+              weight: '400',
+              style: 'normal',
+              contentBase64: Buffer.from('wOF2-legacy-v2').toString('base64'),
+              file: 'legacy-under-v2.woff2',
+            },
+          ],
+        }),
+      })
+    ).json()) as { injected: Array<{ id: string }> };
+    expect(legacyUpdate.injected[0]!.id).toBe('legacy-sans-400-normal');
+
+    const legacySpace = (await (
+      await fetch(`${baseUrl}/api/projects/forge-cleanup/fonts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          scope: 'project',
+          fonts: [
+            {
+              family: 'Legacy Sans',
+              weight: '400',
+              style: 'normal',
+              contentBase64: Buffer.from('wOF2-legacy-space').toString('base64'),
+              file: 'legacy-space.woff2',
+            },
+          ],
+        }),
+      })
+    ).json()) as { injected: Array<{ id: string }>; fonts: Array<{ id: string; family: string }> };
+    expect(legacySpace.injected[0]!.id).not.toBe('legacy-sans-400-normal');
+    expect(legacySpace.fonts.some((f) => f.id === 'legacy-sans-400-normal' && f.family === 'Legacy_Sans')).toBe(true);
+    expect(legacySpace.fonts.some((f) => f.family === 'Legacy Sans')).toBe(true);
+  }, 20_000);
+
+  it('plain inject_fonts preserves distinct unicodeRange subsets and user-specified IDs, and exports unicode-range and .woff CSS format', async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'antielement-unicode-range-'));
+    tempDirs.push(homeDir);
+    const daemon = await startDaemon({ port: 0, homeDir });
+    daemons.push(daemon);
+    const baseUrl = `http://${daemon.info.host}:${daemon.info.port}`;
+
+    await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'range-proj', name: 'Unicode Range Project' }),
+    });
+
+    // 1. Inject basic-latin with explicit ID + unicodeRange
+    const res1 = await fetch(`${baseUrl}/api/projects/range-proj/fonts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        scope: 'project',
+        fonts: [
+          {
+            id: 'basic-latin',
+            family: 'Review Sans',
+            weight: '400',
+            style: 'normal',
+            unicodeRange: 'U+0000-00FF',
+            contentBase64: Buffer.from('wOF2-basic-latin').toString('base64'),
+            file: 'latin.woff2',
+          },
+        ],
+      }),
+    });
+    expect(res1.status).toBe(200);
+
+    // 2. Inject extended range omitting ID -> must NOT hijack basic-latin or delete latin.woff2
+    const res2 = await fetch(`${baseUrl}/api/projects/range-proj/fonts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        scope: 'project',
+        fonts: [
+          {
+            family: 'Review Sans',
+            weight: '400',
+            style: 'normal',
+            unicodeRange: 'U+0100-024F',
+            contentBase64: Buffer.from('wOF2-extended-v1').toString('base64'),
+            file: 'extended.woff2',
+          },
+        ],
+      }),
+    });
+    expect(res2.status).toBe(200);
+    const data2 = (await res2.json()) as {
+      injected: Array<{ id: string }>;
+      fonts: Array<{ id: string; file?: string; unicodeRange?: string }>;
+    };
+    const extId = data2.injected[0]!.id;
+    expect(extId).not.toBe('basic-latin');
+    expect(data2.fonts.find((f) => f.id === 'basic-latin')?.file).toBe('latin.woff2');
+    expect(data2.fonts.find((f) => f.id === extId)?.file).toBe('extended.woff2');
+
+    const fontsDir = path.join(homeDir, 'projects', 'range-proj', 'fonts');
+    expect(await fs.readFile(path.join(fontsDir, 'latin.woff2'), 'utf8')).toBe('wOF2-basic-latin');
+    expect(await fs.readFile(path.join(fontsDir, 'extended.woff2'), 'utf8')).toBe('wOF2-extended-v1');
+
+    // 3. Re-importing the SAME unicodeRange (omitting ID) updates that entry in place while keeping basic-latin intact
+    const res3 = await fetch(`${baseUrl}/api/projects/range-proj/fonts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        scope: 'project',
+        fonts: [
+          {
+            family: 'Review Sans',
+            weight: '400',
+            style: 'normal',
+            unicodeRange: 'U+0100-024F',
+            contentBase64: Buffer.from('wOF2-extended-v2').toString('base64'),
+            file: 'extended-v2.woff2',
+          },
+        ],
+      }),
+    });
+    expect(res3.status).toBe(200);
+    const data3 = (await res3.json()) as { injected: Array<{ id: string }>; fonts: Array<{ id: string }> };
+    expect(data3.injected[0]!.id).toBe(extId);
+    expect(data3.fonts.filter((f) => f.id === 'basic-latin' || f.id === extId)).toHaveLength(2);
+    expect(await fs.readFile(path.join(fontsDir, 'latin.woff2'), 'utf8')).toBe('wOF2-basic-latin');
+    expect(await fs.readFile(path.join(fontsDir, 'extended-v2.woff2'), 'utf8')).toBe('wOF2-extended-v2');
+
+    // 4. Family ZIP export preserves unicode-range on both @font-face rules
+    const famZipRes = await fetch(
+      `${baseUrl}/api/projects/range-proj/fonts/basic-latin/export?scope=project&includeFamilyStyles=1`,
+    );
+    expect(famZipRes.status).toBe(200);
+    const famZip = unzipSync(new Uint8Array(await famZipRes.arrayBuffer()));
+    const readme = Buffer.from(famZip['README.txt']!).toString('utf8');
+    expect(readme).toContain('unicode-range: U+0000-00FF;');
+    expect(readme).toContain('unicode-range: U+0100-024F;');
+
+    // 5. .woff font export emits format('woff'), not format('woff2')
+    await fetch(`${baseUrl}/api/projects/range-proj/fonts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        scope: 'project',
+        fonts: [
+          {
+            id: 'legacy-woff',
+            family: 'Legacy Woff',
+            contentBase64: Buffer.from('wOFF-legacy').toString('base64'),
+            file: 'legacy.woff',
+          },
+        ],
+      }),
+    });
+    const woffZipRes = await fetch(
+      `${baseUrl}/api/projects/range-proj/fonts/legacy-woff/export?scope=project`,
+    );
+    expect(woffZipRes.status).toBe(200);
+    const woffZip = unzipSync(new Uint8Array(await woffZipRes.arrayBuffer()));
+    const woffReadme = Buffer.from(woffZip['README.txt']!).toString('utf8');
+    expect(woffReadme).toContain("format('woff')");
+    expect(woffReadme).not.toContain("format('woff2')");
+  }, 15_000);
+
+  it('font-forge inherits Bold style on fontId merge, recovers missing display WOFF2 on merge, rejects nonexistent merge targets, and rejects truncated glyph archives', async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'antielement-forge-guard-'));
+    tempDirs.push(homeDir);
+    const daemon = await startDaemon({ port: 0, homeDir });
+    daemons.push(daemon);
+    const baseUrl = `http://${daemon.info.host}:${daemon.info.port}`;
+
+    await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'forge-guard', name: 'Forge Guard' }),
+    });
+
+    const prep = async (customText: string) => {
+      const res = await fetch(`${baseUrl}/api/projects/forge-guard/fonts/forge/prepare`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ skeletonPreset: 'inter-bold', customText }),
+      });
+      expect(res.status).toBe(200);
+      return (await res.json()) as { jobId: string; gridInputPath: string };
+    };
+
+    const jobAV = await prep('AV');
+    const jobHQ = await prep('HQ');
+    const jobWX = await prep('WX');
+
+    // 1. Compile Regular 400 and Bold 700, then merge HQ into Bold by fontId omitting styleName/weightClass
+    await fetch(`${baseUrl}/api/projects/forge-guard/fonts/forge/compile`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jobId: jobAV.jobId,
+        familyName: 'Example',
+        weightClass: 400,
+        gridImagePath: jobAV.gridInputPath,
+        mapLowercaseToUppercase: false,
+      }),
+    });
+    const boldInit = (await (
+      await fetch(`${baseUrl}/api/projects/forge-guard/fonts/forge/compile`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jobId: jobAV.jobId,
+          familyName: 'Example',
+          weightClass: 700,
+          gridImagePath: jobAV.gridInputPath,
+          mapLowercaseToUppercase: false,
+        }),
+      })
+    ).json()) as { injected: Array<{ id: string; file: string; forge?: { jobId: string; glyphsFile?: string } }> };
+    const boldId = boldInit.injected[0]!.id;
+
+    // Merge HQ via Bold's fontId omitting BOTH styleName and weightClass -> must stay Bold 700
+    const boldMerged = (await (
+      await fetch(`${baseUrl}/api/projects/forge-guard/fonts/forge/compile`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jobId: jobHQ.jobId,
+          familyName: 'Example',
+          fontId: boldId,
+          gridImagePath: jobHQ.gridInputPath,
+          mapLowercaseToUppercase: false,
+        }),
+      })
+    ).json()) as {
+      styleName: string;
+      weightClass: number;
+      postscriptName: string;
+      mergedWithPrevious: boolean;
+      coveredChars: string[];
+      injected: Array<{ id: string; weight?: string; file: string; forge?: { jobId: string; glyphsFile?: string } }>;
+    };
+    expect(boldMerged.mergedWithPrevious).toBe(true);
+    expect(boldMerged.styleName).toBe('Bold');
+    expect(boldMerged.weightClass).toBe(700);
+    expect(boldMerged.postscriptName).toBe('Example-Bold');
+    expect(boldMerged.coveredChars).toEqual(['A', 'V', 'H', 'Q']);
+    expect(boldMerged.injected[0]!.weight).toBe('700');
+
+    const boldZipRes = await fetch(
+      `${baseUrl}/api/projects/forge-guard/fonts/${encodeURIComponent(boldId)}/export?scope=project`,
+    );
+    const boldZip = unzipSync(new Uint8Array(await boldZipRes.arrayBuffer()));
+    const boldTtfBuf = Buffer.from(boldZip[Object.keys(boldZip).find((k) => k.endsWith('.ttf'))!]!);
+    let boldOs2Weight = -1;
+    const boldNumTables = boldTtfBuf.readUInt16BE(4);
+    for (let i = 0; i < boldNumTables; i += 1) {
+      const recOff = 12 + i * 16;
+      if (boldTtfBuf.subarray(recOff, recOff + 4).toString('ascii') === 'OS/2') {
+        boldOs2Weight = boldTtfBuf.readUInt16BE(boldTtfBuf.readUInt32BE(recOff + 8) + 4);
+      }
+    }
+    expect(boldOs2Weight).toBe(700);
+    for (const ext of ['.ttf', '.woff2']) {
+      const face = loadFontkitFace(boldZip[Object.keys(boldZip).find((k) => k.endsWith(ext))!]!);
+      expect(face.subfamilyName).toBe('Bold');
+      expect(face.postscriptName).toBe('Example-Bold');
+      expect(face.hasGlyphForCodePoint('A'.codePointAt(0)!)).toBe(true);
+      expect(face.hasGlyphForCodePoint('H'.codePointAt(0)!)).toBe(true);
+    }
+
+    // 2. Move display .woff2 away while keeping fonts.json + intact glyphs-*.json -> explicit merge recovers AVHQ + WX
+    const displayWoff2Path = path.join(
+      homeDir,
+      'projects',
+      'forge-guard',
+      'fonts',
+      boldMerged.injected[0]!.file,
+    );
+    await fs.unlink(displayWoff2Path);
+
+    const recoveredRes = await fetch(`${baseUrl}/api/projects/forge-guard/fonts/forge/compile`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jobId: jobWX.jobId,
+        familyName: 'Example',
+        fontId: boldId,
+        mergeMode: 'merge',
+        gridImagePath: jobWX.gridInputPath,
+        mapLowercaseToUppercase: false,
+      }),
+    });
+    expect(recoveredRes.status).toBe(200);
+    const recovered = (await recoveredRes.json()) as {
+      mergedWithPrevious: boolean;
+      coveredChars: string[];
+      weightClass: number;
+      injected: Array<{ forge?: { jobId: string; glyphsFile?: string } }>;
+    };
+    expect(recovered.mergedWithPrevious).toBe(true);
+    expect(recovered.weightClass).toBe(700);
+    expect(recovered.coveredChars).toEqual(['A', 'V', 'H', 'Q', 'W', 'X']);
+
+    // 3. Explicit mergeMode: "merge" with nonexistent fontId returns 404 and does NOT create bogus entry
+    const bogusRes = await fetch(`${baseUrl}/api/projects/forge-guard/fonts/forge/compile`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jobId: jobHQ.jobId,
+        familyName: 'Example',
+        fontId: 'bogus-fontid',
+        mergeMode: 'merge',
+        gridImagePath: jobHQ.gridInputPath,
+      }),
+    });
+    expect(bogusRes.status).toBe(404);
+    const listAfterBogus = (await (await fetch(`${baseUrl}/api/projects/forge-guard/fonts`)).json()) as {
+      fonts: Array<{ id: string }>;
+    };
+    expect(listAfterBogus.fonts.some((f) => f.id === 'bogus-fontid')).toBe(false);
+
+    // 4. Truncated historical glyphs-*.json (missing declared coveredChars) returns 409 & keeps font untouched
+    const archivePath = path.join(
+      homeDir,
+      'projects',
+      'forge-guard',
+      'fonts',
+      '_forge',
+      recovered.injected[0]!.forge!.jobId,
+      recovered.injected[0]!.forge!.glyphsFile!,
+    );
+    const fullGlyphs = JSON.parse(await fs.readFile(archivePath, 'utf8')) as Array<{ char: string }>;
+    await fs.writeFile(archivePath, JSON.stringify(fullGlyphs.slice(0, 1)) + '\n');
+
+    const truncatedRes = await fetch(`${baseUrl}/api/projects/forge-guard/fonts/forge/compile`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jobId: jobHQ.jobId,
+        familyName: 'Example',
+        fontId: boldId,
+        mergeMode: 'merge',
+        gridImagePath: jobHQ.gridInputPath,
+      }),
+    });
+    expect(truncatedRes.status).toBe(409);
+    const truncatedErr = (await truncatedRes.json()) as { error: string };
+    expect(truncatedErr.error).toContain('incomplete');
+
+    // Existing published font still exports all 6 chars AVHQWX untouched
+    const intactRes = await fetch(
+      `${baseUrl}/api/projects/forge-guard/fonts/${encodeURIComponent(boldId)}/export?scope=project`,
+    );
+    const intactZip = unzipSync(new Uint8Array(await intactRes.arrayBuffer()));
+    const intactTtf = loadFontkitFace(intactZip[Object.keys(intactZip).find((k) => k.endsWith('.ttf'))!]!);
+    for (const ch of ['A', 'V', 'H', 'Q', 'W', 'X']) {
+      expect(intactTtf.hasGlyphForCodePoint(ch.codePointAt(0)!)).toBe(true);
+    }
+  }, 25_000);
 });

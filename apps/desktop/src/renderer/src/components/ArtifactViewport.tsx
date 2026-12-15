@@ -91,6 +91,7 @@ interface ArtifactViewportProps {
   pageFonts?: string[];
   systemFonts?: string[];
   fontsLoading?: boolean;
+  onExportWorkspaceFont?: (font: WorkspaceFontEntry) => Promise<void> | void;
   onRemoveWorkspaceFont?: (font: WorkspaceFontEntry) => Promise<void> | void;
   totalFrames: number;
   frames?: CanvasFrameInfo[];
@@ -168,6 +169,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
   pageFonts = [],
   systemFonts = [],
   fontsLoading = false,
+  onExportWorkspaceFont,
   onRemoveWorkspaceFont,
   totalFrames,
   frames = [],
@@ -837,6 +839,14 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
               />
             )}
 
+            {agentActivity.host ? (
+              <span className="shrink-0 rounded-full border border-border bg-surface/90 px-2 py-0.5 text-[10.5px] font-semibold text-muted-foreground">
+                {agentActivity.host === 'codex'
+                  ? t('agent.hostCodex')
+                  : t('agent.hostAntigravity')}
+              </span>
+            ) : null}
+
             <span className="truncate">{activityLabel}</span>
 
             {isAgentWorking && activityTargetFrameTitle ? (
@@ -918,6 +928,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
           pageFonts={pageFonts}
           systemFonts={systemFonts}
           fontsLoading={fontsLoading}
+          onExportWorkspaceFont={onExportWorkspaceFont}
           onRemoveWorkspaceFont={onRemoveWorkspaceFont}
           onLiveUpdate={(patch: DesignSystemTokenPatch, typeView?: DsTypeLiveView) => {
             iframeRef.current?.contentWindow?.postMessage(

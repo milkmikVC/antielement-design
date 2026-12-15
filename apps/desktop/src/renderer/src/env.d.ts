@@ -1,13 +1,18 @@
 import type {
+  AiHostId,
   AppUpdateActionResult,
   AppUpdateState,
   CopyPngToClipboardRequest,
   CopyPngToClipboardResult,
+  DaemonInfo,
   DesktopStatusSnapshot,
   ExportArtifactRequest,
   ExportArtifactResult,
   ExportProgressEvent,
+  ExportWorkspaceFontRequest,
+  ExportWorkspaceFontResult,
   PluginInstallResult,
+  PluginUninstallResult,
   ThumbnailLookupRequest,
   ThumbnailRenderRequest,
   ThumbnailResult,
@@ -19,7 +24,19 @@ declare global {
       platform?: NodeJS.Platform;
       getStatus: () => Promise<DesktopStatusSnapshot>;
       ensureDaemon: () => Promise<DesktopStatusSnapshot>;
-      installPlugin?: () => Promise<PluginInstallResult>;
+      restartDaemon?: () => Promise<DesktopStatusSnapshot>;
+      onDaemonChanged?: (cb: (info: DaemonInfo | null) => void) => () => void;
+      installPlugin?: (host?: AiHostId) => Promise<PluginInstallResult>;
+      uninstallPlugin?: (host: AiHostId) => Promise<PluginUninstallResult>;
+      prepareCodexMarketplace?: () => Promise<{
+        ok: boolean;
+        marketplacePath?: string;
+        pluginId?: string;
+        error?: string;
+      }>;
+      getBrowserExtensionDir?: () => Promise<{ ok: boolean; dir?: string; error?: string }>;
+      openBrowserExtensionDir?: () => Promise<{ ok: boolean; dir?: string; error?: string }>;
+      pickWorkspaceDir?: (defaultPath?: string) => Promise<{ canceled: boolean; path?: string }>;
       getUpdateState?: () => Promise<AppUpdateState>;
       checkForUpdates?: (opts?: { silent?: boolean }) => Promise<AppUpdateActionResult>;
       downloadUpdate?: () => Promise<AppUpdateActionResult>;
@@ -29,6 +46,7 @@ declare global {
       onUpdateState?: (cb: (state: AppUpdateState) => void) => () => void;
       onOpenUpdatesDialog?: (cb: () => void) => () => void;
       exportArtifact: (req: ExportArtifactRequest) => Promise<ExportArtifactResult>;
+      exportWorkspaceFont?: (req: ExportWorkspaceFontRequest) => Promise<ExportWorkspaceFontResult>;
       copyPngToClipboard?: (req: CopyPngToClipboardRequest) => Promise<CopyPngToClipboardResult>;
       onHistoryAction?: (cb: (action: 'undo' | 'redo') => void) => () => void;
       nativeEditAction?: (action: 'undo' | 'redo') => Promise<void>;

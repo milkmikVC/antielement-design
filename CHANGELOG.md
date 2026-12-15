@@ -7,6 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-16
+
+### 中文
+
+重大里程碑更新：正式推出原生 **ChatGPT (Codex)** 双宿主平级支持、**现有网页 1:1 实时捕获与局部重设计**工作流，以及**按需 AI 定制展示字体工坊**；同时升级多代码库与 Git Worktree 关联、历史画布安全保护与后台服务自愈稳定性。
+
+#### 新增
+- **原生 ChatGPT (Codex) 支持与双 AI 宿主中心**：顶栏升级为「**AI 宿主连接**」中心，平等支持 **Antigravity** 与 **ChatGPT (Codex)**（涵盖桌面端、CLI 与 IDE 扩展）；支持一键安装、更新与卸载原生 Codex 插件（零侵入全局配置），并可在 Codex 侧栏 Tab 联动画布、共享项目与四层锁定保护，活动胶囊也会明确标识当前协作的 AI 宿主。
+- **批注一键复制给 AI 处理**：画布批注抽屉新增「**复制批注给 AI 处理**」按钮，可将全部未处理批注一键打包为结构化提示词，直接粘贴到 Codex（`$design-comments`）或 Antigravity（`/design-comments`）完成精准局部修改。
+- **现有网页 1:1 实时捕获与局部重设计**：首页新增「**捕获页面**」入口，提供四种透明捕获方式——本地无头捕获、支持免登录预览受保护页面的网络 Mock 捕获、拖拽即用的**一键浏览器书签**，以及随安装包内置的开源 **Chrome / Edge 浏览器扩展**（仅申请当前标签页权限，可将已登录页面与弹窗状态 1:1 推送到本地画布）。
+- **基线对比与局部样式改造**：捕获网页时自动生成锁定的原始基线画板与可编辑改造方案画板，支持 AI 精准定位并只改动目标区域；在项目菜单「**关联代码库**」中经二次确认授权后，改造与保存画布时可自动使用项目真实的本地 Tailwind 样式与设计 Token。
+- **按需 AI 定制展示字体工坊**：新增原创展示字体生成与本地编译能力，默认基于 SIL OFL 开源骨架并自动检查外部字体版权风险，支持按需生成英文展示字集与中文 Hero 标题子集（支持多批次字形合并与局部微调），自动热注入当前画布，并在选字器中提供覆盖字符预览与一键导出完整字体包（含 `.ttf`、`.woff2`、CSS 引入片段与授权说明）。
+- **多代码库与 Git Worktree 自动识别**：单个设计项目现支持关联多个本地代码库目录，并自动匹配同一仓库下的全部 Git Worktree，切换分支开发时无需重复创建项目。
+
+#### 变更
+- **历史画布保护与重设计范围对齐**：AI 在处理新任务时不再静默覆盖未打开的历史画稿或导入画稿；遇到范围不明确的页面重设计请求时，会先简明确认保留现有外壳局部改造或从零探索新方向。
+- **本地服务诊断与平滑接管**：AI 宿主弹窗新增「**本地服务与连接诊断**」与一键「**重启本地服务**」入口；应用支持单实例防冲突与旧版后台服务平滑接管，断线重连后自动保留未保存的手动样式微调与撤销记录。
+
+#### 修复
+- 修复捕获网页时继承行高丢失、重复注入 Tailwind 样式重置，以及 Windows 环境下本地 Tailwind 样式路径解析失败的问题。
+- 修复后台服务切换、退出或并发保存时偶发的状态冲突与数据写入中断，以及多批次定制字体合并时部分字形丢失的问题。
+
+### English
+
+Major milestone release introducing native **ChatGPT (Codex)** dual-host support alongside Antigravity, **1:1 live webpage capture and surgical UI redesign** with local Tailwind compilation, and an **on-demand AI display font forge** — plus multi-repo / Git worktree linking, canvas ownership safeguards, and stronger local service reliability.
+
+#### Added
+- **Native ChatGPT (Codex) Support & Dual AI Host Hub**: Upgraded the top bar into an **AI Connections** hub supporting **Antigravity** and **ChatGPT (Codex)** (desktop app, CLI, and IDE extension) as equal peers. Install, update, or uninstall the native Codex plugin with one click without touching global config, collaborate from a Codex side-pane tab with shared projects and 4-layer locks, and see which AI host is actively editing on the live activity pill.
+- **One-Click Comment Prompt Copy**: Added a **Copy prompt for AI** button in the Notes drawer that packages all open canvas comments into a ready-to-paste prompt for Codex (`$design-comments`) or Antigravity (`/design-comments`).
+- **1:1 Live Webpage Capture & Surgical UI Redesign**: Added a **Capture** flow on Home with four transparent capture modes — built-in headless capture, source-driven mock capture for auth-gated pages without touching credentials, a drag-and-drop **Bookmarklet**, and a bundled open-source **Chrome / Edge Extension** (`activeTab`-only) for sending already-logged-in pages and modals straight to your local canvas.
+- **Locked Baseline Comparison & Local Tailwind Styling**: Capturing a live page automatically creates a locked 1:1 baseline artboard alongside an editable proposal artboard so AI can surgically update only the target section. After explicit confirmation in **Linked repos**, edits compile directly against your repository's real local Tailwind utilities and design tokens.
+- **On-Demand AI Display Font Forge**: Added local compilation of copyright-clean `.ttf` and `.woff2` display fonts starting from SIL OFL open-source skeletons (with automatic commercial license risk checks). Supports English display alphabets, Chinese Hero title subsets, multi-batch glyph merging, instant hot-injection into canvases, coverage preview in the Font Picker, and one-click export of `.ttf`, `.woff2`, CSS snippet, and license notice bundles.
+- **Multi-Repo & Git Worktree Linking**: Link multiple local code repositories to a single design project from **Linked repos**, with automatic matching across sibling Git worktrees.
+
+#### Changed
+- **Historical Canvas Safeguards & Redesign Scope Alignment**: AI no longer silently overwrites unopened historical or imported canvases on new tasks, and asks briefly to align scope (surgical capture vs. from-scratch exploration) when an existing-page redesign request is ambiguous.
+- **Local Service Diagnostics & Graceful Takeover**: Added a collapsible **Local service & connections** diagnostics panel and one-click **Restart service** action in the AI Connections dialog, alongside single-instance protection, graceful background service takeover across versions, and preserved style edits and undo history across reconnects.
+
+#### Fixed
+- Fixed lost inherited line height and duplicate Tailwind resets during live page capture, as well as Windows local Tailwind stylesheet resolution issues.
+- Fixed edge-case write interruptions and state conflicts during service takeover or shutdown, and fixed glyph loss during multi-batch custom font merges.
+
 ## [0.1.6] - 2026-12-11
 
 ### 中文

@@ -1,6 +1,7 @@
 import { execFile as execFileCb } from 'node:child_process';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import type { AiHostId } from '@antielement/shared';
 
 const execFileAsync = promisify(execFileCb);
 
@@ -63,8 +64,93 @@ export function isAntielementMcpCommandLine(
 
   return (
     normalizedCmd.includes('antielement-design/mcp-server/dist/index.') ||
-    normalizedCmd.includes('antielement-design/plugin/mcp-server/dist/index.')
+    normalizedCmd.includes('antielement-design/plugin/mcp-server/dist/index.') ||
+    normalizedCmd.includes('.antielement-design/runtime/mcp-server/dist/index.')
   );
+}
+
+/**
+ * Infer which AI host owns a running Antielement MCP process from its command line.
+ */
+export function inferMcpCommandHost(
+  commandLine: string,
+  platform: NodeJS.Platform = process.platform,
+): AiHostId {
+  const normalized = normalizeForMatch(commandLine, platform);
+  if (
+    /(?:^|\s)--client(?:=|\s+)(?:["']?)codex(?:-mcp)?(?:["']?)(?=$|\s)/i.test(normalized) ||
+    normalized.includes('/.codex/') ||
+    normalized.includes('/codex-marketplace/')
+  ) {
+    return 'codex';
+  }
+  return 'antigravity';
+}
+
+export interface RunningMcpByHostResult {
+  antigravity: RunningMcpProbeResult;
+  codex: RunningMcpProbeResult;
+}
+
+function emptyByHostResult(): RunningMcpByHostResult {
+  return {
+    antigravity: { running: false, pid: null },
+    codex: { running: false, pid: null },
+  };
+}
+
+export function parseUnixPsOutputByHost(
+  stdout: string,
+  currentPid: number,
+  candidateDirs: readonly string[] = [],
+): RunningMcpByHostResult {
+  const result = emptyByHostResult();
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const match = rawLine.match(/^\s*(\d+)\s+(.+)$/);
+    if (!match) {
+      continue;
+    }
+    const pid = Number.parseInt(match[1]!, 10);
+    if (!Number.isInteger(pid) || pid <= 0 || pid === currentPid) {
+      continue;
+    }
+    const cmd = match[2]!;
+    if (!isAntielementMcpCommandLine(cmd, candidateDirs, 'darwin')) {
+      continue;
+    }
+    const host = inferMcpCommandHost(cmd, 'darwin');
+    if (!result[host].running) {
+      result[host] = { running: true, pid };
+    }
+  }
+  return result;
+}
+
+export function parseWindowsProcessOutputByHost(
+  stdout: string,
+  currentPid: number,
+  candidateDirs: readonly string[] = [],
+): RunningMcpByHostResult {
+  const result = emptyByHostResult();
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const tabIndex = rawLine.indexOf('\t');
+    if (tabIndex <= 0) {
+      continue;
+    }
+    const pid = Number.parseInt(rawLine.slice(0, tabIndex).trim(), 10);
+    if (!Number.isInteger(pid) || pid <= 0 || pid === currentPid) {
+      continue;
+    }
+    const cmd = rawLine.slice(tabIndex + 1);
+    if (!isAntielementMcpCommandLine(cmd, candidateDirs, 'win32')) {
+      continue;
+    }
+    const host = inferMcpCommandHost(cmd, 'win32');
+    if (!result[host].running) {
+      result[host] = { running: true, pid };
+    }
+  }
+  return result;
 }
 
 /**
@@ -134,8 +220,8 @@ export interface RunningMcpProbeResult {
   pid: number | null;
 }
 
-let cachedProbe: { at: number; result: RunningMcpProbeResult } | null = null;
-let probeInFlight: Promise<RunningMcpProbeResult> | null = null;
+let cachedProbe: { at: number; result: RunningMcpByHostResult } | null = null;
+let probeInFlight: Promise<RunningMcpByHostResult> | null = null;
 
 export function resetMcpProbeCache(): void {
   cachedProbe = null;
@@ -143,12 +229,12 @@ export function resetMcpProbeCache(): void {
 }
 
 /**
- * Actively inspect running OS processes from the Desktop client to confirm whether
- * Antigravity has already launched the Antielement Design MCP server process.
+ * Actively inspect running OS processes from the Desktop client to confirm which AI host(s)
+ * (Antigravity and/or Codex) currently have a live Antielement Design MCP server process.
  */
-export async function probeRunningMcpProcess(
+export async function probeRunningMcpProcessesByHost(
   options: ProbeRunningMcpOptions = {},
-): Promise<RunningMcpProbeResult> {
+): Promise<RunningMcpByHostResult> {
   const platform = options.platform ?? process.platform;
   const currentPid = options.currentPid ?? process.pid;
   const candidateDirs = options.candidateDirs ?? [];
@@ -166,7 +252,7 @@ export async function probeRunningMcpProcess(
     ((file: string, args: string[], opts: { timeout: number; maxBuffer: number; windowsHide?: boolean }) =>
       execFileAsync(file, args, opts));
 
-  const task = (async (): Promise<RunningMcpProbeResult> => {
+  const task = (async (): Promise<RunningMcpByHostResult> => {
     try {
       if (platform === 'win32') {
         const psExe = resolveWindowsPowerShellPath();
@@ -191,8 +277,7 @@ export async function probeRunningMcpProcess(
             throw err;
           }
         }
-        const pid = parseWindowsProcessOutput(stdout, currentPid, candidateDirs);
-        return { running: pid !== null, pid };
+        return parseWindowsProcessOutputByHost(stdout, currentPid, candidateDirs);
       }
 
       if (platform === 'darwin' || platform === 'linux') {
@@ -200,13 +285,12 @@ export async function probeRunningMcpProcess(
           timeout: 2000,
           maxBuffer: 4 * 1024 * 1024,
         });
-        const pid = parseUnixPsOutput(stdout, currentPid, candidateDirs);
-        return { running: pid !== null, pid };
+        return parseUnixPsOutputByHost(stdout, currentPid, candidateDirs);
       }
 
-      return { running: false, pid: null };
+      return emptyByHostResult();
     } catch {
-      return { running: false, pid: null };
+      return emptyByHostResult();
     }
   })();
 
@@ -222,4 +306,15 @@ export async function probeRunningMcpProcess(
   } finally {
     probeInFlight = null;
   }
+}
+
+/**
+ * Backwards-compatible single-result wrapper returning the first live Antigravity MCP process
+ * (or Codex if only Codex is running when no host filter is specified).
+ */
+export async function probeRunningMcpProcess(
+  options: ProbeRunningMcpOptions = {},
+): Promise<RunningMcpProbeResult> {
+  const byHost = await probeRunningMcpProcessesByHost(options);
+  return byHost.antigravity.running ? byHost.antigravity : byHost.codex;
 }

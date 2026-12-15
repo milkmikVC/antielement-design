@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { APP_VERSION, BUILTIN_CURATED_FONTS } from '@antielement/shared';
+import { APP_VERSION, BUILTIN_CURATED_FONTS, type AiHostId } from '@antielement/shared';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
@@ -10,11 +10,34 @@ import { createDaemonProxy, DaemonUnavailableError } from './daemonProxy.js';
 export const STUDIO_PANE_URI = 'ui://antielement/studio-pane.html';
 export const STUDIO_PANE_MIME = 'text/html;profile=mcp-app';
 
+const STUDIO_ICON_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none">' +
+  '<defs><linearGradient id="ae-bg" x1="0" y1="0" x2="0" y2="1">' +
+  '<stop offset="0%" stop-color="#ffffff"/><stop offset="100%" stop-color="#f1f2f4"/>' +
+  '</linearGradient></defs>' +
+  '<rect x="0.5" y="0.5" width="99" height="99" rx="22" fill="url(#ae-bg)" stroke="#111318" stroke-opacity="0.11" stroke-width="1"/>' +
+  '<path d="M 32.32 32.32 A 25 25 0 1 1 25 50" fill="none" stroke="#111318" stroke-width="11.5" stroke-linecap="butt"/>' +
+  '<rect x="19.25" y="44.25" width="40.75" height="11.5" fill="#c86446"/>' +
+  '</svg>';
+const STUDIO_ICON_DATA_URI = `data:image/svg+xml;base64,${Buffer.from(STUDIO_ICON_SVG, 'utf8').toString('base64')}`;
+
+const STUDIO_PANE_RESOURCE_META = {
+  ui: {
+    prefersBorder: false,
+  },
+  'openai/ui': {
+    preferredDisplayMode: 'fullscreen',
+    availableDisplayModes: ['inline', 'fullscreen'],
+  },
+} as const;
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export interface StudioMcpServerOptions {
   homeDir?: string;
   uiHtmlPath?: string;
+  clientHost?: AiHostId;
+  instanceId?: string;
 }
 
 function toolError(error: unknown): CallToolResult {
@@ -41,11 +64,23 @@ async function runTool(fn: () => Promise<CallToolResult>): Promise<CallToolResul
 }
 
 export function createStudioMcpServer(options: StudioMcpServerOptions = {}): McpServer {
-  const proxy = createDaemonProxy(options.homeDir);
+  const proxy = createDaemonProxy({
+    homeDir: options.homeDir,
+    clientHost: options.clientHost,
+    instanceId: options.instanceId,
+  });
 
   const server = new McpServer({
     name: 'antielement-design-studio',
+    title: 'Antielement Studio',
     version: APP_VERSION,
+    icons: [
+      {
+        src: STUDIO_ICON_DATA_URI,
+        mimeType: 'image/svg+xml',
+        sizes: ['any'],
+      },
+    ],
   });
 
   server.registerResource(
@@ -55,11 +90,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
       title: 'Antielement Studio Pane',
       description: 'Live artifact preview and pending canvas comment bridge for Antielement Design.',
       mimeType: STUDIO_PANE_MIME,
-      _meta: {
-        ui: {
-          prefersBorder: false,
-        },
-      },
+      _meta: { ...STUDIO_PANE_RESOURCE_META },
     },
     async () => {
       const htmlPath =
@@ -73,6 +104,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
             uri: STUDIO_PANE_URI,
             mimeType: STUDIO_PANE_MIME,
             text: html,
+            _meta: { ...STUDIO_PANE_RESOURCE_META },
           },
         ],
       };
@@ -111,16 +143,30 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     {
       title: 'List Design Projects',
       description:
-        'List all design projects stored under ~/.antielement-design/projects/ via the local Daemon.',
+        'List all design projects stored under ~/.antielement-design/projects/ via the local Daemon. Pass optional workspacePath (your current repo or Git worktree path) to automatically match the linked project across the main repo and any sibling Git worktrees.',
+      inputSchema: {
+        workspacePath: z
+          .string()
+          .optional()
+          .describe(
+            'Optional current codebase or Git worktree directory path to match against linked projects (auto-matches across Git worktrees via shared gitCommonDir)',
+          ),
+      },
     },
-    () =>
+    ({ workspacePath }) =>
       runTool(async () => {
-        const projects = await proxy.listProjects();
+        const { projects, workspaceMatch } = await proxy.listProjectsWithMatch(workspacePath);
+        const matchSuffix = workspaceMatch
+          ? ` Matched workspace -> "${workspaceMatch.projectId}" (${workspaceMatch.reason}).`
+          : workspacePath
+            ? ' No project matched the provided workspacePath.'
+            : '';
         return toolSuccess(
-          projects.length === 0
+          (projects.length === 0
             ? 'No design projects found under ~/.antielement-design/projects/.'
-            : `Found ${projects.length} design project(s): ${projects.map((p) => p.id).join(', ')}.`,
-          { projects },
+            : `Found ${projects.length} design project(s): ${projects.map((p) => p.id).join(', ')}.`) +
+            matchSuffix,
+          { projects, ...(workspacePath ? { workspaceMatch } : {}) },
         );
       }),
   );
@@ -135,15 +181,72 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
         id: z.string().min(1).describe('Alphanumeric/hyphen/underscore project ID'),
         name: z.string().min(1).describe('Human-readable project name'),
         workspacePath: z.string().optional().describe('Optional linked code repository path'),
+        workspacePaths: z
+          .array(z.string())
+          .optional()
+          .describe('Optional list of linked code repository paths (multi-repo + Git worktree aware)'),
+        tailwindCssPath: z
+          .string()
+          .optional()
+          .describe('Optional path to the workspace Tailwind CSS entry file (auto-discovered when omitted)'),
         designSystem: z.string().optional().describe('Optional initial DESIGN.md content'),
       },
     },
-    ({ id, name, workspacePath, designSystem }) =>
+    ({ id, name, workspacePath, workspacePaths, tailwindCssPath, designSystem }) =>
       runTool(async () => {
-        const project = await proxy.createProject({ id, name, workspacePath, designSystem });
+        const project = await proxy.createProject({
+          id,
+          name,
+          workspacePath,
+          workspacePaths,
+          tailwindCssPath,
+          designSystem,
+        });
         return toolSuccess(`Created design project "${project.id}" (${project.name}).`, {
           project,
         });
+      }),
+  );
+
+  server.registerTool(
+    'update_project',
+    {
+      title: 'Update Design Project Settings',
+      description:
+        'Update an existing design project name, linked workspacePath (used for automatic Tailwind CSS compilation), or explicit tailwindCssPath override.',
+      inputSchema: {
+        projectId: z.string().min(1),
+        name: z.string().min(1).optional(),
+        workspacePath: z
+          .string()
+          .nullable()
+          .optional()
+          .describe('Single linked codebase root path (or null to clear)'),
+        workspacePaths: z
+          .array(z.string())
+          .nullable()
+          .optional()
+          .describe('Full list of linked code repository paths (multi-repo + Git worktree aware, or null/[] to clear)'),
+        tailwindCssPath: z
+          .string()
+          .nullable()
+          .optional()
+          .describe('Optional explicit Tailwind CSS entry path (or null to auto-discover)'),
+      },
+    },
+    ({ projectId, name, workspacePath, workspacePaths, tailwindCssPath }) =>
+      runTool(async () => {
+        const project = await proxy.updateProject(projectId, {
+          ...(name !== undefined ? { name } : {}),
+          ...(workspacePath !== undefined ? { workspacePath } : {}),
+          ...(workspacePaths !== undefined ? { workspacePaths } : {}),
+          ...(tailwindCssPath !== undefined ? { tailwindCssPath } : {}),
+        });
+        const linkedCount = project.workspaces?.length ?? (project.workspacePath ? 1 : 0);
+        return toolSuccess(
+          `Updated project "${project.id}"${linkedCount > 0 ? ` (${linkedCount} linked workspace(s))` : ''}.`,
+          { project },
+        );
       }),
   );
 
@@ -412,7 +515,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     {
       title: 'Upsert Single-Layer Canvas Artifact',
       description:
-        'Create or update a self-contained single-layer canvas HTML artifact (with labeled [data-ae-frame] frames at 1440px/390px) and broadcast hot reload to Electron. When revising an existing design, exploring follow-up variants, or adding related pages/screens, reuse the existing artifactId (call get_artifact first, inspect styleOverrides/locks/EDITMODE, then edit frames in place or append new [data-ae-frame] frames). Existing user manual style overrides (<style data-ae-overrides="1">) are preserved automatically if omitted unless preserveStyleOverrides is explicitly set to false.',
+        'Create or update a self-contained single-layer canvas HTML artifact (with labeled [data-ae-frame] frames at 1440px/390px) and broadcast hot reload to Electron. For direct continuations (same-conversation iterations, comment resolution, user-named canvas, or an active same-topic canvas open in desktop), reuse the existing artifactId; create a new artifactId for fresh distinct tasks or when existing canvases are large historical/imported collections (and ask briefly when ownership is ambiguous rather than silently mutating an unopened historical canvas). Existing user manual style overrides (<style data-ae-overrides="1">) are preserved automatically if omitted unless preserveStyleOverrides is explicitly set to false.',
       inputSchema: {
         projectId: z.string().min(1),
         artifactId: z.string().min(1),
@@ -474,8 +577,245 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
           result.preservedStyleOverridesCount && result.preservedStyleOverridesCount > 0
             ? ` (auto-preserved ${result.preservedStyleOverridesCount} user manual style override rule(s))`
             : '';
+        const twNote = result.tailwindCompiled ? ' [Workspace Tailwind compiled & inlined]' : '';
         return toolSuccess(
-          `${result.created ? 'Appended' : 'Patched'} frame "${result.frameId}" in artifact "${artifactId}"${preservedNote}.`,
+          `${result.created ? 'Appended' : 'Patched'} frame "${result.frameId}" in artifact "${artifactId}"${preservedNote}${twNote}.`,
+          { projectId, artifactId, ...result },
+        );
+      }),
+  );
+
+  server.registerTool(
+    'capture_live_page',
+    {
+      title: 'Capture Live Page to Canvas',
+      description:
+        'Capture a running local or remote web page (e.g. React + Tailwind + shadcn app on localhost) at 1:1 fidelity directly into an Antielement Design Artifact. Automatically preserves rendered DOM, stylesheets, SVG/charts, images, semantic data-dc-id anchors, and React dev component source hints; compiles and statically inlines the linked workspace Tailwind CSS; creates a locked baseline frame plus an editable 1:1 proposal clone by default; and returns a compact structural outline so you can surgically edit target regions with patch_artifact_element instead of hand-copying existing UI.',
+      inputSchema: {
+        projectId: z.string().min(1),
+        artifactId: z.string().min(1).describe('Artifact ID to create or overwrite with the captured canvas'),
+        url: z.string().url().describe('Live page URL to capture (e.g. http://127.0.0.1:5173/dashboard)'),
+        title: z.string().optional().describe('Optional Artifact title'),
+        description: z.string().optional().describe('Optional Artifact description'),
+        frameId: z.string().optional().describe('Baseline frame ID (default: "baseline")'),
+        frameTitle: z.string().optional().describe('Baseline frame display title'),
+        frameNote: z.string().optional().describe('Baseline frame subtitle note'),
+        createProposalFrame: z
+          .boolean()
+          .optional()
+          .describe('Clone an editable 1:1 proposal frame beside the baseline (default: true)'),
+        proposalFrameId: z.string().optional().describe('Editable proposal frame ID (default: "proposal")'),
+        proposalFrameTitle: z.string().optional().describe('Editable proposal frame title'),
+        proposalFrameNote: z.string().optional().describe('Editable proposal frame note'),
+        lockBaseline: z
+          .boolean()
+          .optional()
+          .describe('Automatically lock the baseline frame when createProposalFrame is true (default: true)'),
+        width: z.number().int().min(320).max(3840).optional().describe('Viewport width in px (default: 1440)'),
+        height: z.number().int().min(400).max(4000).optional().describe('Viewport height in px (default: 900)'),
+        selector: z.string().optional().describe('Optional CSS selector to capture a specific region instead of full body'),
+        waitForSelector: z.string().optional().describe('Optional CSS selector to wait for before capturing'),
+        waitMs: z.number().int().min(0).max(15000).optional().describe('Extra settle delay in ms after load (default: 600)'),
+        cdpUrl: z
+          .string()
+          .optional()
+          .describe('Optional existing Chrome/Edge CDP endpoint (e.g. http://127.0.0.1:9222) to reuse an authenticated browser session'),
+        cookies: z
+          .array(
+            z.object({
+              name: z.string().min(1),
+              value: z.string(),
+              domain: z.string().optional(),
+              path: z.string().optional(),
+              url: z.string().optional(),
+            }),
+          )
+          .optional()
+          .describe('Optional cookies to inject before navigation'),
+        headers: z.record(z.string()).optional().describe('Optional extra HTTP headers (e.g. Authorization)'),
+        localStorage: z
+          .record(z.string())
+          .optional()
+          .describe('Optional localStorage entries to seed before page scripts run'),
+        mockRoutes: z
+          .array(
+            z.object({
+              urlPattern: z
+                .string()
+                .min(1)
+                .describe('Glob (with *) or substring matched against request URL, e.g. "*/api/venues*"'),
+              method: z.string().optional().describe('Optional HTTP method filter (e.g. GET, POST)'),
+              status: z.number().int().min(100).max(599).optional().describe('HTTP status code (default: 200)'),
+              contentType: z.string().optional().describe('Optional Content-Type header'),
+              headers: z.record(z.string()).optional().describe('Optional extra response headers'),
+              body: z
+                .unknown()
+                .describe('JSON-serializable object/array or string response body (can use real dev-DB data or synthetic mock data)'),
+            }),
+          )
+          .optional()
+          .describe('Optional CDP network-level API mocks fulfilled before rendering (enables login-free capture using real dev-DB samples or synthetic data)'),
+        allowAuthPage: z
+          .boolean()
+          .optional()
+          .describe('When false (default), abort and return authRequired: true if a non-login URL redirected to a login gate'),
+        excludeSelectors: z
+          .array(z.string())
+          .optional()
+          .describe('Optional extra CSS selectors to strip from the captured DOM'),
+        compileTailwind: z
+          .boolean()
+          .optional()
+          .describe('Compile & statically inline workspace Tailwind CSS on capture (default: true)'),
+      },
+    },
+    ({ projectId, artifactId, ...input }) =>
+      runTool(async () => {
+        const result = await proxy.captureLivePage(projectId, artifactId, input);
+        const unmocked = result.networkDiagnostics?.unmockedApiRequests ?? [];
+        const failed = result.networkDiagnostics?.failedRequests ?? [];
+        const diagApiList = (unmocked.length > 0 ? unmocked : failed)
+          .slice(0, 8)
+          .map((r) => `${r.method} ${r.url}${r.reason ? ` (${r.reason})` : 'status' in r && r.status ? ` (HTTP ${r.status})` : ''}`);
+        const diagNote =
+          diagApiList.length > 0
+            ? ` Unmocked/failed API requests observed: ${diagApiList.join('; ')}.`
+            : '';
+        if (result.authRequired) {
+          return toolSuccess(
+            `Capture stopped at an authentication gate (${result.authReason ?? result.capturedUrl}).${diagNote} Options: (1) re-run capture_live_page with mockRoutes + localStorage seeded from dev-DB real data or synthetic types (no login needed), (2) ask the user to capture from their already-logged-in browser via /capture-client.js or cdpUrl, or (3) pass allowAuthPage: true if you intentionally want the login screen.`,
+            { ...result },
+          );
+        }
+        const twStatus = result.tailwindCompiled
+          ? `Workspace Tailwind compiled (${result.tailwindCssPath})`
+          : 'Captured CSS inlined';
+        const frameSummary = result.proposalFrameId
+          ? `baseline="${result.baselineFrameId}"${result.baselineLocked ? ' (locked)' : ''} + editable proposal="${result.proposalFrameId}"`
+          : `frame="${result.baselineFrameId}"`;
+        const nodeCount = (result.outline?.frames ?? []).reduce((acc, f) => acc + f.nodes.length, 0);
+        const mockNote = result.mockedRequestCount
+          ? `; mocked ${result.mockedRequestCount} API call(s)`
+          : '';
+        return toolSuccess(
+          `Captured "${result.capturedUrl}" into "${projectId}/${artifactId}" (${frameSummary}; ${twStatus}${mockNote}; ${nodeCount} top-level data-dc-id regions).${diagNote} Use inspect_artifact_outline to locate/read target regions and patch_artifact_element to edit surgically.`,
+          { ...result },
+        );
+      }),
+  );
+
+  server.registerTool(
+    'inspect_artifact_outline',
+    {
+      title: 'Inspect Artifact Outline & Target Element',
+      description:
+        'Return a compact structural outline of frames and data-dc-id regions (with data-ae-source component hints, classes, text previews, and lock status) without dumping the full raw HTML. Pass query to filter regions by keyword/component/dcId, or pass dcId to read the exact outerHtml/innerHtml of a single target element before calling patch_artifact_element.',
+      inputSchema: {
+        projectId: z.string().min(1),
+        artifactId: z.string().min(1),
+        frameId: z.string().optional().describe('Optional frame ID filter (e.g. "proposal")'),
+        dcId: z
+          .string()
+          .optional()
+          .describe('Optional data-dc-id to retrieve the exact outerHtml and innerHtml of that single element'),
+        query: z
+          .string()
+          .optional()
+          .describe('Optional case-insensitive keyword filter matching dcId, source component, classes, or text preview'),
+        maxDepth: z
+          .number()
+          .int()
+          .min(1)
+          .max(10)
+          .optional()
+          .describe('Max outline nesting depth (default: 3, or 8 when query is set)'),
+      },
+    },
+    ({ projectId, artifactId, frameId, dcId, query, maxDepth }) =>
+      runTool(async () => {
+        const outline = await proxy.getArtifactOutline(projectId, artifactId, {
+          frameId,
+          dcId,
+          query,
+          maxDepth,
+        });
+        const summary = outline.element
+          ? `Inspected element "${outline.element.dcId}" (<${outline.element.tag}>) in "${outline.element.frameId}" (${outline.element.outerHtml.length} chars${outline.element.source ? `, source: ${outline.element.source}` : ''}).`
+          : `Artifact "${artifactId}" has ${outline.frames.length} frame(s), total ${outline.totalHtmlBytes} bytes (workspace Tailwind: ${outline.tailwindCompiled ? 'compiled' : 'off'}).`;
+        return toolSuccess(summary, { ...outline });
+      }),
+  );
+
+  server.registerTool(
+    'patch_artifact_element',
+    {
+      title: 'Surgically Patch Element by data-dc-id',
+      description:
+        'Surgically replace, update, insert around, or remove a single [data-dc-id] element inside an unlocked [data-ae-frame] without touching surrounding DOM or locked sibling frames. Automatically preserves user manual styleOverrides and recompiles + statically inlines the linked workspace Tailwind CSS so any Tailwind utility classes you write render accurately.',
+      inputSchema: {
+        projectId: z.string().min(1),
+        artifactId: z.string().min(1),
+        frameId: z.string().min(1).describe('Target unlocked [data-ae-frame] ID (e.g. "proposal")'),
+        dcId: z.string().min(1).describe('Target element data-dc-id inside the frame'),
+        mode: z
+          .enum([
+            'replace_inner',
+            'replace_outer',
+            'insert_before',
+            'insert_after',
+            'append',
+            'prepend',
+            'remove',
+          ])
+          .optional()
+          .describe('Patch operation mode (default: "replace_inner")'),
+        html: z
+          .string()
+          .optional()
+          .describe('HTML fragment to inject/replace (can use the project real Tailwind utility classes & tokens)'),
+        className: z
+          .string()
+          .optional()
+          .describe('Optional replacement class attribute for the target element itself (for replace_inner/append/prepend or class-only updates)'),
+        preserveStyleOverrides: z
+          .boolean()
+          .optional()
+          .describe('Preserve existing user manual styleOverrides (default: true)'),
+        compileTailwind: z
+          .boolean()
+          .optional()
+          .describe('Compile & statically inline workspace Tailwind CSS (defaults to auto)'),
+      },
+    },
+    ({ projectId, artifactId, frameId, dcId, ...input }) =>
+      runTool(async () => {
+        const effectiveMode = input.mode ?? 'replace_inner';
+        const trimmedHtml = typeof input.html === 'string' ? input.html.trim() : '';
+        if (
+          (effectiveMode === 'replace_outer' ||
+            effectiveMode === 'insert_before' ||
+            effectiveMode === 'insert_after' ||
+            effectiveMode === 'append' ||
+            effectiveMode === 'prepend') &&
+          !trimmedHtml
+        ) {
+          throw new Error(
+            `patch_artifact_element mode "${effectiveMode}" requires a non-empty "html" fragment (use mode "remove" to delete an element).`,
+          );
+        }
+        if (
+          effectiveMode === 'replace_inner' &&
+          input.html === undefined &&
+          input.className === undefined
+        ) {
+          throw new Error(
+            'patch_artifact_element mode "replace_inner" requires "html" and/or "className".',
+          );
+        }
+        const result = await proxy.patchArtifactElement(projectId, artifactId, frameId, dcId, input);
+        const twNote = result.tailwindCompiled ? ' [Workspace Tailwind recompiled & inlined]' : '';
+        return toolSuccess(
+          `Patched element "${result.dcId}" (${result.mode}) in frame "${result.frameId}" of "${artifactId}"${twNote}.`,
           { projectId, artifactId, ...result },
         );
       }),
@@ -881,14 +1221,199 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
   );
 
   server.registerTool(
+    'prepare_font_grid',
+    {
+      title: 'Prepare Aligned Skeleton Grid for Custom AI Display Font',
+      description:
+        'Render an aligned cyan/pink glyph grid PNG + GridSpec + copyright-safe prompt template from a built-in SIL OFL skeleton (or an audited custom font path) for AI display font redesign (English A-Z / a-z / digits or 8-16 character Chinese Hero subsets). Blocks commercial-risk custom font skeletons unless allowCommercialRisk is explicitly confirmed.',
+      inputSchema: {
+        projectId: z.string().min(1),
+        jobId: z
+          .string()
+          .optional()
+          .describe('Optional safe job identifier (auto-generated if omitted)'),
+        skeletonPreset: z
+          .enum([
+            'inter-bold',
+            'space-grotesk-bold',
+            'plus-jakarta-sans-bold',
+            'playfair-display-bold',
+            'instrument-serif',
+          ])
+          .optional()
+          .describe('Built-in SIL OFL open-source skeleton preset (default: inter-bold)'),
+        fontPath: z
+          .string()
+          .optional()
+          .describe('Optional local path to a .ttf/.otf/.woff/.woff2/.ttc skeleton font (audited for commercial copyright risk)'),
+        ttcIndex: z.number().int().min(0).optional().describe('Optional face index inside a .ttc collection'),
+        weight: z.number().min(100).max(900).optional().describe('Optional variable font weight axis coordinate (default: 700)'),
+        charsetPreset: z
+          .enum(['latin-upper', 'latin-lower', 'digits-punct'])
+          .optional()
+          .describe('Preset character grid when customText is omitted (default: latin-upper = A-Z & !)'),
+        customText: z
+          .string()
+          .optional()
+          .describe('Custom Hero headline characters (deduplicated automatically; up to 16 CJK chars per 1:1 4x4 batch or 28 Latin chars per 3:2 7x4 batch)'),
+        mode: z.enum(['latin', 'cjk']).optional().describe('Optional explicit grid mode (auto-inferred from characters when omitted)'),
+        styleBrief: z
+          .string()
+          .optional()
+          .describe('Abstract typographic style direction (do NOT name trademarked commercial fonts)'),
+        allowCommercialRisk: z
+          .boolean()
+          .optional()
+          .describe('Only set true after explicitly warning the user and receiving confirmation for a commercial-risk custom fontPath'),
+      },
+    },
+    ({
+      projectId,
+      jobId,
+      skeletonPreset,
+      fontPath,
+      ttcIndex,
+      weight,
+      charsetPreset,
+      customText,
+      mode,
+      styleBrief,
+      allowCommercialRisk,
+    }) =>
+      runTool(async () => {
+        const result = await proxy.prepareFontGrid(projectId, {
+          jobId,
+          skeletonPreset,
+          fontPath,
+          ttcIndex,
+          weight,
+          charsetPreset,
+          customText,
+          mode,
+          styleBrief,
+          allowCommercialRisk,
+        });
+        return toolSuccess(
+          `Prepared ${result.mode.toUpperCase()} font grid (${result.chars.length} glyphs, ${result.aspectRatio}) for job "${result.jobId}" at ${result.gridInputPath}. License audit: ${result.licenseAudit.status} (${result.licenseAudit.fullName}).`,
+          { ...result },
+        );
+      }),
+  );
+
+  server.registerTool(
+    'compile_font_from_grid',
+    {
+      title: 'Compile Custom Display Font (TTF + WOFF2) from Generated Grid Image',
+      description:
+        'Slice and sub-pixel vectorize a generated glyph grid image (PNG/JPEG from Nano Banana 3 or any compatible image editor) into real installable .ttf + lightweight .woff2 + LICENSE-OFL-DERIVED.txt, and auto-inject it into the Antielement workspace for immediate live canvas use and FontPicker export.',
+      inputSchema: {
+        projectId: z.string().min(1),
+        jobId: z.string().min(1).describe('jobId returned by prepare_font_grid'),
+        familyName: z.string().min(1).describe('Original CSS font-family name for the compiled typeface (never reuse a commercial trademark or upstream OFL reserved font name)'),
+        styleName: z.string().optional().describe('Optional style subfamily name (e.g. "Regular", "Medium", "Bold", "Bold Italic"; default: "Regular")'),
+        weightClass: z.number().int().min(100).max(900).optional().describe('Optional explicit OpenType weight class (100..900; inferred from styleName when omitted)'),
+        gridImagePath: z
+          .string()
+          .optional()
+          .describe('Absolute local path to the generated grid PNG/JPEG image'),
+        gridImageBase64: z
+          .string()
+          .optional()
+          .describe('Optional base64-encoded PNG/JPEG image payload (alternative to gridImagePath)'),
+        scope: z
+          .enum(['project', 'artifact'])
+          .optional()
+          .describe('Workspace injection scope (default: "project", shared across Antigravity and Codex)'),
+        artifactId: z.string().optional().describe('Required when scope is "artifact"'),
+        fontId: z.string().optional().describe('Optional stable fontId for in-place refinement updates'),
+        mergeMode: z
+          .enum(['auto', 'merge', 'replace'])
+          .optional()
+          .describe('Multi-batch behavior: "auto" (default) preserves glyphs outside the current batch (merging disjoint batches and keeping other batches intact when retrying/refining one batch); "merge" always requires and merges into existing glyphs; "replace" clears and replaces the entire font'),
+        label: z.string().optional().describe('Optional short badge/label shown in FontPicker'),
+        fallback: z
+          .enum(['sans-serif', 'serif', 'monospace', 'cursive', 'fantasy', 'system-ui'])
+          .optional()
+          .describe('Generic CSS fallback family'),
+        note: z.string().optional().describe('Optional designer note shown in FontPicker'),
+        styleSummary: z.string().optional().describe('Abstract style description recorded in LICENSE-OFL-DERIVED.txt'),
+        autoInject: z
+          .boolean()
+          .optional()
+          .describe('Whether to immediately inject the compiled .woff2 into the workspace (default: true)'),
+        mapLowercaseToUppercase: z
+          .boolean()
+          .optional()
+          .describe('For all-caps Latin display fonts, map lowercase a-z -> A-Z so mixed-case text has zero tofu boxes (default: true for latin-upper)'),
+        synthesizePunctuation: z
+          .boolean()
+          .optional()
+          .describe('Synthesize matching geometric punctuation (. , : - – ·) if not in the grid (default: true)'),
+      },
+    },
+    ({
+      projectId,
+      jobId,
+      familyName,
+      styleName,
+      weightClass,
+      gridImagePath,
+      gridImageBase64,
+      scope,
+      artifactId,
+      fontId,
+      mergeMode,
+      label,
+      fallback,
+      note,
+      styleSummary,
+      autoInject,
+      mapLowercaseToUppercase,
+      synthesizePunctuation,
+    }) =>
+      runTool(async () => {
+        const result = await proxy.compileFontFromGrid(projectId, {
+          jobId,
+          familyName,
+          styleName,
+          weightClass,
+          gridImagePath,
+          gridImageBase64,
+          scope,
+          artifactId,
+          fontId,
+          mergeMode,
+          label,
+          fallback,
+          note,
+          styleSummary,
+          autoInject,
+          mapLowercaseToUppercase,
+          synthesizePunctuation,
+        });
+        const warnNote =
+          result.warnings.length > 0 ? ` Warnings: ${result.warnings.join(' | ')}` : '';
+        const mergeNote = result.mergedWithPrevious ? ', merged with previous batch' : '';
+        return toolSuccess(
+          `Compiled "${result.familyName} ${result.styleName}" (${result.coveredChars.length} glyphs${mergeNote}, TTF ${Math.round(result.ttfBytes / 1024)} KB, WOFF2 ${Math.round(result.woff2Bytes / 1024)} KB, alignment: ${result.alignmentMethod}, maxDrift: ${result.maxLineDriftPx}px)${result.autoInjected ? ` and injected into ${result.scope ?? 'project'} workspace` : ''}.${warnNote}`,
+          { ...result },
+        );
+      }),
+  );
+
+  server.registerTool(
     'open_studio_pane',
     {
       title: 'Antielement Studio',
       description:
-        'Open the Antielement Studio side pane to preview artifacts and send open canvas comments directly back into the active conversation.',
+        'Open the Antielement Studio side pane / thread tab (supported in Antigravity sidebar and ChatGPT / Codex thread & global panels) to switch projects and artifacts, jump to the Electron desktop canvas, and send pinned canvas comments directly back into the active conversation.',
       inputSchema: {
         projectId: z.string().optional(),
         artifactId: z.string().optional(),
+      },
+      annotations: {
+        title: 'Antielement Studio',
+        readOnlyHint: true,
       },
       _meta: {
         ui: {
@@ -899,6 +1424,9 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
             { type: 'aux_pane', title: 'Antielement Studio' },
             { type: 'global', title: 'Antielement Studio' },
           ],
+        },
+        'openai/ui': {
+          entrypoints: [{ type: 'thread' }, { type: 'global' }],
         },
       },
     },

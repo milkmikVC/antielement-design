@@ -1,12 +1,43 @@
 import type { BuiltinFontDefinition } from './builtinFonts.js';
 import type { SupportedLocale } from './i18n.js';
 
+export type DaemonRunMode = 'desktop-packaged' | 'desktop-dev' | 'standalone';
+
 export interface DaemonInfo {
   pid: number;
   port: number;
   host: string;
   startedAt: string;
   version: string;
+  /** Per-session loopback token used by the local Electron Desktop renderer to authenticate even under `file://` (`Origin: null`). */
+  sessionToken?: string;
+  instanceId?: string;
+  protocolVersion?: number;
+  mode?: DaemonRunMode;
+}
+
+export type DaemonOwnership = 'owned' | 'shared' | 'legacy' | 'disconnected';
+
+export interface DaemonMcpClientEntry {
+  host: AiHostId;
+  instanceId: string;
+  pid: number | null;
+  version: string | null;
+  lastSeenAt: string;
+}
+
+export interface DaemonDiagnostics {
+  ownership: DaemonOwnership;
+  pid: number | null;
+  port: number | null;
+  version: string | null;
+  protocolVersion: number | null;
+  expectedProtocolVersion: number;
+  mode: DaemonRunMode | null;
+  instanceId: string | null;
+  startedAt: string | null;
+  protocolOutdated: boolean;
+  activeMcpClients: DaemonMcpClientEntry[];
 }
 
 export type ArtifactKind = 'design' | 'design-system';
@@ -35,14 +66,39 @@ export interface ArchiveArtifactResult {
   savedBytes: number;
 }
 
+export interface LinkedWorkspaceEntry {
+  path: string;
+  /** Canonical shared `.git` directory resolved from `path` (matches main repo + all Git worktrees). */
+  gitCommonDir?: string;
+  /** Main Git repository root resolved from `gitCommonDir` (fallback if a bound worktree is deleted). */
+  gitRepoRoot?: string;
+}
+
 export interface ProjectManifest {
   id: string;
   name: string;
+  /** Primary linked workspace path (mirrored from `workspaces[0].path` for backwards compatibility). */
   workspacePath?: string;
+  /** Canonical shared `.git` directory resolved from `workspacePath` (matches main repo + all Git worktrees). */
+  gitCommonDir?: string;
+  /** Main Git repository root resolved from `gitCommonDir` (fallback if a bound worktree is deleted). */
+  gitRepoRoot?: string;
+  /** All code repositories linked to this design project (supports multi-repo + Git worktrees). */
+  workspaces?: LinkedWorkspaceEntry[];
+  tailwindCssPath?: string;
   designSystemLocked?: boolean;
   createdAt: string;
   updatedAt: string;
   artifacts: ArtifactMeta[];
+}
+
+export type WorkspaceMatchReason = 'exact' | 'git-worktree' | 'subdir';
+
+export interface WorkspaceMatchResult {
+  projectId: string;
+  reason: WorkspaceMatchReason;
+  matchedPath: string;
+  gitRepoRoot?: string;
 }
 
 export interface LockedElementEntry {
@@ -66,6 +122,7 @@ export interface PatchArtifactFrameInput {
   height?: number;
   createIfMissing?: boolean;
   preserveStyleOverrides?: boolean;
+  compileTailwind?: boolean;
 }
 
 export interface StyleOverrideRule {
@@ -99,14 +156,24 @@ export type EditModeMessage =
   | { type: '__deactivate_edit_mode' }
   | { type: '__edit_mode_set_keys'; edits: Record<string, unknown> };
 
-export type AntigravityConnectionState =
+export type AiHostId = 'antigravity' | 'codex';
+
+export type AiHostConnectionState =
   | 'not-installed'
   | 'disabled'
   | 'needs-restart'
+  | 'configured'
   | 'connected';
 
-export interface AntigravityIntegrationStatus {
-  state: AntigravityConnectionState;
+export interface DaemonMcpHostStatus {
+  connected: boolean;
+  lastSeenAt: string | null;
+  activeCount: number;
+}
+
+export interface AiHostIntegrationStatus {
+  host: AiHostId;
+  state: AiHostConnectionState;
   pluginInstalled: boolean;
   pluginDisabled: boolean;
   pluginInstallPath: string;
@@ -120,7 +187,17 @@ export interface AntigravityIntegrationStatus {
   mcpLastSeenAt: string | null;
   mcpVerificationSource?: 'heartbeat' | 'process-probe' | 'none';
   mcpProcessPid?: number | null;
+  /** Resolved host CLI binary path (e.g. bundled ChatGPT.app codex CLI or PATH codex). */
+  cliPath?: string | null;
+  /** Local plugin marketplace directory path when installed via marketplace (Codex). */
+  marketplacePath?: string | null;
+  /** Qualified plugin identifier when registered in a marketplace (e.g. antielement-design@antielement-design). */
+  pluginId?: string | null;
+  /** Whether a staged local marketplace exists even if not yet enabled inside Codex. */
+  marketplaceRegistered?: boolean;
 }
+
+export type AiHostsIntegrationStatus = Record<AiHostId, AiHostIntegrationStatus>;
 
 export type AppUpdateStatusKind =
   | 'idle'
@@ -177,9 +254,19 @@ export interface AppUpdateActionResult {
 
 export interface PluginInstallResult {
   ok: boolean;
-  mode?: 'copied' | 'symlink-preserved';
+  host: AiHostId;
+  mode?: 'copied' | 'symlink-preserved' | 'codex-cli' | 'codex-marketplace-staged';
   installPath?: string;
-  antigravity?: AntigravityIntegrationStatus;
+  marketplacePath?: string;
+  status?: AiHostIntegrationStatus;
+  hosts?: AiHostsIntegrationStatus;
+  error?: string;
+}
+
+export interface PluginUninstallResult {
+  ok: boolean;
+  host: AiHostId;
+  hosts?: AiHostsIntegrationStatus;
   error?: string;
 }
 
@@ -204,8 +291,9 @@ export type DaemonWsEvent =
       scope: 'project' | 'artifact';
       updatedAt: string;
     }
-  | { type: 'mcp.connected'; lastSeenAt: string }
-  | { type: 'mcp.disconnected' }
+  | { type: 'mcp.connected'; lastSeenAt: string; host?: AiHostId }
+  | { type: 'mcp.disconnected'; host?: AiHostId; activeHosts?: AiHostId[] }
+  | { type: 'daemon.replacing'; reason: string; replacedByVersion?: string }
   | {
       type: 'agent.activity';
       activity: AgentActivityState | null;
@@ -226,12 +314,16 @@ export interface CreateProjectInput {
   id: string;
   name: string;
   workspacePath?: string;
+  workspacePaths?: string[];
+  tailwindCssPath?: string;
   designSystem?: string;
 }
 
 export interface UpdateProjectInput {
   name?: string;
   workspacePath?: string | null;
+  workspacePaths?: string[] | null;
+  tailwindCssPath?: string | null;
   designSystemLocked?: boolean;
 }
 
@@ -244,6 +336,9 @@ export interface UpsertArtifactInput {
   designSystemId?: string | null;
   html: string;
   preserveStyleOverrides?: boolean;
+  compileTailwind?: boolean;
+  /** Optional optimistic concurrency check: rejects with 409 VERSION_CONFLICT if disk updatedAt differs. */
+  expectedUpdatedAt?: string;
 }
 
 export interface UpdateArtifactMetaInput {
@@ -532,8 +627,10 @@ export interface ArtifactDetail {
 export interface DesktopStatusSnapshot {
   state: 'connected' | 'disconnected' | 'error';
   daemonInfo?: DaemonInfo;
+  diagnostics?: DaemonDiagnostics;
+  restarted?: boolean;
   projects: ProjectManifest[];
-  antigravity?: AntigravityIntegrationStatus;
+  hosts?: AiHostsIntegrationStatus;
   error?: string;
 }
 
@@ -541,7 +638,16 @@ export type StudioActiveView = 'home' | 'canvas' | 'full-window';
 
 export interface StudioSettings {
   locale?: SupportedLocale;
+  /** Canonical workspace directories explicitly authorized by the user in Desktop to run workspace Tailwind CSS compilation. */
+  trustedWorkspaces?: string[];
+  /** Canonical workspace subdirectories explicitly revoked/denied by the user (overrides inherited parent trust). */
+  deniedWorkspaces?: string[];
   updatedAt?: string;
+}
+
+export interface WorkspaceTrustState {
+  trustedWorkspaces: string[];
+  deniedWorkspaces: string[];
 }
 
 export interface ActiveStudioContext {
@@ -586,6 +692,7 @@ export interface AgentActivityState {
   projectId: string;
   artifactId?: string | null;
   frameId?: string | null;
+  host?: AiHostId;
   phase: AgentActivityPhase;
   message?: string;
   operation?: string;
@@ -598,6 +705,7 @@ export interface SetAgentActivityRequest {
   projectId: string;
   artifactId?: string | null;
   frameId?: string | null;
+  host?: AiHostId;
   phase: AgentActivityPhase | 'idle';
   message?: string;
   operation?: string;
@@ -694,6 +802,32 @@ export type WorkspaceFontFallback =
   | 'fantasy'
   | 'system-ui';
 
+export interface WorkspaceFontForgeSource {
+  fontFamily: string;
+  fullName: string;
+  licenseStatus: 'open-source' | 'commercial-risk' | 'unknown';
+  detectedLicense?: string | null;
+  copyright?: string | null;
+  licenseURL?: string | null;
+}
+
+export interface WorkspaceFontForgeMeta {
+  jobId: string;
+  revision?: string;
+  mode: 'latin' | 'cjk';
+  styleName?: string;
+  coveredChars: string[];
+  charsetSummary: string;
+  skeletonFamily: string;
+  licenseStatus: 'open-source' | 'commercial-risk' | 'unknown';
+  skeletonSources?: WorkspaceFontForgeSource[];
+  generatedByHost?: AiHostId;
+  ttfFile?: string;
+  licenseFile?: string;
+  glyphsFile?: string;
+  styleSummary?: string;
+}
+
 export interface WorkspaceFontEntry {
   id: string;
   family: string;
@@ -710,6 +844,7 @@ export interface WorkspaceFontEntry {
   unicodeRange?: string;
   cssUrl?: string;
   fileUrl?: string;
+  forge?: WorkspaceFontForgeMeta;
   createdAt: string;
   updatedAt: string;
 }
@@ -730,6 +865,7 @@ export interface InjectFontInput {
   weight?: string;
   style?: string;
   unicodeRange?: string;
+  forge?: WorkspaceFontForgeMeta;
 }
 
 export interface InjectFontsRequest {
@@ -753,4 +889,308 @@ export interface InjectFontsResult {
   injected: WorkspaceFontEntry[];
   fonts: WorkspaceFontEntry[];
   updatedAt: string;
+}
+
+export interface CaptureCookieInput {
+  name: string;
+  value: string;
+  domain?: string;
+  path?: string;
+  url?: string;
+}
+
+export interface CaptureMockRouteInput {
+  /** Glob or substring matched against request URL (e.g. "* /api/auth/me*", "http://127.0.0.1:29316/api/venues*") */
+  urlPattern: string;
+  /** Optional HTTP method filter (e.g. "GET", "POST"); defaults to matching any non-OPTIONS method */
+  method?: string;
+  /** HTTP status code to return (default: 200) */
+  status?: number;
+  /** Content-Type header (default: "application/json; charset=utf-8" for objects/arrays, "text/plain; charset=utf-8" for strings) */
+  contentType?: string;
+  /** Optional extra response headers */
+  headers?: Record<string, string>;
+  /** JSON-serializable payload or raw string body */
+  body?: unknown;
+}
+
+export interface CaptureLivePageInput {
+  url: string;
+  title?: string;
+  description?: string;
+  frameId?: string;
+  frameTitle?: string;
+  frameNote?: string;
+  createProposalFrame?: boolean;
+  proposalFrameId?: string;
+  proposalFrameTitle?: string;
+  proposalFrameNote?: string;
+  lockBaseline?: boolean;
+  width?: number;
+  height?: number;
+  selector?: string;
+  waitForSelector?: string;
+  waitMs?: number;
+  cdpUrl?: string;
+  cookies?: CaptureCookieInput[];
+  headers?: Record<string, string>;
+  localStorage?: Record<string, string>;
+  /** Optional network-level API mocks fulfilled via CDP Fetch (works with dev DB real data or synthetic data without logging in) */
+  mockRoutes?: CaptureMockRouteInput[];
+  /** When false (default), abort before writing if a non-login URL redirected to a login/auth gate and return authRequired: true */
+  allowAuthPage?: boolean;
+  excludeSelectors?: string[];
+  compileTailwind?: boolean;
+  onConflict?: 'overwrite' | 'unique' | 'error';
+}
+
+export interface CaptureSnapshotPayload {
+  pageTitle: string;
+  finalUrl: string;
+  viewportWidth: number;
+  viewportHeight: number;
+  scrollHeight: number;
+  htmlClass?: string;
+  htmlStyle?: string;
+  bodyClass?: string;
+  bodyStyle?: string;
+  bodyComputed?: {
+    backgroundColor: string;
+    color: string;
+    fontFamily: string;
+    fontSize: string;
+    lineHeight: string;
+  };
+  capturedCss: string;
+  externalStylesheetUrls?: string[];
+  rootHtml: string;
+  dcIdCount?: number;
+  sourceMappedCount?: number;
+  warnings?: string[];
+  hasPasswordForm?: boolean;
+}
+
+export interface CaptureSnapshotInput {
+  snapshot: CaptureSnapshotPayload;
+  title?: string;
+  description?: string;
+  frameId?: string;
+  frameTitle?: string;
+  frameNote?: string;
+  createProposalFrame?: boolean;
+  proposalFrameId?: string;
+  proposalFrameTitle?: string;
+  proposalFrameNote?: string;
+  lockBaseline?: boolean;
+  width?: number;
+  height?: number;
+  compileTailwind?: boolean;
+  openInStudio?: boolean;
+  /** How to handle an existing artifact with the same ID: 'overwrite' (default, enforces locks), 'unique' (auto-suffix -2, -3), or 'error' (409). */
+  onConflict?: 'overwrite' | 'unique' | 'error';
+}
+
+export interface ArtifactOutlineNode {
+  dcId: string;
+  tag: string;
+  source?: string;
+  classes?: string;
+  textPreview?: string;
+  childCount: number;
+  htmlBytes: number;
+  locked?: boolean;
+  children?: ArtifactOutlineNode[];
+}
+
+export interface ArtifactFrameOutline {
+  frameId: string;
+  title: string;
+  note?: string;
+  width: number;
+  height: number;
+  locked: boolean;
+  capturedFrom?: string;
+  htmlBytes: number;
+  nodes: ArtifactOutlineNode[];
+}
+
+export interface ArtifactOutlineResponse {
+  projectId: string;
+  artifactId: string;
+  title: string;
+  locked: boolean;
+  tailwindCompiled: boolean;
+  tailwindCssPath?: string | null;
+  totalHtmlBytes: number;
+  frames: ArtifactFrameOutline[];
+  element?: {
+    frameId: string;
+    dcId: string;
+    tag: string;
+    source?: string;
+    locked: boolean;
+    outerHtml: string;
+    innerHtml: string;
+  };
+}
+
+export type ElementPatchMode =
+  | 'replace_inner'
+  | 'replace_outer'
+  | 'insert_before'
+  | 'insert_after'
+  | 'append'
+  | 'prepend'
+  | 'remove';
+
+export interface PatchArtifactElementInput {
+  mode?: ElementPatchMode;
+  html?: string;
+  className?: string;
+  preserveStyleOverrides?: boolean;
+  compileTailwind?: boolean;
+}
+
+export interface CaptureLivePageResult {
+  projectId: string;
+  artifactId: string;
+  /** True when target URL hit a login/auth gate and allowAuthPage was not set; artifact was NOT overwritten */
+  authRequired?: boolean;
+  authReason?: string;
+  requestedUrl?: string;
+  mockedRequestCount?: number;
+  networkDiagnostics?: {
+    failedRequests: Array<{ method: string; url: string; reason: string }>;
+    unmockedApiRequests?: Array<{
+      method: string;
+      url: string;
+      status?: number;
+      reason?: string;
+    }>;
+    pageErrors: string[];
+  };
+  meta?: ArtifactMeta;
+  capturedUrl: string;
+  pageTitle: string;
+  baselineFrameId?: string;
+  proposalFrameId?: string;
+  baselineLocked?: boolean;
+  tailwindCompiled?: boolean;
+  tailwindCssPath?: string | null;
+  warnings: string[];
+  outline?: ArtifactOutlineResponse;
+}
+
+export type FontForgeSkeletonPreset =
+  | 'inter-bold'
+  | 'space-grotesk-bold'
+  | 'plus-jakarta-sans-bold'
+  | 'playfair-display-bold'
+  | 'instrument-serif';
+
+export type FontForgeCharsetPreset = 'latin-upper' | 'latin-lower' | 'digits-punct';
+
+export interface FontForgeLicenseAuditSummary {
+  status: 'open-source' | 'commercial-risk' | 'unknown';
+  fontFamily: string;
+  fullName: string;
+  detectedLicense: string | null;
+  copyright: string | null;
+  licenseURL: string | null;
+  manufacturer: string | null;
+  warnings: string[];
+  recommendedAction: string;
+}
+
+export interface PrepareFontGridRequest {
+  jobId?: string;
+  skeletonPreset?: FontForgeSkeletonPreset;
+  fontPath?: string;
+  ttcIndex?: number;
+  weight?: number;
+  charsetPreset?: FontForgeCharsetPreset;
+  customText?: string;
+  mode?: 'latin' | 'cjk';
+  styleBrief?: string;
+  allowCommercialRisk?: boolean;
+}
+
+export interface PrepareFontGridResult {
+  projectId: string;
+  jobId: string;
+  mode: 'latin' | 'cjk';
+  aspectRatio: '3:2' | '1:1';
+  chars: string[];
+  gridInputPath: string;
+  gridSpecPath: string;
+  promptPath: string;
+  promptTemplate: string;
+  missingSkeletonChars: string[];
+  licenseAudit: FontForgeLicenseAuditSummary;
+  createdAt: string;
+}
+
+export interface CompileFontFromGridRequest {
+  jobId: string;
+  familyName: string;
+  styleName?: string;
+  weightClass?: number;
+  gridImagePath?: string;
+  gridImageBase64?: string;
+  scope?: 'project' | 'artifact';
+  artifactId?: string;
+  fontId?: string;
+  mergeMode?: 'auto' | 'merge' | 'replace';
+  label?: string;
+  fallback?: WorkspaceFontFallback;
+  note?: string;
+  styleSummary?: string;
+  autoInject?: boolean;
+  mapLowercaseToUppercase?: boolean;
+  synthesizePunctuation?: boolean;
+}
+
+export interface CompileFontFromGridResult {
+  projectId: string;
+  jobId: string;
+  revision: string;
+  familyName: string;
+  styleName: string;
+  postscriptName: string;
+  weightClass: number;
+  cssStyle: 'normal' | 'italic';
+  ttfPath: string;
+  woff2Path: string;
+  licensePath: string;
+  ttfBytes: number;
+  woff2Bytes: number;
+  coveredChars: string[];
+  missingChars: string[];
+  charsetSummary: string;
+  mergedWithPrevious: boolean;
+  alignmentMethod: 'guide-lines' | 'projection-fallback';
+  maxLineDriftPx: number;
+  warnings: string[];
+  autoInjected: boolean;
+  scope?: 'project' | 'artifact';
+  artifactId?: string;
+  injected?: WorkspaceFontEntry[];
+  fonts?: WorkspaceFontEntry[];
+  updatedAt: string;
+}
+
+export interface ExportWorkspaceFontRequest {
+  projectId: string;
+  fontId: string;
+  family: string;
+  scope: WorkspaceFontScope;
+  artifactId?: string;
+  includeFamilyStyles?: boolean;
+}
+
+export interface ExportWorkspaceFontResult {
+  ok: boolean;
+  canceled?: boolean;
+  filePath?: string;
+  error?: string;
 }

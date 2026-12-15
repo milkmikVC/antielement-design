@@ -16,8 +16,11 @@ export const paneEnMessages = {
   'pane.refreshError': 'Failed to refresh studio state.',
   'pane.emptyProjectsTitle': 'No Design Projects Yet',
   'pane.emptyProjectsDesc':
-    'Ask Antigravity to explore design options or create a starter project in the Electron studio.',
+    'Ask your AI assistant to explore design options or create a starter project in the Antielement Design desktop studio.',
   'pane.projectAndArtifact': 'Project & Artifact',
+  'pane.openDesktopCanvas': 'Open in Desktop',
+  'pane.openingDesktop': 'Opening...',
+  'pane.openDesktopFailed': 'Could not open desktop canvas.',
   'pane.projectOption': '{name} ({count} artifacts)',
   'pane.noArtifactsInProject': 'No artifacts in this project yet.',
   'pane.commentsHeading': 'Canvas Comments ({count} open)',
@@ -47,9 +50,9 @@ export const paneEnMessages = {
   'pane.cmdCommentsLabel': 'Handle Comments',
   'pane.cmdCommentsHint': 'Resolve open pins',
   'pane.cmdCommentsPromptTargeted':
-    '/design-comments {projectId} {artifactId} Inspect and resolve all open comments on "{artifactTitle}".',
+    '{cmd} {projectId} {artifactId} Inspect and resolve all open comments on "{artifactTitle}".',
   'pane.cmdCommentsPromptGeneric':
-    '/design-comments Inspect and resolve all open comments on the active Artifact.',
+    '{cmd} Inspect and resolve all open comments on the active Artifact.',
   'pane.cmdOptionsLabel': 'Explore Options',
   'pane.cmdOptionsHint': '2–3 layout directions',
   'pane.cmdOptionsPromptProject':
@@ -87,8 +90,11 @@ export const paneZhCNMessages: PaneMessages = {
   'pane.refreshError': '刷新 Studio 状态失败。',
   'pane.emptyProjectsTitle': '暂无设计项目',
   'pane.emptyProjectsDesc':
-    '可以让 Antigravity 探索设计方向，或在桌面端中创建一个示例项目。',
+    '可以在当前 AI 对话中探索设计方向，或在 Antielement Design 桌面端中创建一个示例项目。',
   'pane.projectAndArtifact': '项目与设计稿',
+  'pane.openDesktopCanvas': '在桌面端打开',
+  'pane.openingDesktop': '正在打开...',
+  'pane.openDesktopFailed': '无法打开桌面端画布。',
   'pane.projectOption': '{name}（{count} 个设计稿）',
   'pane.noArtifactsInProject': '该项目下暂无设计稿。',
   'pane.commentsHeading': '画布批注（{count} 条未处理）',
@@ -118,9 +124,9 @@ export const paneZhCNMessages: PaneMessages = {
   'pane.cmdCommentsLabel': '处理批注',
   'pane.cmdCommentsHint': '解决画布未处理批注',
   'pane.cmdCommentsPromptTargeted':
-    '/design-comments {projectId} {artifactId} 检查并处理设计稿「{artifactTitle}」上所有未解决的批注。',
+    '{cmd} {projectId} {artifactId} 检查并处理设计稿「{artifactTitle}」上所有未解决的批注。',
   'pane.cmdCommentsPromptGeneric':
-    '/design-comments 检查并处理当前活动设计稿上所有未解决的批注。',
+    '{cmd} 检查并处理当前活动设计稿上所有未解决的批注。',
   'pane.cmdOptionsLabel': '探索多方向',
   'pane.cmdOptionsHint': '生成 2–3 套布局方案',
   'pane.cmdOptionsPromptProject':

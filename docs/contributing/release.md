@@ -1,7 +1,7 @@
 # 发布与部署指南（Release & Deployment）
 
 > Status: Current
-> Last reviewed: 2026-12-09
+> Last reviewed: 2026-12-16
 > Applies to: Dual-platform CI/CD (`ci.yml` + `release.yml`), macOS & Windows packaging, GitHub Release publishing, and in-app update artifact requirements.
 
 ## 1. 日常开发 CI 与发版流程
@@ -9,6 +9,7 @@
 1. **分支与并行开发 CI（[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)）**：
    - 日常功能从 `dev` 开 worktree / 功能分支开发，合并到 `dev`（以及 `dev` 合入 `main`）均通过 PR 完成；纯文档变更（`docs/**`、`README*.md`、`LICENSE`）自动跳过 CI。
    - 每次向 `dev` 或 `main` 发起 PR 或推送时，CI 会在 **`macos-latest`** 与 **`windows-latest`** 上并行执行轻量校验（`pnpm version:check`、`pnpm build`、`pnpm typecheck`、`pnpm test`），不执行安装包打包，确保跨平台问题在合入 `dev` 前暴露。
+   - Windows 的 CI 和发版任务使用 `pnpm test --no-file-parallelism` 逐个运行测试文件，减少并发启动浏览器和 Git 进程引起的超时。macOS 保持默认并行配置。
 2. **集中编写更新日志与升级版本号（发版前在 `dev` 执行）**：
    - 功能 PR 合入 `dev` 时无需修改 `CHANGELOG.md`（避免多 worktree 冲突）。
    - 准备发版时，先在 `dev` 的 `CHANGELOG.md` `## [Unreleased]` 区块下汇总面向用户的中英双语更新说明，再运行：

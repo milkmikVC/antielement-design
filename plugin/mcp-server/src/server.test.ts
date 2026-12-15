@@ -1,13 +1,19 @@
 import fs from 'node:fs/promises';
+import http from 'node:http';
+import type net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it } from 'vitest';
-import { APP_VERSION } from '@antielement/shared';
-import { startDaemon, type DaemonInstance } from '@antielement/daemon';
-import { startDaemonPresenceHeartbeat } from './daemonProxy.js';
+import { APP_VERSION, getDaemonInfoPath } from '@antielement/shared';
+import { readDaemonControlSecret, startDaemon, type DaemonInstance } from '@antielement/daemon';
+import {
+  createDaemonProxy,
+  DaemonUnavailableError,
+  startDaemonPresenceHeartbeat,
+} from './daemonProxy.js';
 import { createStudioMcpServer, STUDIO_PANE_MIME, STUDIO_PANE_URI } from './server.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -98,6 +104,8 @@ describe('studio MCP server end-to-end', () => {
     expect(byName.has('patch_artifact_frame')).toBe(true);
     expect(byName.has('list_comments')).toBe(true);
     expect(byName.has('resolve_comment')).toBe(true);
+    expect(byName.has('prepare_font_grid')).toBe(true);
+    expect(byName.has('compile_font_from_grid')).toBe(true);
 
     const openPane = byName.get('open_studio_pane');
     expect(openPane?._meta).toMatchObject({
@@ -108,6 +116,13 @@ describe('studio MCP server end-to-end', () => {
           { type: 'global', title: 'Antielement Studio' },
         ],
       },
+      'openai/ui': {
+        entrypoints: [{ type: 'thread' }, { type: 'global' }],
+      },
+    });
+    expect(openPane?.annotations).toMatchObject({
+      title: 'Antielement Studio',
+      readOnlyHint: true,
     });
 
     for (const appTool of ['app_get_studio_state', 'app_update_comment_status']) {
@@ -120,6 +135,13 @@ describe('studio MCP server end-to-end', () => {
     expect(res.contents[0]).toMatchObject({
       uri: STUDIO_PANE_URI,
       mimeType: STUDIO_PANE_MIME,
+      _meta: {
+        ui: { prefersBorder: false },
+        'openai/ui': {
+          preferredDisplayMode: 'fullscreen',
+          availableDisplayModes: ['inline', 'fullscreen'],
+        },
+      },
     });
     const text = (res.contents[0] as { text?: string }).text ?? '';
     expect(text).toContain('Antielement Studio');
@@ -729,6 +751,105 @@ describe('studio MCP server end-to-end', () => {
     expect(afterStruct.fonts.some((f) => f.id === 'noto-serif-sc')).toBe(true);
   });
 
+  it('forges a custom display font end-to-end (prepare -> compile -> auto-inject -> export zip)', async () => {
+    const { client, baseUrl } = await setupMcpAndDaemon();
+
+    await client.callTool({
+      name: 'create_project',
+      arguments: { id: 'mcp-forge', name: 'MCP Font Forge Project' },
+    });
+
+    const prepRes = await client.callTool({
+      name: 'prepare_font_grid',
+      arguments: {
+        projectId: 'mcp-forge',
+        skeletonPreset: 'inter-bold',
+        charsetPreset: 'latin-upper',
+        styleBrief: 'Sculptural high-contrast editorial serif',
+      },
+    });
+    expect(prepRes.isError).toBeFalsy();
+    const prep = prepRes.structuredContent as {
+      jobId: string;
+      mode: string;
+      aspectRatio: string;
+      chars: string[];
+      gridInputPath: string;
+      licenseAudit: { status: string };
+    };
+    expect(prep.mode).toBe('latin');
+    expect(prep.aspectRatio).toBe('3:2');
+    expect(prep.chars).toHaveLength(28);
+    expect(prep.licenseAudit.status).toBe('open-source');
+    const gridStat = await fs.stat(prep.gridInputPath);
+    expect(gridStat.size).toBeGreaterThan(10_000);
+
+    const compileRes = await client.callTool({
+      name: 'compile_font_from_grid',
+      arguments: {
+        projectId: 'mcp-forge',
+        jobId: prep.jobId,
+        familyName: 'MCP Forged Display',
+        gridImagePath: prep.gridInputPath,
+        scope: 'project',
+        styleSummary: 'Sculptural high-contrast editorial serif',
+      },
+    });
+    expect(compileRes.isError).toBeFalsy();
+    const compiled = compileRes.structuredContent as {
+      familyName: string;
+      ttfPath: string;
+      woff2Path: string;
+      licensePath: string;
+      ttfBytes: number;
+      woff2Bytes: number;
+      autoInjected: boolean;
+      alignmentMethod: string;
+      injected: Array<{
+        id: string;
+        family: string;
+        fileUrl?: string;
+        forge?: { jobId: string; charsetSummary: string; mode: string };
+      }>;
+    };
+    expect(compiled.familyName).toBe('MCP Forged Display');
+    expect(compiled.autoInjected).toBe(true);
+    expect(compiled.alignmentMethod).toBe('guide-lines');
+    expect(compiled.ttfBytes).toBeGreaterThan(2_000);
+    expect(compiled.woff2Bytes).toBeGreaterThan(1_000);
+    expect(compiled.injected).toHaveLength(1);
+    const fontEntry = compiled.injected[0]!;
+    expect(fontEntry.forge?.jobId).toBe(prep.jobId);
+    expect(fontEntry.forge?.mode).toBe('latin');
+    expect(fontEntry.fileUrl).toContain('/fonts/files/');
+
+    // Verify cross-host list_fonts returns the forged font with forge metadata
+    const listRes = await client.callTool({
+      name: 'list_fonts',
+      arguments: { projectId: 'mcp-forge' },
+    });
+    const listStruct = listRes.structuredContent as {
+      fonts: Array<{ id: string; forge?: { jobId: string } }>;
+    };
+    expect(listStruct.fonts.some((f) => f.id === fontEntry.id && f.forge?.jobId === prep.jobId)).toBe(
+      true,
+    );
+
+    // Verify Daemon export ZIP endpoint packages .ttf + .woff2 + LICENSE-OFL-DERIVED.txt + README.txt
+    const exportHttp = await fetch(
+      `${baseUrl}/api/projects/mcp-forge/fonts/${encodeURIComponent(fontEntry.id)}/export?scope=project`,
+    );
+    expect(exportHttp.status).toBe(200);
+    expect(exportHttp.headers.get('content-type')).toBe('application/zip');
+    const zipBytes = Buffer.from(await exportHttp.arrayBuffer());
+    expect([...zipBytes.subarray(0, 4)]).toEqual([0x50, 0x4b, 0x03, 0x04]);
+    const zipAscii = zipBytes.toString('latin1');
+    expect(zipAscii).toContain('mcp-forged-display.ttf');
+    expect(zipAscii).toContain('mcp-forged-display.woff2');
+    expect(zipAscii).toContain('LICENSE-OFL-DERIVED.txt');
+    expect(zipAscii).toContain('README.txt');
+  }, 20_000);
+
   it('surfaces user manual styleOverrides in get_artifact and auto-preserves them on upsert_artifact', async () => {
     const { client, baseUrl } = await setupMcpAndDaemon();
 
@@ -848,5 +969,207 @@ describe('studio MCP server end-to-end', () => {
     };
     expect(afterStop.mcpLastSeenAt).toBeNull();
     expect(afterStop.mcpActiveCount).toBe(0);
+  });
+
+  it('retries transparently across Daemon takeover when daemon.json switches ports', async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'antielement-mcp-retry-'));
+    tempDirs.push(homeDir);
+
+    const daemonA = await startDaemon({ port: 0, homeDir });
+    const proxy = createDaemonProxy({ homeDir, clientHost: 'codex', instanceId: 'codex-retry-1' });
+    expect((await proxy.getHealth()).info.port).toBe(daemonA.info.port);
+
+    // Simulate Daemon takeover: shut down Daemon A while launching Daemon B right after.
+    await daemonA.close();
+    setTimeout(() => {
+      void startDaemon({ port: 0, homeDir }).then((daemonB) => {
+        cleanups.push(() => daemonB.close());
+      });
+    }, 100);
+
+    const recovered = await proxy.listProjects();
+    expect(Array.isArray(recovered)).toBe(true);
+  });
+
+  it('never leaks controlToken via MCP tool outputs or DaemonUnavailableError payloads', async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'antielement-mcp-secret-'));
+    tempDirs.push(homeDir);
+
+    const daemon = await startDaemon({ port: 0, homeDir });
+    const controlSecret = await readDaemonControlSecret(homeDir);
+    expect(typeof controlSecret?.controlToken).toBe('string');
+
+    // Also plant a poisoned controlToken field into daemon.json to verify defensive stripping.
+    const daemonJsonPath = getDaemonInfoPath(homeDir);
+    const rawInfo = JSON.parse(await fs.readFile(daemonJsonPath, 'utf8')) as Record<string, unknown>;
+    await fs.writeFile(
+      daemonJsonPath,
+      JSON.stringify({ ...rawInfo, controlToken: 'poisoned-secret-token' }),
+      'utf8',
+    );
+
+    const server = createStudioMcpServer({
+      homeDir,
+      clientHost: 'antigravity',
+      uiHtmlPath: BUILT_UI_HTML_PATH,
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'secret-audit-client', version: '0.1.0' });
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    cleanups.push(async () => {
+      await client.close();
+      await server.close();
+    });
+
+    const daemonStatus = await client.callTool({ name: 'get_daemon_status', arguments: {} });
+    const paneOpen = await client.callTool({ name: 'open_studio_pane', arguments: {} });
+    const paneState = await client.callTool({ name: 'app_get_studio_state', arguments: {} });
+
+    // Confirm all three tools actually connected ONLINE to our live test Daemon (never offline false-positive).
+    expect(daemonStatus.structuredContent).toMatchObject({
+      ok: true,
+      info: { port: daemon.info.port, instanceId: daemon.info.instanceId },
+      health: { ok: true, port: daemon.info.port, instanceId: daemon.info.instanceId },
+    });
+    expect(paneOpen.structuredContent).toMatchObject({
+      daemonOnline: true,
+      daemonInfo: { port: daemon.info.port, instanceId: daemon.info.instanceId },
+    });
+    expect(paneState.structuredContent).toMatchObject({
+      daemonOnline: true,
+      daemonInfo: { port: daemon.info.port, instanceId: daemon.info.instanceId },
+    });
+
+    for (const payload of [daemonStatus, paneOpen, paneState]) {
+      const serialized = JSON.stringify(payload);
+      expect(serialized).not.toContain('controlToken');
+      expect(serialized).not.toContain('poisoned-secret-token');
+      expect(serialized).not.toContain(controlSecret!.controlToken);
+    }
+
+    // Stop Daemon while leaving poisoned daemon.json to verify error path stripping too.
+    await daemon.close();
+    await fs.writeFile(
+      daemonJsonPath,
+      JSON.stringify({ ...rawInfo, controlToken: 'poisoned-secret-token' }),
+      'utf8',
+    );
+
+    const proxy = createDaemonProxy({ homeDir, clientHost: 'codex' });
+    let caught: unknown;
+    try {
+      await proxy.listProjects();
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(DaemonUnavailableError);
+    expect(JSON.stringify((caught as DaemonUnavailableError).daemonInfo ?? {})).not.toContain(
+      'controlToken',
+    );
+    expect(JSON.stringify((caught as DaemonUnavailableError).daemonInfo ?? {})).not.toContain(
+      'poisoned-secret-token',
+    );
+
+    const offlineStatus = await client.callTool({ name: 'get_daemon_status', arguments: {} });
+    expect(JSON.stringify(offlineStatus)).not.toContain('controlToken');
+    expect(JSON.stringify(offlineStatus)).not.toContain('poisoned-secret-token');
+  });
+
+  it('does not retry non-idempotent POST writes on post-connect socket drop, while retrying 503 and read GETs', async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'antielement-mcp-write-retry-'));
+    tempDirs.push(homeDir);
+
+    let postDropHits = 0;
+    let post503Hits = 0;
+    let getDropHits = 0;
+
+    const fakeServer = http.createServer((req, res) => {
+      if (req.method === 'POST' && req.url === '/api/projects') {
+        let body = '';
+        req.on('data', (chunk) => {
+          body += chunk;
+        });
+        req.on('end', () => {
+          const parsed = JSON.parse(body || '{}') as { id?: string; name?: string };
+          if (parsed.id === 'drop-after-exec') {
+            postDropHits += 1;
+            // Simulate write committed on server, then response lost mid-connection.
+            req.socket.destroy();
+            return;
+          }
+          if (parsed.id === 'draining-503') {
+            post503Hits += 1;
+            if (post503Hits === 1) {
+              res.writeHead(503, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ error: 'Daemon is shutting down for takeover' }));
+              return;
+            }
+            res.writeHead(201, { 'Content-Type': 'application/json' });
+            res.end(
+              JSON.stringify({
+                project: {
+                  id: 'draining-503',
+                  name: 'Draining Retry',
+                  createdAt: new Date().toISOString(),
+                  updatedAt: new Date().toISOString(),
+                  artifacts: [],
+                },
+              }),
+            );
+            return;
+          }
+        });
+        return;
+      }
+      if (req.method === 'GET' && req.url === '/api/projects') {
+        getDropHits += 1;
+        if (getDropHits === 1) {
+          req.socket.destroy();
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ projects: [] }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => fakeServer.listen(0, '127.0.0.1', () => resolve()));
+    cleanups.push(
+      () => new Promise<void>((resolve) => fakeServer.close(() => resolve())),
+    );
+    const port = (fakeServer.address() as net.AddressInfo).port;
+    await fs.writeFile(
+      getDaemonInfoPath(homeDir),
+      JSON.stringify({
+        host: '127.0.0.1',
+        port,
+        pid: process.pid,
+        version: APP_VERSION,
+        protocolVersion: 2,
+        startedAt: new Date().toISOString(),
+      }),
+      'utf8',
+    );
+
+    const proxy = createDaemonProxy({ homeDir, clientHost: 'codex' });
+
+    // 1. Mutating POST whose response drops after execution MUST NOT retry (no duplicate creation).
+    await expect(
+      proxy.createProject({ id: 'drop-after-exec', name: 'Drop After Exec' }),
+    ).rejects.toThrow();
+    expect(postDropHits).toBe(1);
+
+    // 2. Mutating POST receiving explicit 503 draining MAY retry cleanly.
+    const created = await proxy.createProject({ id: 'draining-503', name: 'Draining Retry' });
+    expect(created.id).toBe('draining-503');
+    expect(post503Hits).toBe(2);
+
+    // 3. Read-only GET dropping mid-connection retries and succeeds.
+    const projects = await proxy.listProjects();
+    expect(projects).toEqual([]);
+    expect(getDropHits).toBe(2);
   });
 });
