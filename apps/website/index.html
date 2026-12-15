@@ -8,17 +8,17 @@
   <meta name="theme-color" content="#f1f2f4" />
   <link rel="canonical" href="https://antielement-design.com/" />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-  <link rel="preload" as="image" type="image/webp" href="./assets/canvas-zh.webp" />
+  <link rel="preload" as="image" type="image/webp" href="./assets/canvas-zh.webp?v=0.2.0" />
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="Antielement Design" />
   <meta property="og:title" content="Antielement Design — 源于 Claude Design，不止于 Claude Design" />
   <meta property="og:description" content="为 Antigravity 打造的独立可视化设计画布。全开源、纯本地、无需登录、无需 BYOK，支持 macOS 与 Windows。" />
   <meta property="og:url" content="https://antielement-design.com/" />
-  <meta property="og:image" content="https://antielement-design.com/assets/canvas-zh.webp" />
+  <meta property="og:image" content="https://antielement-design.com/assets/canvas-zh.webp?v=0.2.0" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="Antielement Design — 源于 Claude Design，不止于 Claude Design" />
   <meta name="twitter:description" content="为 Antigravity 打造的独立可视化设计画布。全开源、纯本地、无需登录、无需 BYOK。" />
-  <meta name="twitter:image" content="https://antielement-design.com/assets/canvas-zh.webp" />
+  <meta name="twitter:image" content="https://antielement-design.com/assets/canvas-zh.webp?v=0.2.0" />
   <style>
     @font-face {
       font-family: 'Google Sans';
@@ -3317,7 +3317,14 @@
   </section>
 
   <script>
-    const REAL_IMAGES = {"canvas_zh": "./assets/canvas-zh.webp", "canvas_en": "./assets/canvas-en.webp", "ds_zh": "./assets/ds-zh.webp", "ds_en": "./assets/ds-en.webp", "home_zh": "./assets/home-zh.webp", "home_en": "./assets/home-en.webp"};
+    const REAL_IMAGES = {
+      canvas_zh: './assets/canvas-zh.webp?v=0.2.0',
+      canvas_en: './assets/canvas-en.webp?v=0.2.0',
+      ds_zh: './assets/ds-zh.webp?v=0.2.0',
+      ds_en: './assets/ds-en.webp?v=0.2.0',
+      home_zh: './assets/home-zh.webp?v=0.2.0',
+      home_en: './assets/home-en.webp?v=0.2.0',
+    };
 
     const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{
       "accentColor": "#c86446",
