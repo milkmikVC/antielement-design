@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Antielement Design Capture",
-  "version": "0.1.6",
+  "version": "0.2.0",
   "description": "Capture the active authenticated tab (DOM, CSS, React Fiber hints) directly into local Antielement Design over 127.0.0.1.",
   "permissions": [
     "activeTab",

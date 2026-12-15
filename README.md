@@ -3,7 +3,7 @@
   <h1>Antielement Design</h1>
   <p>
     <strong>From Claude Design. More than Claude Design.</strong><br />
-    A dedicated, open-source, local-first visual design canvas for <strong>Antigravity</strong> on macOS &amp; Windows.
+    A dedicated, open-source, local-first visual design studio for <strong>Antigravity</strong> &amp; <strong>ChatGPT (Codex)</strong> on macOS &amp; Windows.
   </p>
   <p>
     <a href="https://antielement-design.com/"><img src="https://img.shields.io/badge/website-antielement--design.com-c86446?style=flat-square" alt="Website" /></a>
@@ -19,61 +19,76 @@
   </p>
 </div>
 
-**Antielement Design** brings the **Claude Design** workflow into a dedicated, local-first desktop canvas built for **Antigravity** — available for **Apple Silicon macOS** and **Windows**.
+**Antielement Design** brings the **Claude Design** multi-artboard workflow into a fast, local-first desktop canvas built for **Antigravity** and **ChatGPT (Codex)** — native to **Apple Silicon macOS** and **Windows**.
 
-No second AI chat box, no extra design subscriptions, no BYOK API keys, and no sketchy third-party relays. **Antigravity stays your sole AI brain**, running directly on your existing Google subscription. Everyday spacing, font, color, and layout tweaks execute locally with **zero quota spent**, while every artboard, design system, and comment stays strictly as plain files on your machine — **GPL-3.0 open source, zero sign-in, and 100% local privacy**.
+No second AI chat box, no extra design subscriptions, no BYOK API keys, and no third-party relays. **Your existing AI host stays your sole AI brain**, powered directly by the Google or OpenAI subscription you already use. Everyday typography, color, spacing, and layout tweaks save straight to local HTML with **zero token cost**, while every artboard, design system, custom font, and comment lives strictly as plain files on your machine — **GPL-3.0 open source, zero sign-in, and 100% local privacy**.
 
 <p align="center">
-  <img src="docs/assets/screenshot-canvas.png" alt="Antielement Design minimalist multi-artboard canvas" width="100%" />
+  <img src="docs/assets/screenshot-canvas.png" alt="Antielement Design multi-artboard visual canvas" width="100%" />
 </p>
 
-## Why Antielement Design
+## Highlights
 
-- **Runs Directly on Your Antigravity Quota — Goodbye BYOK**: Powered by your existing Google subscription with no API keys or extra software plans. Routine typography, color, spacing, and radius adjustments save straight back to local HTML instantly with zero token cost.
-- **Curated Claude Design Specs & Built-In Skills**: Ships with curated anti-slop design craft guidelines and progressive skills so your Gemini models understand real visual hierarchy, typography, and design-system contracts — continuously refined by your canvas feedback.
-- **Instant Multi-Artboard Canvas & Live Agent Collaboration**: Compare `1440px` desktop or `390px` mobile artboards side by side with GPU-smooth pan & zoom, 50-step Undo/Redo, right-click actions (**Copy as PNG**, **Copy HTML**, copy/paste styles, reorder, wrap), **Single Artboard View** (`Fill` / `Fit`), and interactive **Play** mode. AI iterations display live Agent progress and target artboard skeleton animations while preserving your viewport and manual style tweaks.
-- **12 Curated Built-In Fonts + Workspace Font Injection**: Ready-to-use live searchable font picker with 7 bundled offline English fonts (`Google Sans`, `Inter`, `Plus Jakarta Sans`, `Space Grotesk`, `Playfair Display`, `Instrument Serif`, `JetBrains Mono`) and 5 on-demand Chinese fonts (`MiSans`, `Noto Sans SC`, `Noto Serif SC`, `LXGW WenKai`, `Smiley Sans`), plus project/artifact font injection via MCP with instant hover preview.
-- **Structured Design Systems & 4-Layer Lock Governance**: Browse extracted palettes, type scales, tokens, component previews, and `DESIGN.md` specs in a dedicated **Design System Sidebar** with visual token editing. Lock entire Design Systems, Artifacts, Artboards, or individual Elements — enforced in both the desktop UI and the local daemon / MCP server.
-- **Pinned Comments, Compressed Archiving & Native Export**: Drop pin comments anywhere (resolved comments auto-hide with quick visibility toggles) and run `/design-comments` in Antigravity for surgical updates. Compress inactive artifacts to save disk space, drop in Claude Design `.html` / `.zip` bundles, export `1x`/`2x` PNG, PDF, HTML, or ZIP archives, and update in-app on both macOS and Windows.
-- **Open Source, Zero Sign-In, 100% Local Privacy**: GPL-3.0 open source with no paywalls, no account registration, and no cloud workspace lock-in — your designs never leave your computer.
+- **Dual AI Host Native Support (Antigravity + ChatGPT / Codex) — Zero BYOK**: Connect **Antigravity** and/or **ChatGPT (Codex)** (desktop app, CLI, and IDE extension) with one click from **AI Connections** — zero edits to your global `AGENTS.md`. Both hosts share the same local projects, Design Systems, custom fonts, and 4-layer locks, with side-pane integration, host-tagged live editing badges, and one-click **Copy prompt for AI** from canvas comments.
+- **1:1 Live Webpage Capture & Surgical Tailwind Redesign**: Stop hand-copying existing apps into mockups. Capture any running page 1:1 via built-in headless capture, source-driven mock capture (previewing auth-gated pages without touching real credentials), a drag-and-drop **Bookmarklet**, or the bundled open-source **Chrome / Edge Extension** (`activeTab`-only). Compare a locked 1:1 `baseline` alongside an editable `proposal`, surgically update target sections using your codebase's real Tailwind classes (with explicit per-repo build authorization), and link multiple repos with automatic Git worktree matching.
+- **On-Demand AI Display Font Forge (`.ttf` + `.woff2`)**: Forge copyright-clean display typefaces — English display alphabets (`A–Z & !`, expandable to `a–z` / `0–9`) and on-demand Chinese Hero title subsets (`8–16` chars per batch, auto-merged across batches) — starting from verified SIL OFL open-source skeletons with built-in commercial license risk checks. Compiles locally with zero Python dependencies, hot-injects straight into your canvas, and exports ready-to-use `.ttf` + `.woff2` + CSS + license bundles in one click.
+- **High-Craft Multi-Artboard Canvas & Live Collaboration**: Compare `1440px` desktop or `390px` mobile artboards side by side with GPU-smooth pan & zoom, 50-step Undo/Redo, right-click actions (**Copy as PNG**, **Copy HTML**, copy/paste styles, reorder, wrap), **Single Artboard View** (`Fill` / `Fit`), and interactive **Play** mode. AI updates show real-time Agent progress and skeleton animations while preserving your viewport, manual style tweaks, and unopened historical canvases.
+- **12 Curated Built-In Fonts + Live Searchable Font Picker**: Ships ready with 7 offline English fonts (`Google Sans`, `Inter`, `Plus Jakarta Sans`, `Space Grotesk`, `Playfair Display`, `Instrument Serif`, `JetBrains Mono`) and 5 on-demand Chinese fonts (`MiSans`, `Noto Sans SC`, `Noto Serif SC`, `LXGW WenKai`, `Smiley Sans`), unified with workspace-injected, AI-forged, and system fonts with hover preview.
+- **Structured Design Systems & 4-Layer Lock Governance**: Extract palettes, type scales, tokens, component previews, and `DESIGN.md` contracts into a dedicated **Design System Sidebar** with visual token editors. Lock entire Design Systems, Artifacts, Artboards, or individual Elements — enforced across both the desktop UI and AI host writes.
+- **Pinned Comments, Compressed Archiving & Native Export**: Drop pin comments anywhere (resolved notes auto-hide with quick visibility toggles), compress inactive designs to save disk space, import Claude Design `.html` / `.zip` bundles, export `1x`/`2x` PNG, PDF, HTML, or ZIP archives, and update in-app on both macOS and Windows.
 
 <p align="center">
   <img src="docs/assets/screenshot-design-system.png" alt="Antielement Design structured Design System sidebar and token canvas" width="100%" />
 </p>
 
 <p align="center">
-  <img src="docs/assets/screenshot-home.png" alt="Antielement Design distraction-free home gallery" width="100%" />
+  <img src="docs/assets/screenshot-home.png" alt="Antielement Design home gallery" width="100%" />
 </p>
 
-## How It Flows
+## Core Workflows
 
-1. **Prompt in Antigravity** — Ask Antigravity to extract a structured Design System from your codebase or explore 2–3 contrasting artboards. The desktop canvas opens automatically and streams live Agent editing states.
-2. **Refine & Lock on the Canvas** — Compare directions side by side, tweak fonts, spacing, and colors locally with zero quota spent, lock finished artboards or elements, and pin comments wherever structural rework is needed.
-3. **Iterate & Ship** — Run `/design-comments` in Antigravity to resolve pinned feedback cleanly without touching locked areas or overwriting manual style tweaks, then export assets or ship the finalized HTML/CSS directly to production.
+| Workflow | How It Works |
+| --- | --- |
+| **Explore New Directions** | Ask Antigravity or Codex to generate 2–3 contrasting `1440px` / `390px` artboards inside one canvas, compare side by side, tweak styles locally at zero token cost, and lock finished sections. |
+| **Redesign Existing Apps 1:1** | Capture your live localhost or logged-in page via MCP or **Home → Capture** (Bookmarklet / Chrome Extension), link your repository in **Linked repos**, and let AI surgically edit target sections using your real Tailwind tokens against a locked 1:1 baseline. |
+| **Extract & Evolve Design Systems** | Scan an existing codebase or brand brief into a structured Design System v2 package + `DESIGN.md`, visually fine-tune tokens in the sidebar, and lock it once finalized. |
+| **Forge Custom Hero Fonts** | Ask AI to craft an original English display cut or Chinese Hero title subset from SIL OFL skeletons, preview live on the canvas, and export the `.ttf` + `.woff2` + license package directly from **Font Picker**. |
+| **Close the Loop with Comments** | Pin comments directly on elements, then run `/design-comments` (Antigravity), `$design-comments` (Codex), or click **Copy prompt for AI** in the Notes drawer for surgical revisions without overwriting manual edits. |
 
 ## Quick Start
 
-### macOS (Apple Silicon / `arm64`)
+### 1. Install the Desktop App
 
-1. Download the `.dmg` installer from [GitHub Releases](https://github.com/milkmikVC/antielement-design/releases/latest) (or [antielement-design.com](https://antielement-design.com/)) and drag **Antielement Design.app** into **Applications**.
-2. Launch **Antielement Design**, click **Start from Antigravity** in the top bar, and choose **Install Plugin** to install the bundled zero-dependency plugin into `~/.gemini/config/plugins/antielement-design`.
-
-> [!NOTE]
-> macOS builds are locally ad-hoc signed (not notarized with a paid Apple Developer ID). On first launch, open **System Settings → Privacy & Security** and click **Open Anyway**, or run:
-> ```bash
-> xattr -dr com.apple.quarantine "/Applications/Antielement Design.app"
-> ```
-
-### Windows (`x64`)
-
-1. Download `Antielement-Design-Setup-<version>-x64.exe` from [GitHub Releases](https://github.com/milkmikVC/antielement-design/releases/latest) (or [antielement-design.com](https://antielement-design.com/)) and run the installer.
-2. Launch **Antielement Design**, click **Start from Antigravity** in the top bar, and choose **Install Plugin** to install the bundled plugin into `%USERPROFILE%\.gemini\config\plugins\antielement-design`.
+- **macOS (Apple Silicon / `arm64`)**: Download the `.dmg` from [GitHub Releases](https://github.com/milkmikVC/antielement-design/releases/latest) (or [antielement-design.com](https://antielement-design.com/)) and drag **Antielement Design.app** into **Applications**.
+- **Windows (`x64`)**: Download `Antielement-Design-Setup-<version>-x64.exe` from [GitHub Releases](https://github.com/milkmikVC/antielement-design/releases/latest) (or [antielement-design.com](https://antielement-design.com/)) and run the installer.
 
 > [!NOTE]
-> Windows builds are currently unsigned, so Windows Defender SmartScreen may warn about an unknown publisher on first run — click **More info → Run anyway** to proceed. Future updates can be checked and applied directly inside the app.
+> - **macOS**: Builds are locally ad-hoc signed (not notarized with a paid Apple Developer ID). On first launch, open **System Settings → Privacy & Security → Open Anyway**, or run `xattr -dr com.apple.quarantine "/Applications/Antielement Design.app"`.
+> - **Windows**: Builds are currently unsigned, so Windows Defender SmartScreen may show an unknown publisher warning on first run — click **More info → Run anyway**. Subsequent updates can be checked and applied in-app on both platforms.
+
+### 2. Connect Your AI Host(s)
+
+Launch **Antielement Design** and click **Connect AI** (or **AI Hosts**) in the top bar:
+
+- **Antigravity**: Open the **Antigravity** tab and click **Install Plugin** to install the bundled plugin into `~/.gemini/config/plugins/antielement-design` (`%USERPROFILE%\.gemini\config\plugins\antielement-design` on Windows), then **restart Antigravity** (or open a new window).
+- **ChatGPT (Codex)**: Open the **ChatGPT (Codex)** tab and click **Install Plugin** to register the native local Codex plugin (supports ChatGPT/Codex desktop, Codex CLI, and IDE extension without modifying `~/.codex/AGENTS.md`), then start a new thread and mention `@Antielement Design`.
 
 > [!IMPORTANT]
-> **Restart Antigravity** (or open a new window) after installing or updating the plugin so Antigravity loads the latest `studio` MCP tools and design skills.
+> After installing or auto-updating a plugin, **restart Antigravity** or **start a new Codex thread** so your AI host loads the latest `studio` MCP tools and skills.
+
+### 3. Optional: Capture Logged-In Pages from Your Browser
+
+Click **Capture** on the Home toolbar to send any open webpage straight to your local canvas over `127.0.0.1`:
+
+- **Bookmarklet**: Drag **Capture to Antielement** to your bookmarks bar for instant one-click capture on `localhost` dev servers.
+- **Chrome / Edge Extension**: Click **Open folder** to load the bundled open-source MV3 extension (`activeTab`-only, zero remote telemetry) via `chrome://extensions` → **Developer mode** → **Load unpacked** — works on HTTPS and strict-CSP logged-in pages.
+
+> [!TIP]
+> Ready-to-try prompts (prefix with `@Antielement Design` in ChatGPT / Codex):
+> - `Explore 2 contrasting 1440px directions for a calm SaaS billing page in Antielement Design.`
+> - `Capture http://localhost:3000 1:1 in Antielement Design and redesign only the top metrics section using our Tailwind tokens.`
+> - `Forge a custom high-contrast serif display font for our landing page hero headline and apply it on the canvas.`
+> - `/design-comments` *(Antigravity)* or `$design-comments` *(Codex)* — `Inspect and resolve all open comments on the active Artifact.`
 
 ### Run from Source
 
@@ -86,37 +101,36 @@ pnpm install && pnpm build
 pnpm dev:desktop
 ```
 
-> [!TIP]
-> Try starting an Antigravity session with one of these prompts:
-> - `Explore 2 contrasting 1440px directions for a calm SaaS billing page in Antielement Design.`
-> - `Extract a structured Design System from this repository and save it to Antielement Design.`
-> - `/design-comments Inspect and resolve all open comments on the active Artifact.`
-
 <details>
-<summary>For Developers — Skills, Local Storage &amp; Workspace Commands</summary>
+<summary>For Developers — Bundled Skills, Local Storage &amp; Workspace Commands</summary>
 
-### Bundled Antigravity Skills
+### Bundled AI Host Skills (Shared by Antigravity &amp; Codex)
 
 | Skill | Purpose |
 | --- | --- |
-| `design-orchestrator` | Coordinates design system checks, multi-direction exploration, prototyping, comment iteration, lock awareness, and opening the Studio pane |
+| `design-orchestrator` | Coordinates daemon checks, multi-repo / worktree project matching, Design System gates, 1:1 live capture &amp; surgical redesign, canvas ownership rules, comment loops, and opening the Studio pane |
 | `design-system-extract` | Scans an existing codebase or brief and saves a structured Design System v2 package + `DESIGN.md` contract |
 | `design-options` | Places 2–3 distinct `1440px` / `390px` artboard directions side by side on one artifact canvas |
-| `frontend-prototype` | Authors high-craft single-layer HTML artifacts with `/*EDITMODE-BEGIN*/` defaults and `data-dc-id` anchors |
-| `design-comments` | Inspects open pinned comments on the active artifact, updates unlocked HTML surgically, and resolves addressed comments |
+| `frontend-prototype` | Authors responsive single-layer HTML artboards with `/*EDITMODE-BEGIN*/` defaults and `data-dc-id` anchors |
+| `design-comments` | Inspects open pinned comments on the active artifact, updates unlocked HTML surgically while preserving manual style overrides, and resolves addressed comments |
+| `custom-font` | Designs, license-audits, compiles, and hot-injects copyright-clean AI display fonts (`.ttf` + `.woff2`) across Antigravity and Codex |
 
 ### Local Storage Layout
 
 ```text
 ~/.antielement-design/
-├── daemon.json                         # Active daemon host, port, and PID
-├── settings.json                       # Global studio settings (e.g. locale preference)
+├── daemon.json                         # Public daemon discovery metadata (host, port, PID, protocol)
+├── daemon-control.json                 # Local-only control secret (0600, never exposed to AI hosts)
+├── daemon.lock                         # Exclusive startup lock preventing split-brain daemons
+├── settings.json                       # Global studio settings & per-repo Tailwind build trust
+├── runtime/                            # Host-agnostic shared Studio MCP runtime
+├── codex-marketplace/                  # Local native Codex plugin marketplace
 ├── cache/thumbnails/                   # Disk-cached static artboard thumbnails (LRU)
 └── projects/<project-id>/
-    ├── manifest.json                   # Project metadata, locks & artifact index
+    ├── manifest.json                   # Project metadata, linked repos/worktrees, locks & index
     ├── DESIGN.md                       # Design system tokens & aesthetic rules
     ├── design-system/                  # Structured Design System v2 package (tokens, specs, assets)
-    ├── fonts/                          # Project-scoped injected workspace fonts
+    ├── fonts/                          # Injected & AI-forged workspace fonts (+ _forge/ job artifacts)
     ├── archives/                       # Compressed archived artifact bundles
     └── artifacts/<artifact-id>/
         ├── index.html                  # Single-layer canvas (<section data-ae-frame>)
@@ -128,15 +142,15 @@ pnpm dev:desktop
 
 | Command | Description |
 | --- | --- |
-| `pnpm build` | Build `@antielement/shared`, `@antielement/daemon`, `@antielement/mcp-server`, and `@antielement/desktop` |
+| `pnpm build` | Build `@antielement/shared`, `@antielement/font-forge`, `@antielement/daemon`, `@antielement/mcp-server`, and `@antielement/desktop` |
 | `pnpm typecheck` | Run strict TypeScript typechecking across all workspace packages |
 | `pnpm test` | Run all Vitest unit and end-to-end integration suites |
 | `pnpm dev:desktop` | Launch the Electron desktop studio in development mode |
 | `pnpm dev:daemon` | Run the local daemon standalone with `tsx` |
-| `pnpm version:check` | Verify zero version/changelog drift across packages and plugin manifests |
+| `pnpm version:check` | Verify zero version/changelog drift across all packages, browser extension, and plugin manifests |
 | `pnpm dist:mac` | Build and package macOS `arm64` `.dmg`, `.zip`, and `checksums.sha256` |
 | `pnpm dist:win` | Build and package Windows `x64` NSIS `.exe` installer and checksum manifest |
 
-See [docs/architecture/overview.md](docs/architecture/overview.md) and [docs/README.md](docs/README.md) for architecture boundaries, protocol contracts, and ADRs.
+See [docs/architecture/overview.md](docs/architecture/overview.md), [docs/README.md](docs/README.md), and [packages/browser-extension/README.md](packages/browser-extension/README.md) for architecture boundaries, ADRs, and security details.
 
 </details>
