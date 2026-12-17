@@ -108,6 +108,90 @@ describe('@antielement/font-forge', () => {
   });
 
   describe('sub-pixel Marching Squares + Schneider Bezier vectorizer', () => {
+    it('keeps the long edges of a rounded slider straight between the cap and the thumb', () => {
+      const width = 128;
+      const height = 48;
+      const gray = new Float32Array(width * height);
+      // Two joined strokes with fractional pixel coverage, as in an antialiased icon.
+      const cy = 24.3;
+      const radius = 5.75;
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          const bar = Math.hypot(Math.max(16.7 - x, 0, x - 112.7), y - cy);
+          const thumb = Math.hypot(x - 98.7, Math.max(0, Math.abs(y - cy) - 12));
+          gray[y * width + x] = 255 * Math.min(1, Math.max(0, Math.min(bar, thumb) - radius + 0.5));
+        }
+      }
+
+      const { contours, upscale } = vectorizeInkCell(gray, width, height);
+      expect(contours).toHaveLength(1);
+      const contour = contours[0]!;
+      let start = contour.start;
+      const offsets: number[] = [];
+      for (const seg of contour.segments) {
+        // Check the rendered midpoint, not just the endpoints used by the fitter.
+        const midpoint = (axis: 'x' | 'y') => {
+          const sum = start[axis] + seg.p1[axis];
+          const mid = seg.type === 'L' ? sum / 2 : (sum + 3 * (seg.c1[axis] + seg.c2[axis])) / 8;
+          return (mid + 0.5) / upscale - 0.5;
+        };
+        const x = midpoint('x');
+        if (x > 21 && x < 88) offsets.push(midpoint('y') - cy);
+        start = seg.p1;
+      }
+      expect(Math.min(...offsets)).toBeLessThan(0);
+      expect(Math.max(...offsets)).toBeGreaterThan(0);
+      for (const dy of offsets) expect(Math.abs(Math.abs(dy) - radius)).toBeLessThan(0.3);
+    });
+
+    it('levels noisy icon edges on both axes while preserving a deliberately sloped base', () => {
+      const size = 128;
+      const gray = new Float32Array(size * size);
+      for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) {
+          const edge = Math.max(
+            14 + 0.08 * Math.sin(x / 5) - y,
+            14 + 0.08 * Math.sin(y / 5) - x,
+            y - 103 - 0.06 * x,
+            x - 109,
+          );
+          gray[y * size + x] = 255 * Math.min(1, Math.max(0, edge + 0.5));
+        }
+      }
+      const { contours, upscale } = vectorizeInkCell(gray, size, size, {
+        straightenEdges: true, blurSigma: 2.1, fitError: 0.45,
+      });
+      expect(contours).toHaveLength(1);
+      const contour = contours[0]!;
+      const lines = contour.segments.flatMap((segment, i) => {
+        if (segment.type !== 'L') return [];
+        const from = i === 0 ? contour.start : contour.segments[i - 1]!.p1;
+        return [{
+          dx: (segment.p1.x - from.x) / upscale,
+          dy: (segment.p1.y - from.y) / upscale,
+        }];
+      });
+      expect(lines.some(({ dx, dy }) => Math.abs(dx) > 80 && dy === 0)).toBe(true);
+      expect(lines.filter(({ dx, dy }) => Math.abs(dy) > 80 && dx === 0)).toHaveLength(2);
+      expect(lines.some(({ dx, dy }) => Math.abs(dx) > 30 && Math.abs(dy / dx - 0.06) < 0.005)).toBe(true);
+    });
+
+    it('does not flatten the extrema of a circular icon', () => {
+      const size = 128;
+      const gray = new Float32Array(size * size);
+      for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) {
+          const r = Math.hypot(x - 64.2, y - 64.3);
+          gray[y * size + x] = 255 * Math.min(1, Math.max(0, r - 50.5));
+        }
+      }
+      const options = { blurSigma: 2.1, fitError: 0.45 };
+      const baseline = vectorizeInkCell(gray, size, size, options);
+      const result = vectorizeInkCell(gray, size, size, { ...options, straightenEdges: true });
+      expect(result.contours).toHaveLength(1);
+      expect(result.contours).toEqual(baseline.contours);
+    });
+
     it('extracts both outer and inner hole contours cleanly from a smooth ring', () => {
       const size = 96;
       const gray = new Float32Array(size * size);

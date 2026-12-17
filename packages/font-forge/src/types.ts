@@ -117,15 +117,17 @@ export interface DetectedGridLayout {
 export interface VectorizeOptions {
   /** Ink intensity threshold on max(R,G,B) 0..255 (default 136). */
   inkThreshold?: number;
-  /** Upscale factor before marching squares (default 2). */
+  /** Upscale factor before marching squares (default 3). */
   upscale?: number;
-  /** Separable Gaussian blur sigma at upscaled resolution (default 0.7). */
+  /** Gaussian blur sigma at upscaled resolution (default 0.75, CJK fonts 0.65). */
   blurSigma?: number;
-  /** Corner turning angle threshold in degrees (default 44 for Latin, 40 for CJK). */
+  /** Level nearly horizontal and vertical icon edges. Off by default to preserve lettering. */
+  straightenEdges?: boolean;
+  /** Corner turning angle threshold in degrees (default 46, CJK fonts 42). */
   cornerAngleDeg?: number;
-  /** Max cubic Bezier fitting error in upscaled pixels (default 0.85). */
+  /** Cubic Bezier fit tolerance in upscaled pixels (default 0.6, Latin fonts 0.65, CJK fonts 0.55). */
   fitError?: number;
-  /** Minimum contour area in upscaled px^2 to filter noise speckles (default 16). */
+  /** Minimum contour area in upscaled px^2 (default 4 times the squared upscale factor). */
   minAreaPx?: number;
 }
 

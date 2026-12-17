@@ -56,10 +56,10 @@ export function isAntielementMcpCommandLine(
     .map((dir) => normalizeForMatch(dir.trim(), platform).replace(/\/$/, ''))
     .filter((dir) => dir.length > 0);
 
-  for (const dir of normalizedDirs) {
-    if (normalizedCmd.includes(`${dir}/mcp-server/dist/index.`)) {
-      return true;
-    }
+  // A different install may still be running while this one upgrades.
+  // Only use generic path hints when no installation directories are known.
+  if (normalizedDirs.length) {
+    return normalizedDirs.some((dir) => normalizedCmd.includes(`${dir}/mcp-server/dist/index.`));
   }
 
   return (

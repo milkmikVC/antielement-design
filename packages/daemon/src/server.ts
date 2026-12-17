@@ -1,5 +1,6 @@
 import { execFile as execFileCb } from 'node:child_process';
 import crypto from 'node:crypto';
+import { applyArtifactIcons, iconOperation, resolveIcons } from './iconForgeService.js';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
@@ -1647,6 +1648,20 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
 
     const projectId = decodeSegment(parts[2]);
 
+    if (parts.length === 5 && parts[3] === 'icons' && method === 'POST') {
+      const operation = parts[4]!;
+      const body = await readJsonBody(req, operation === 'compile' ? 25 * 1024 * 1024 : 128 * 1024);
+      if (operation === 'apply') {
+        const { meta, manifest } = await applyArtifactIcons(projectId, body, homeDir);
+        broadcast({ type: 'artifact.updated', projectId, artifactId: meta.id, updatedAt: meta.updatedAt });
+        broadcast({ type: 'project.updated', projectId, manifest });
+        sendJson(res, 200, { artifactId: meta.id, updatedAt: meta.updatedAt, names: body.names });
+      } else {
+        sendJson(res, 200, await iconOperation(projectId, operation, body, homeDir));
+      }
+      return;
+    }
+
     // /api/projects/:projectId
     if (parts.length === 3) {
       if (method === 'GET') {
@@ -2027,6 +2042,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
               preserveStyleOverrides,
             },
             homeDir,
+            html => resolveIcons(projectId, html, homeDir),
           );
           broadcast({
             type: 'artifact.updated',

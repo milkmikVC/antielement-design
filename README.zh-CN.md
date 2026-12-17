@@ -114,6 +114,7 @@ pnpm dev:desktop
 | `frontend-prototype` | 编写响应式的单层 HTML 原型画板，并规范生成 `/*EDITMODE-BEGIN*/` 与 `data-dc-id` 锚点 |
 | `design-comments` | 读取当前设计稿未关闭批注，对未锁定区域进行精准修改（保留手动样式覆盖）并标记已解决 |
 | `custom-font` | 跨 Antigravity 与 Codex 设计、版权核验、编译并热注入原创 AI 展示字体（`.ttf` + `.woff2`） |
+| `custom-icons` | 生成与扩充图标、单枚迭代与回退、按名称应用到画稿并导出 SVG 或 PNG |
 
 ### 本地目录结构
 
@@ -131,6 +132,7 @@ pnpm dev:desktop
     ├── DESIGN.md                       # 设计系统规范与设计原则
     ├── design-system/                  # 结构化 Design System v2 资源包（Tokens、文档、资产）
     ├── fonts/                          # 注入字体与 AI 定制字体（含 _forge/ 锻造记录）
+    ├── icons/                          # 图标任务、候选与定稿版本、预览和 ZIP 导出
     ├── archives/                       # 压缩归档后的设计稿存储目录
     └── artifacts/<artifact-id>/
         ├── index.html                  # 单层画布文件（<section data-ae-frame>）
@@ -142,7 +144,7 @@ pnpm dev:desktop
 
 | 命令 | 说明 |
 | --- | --- |
-| `pnpm build` | 构建 `@antielement/shared`、`@antielement/font-forge`、`@antielement/daemon`、`@antielement/mcp-server` 与 `@antielement/desktop` |
+| `pnpm build` | 构建 `@antielement/shared`、`@antielement/font-forge`、`@antielement/icon-forge`、`@antielement/daemon`、`@antielement/mcp-server` 与 `@antielement/desktop` |
 | `pnpm typecheck` | 对全部工作区包执行严格 TypeScript 类型检查 |
 | `pnpm test` | 运行全部 Vitest 单元测试与端到端集成测试 |
 | `pnpm dev:desktop` | 以开发模式启动 Electron 桌面端 |

@@ -131,7 +131,7 @@ function assertSafeIdOrThrow(id: string, label: string): void {
   }
 }
 
-async function withProjectLock<T>(
+export async function withProjectLock<T>(
   projectId: string,
   homeDir: string | undefined,
   fn: () => Promise<T>,
@@ -353,7 +353,7 @@ export async function readDesignSystemPackage(
   }
 }
 
-async function writeFileAtomic(filePath: string, content: string | Buffer): Promise<void> {
+export async function writeFileAtomic(filePath: string, content: string | Buffer): Promise<void> {
   const dir = path.dirname(filePath);
   await fs.mkdir(dir, { recursive: true });
   const tempPath = `${filePath}.${process.pid}.${crypto.randomUUID().slice(0, 8)}.tmp`;
@@ -889,6 +889,7 @@ export async function upsertArtifact(
   artifactId: string,
   input: UpsertArtifactInput,
   homeDir?: string,
+  transformHtml?: (html: string, existing?: ArtifactMeta) => Promise<string>,
 ): Promise<{
   meta: ArtifactMeta;
   editModeDefaults: Record<string, unknown> | null;
@@ -931,7 +932,8 @@ export async function upsertArtifact(
       );
     }
 
-    let finalHtml = input.html;
+    // Resolve icon slots against one project revision before checking frame/element locks.
+    let finalHtml = transformHtml ? await transformHtml(input.html, existing) : input.html;
     let preservedStyleOverridesCount = 0;
     let existingLockedFrameIds: string[] = [];
     let existingLockedElements: LockedElementEntry[] = [];

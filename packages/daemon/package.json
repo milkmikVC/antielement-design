@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "@antielement/font-forge": "workspace:*",
+    "@antielement/icon-forge": "workspace:*",
     "@antielement/shared": "workspace:*",
     "fflate": "^0.8.2",
     "ws": "^8.18.2"

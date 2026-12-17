@@ -5,7 +5,7 @@ import type { RgbaImage } from './types.js';
 const PNG_SIG = [0x89, 0x50, 0x4e, 0x47] as const;
 const JPEG_SIG = [0xff, 0xd8] as const;
 
-export function decodeImageBuffer(input: Uint8Array): RgbaImage {
+export function decodeImageBuffer(input: Uint8Array, maxPixels?: number): RgbaImage {
   if (input.length < 4) {
     throw new Error('Image buffer is too small to identify format.');
   }
@@ -16,6 +16,12 @@ export function decodeImageBuffer(input: Uint8Array): RgbaImage {
     input[2] === PNG_SIG[2] &&
     input[3] === PNG_SIG[3]
   ) {
+    if (maxPixels) {
+      const header = Buffer.from(input.buffer, input.byteOffset, input.byteLength);
+      if (header.length < 24 || header.readUInt32BE(16) * header.readUInt32BE(20) > maxPixels) {
+        throw new Error('Invalid or oversized PNG dimensions.');
+      }
+    }
     const parsed = PNG.sync.read(Buffer.from(input));
     return {
       width: parsed.width,
@@ -25,7 +31,11 @@ export function decodeImageBuffer(input: Uint8Array): RgbaImage {
   }
 
   if (input[0] === JPEG_SIG[0] && input[1] === JPEG_SIG[1]) {
-    const decoded = jpeg.decode(input, { useTArray: true, formatAsRGBA: true });
+    const decoded = jpeg.decode(input, {
+      useTArray: true,
+      formatAsRGBA: true,
+      ...(maxPixels ? { maxResolutionInMP: maxPixels / 1e6 } : {}),
+    });
     return {
       width: decoded.width,
       height: decoded.height,
