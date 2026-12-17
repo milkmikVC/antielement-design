@@ -221,6 +221,8 @@ export function buildCodexPluginManifest(version: string): Record<string, unknow
       '',
       'Before modifying an existing design or design system, call `get_artifact` / `get_design_system` to inspect locks (`meta.locked`, `locks.frames`, `locks.elements`) and preserve manual `styleOverrides` (`<style data-ae-overrides="1">`) and `/*EDITMODE-BEGIN*/` defaults. Call `set_canvas_activity` (`phase: "working"`) before authoring and `open_artifact` after saving so the Antielement Design desktop canvas updates live.',
       '',
+      'For icon design, selective replacement, rollback or export, use the bundled `custom-icons` skill and project icon tools.',
+      '',
       'Built-in curated EN/ZH fonts (Google Sans, Inter, Plus Jakarta Sans, Space Grotesk, Playfair Display, Instrument Serif, JetBrains Mono, MiSans, Noto Sans SC, Noto Serif SC, LXGW WenKai, Smiley Sans Oblique) are pre-loaded automatically and can be referenced directly in CSS font-family without calling `inject_fonts`.',
     ].join('\n'),
     author: {

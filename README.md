@@ -114,6 +114,7 @@ pnpm dev:desktop
 | `frontend-prototype` | Authors responsive single-layer HTML artboards with `/*EDITMODE-BEGIN*/` defaults and `data-dc-id` anchors |
 | `design-comments` | Inspects open pinned comments on the active artifact, updates unlocked HTML surgically while preserving manual style overrides, and resolves addressed comments |
 | `custom-font` | Designs, license-audits, compiles, and hot-injects copyright-clean AI display fonts (`.ttf` + `.woff2`) across Antigravity and Codex |
+| `custom-icons` | Create and refine project icons, select individual versions, apply them to a canvas and export named SVG or PNG files |
 
 ### Local Storage Layout
 
@@ -131,6 +132,7 @@ pnpm dev:desktop
     ├── DESIGN.md                       # Design system tokens & aesthetic rules
     ├── design-system/                  # Structured Design System v2 package (tokens, specs, assets)
     ├── fonts/                          # Injected & AI-forged workspace fonts (+ _forge/ job artifacts)
+    ├── icons/                          # Icon jobs, approved versions, previews and ZIP exports
     ├── archives/                       # Compressed archived artifact bundles
     └── artifacts/<artifact-id>/
         ├── index.html                  # Single-layer canvas (<section data-ae-frame>)
@@ -142,7 +144,7 @@ pnpm dev:desktop
 
 | Command | Description |
 | --- | --- |
-| `pnpm build` | Build `@antielement/shared`, `@antielement/font-forge`, `@antielement/daemon`, `@antielement/mcp-server`, and `@antielement/desktop` |
+| `pnpm build` | Build `@antielement/shared`, `@antielement/font-forge`, `@antielement/icon-forge`, `@antielement/daemon`, `@antielement/mcp-server`, and `@antielement/desktop` |
 | `pnpm typecheck` | Run strict TypeScript typechecking across all workspace packages |
 | `pnpm test` | Run all Vitest unit and end-to-end integration suites |
 | `pnpm dev:desktop` | Launch the Electron desktop studio in development mode |

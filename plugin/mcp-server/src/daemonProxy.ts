@@ -672,6 +672,19 @@ export function createDaemonProxy(homeDirOrOptions?: string | DaemonProxyOptions
       return data;
     },
 
+    async icons(
+      projectId: string,
+      operation: 'prepare' | 'compile' | 'list' | 'select' | 'apply' | 'export',
+      input: Record<string, unknown>,
+    ) {
+      const { data } = await requestJson<Record<string, unknown>>(
+        `/api/projects/${encodeURIComponent(projectId)}/icons/${operation}`,
+        { method: 'POST', body: JSON.stringify(input) },
+        60000,
+      );
+      return data;
+    },
+
     async prepareFontGrid(
       projectId: string,
       input: PrepareFontGridRequest,

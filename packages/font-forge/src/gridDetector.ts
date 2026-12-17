@@ -47,7 +47,7 @@ function findValleyInWindow(
  * Nano Banana 3 outputs), and automatically falls back to dark-ink projection valleys
  * when a non-Nano-Banana host model omits guide lines.
  */
-export function detectGridLayout(image: RgbaImage, gridSpec: GridSpec): DetectedGridLayout {
+export function detectGridLayout(image: RgbaImage, gridSpec: Pick<GridSpec, 'mode' | 'geometry'>): DetectedGridLayout {
   const { width: W, height: H, data } = image;
   const g = gridSpec.geometry;
   const sx = W / g.width;

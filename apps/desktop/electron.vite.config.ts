@@ -53,6 +53,9 @@ export default defineConfig(({ command }) => {
           exclude: [
             '@antielement/shared',
             '@antielement/font-forge',
+            '@antielement/icon-forge',
+            '@iconify-json/lucide',
+            '@iconify-json/heroicons',
             '@antielement/daemon',
             '@resvg/resvg-wasm',
             'fflate',

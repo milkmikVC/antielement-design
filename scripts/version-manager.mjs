@@ -11,6 +11,7 @@ export const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 export const MANIFEST_PATHS = [
   'packages/shared/package.json',
   'packages/font-forge/package.json',
+  'packages/icon-forge/package.json',
   'packages/daemon/package.json',
   'packages/browser-extension/manifest.json',
   'apps/desktop/package.json',

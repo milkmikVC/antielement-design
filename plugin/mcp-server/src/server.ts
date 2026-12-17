@@ -1220,6 +1220,168 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
       }),
   );
 
+  const iconKey = z.string().regex(/^(?:lucide|heroicons|custom):[a-z0-9][a-z0-9-]{0,63}$/);
+  const iconProject = z.string().min(1);
+  const revision = z.number().int().nonnegative();
+  server.registerTool(
+    'list_project_icons',
+    {
+      title: 'Inspect project icons and artifact slots',
+      description:
+        'Get approved project icon files, version history and revision. Include artifactId to scan data-ae-icon slots and get updatedAt before applying.',
+      inputSchema: { projectId: iconProject, artifactId: z.string().min(1).optional() },
+    },
+    ({ projectId, ...args }) =>
+      runTool(async () => {
+        const data = await proxy.icons(projectId, 'list', args);
+        return toolSuccess(`Project icons at revision ${data.revision}.`, data);
+      }),
+  );
+
+  server.registerTool(
+    'prepare_icon_grid',
+    {
+      title: 'Prepare an editable icon sheet',
+      description:
+        'Render a square PNG and editing prompt. Use the host image tool on gridPath. Repeat a name for alternatives. Version IDs can seed further edits. Reference cells are never compiled into candidates.',
+      inputSchema: {
+        projectId: iconProject,
+        style: z.enum(['outline', 'chunky', 'solid', 'duotone', 'clay']),
+        brief: z.string().max(2000).optional(),
+        cells: z
+          .array(
+            z.object({
+              name: iconKey,
+              brief: z.string().max(400).optional(),
+              source: iconKey
+                .optional()
+                .describe('Optional built-in skeleton, instead of the current version'),
+              versionId: z.string().uuid().optional(),
+              reference: z.boolean().optional(),
+            }),
+          )
+          .min(1)
+          .max(16),
+      },
+    },
+    ({ projectId, ...args }) =>
+      runTool(async () => {
+        const data = await proxy.icons(projectId, 'prepare', args);
+        return toolSuccess(
+          `Edit ${data.gridPath} using the supplied prompt. Job ${data.jobId}.`,
+          data,
+        );
+      }),
+  );
+
+  server.registerTool(
+    'compile_icon_grid',
+    {
+      title: 'Preview icon candidates from a generated sheet',
+      description:
+        'Extract SVG or transparent PNG candidates without applying them. Inspect previewPng and previewPath. A new call preserves earlier versions.',
+      inputSchema: {
+        projectId: iconProject,
+        jobId: z.string().uuid(),
+        imagePath: z
+          .string()
+          .min(1)
+          .describe('Absolute local path to the generated PNG or JPEG sheet'),
+      },
+    },
+    ({ projectId, jobId, imagePath }) =>
+      runTool(async () => {
+        if (!path.isAbsolute(imagePath)) throw new Error('Provide an absolute local image path.');
+        const stat = await fs.stat(imagePath);
+        if (!stat.isFile() || stat.size > 18 * 1024 * 1024)
+          throw new Error('Expected a PNG or JPEG file up to 18 MiB.');
+        const bytes = await fs.readFile(imagePath);
+        if (
+          bytes.length < 4 ||
+          (bytes.readUInt16BE(0) !== 0x8950 && bytes.readUInt16BE(0) !== 0xffd8)
+        )
+          throw new Error('Expected PNG or JPEG.');
+        const data = await proxy.icons(projectId, 'compile', {
+          jobId,
+          imageBase64: bytes.toString('base64'),
+        });
+        const warnings = Array.isArray(data.warnings) ? data.warnings : [];
+        return toolSuccess(
+          [
+            `Show the compiled preview ${data.previewPng} and link ${data.previewPath}.`,
+            'Number options by preview row starting at 1. No icons have been selected.',
+            ...warnings,
+          ].join(' '),
+          data,
+        );
+      }),
+  );
+
+  server.registerTool(
+    'select_project_icons',
+    {
+      title: 'Select or restore specific project icons',
+      description:
+        'Approve only specified name/version pairs. Use a historical version to undo one icon, or null for a built-in. Does not modify existing artifacts.',
+      inputSchema: {
+        projectId: iconProject,
+        expectedRevision: revision,
+        changes: z
+          .array(z.object({ name: iconKey, versionId: z.string().uuid().nullable() }))
+          .min(1)
+          .max(100),
+      },
+    },
+    ({ projectId, ...args }) =>
+      runTool(async () => {
+        const data = await proxy.icons(projectId, 'select', args);
+        return toolSuccess(
+          `Selected ${args.changes.length} icons at revision ${data.revision}.`,
+          data,
+        );
+      }),
+  );
+
+  server.registerTool(
+    'apply_artifact_icons',
+    {
+      title: 'Apply selected icon names to an artifact',
+      description:
+        'Update all matching managed span or i data-ae-icon slots in one artifact. Use list_project_icons first for revision and updatedAt. Preserves other names and respects locks.',
+      inputSchema: {
+        projectId: iconProject,
+        artifactId: z.string().min(1),
+        expectedUpdatedAt: z.string().min(1),
+        expectedRevision: revision,
+        names: z.array(iconKey).min(1).max(100),
+      },
+    },
+    ({ projectId, ...args }) =>
+      runTool(async () => {
+        const data = await proxy.icons(projectId, 'apply', args);
+        return toolSuccess(`Applied selected icons to ${args.artifactId}.`, data);
+      }),
+  );
+
+  server.registerTool(
+    'export_project_icons',
+    {
+      title: 'Export approved icons as a ZIP archive',
+      description:
+        'Export approved SVG/PNG files, an icon name map and reference notices. Optionally limit to specific icon names.',
+      inputSchema: {
+        projectId: iconProject,
+        expectedRevision: revision,
+        names: z.array(iconKey).min(1).max(500).optional(),
+      },
+    },
+    ({ projectId, ...args }) =>
+      runTool(async () => {
+        const data = await proxy.icons(projectId, 'export', args);
+        return toolSuccess(`Exported approved icon files to ${data.zipPath}.`, data);
+      }),
+  );
+
   server.registerTool(
     'prepare_font_grid',
     {

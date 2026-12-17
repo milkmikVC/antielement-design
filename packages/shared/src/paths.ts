@@ -8,7 +8,7 @@ export const DEFAULT_DAEMON_PORT_FALLBACK_COUNT = 20;
  * Bump whenever new Daemon endpoints/payload fields (e.g. mcpHosts, graceful shutdown)
  * require a newer Daemon process to supersede an older running one.
  */
-export const DAEMON_PROTOCOL_VERSION = 3;
+export const DAEMON_PROTOCOL_VERSION = 4;
 
 const SAFE_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 
