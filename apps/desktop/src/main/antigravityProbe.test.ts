@@ -114,6 +114,8 @@ describe('antigravityProbe', () => {
       ],
       execFileFn: async () => ({
         stdout: [
+          '1199 /usr/local/bin/node /Users/other/.gemini/config/plugins/antielement-design/mcp-server/dist/index.mjs',
+          '1200 /usr/local/bin/node /Users/other/.antielement-design/runtime/mcp-server/dist/index.mjs --client codex',
           '1201 /usr/local/bin/node /Users/kirei/.gemini/config/plugins/antielement-design/mcp-server/dist/index.mjs',
           '1202 /usr/local/bin/node /Users/kirei/.antielement-design/runtime/mcp-server/dist/index.mjs --client codex',
         ].join('\n'),
