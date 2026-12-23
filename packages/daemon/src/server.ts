@@ -224,6 +224,8 @@ export function isStandaloneDaemonCommandLine(commandLine: string): boolean {
     return false;
   }
   if (
+    normalized.includes('vibit.app') ||
+    normalized.includes('vibit.exe') ||
     normalized.includes('antielement design.app') ||
     normalized.includes('antielement design.exe') ||
     normalized.includes('electron.app') ||
@@ -350,7 +352,7 @@ async function waitForDaemonStopped(
 }
 
 /**
- * Request an older running Antielement Daemon to shut down cleanly so a newer instance can take over.
+ * Request an older running vibit Daemon to shut down cleanly so a newer instance can take over.
  * Uses authenticated `POST /api/daemon/shutdown` (reading the private 0600 `daemon-control.json`
  * secret) for protocol v2+ Daemons, and NEVER falls through to SIGTERM if HTTP shutdown is rejected.
  * For legacy pre-v2 Daemons, gentle SIGTERM is sent ONLY after verifying the PID is a standalone
@@ -466,7 +468,7 @@ export async function requestDaemonShutdown(
       stopped: false,
       method: 'legacy-desktop-owner',
       reason:
-        'Older local service is hosted inside an open Antielement Design desktop window. Close the older desktop window to upgrade.',
+        'Older local service is hosted inside an open vibit desktop window. Close the older desktop window to upgrade.',
     };
   }
 
@@ -1482,7 +1484,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
       if (!isTrustedWorkspaceControlCaller(rawOrigin, hasValidSessionToken)) {
         throw new HttpRequestError(
           403,
-          'Workspace trust settings require Antielement Design desktop authentication.',
+          'Workspace trust settings require vibit desktop authentication.',
         );
       }
       if (method === 'GET') {
@@ -1494,7 +1496,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
         if (isMcpRequest) {
           throw new HttpRequestError(
             403,
-            'Workspace trust can only be changed by the user in Antielement Design.',
+            'Workspace trust can only be changed by the user in vibit.',
           );
         }
         const body = await readJsonBody(req);
@@ -1674,7 +1676,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
         if (isMcpRequest && body.designSystemLocked !== undefined) {
           throw new HttpRequestError(
             403,
-            'Lock state can only be changed by the user in Antielement Design.',
+            'Lock state can only be changed by the user in vibit.',
           );
         }
         const project = await updateProject(
@@ -2073,7 +2075,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
           if (isMcpRequest && body.locked !== undefined) {
             throw new HttpRequestError(
               403,
-              'Lock state can only be changed by the user in Antielement Design.',
+              'Lock state can only be changed by the user in vibit.',
             );
           }
           const result = await updateArtifactMeta(
@@ -2138,7 +2140,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
           if (isMcpRequest) {
             throw new HttpRequestError(
               403,
-              'Lock state can only be changed by the user in Antielement Design.',
+              'Lock state can only be changed by the user in vibit.',
             );
           }
           const body = await readJsonBody(req);

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Thin CLI client for Antielement Design Local Daemon.
+ * Thin CLI client for vibit Local Daemon.
  * Useful when calling live-page capture, outline inspection, project updates,
  * or element patching from scripts or sessions where MCP tools have not yet refreshed.
  */
@@ -23,7 +23,7 @@ async function getDaemonBaseUrl() {
     raw = await fs.readFile(infoPath, 'utf8');
   } catch {
     throw new Error(
-      `Antielement Design Daemon is not running (${infoPath} not found). Start the Antielement Design desktop app or daemon first.`,
+      `vibit Daemon is not running (${infoPath} not found). Start the vibit desktop app or daemon first.`,
     );
   }
   const info = JSON.parse(raw);

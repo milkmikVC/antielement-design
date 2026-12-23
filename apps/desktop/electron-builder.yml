@@ -1,5 +1,5 @@
 appId: com.antielement.design
-productName: Antielement Design
+productName: vibit
 asar: true
 npmRebuild: false
 buildDependenciesFromSource: false
@@ -27,6 +27,7 @@ extraResources:
     to: browser-extension
     filter:
       - manifest.json
+      - icon.png
       - background.js
       - capture-page.js
       - popup.html
@@ -58,10 +59,10 @@ mac:
         - arm64
 dmg:
   format: ULFO
-  title: Antielement Design
+  title: vibit
 win:
   icon: build/icon.ico
-  artifactName: "Antielement-Design-Setup-${version}-${arch}.${ext}"
+  artifactName: "vibit-Setup-${version}-${arch}.${ext}"
   target:
     - target: nsis
       arch:
@@ -73,5 +74,5 @@ nsis:
   include: build/installer.nsh
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: Antielement Design
+  shortcutName: vibit
   deleteAppDataOnUninstall: false

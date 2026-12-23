@@ -26,7 +26,7 @@ function normalizeForMatch(value: string, platform: NodeJS.Platform): string {
 }
 
 /**
- * Determine whether an OS process command line represents a live Antielement Design
+ * Determine whether an OS process command line represents a live vibit
  * MCP server process (rather than a shell query, grep, or unrelated Node process).
  */
 export function isAntielementMcpCommandLine(
@@ -70,7 +70,7 @@ export function isAntielementMcpCommandLine(
 }
 
 /**
- * Infer which AI host owns a running Antielement MCP process from its command line.
+ * Infer which AI host owns a running vibit MCP process from its command line.
  */
 export function inferMcpCommandHost(
   commandLine: string,
@@ -154,7 +154,7 @@ export function parseWindowsProcessOutputByHost(
 }
 
 /**
- * Parse `ps -ax -o pid=,command=` output and return the first live Antielement MCP PID.
+ * Parse `ps -ax -o pid=,command=` output and return the first live vibit MCP PID.
  */
 export function parseUnixPsOutput(
   stdout: string,
@@ -230,7 +230,7 @@ export function resetMcpProbeCache(): void {
 
 /**
  * Actively inspect running OS processes from the Desktop client to confirm which AI host(s)
- * (Antigravity and/or Codex) currently have a live Antielement Design MCP server process.
+ * (Antigravity and/or Codex) currently have a live vibit MCP server process.
  */
 export async function probeRunningMcpProcessesByHost(
   options: ProbeRunningMcpOptions = {},
@@ -260,7 +260,7 @@ export async function probeRunningMcpProcessesByHost(
           '-NoProfile',
           '-NonInteractive',
           '-Command',
-          'Get-CimInstance -ClassName Win32_Process -Filter "Name = \'node.exe\' OR Name = \'Antielement Design.exe\'" -ErrorAction SilentlyContinue | ForEach-Object { if ($_.CommandLine) { "$($_.ProcessId)`t$($_.CommandLine)" } }',
+          'Get-CimInstance -ClassName Win32_Process -Filter "Name = \'node.exe\' OR Name = \'vibit.exe\' OR Name = \'Antielement Design.exe\'" -ErrorAction SilentlyContinue | ForEach-Object { if ($_.CommandLine) { "$($_.ProcessId)`t$($_.CommandLine)" } }',
         ];
         const execOpts = {
           timeout: 3000,

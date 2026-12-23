@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '@iconify/react';
+import { VibitBrand } from './VibitBrand';
 import type {
   AgentActivityState,
   AiHostIntegrationStatus,
@@ -890,10 +891,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
       >
         <div className="flex min-w-0 items-center gap-3.5">
           <div className="flex shrink-0 items-center gap-2 select-none">
-            <div className="flex items-baseline gap-1.5 text-[16px] leading-none">
-              <span className="font-semibold tracking-[-0.025em] text-foreground">Antielement</span>
-              <span className="font-normal tracking-[-0.015em] text-muted-foreground">Design</span>
-            </div>
+            <VibitBrand />
             <button
               type="button"
               onClick={onOpenChangelog}

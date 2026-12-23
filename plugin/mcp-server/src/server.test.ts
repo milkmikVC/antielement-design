@@ -112,8 +112,8 @@ describe('studio MCP server end-to-end', () => {
       ui: { resourceUri: STUDIO_PANE_URI },
       'com.google.antigravity/ui': {
         entrypoints: [
-          { type: 'aux_pane', title: 'Antielement Studio' },
-          { type: 'global', title: 'Antielement Studio' },
+          { type: 'aux_pane', title: 'vibit' },
+          { type: 'global', title: 'vibit' },
         ],
       },
       'openai/ui': {
@@ -121,7 +121,7 @@ describe('studio MCP server end-to-end', () => {
       },
     });
     expect(openPane?.annotations).toMatchObject({
-      title: 'Antielement Studio',
+      title: 'vibit',
       readOnlyHint: true,
     });
 
@@ -144,7 +144,7 @@ describe('studio MCP server end-to-end', () => {
       },
     });
     const text = (res.contents[0] as { text?: string }).text ?? '';
-    expect(text).toContain('Antielement Studio');
+    expect(text).toContain('vibit');
     expect(text).toContain('<script>');
     expect(Buffer.byteLength(text)).toBeLessThan(10 * 1024 * 1024);
   });

@@ -44,7 +44,7 @@ async function probeSinglePort(port) {
       return { base, port };
     }
   } catch {
-    // Port unreachable or not Antielement Daemon
+    // Port unreachable or not vibit Daemon
   }
   return null;
 }
@@ -86,7 +86,7 @@ async function connectAndLoadProjects(preferredPort) {
     portBarEl?.classList.add('open');
     showMsg(
       'err',
-      'Antielement Design Daemon not found on 47821–47841. Open the desktop app or enter its port above.',
+      'vibit Daemon not found on 47821–47841. Open the desktop app or enter its port above.',
     );
     return;
   }
@@ -104,7 +104,7 @@ async function connectAndLoadProjects(preferredPort) {
     projectSel.innerHTML = '';
     if (list.length === 0) {
       projectSel.innerHTML = '<option value="">No projects found</option>';
-      showMsg('err', 'Create a project in Antielement Design first.');
+      showMsg('err', 'Create a project in vibit first.');
       return;
     }
     const lastPid = localStorage.getItem('ae_ext_last_project') || '';
@@ -197,7 +197,7 @@ captureBtn.addEventListener('click', async () => {
     }
     const savedId = resp.result?.artifactId || artifactId;
     const twNote = resp.result?.tailwindCompiled ? ' (Tailwind compiled)' : '';
-    showMsg('ok', `Captured to ${projectId} / ${savedId}${twNote}. Opened in Antielement Design.`);
+    showMsg('ok', `Captured to ${projectId} / ${savedId}${twNote}. Opened in vibit.`);
     captureBtn.textContent = 'Captured ✓';
   } catch (err) {
     showMsg('err', err instanceof Error ? err.message : String(err));

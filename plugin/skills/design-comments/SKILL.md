@@ -1,8 +1,8 @@
 ---
 name: design-comments
 description: >-
-  Inspect and resolve open pinned comments on the currently active Antielement
-  Design Artifact (or the specified projectId/artifactId), apply surgical
+  Inspect and resolve open pinned comments on the currently active vibit
+  Artifact (or the specified projectId/artifactId), apply surgical
   visual/HTML updates while preserving EDITMODE tweaks and manual style
   overrides, hot-reload Electron, and mark addressed comments resolved. Trigger
   on `/design-comments`, `$design-comments`, or requests to apply canvas
@@ -11,12 +11,12 @@ description: >-
 
 # Design Comments (`/design-comments` · `$design-comments`)
 
-Use this workflow whenever the user invokes `/design-comments`, `$design-comments`, pastes copied comments from Antielement Design, or asks to inspect and handle comments on the currently open Artifact in Antielement Design.
+Use this workflow whenever the user invokes `/design-comments`, `$design-comments`, pastes copied comments from vibit, or asks to inspect and handle comments on the currently open Artifact in vibit.
 
 ## Procedure
 
 1. **Resolve the target Artifact & open comments**
-   - First check `get_daemon_status` (or handle Daemon unavailability cleanly if `get_active_artifact` reports the Daemon is offline — tell the user to open **Antielement Design** and stop).
+   - First check `get_daemon_status` (or handle Daemon unavailability cleanly if `get_active_artifact` reports the Daemon is offline — tell the user to open **vibit** and stop).
    - If the user explicitly passed a `projectId`/`artifactId` (for example `/design-comments nora onboarding`), call `list_comments` with `{ projectId, artifactId, status: "open" }`.
    - Otherwise (default `/design-comments` with no target specified), call `get_active_artifact`:
      - Prefer `source: "electron-active"` (whatever Artifact the user currently has open in Electron).
@@ -27,7 +27,7 @@ Use this workflow whenever the user invokes `/design-comments`, `$design-comment
 
 3. **Read latest Artifact source & locks on disk**
    - Call `get_artifact` with `{ projectId, artifactId }`.
-   - Check `meta.locked`, `locks.frames`, and `locks.elements`. If the Artifact is locked, or if an open comment targets a locked frame or locked element, do not attempt to modify that locked target (the Daemon blocks locked writes)—report clearly to the user which locked Artifact/page/element needs to be unlocked in **Antielement Design** and leave its comment open.
+   - Check `meta.locked`, `locks.frames`, and `locks.elements`. If the Artifact is locked, or if an open comment targets a locked frame or locked element, do not attempt to modify that locked target (the Daemon blocks locked writes)—report clearly to the user which locked Artifact/page/element needs to be unlocked in **vibit** and leave its comment open.
    - Respect any user-tuned `/*EDITMODE-BEGIN*/{...}/*EDITMODE-END*/` values and manual element `styleOverrides` (`<style id="ae-style-overrides" data-ae-overrides="1">`) already saved in `html`; never reset or drop them unless a comment explicitly requests changing that exact property (and if it does, update/remove that rule in `<style data-ae-overrides="1">` so it takes effect cleanly).
    - Call `get_design_system` (`{ projectId }`) if style changes should stay aligned with `DESIGN.md` (and note whether the Design System is `locked`).
 
@@ -47,4 +47,4 @@ Use this workflow whenever the user invokes `/design-comments`, `$design-comment
    - Reply in the user's language, summarizing each addressed piece of feedback by its human-readable page/area name and the concrete visual adjustments made.
    - **Avoid internal implementation details**: never mention internal comment IDs (e.g., `cmt_...`), internal element anchors/slugs (`data-dc-id`, `opt-a-topbar`), MCP tool names (`upsert_artifact`, `patch_artifact_frame`, `resolve_comment`), `EDITMODE`, or technical phrasing like "热重载桌面端" / "hot-reloaded Electron".
    - If the project Design System is unlocked (`locked: false`) and the changes introduced meaningful new visual tokens or reusable patterns, briefly ask if the user would like to sync those into the Design System as well.
-   - End by telling the user they can view the updated result directly in the canvas (e.g. in Chinese: `你现在可以在 Antielement Design 画布中查看更新后的效果。`).
+   - End by telling the user they can view the updated result directly in the canvas (e.g. in Chinese: `你现在可以在 vibit 画布中查看更新后的效果。`).

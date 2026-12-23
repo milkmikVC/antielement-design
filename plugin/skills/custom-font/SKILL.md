@@ -2,19 +2,19 @@
 name: custom-font
 description: >-
   Design, compile, and inject copyright-clean on-demand custom AI display fonts
-  (.ttf + .woff2) for Antielement Design across Antigravity and Codex hosts:
+  (.ttf + .woff2) for vibit across Antigravity and Codex hosts:
   English display alphabets (A-Z & !, optional a-z/0-9) and 8-16 character
   Chinese Hero title subsets.
 ---
 
 # Custom AI Display Font Forge (`custom-font`)
 
-Create original, scalable, installable **`.ttf` + `.woff2` display fonts** directly inside Antielement Design without commercial font licensing risk—usable live in HTML/CSS canvases, `FontPicker`, full-window preview, and downloadable as a self-contained font pack.
+Create original, scalable, installable **`.ttf` + `.woff2` display fonts** directly inside vibit without commercial font licensing risk—usable live in HTML/CSS canvases, `FontPicker`, full-window preview, and downloadable as a self-contained font pack.
 
 ## Scope & When to Use
 
 - **Great fit**: Hero headlines, brand wordmarks, editorial display titles, poster lockups—either an **English display cut** (`A–Z & !` in 1 batch, optionally adding `a–z` / `0–9`) or an **on-demand Chinese Hero subset** (`8–16` unique characters per `1:1 4×4` batch).
-- **Not for**: Full 3,500–6,763 character CJK body fonts or 12–14px UI body copy (keep using Antielement's 12 built-in free curated EN/ZH fonts for body text).
+- **Not for**: Full 3,500–6,763 character CJK body fonts or 12–14px UI body copy (keep using vibit's 12 built-in free curated EN/ZH fonts for body text).
 
 ## Mandatory Copyright & Originality Guardrails
 
@@ -24,7 +24,7 @@ Create original, scalable, installable **`.ttf` + `.woff2` display fonts** direc
 
 ## Multi-Host Execution Protocol (Host-Neutral)
 
-Because Antielement Design runs symmetrically across **Antigravity** and **ChatGPT / Codex** (ADR-0005), dispatch the image-generation step according to the active host's available capabilities:
+Because vibit runs symmetrically across **Antigravity** and **ChatGPT / Codex** (ADR-0005), dispatch the image-generation step according to the active host's available capabilities:
 
 ### Step 1 — Prepare Aligned Skeleton Grid (`prepare_font_grid`)
 
@@ -55,7 +55,7 @@ Because Antielement Design runs symmetrically across **Antigravity** and **ChatG
 3. Apply the new font immediately in CSS (`font-family: "<familyName>", serif`) inside the target Artifact (`patch_artifact_frame` / `upsert_artifact`) and call `open_artifact`.
    - **Direct workflow**: When designing a page, compile, inject, and apply directly to the Hero/display typography.
    - **Exploration workflow**: When the user asks to explore multiple bespoke brand font directions, forge 2–3 distinct candidate families and present them side by side as live editable specimen frames (`design-options` style) before syncing the winner into `DESIGN.md`.
-4. Remind the user they can click the download icon next to the font in Antielement Design's **FontPicker** to export the self-contained `.ttf` + `.woff2` + `LICENSE-OFL-DERIVED.txt` zip package for Figma or production code.
+4. Remind the user they can click the download icon next to the font in vibit's **FontPicker** to export the self-contained `.ttf` + `.woff2` + `LICENSE-OFL-DERIVED.txt` zip package for Figma or production code.
 
 ## Iterative Refinement
 

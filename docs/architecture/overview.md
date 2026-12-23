@@ -6,7 +6,7 @@
 
 ## 目的
 
-定义 **Antielement Design** 已确立的整体系统边界、组件所有权与核心运行数据流。协议细节与 JSON Schema 草案见 [Artifact 与协议草案](./artifact-and-protocol.md)。
+定义 **vibit** 已确立的整体系统边界、组件所有权与核心运行数据流。协议细节与 JSON Schema 草案见 [Artifact 与协议草案](./artifact-and-protocol.md)。
 
 ## 已确立系统拓扑（Established Architecture）
 

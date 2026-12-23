@@ -9,9 +9,9 @@ import {
 } from './antigravityProbe.js';
 
 describe('antigravityProbe', () => {
-  it('detects installed and symlinked Antielement MCP command lines on macOS/Linux', () => {
+  it('detects installed and symlinked vibit MCP command lines on macOS/Linux', () => {
     const stdout = [
-      '  101 /Applications/Antielement Design.app/Contents/MacOS/Antielement Design',
+      '  101 /Applications/vibit.app/Contents/MacOS/vibit',
       '  202 /usr/bin/grep antielement-design/mcp-server/dist/index.mjs',
       '  70513 /Users/kirei/.nvm/versions/node/v24.11.1/bin/node /Users/kirei/.gemini/config/plugins/antielement-design/mcp-server/dist/index.mjs',
     ].join('\n');
@@ -28,7 +28,7 @@ describe('antigravityProbe', () => {
 
   it('detects Windows node.exe and Electron fallback MCP command lines including spaces', () => {
     const winLines = [
-      '400\t"C:\\Program Files\\Antielement Design\\Antielement Design.exe"',
+      '400\t"C:\\Program Files\\vibit\\vibit.exe"',
       '912\t"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-CimInstance Win32_Process antielement-design/mcp-server/dist/index.mjs"',
       '5512\t"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\Alice Smith\\.gemini\\config\\plugins\\antielement-design\\mcp-server\\dist\\index.mjs"',
     ].join('\r\n');
@@ -40,7 +40,7 @@ describe('antigravityProbe', () => {
     ).toBe(5512);
 
     const electronFallbackLine =
-      '6620\t"C:\\Program Files\\Antielement Design\\Antielement Design.exe" "C:\\Users\\Alice\\.gemini\\config\\plugins\\antielement-design\\mcp-server\\dist\\index.mjs"';
+      '6620\t"C:\\Program Files\\vibit\\vibit.exe" "C:\\Users\\Alice\\.gemini\\config\\plugins\\antielement-design\\mcp-server\\dist\\index.mjs"';
     expect(parseWindowsProcessOutput(electronFallbackLine, 400)).toBe(6620);
   });
 
@@ -81,7 +81,9 @@ describe('antigravityProbe', () => {
     const winResult = await probeRunningMcpProcess({
       platform: 'win32',
       currentPid: 100,
-      execFileFn: async (_file, _args, opts) => {
+      execFileFn: async (_file, args, opts) => {
+        expect(args.join(' ')).toContain("Name = 'vibit.exe'");
+        expect(args.join(' ')).toContain("Name = 'Antielement Design.exe'");
         expect(opts.windowsHide).toBe(true);
         return {
           stdout:

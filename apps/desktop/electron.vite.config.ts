@@ -90,6 +90,8 @@ export default defineConfig(({ command }) => {
       },
     },
     renderer: {
+      // Share the transparent brand mark with the plugin. OS icons live in build/.
+      publicDir: path.resolve(__dirname, '../../plugin/assets'),
       plugins: [tailwindcss(), react()],
       build: {
         minify: isBuild ? 'esbuild' : false,

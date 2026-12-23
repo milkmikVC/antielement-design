@@ -24,7 +24,7 @@ export function assertSafeId(id: string, label = 'id'): void {
 }
 
 /**
- * Returns the global Antielement Design data directory (~/.antielement-design by default).
+ * Returns the global vibit data directory (~/.antielement-design by default).
  */
 export function getGlobalHomeDir(overrideHome?: string): string {
   if (overrideHome) {

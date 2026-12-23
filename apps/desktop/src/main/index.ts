@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { watch as fsWatch, type FSWatcher } from 'node:fs';
+import { existsSync, watch as fsWatch, type FSWatcher } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -206,6 +206,7 @@ async function resolvePluginSourcePath(): Promise<string | null> {
 
 const BROWSER_EXTENSION_FILES = [
   'manifest.json',
+  'icon.png',
   'background.js',
   'capture-page.js',
   'popup.html',
@@ -466,7 +467,7 @@ async function installAntigravityPlugin(): Promise<PluginInstallResult> {
     return {
       ok: false,
       host: 'antigravity',
-      error: 'Bundled Antielement Design plugin files were not found.',
+      error: 'Bundled vibit plugin files were not found.',
     };
   }
 
@@ -640,7 +641,7 @@ async function installCodexHostPlugin(): Promise<PluginInstallResult> {
     return {
       ok: false,
       host: 'codex',
-      error: 'Bundled Antielement Design plugin files were not found.',
+      error: 'Bundled vibit plugin files were not found.',
     };
   }
   const bundledVersion = (await readPluginManifestVersion(sourcePath)) ?? APP_VERSION;
@@ -1022,7 +1023,7 @@ async function probeDaemonStatusInternal(opts?: {
           diagnostics: buildDisconnectedDiagnostics(),
           projects: [],
           hosts: await probeAllHostsStatus(emptyDaemonMcpHealth(), opts),
-          error: `Port ${info.port} is occupied by a non-Antielement service`,
+          error: `Port ${info.port} is occupied by another service`,
         },
       };
     }
@@ -1044,7 +1045,7 @@ async function probeDaemonStatusInternal(opts?: {
     };
   }
 
-  // Step 2: /healthz confirmed an alive Antielement Daemon. Any subsequent /api/projects timeout
+  // Step 2: /healthz confirmed an alive vibit Daemon. Any subsequent /api/projects timeout
   // or error MUST keep daemonAlive = true so we never start a duplicate Daemon.
   const diagnostics = buildConnectedDiagnostics(info, healthJson);
   const hostsPromise = probeAllHostsStatus(
@@ -1319,7 +1320,7 @@ function createMainWindow(iconPath?: string | null): BrowserWindow {
     minHeight: 680,
     show: false,
     backgroundColor: '#f1f2f4',
-    title: 'Antielement Design Studio',
+    title: 'vibit',
     icon: iconPath ?? undefined,
     ...(isMac
       ? {
@@ -1528,6 +1529,13 @@ function setupApplicationMenu(devIconPath: string | null): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+// Reuse the pre-rename Electron profile so preferences and the single-instance lock stay together.
+const legacyProfile = path.join(app.getPath('appData'), '@antielement', 'desktop');
+if (!app.commandLine.hasSwitch('user-data-dir') && existsSync(legacyProfile)) {
+  app.setPath('userData', legacyProfile);
+  app.setPath('sessionData', legacyProfile);
+}
+
 app.commandLine.appendSwitch('disable-features', 'IsolateSandboxedIframes');
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
@@ -1579,7 +1587,7 @@ void app.whenReady().then(async () => {
   ipcMain.handle('antielement:prepare-codex-marketplace', async () => {
     const sourcePath = await resolvePluginSourcePath();
     if (!sourcePath) {
-      return { ok: false, error: 'Bundled Antielement Design plugin files were not found.' };
+      return { ok: false, error: 'Bundled vibit plugin files were not found.' };
     }
     const bundledVersion = (await readPluginManifestVersion(sourcePath)) ?? APP_VERSION;
     try {

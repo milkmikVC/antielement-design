@@ -115,7 +115,7 @@ function stripTomlInlineComment(line: string): string {
 }
 
 /**
- * Lightweight offline reader for `~/.codex/config.toml` that inspects Antielement Design's
+ * Lightweight offline reader for `~/.codex/config.toml` that inspects vibit's
  * plugin and local marketplace registration without modifying or executing Codex CLI.
  */
 export function parseCodexConfigToml(
@@ -187,7 +187,7 @@ export function buildCodexMarketplaceManifest(): Record<string, unknown> {
   return {
     name: CODEX_MARKETPLACE_NAME,
     interface: {
-      displayName: 'Antielement Design',
+      displayName: 'vibit',
     },
     plugins: [
       {
@@ -211,25 +211,26 @@ export function buildCodexPluginManifest(version: string): Record<string, unknow
     name: CODEX_PLUGIN_NAME,
     version,
     description: [
-      'Antielement Design — Local-first visual design studio plugin',
+      'vibit — Local-first visual design studio plugin',
       '',
-      'Aliases: @antielement-design, @Antielement Design, antielement, design studio.',
+      'Aliases: @antielement-design, @vibit, antielement, design studio.',
       '',
-      'Use Antielement Design whenever the user asks for UI/UX layout exploration, multi-direction page comparisons, interactive HTML prototypes, Design System v2 extraction (DESIGN.md + tokens + component previews), or resolving pinned canvas comments ($design-comments / /design-comments).',
+      'Use vibit whenever the user asks for UI/UX layout exploration, multi-direction page comparisons, interactive HTML prototypes, Design System v2 extraction (DESIGN.md + tokens + component previews), or resolving pinned canvas comments ($design-comments / /design-comments).',
       '',
       'Always route visual design workflows through the bundled `design-orchestrator` skill (or `design-comments` when addressing open comments on the active canvas). Keep generated design artifacts inside the global studio directory via the `studio` MCP server instead of scattering temporary prototype HTML files inside the code repository.',
       '',
-      'Before modifying an existing design or design system, call `get_artifact` / `get_design_system` to inspect locks (`meta.locked`, `locks.frames`, `locks.elements`) and preserve manual `styleOverrides` (`<style data-ae-overrides="1">`) and `/*EDITMODE-BEGIN*/` defaults. Call `set_canvas_activity` (`phase: "working"`) before authoring and `open_artifact` after saving so the Antielement Design desktop canvas updates live.',
+      'Before modifying an existing design or design system, call `get_artifact` / `get_design_system` to inspect locks (`meta.locked`, `locks.frames`, `locks.elements`) and preserve manual `styleOverrides` (`<style data-ae-overrides="1">`) and `/*EDITMODE-BEGIN*/` defaults. Call `set_canvas_activity` (`phase: "working"`) before authoring and `open_artifact` after saving so the vibit desktop canvas updates live.',
       '',
       'For icon design, selective replacement, rollback or export, use the bundled `custom-icons` skill and project icon tools.',
       '',
       'Built-in curated EN/ZH fonts (Google Sans, Inter, Plus Jakarta Sans, Space Grotesk, Playfair Display, Instrument Serif, JetBrains Mono, MiSans, Noto Sans SC, Noto Serif SC, LXGW WenKai, Smiley Sans Oblique) are pre-loaded automatically and can be referenced directly in CSS font-family without calling `inject_fonts`.',
     ].join('\n'),
     author: {
-      name: 'Antielement Design',
+      name: 'vibit',
     },
     license: 'GPL-3.0-only',
     keywords: [
+      'vibit',
       'design',
       'ui',
       'ux',
@@ -241,20 +242,20 @@ export function buildCodexPluginManifest(version: string): Record<string, unknow
     skills: './skills/',
     mcpServers: './.mcp.json',
     interface: {
-      displayName: 'Antielement Design',
+      displayName: 'vibit',
       shortDescription:
         'Local-first visual design canvas, Design System v2, and pinned comment iteration.',
       longDescription:
-        'Connect ChatGPT & Codex to the Antielement Design desktop studio. Explore side-by-side 1440px/390px UI directions, extract structured DESIGN.md design systems from codebases, tune visual tweaks live with zero token cost, and resolve pinned canvas comments surgically.',
-      developerName: 'Antielement Design',
+        'Connect ChatGPT & Codex to the vibit desktop studio. Explore side-by-side 1440px/390px UI directions, extract structured DESIGN.md design systems from codebases, tune visual tweaks live with zero token cost, and resolve pinned canvas comments surgically.',
+      developerName: 'vibit',
       category: 'Design',
       capabilities: ['Interactive', 'Read', 'Write'],
       defaultPrompt: [
-        'Use @Antielement Design to explore 2 contrasting layout directions for a clean SaaS dashboard.',
-        'Use @Antielement Design to extract a structured Design System v2 from this codebase.',
-        'Use $design-comments to inspect and resolve open pinned comments on my active Antielement Design canvas.',
+        'Use @vibit to explore 2 contrasting layout directions for a clean SaaS dashboard.',
+        'Use @vibit to extract a structured Design System v2 from this codebase.',
+        'Use $design-comments to inspect and resolve open pinned comments on my active vibit canvas.',
       ],
-      brandColor: '#C86446',
+      brandColor: '#2D63EB',
       composerIcon: './assets/logo.svg',
       logo: './assets/logo.svg',
     },

@@ -1,7 +1,7 @@
 ---
 name: custom-icons
 description: >-
-  Create or extend icon sets in Antielement Design, edit one icon, propose variants,
+  Create or extend icon sets in vibit, edit one icon, propose variants,
   apply an approved choice to an artifact, undo individual icons and export SVG or
   transparent PNG files. Use for 图标定制、替换、统一风格、扩充和回退 in Codex and Antigravity.
 ---
@@ -29,4 +29,4 @@ For existing unrelated SVGs or icon libraries, identify the intended occurrences
 - Inspect the returned PNG and share the HTML preview. Show the relevant before and after views in chat. A row compares the input, candidate and optional heavier version on light and dark backgrounds. Check the glyph, cutouts, straight edges, accent location and actual 16/20/24 px appearance. If weight drifts, compare alternatives. Never silently promote an adjusted variant. Match the user’s choice to the one-based `option` shown in the preview. The original `cell` includes reference positions. A heavier variant shares the same option and has `addedWidth`.
 - For a preview request stop at candidates. Once the choice is clear, call `select_project_icons` with `expectedRevision` and only the requested `changes`, each containing `name` and `versionId`. For undo, use the previous field or an earlier version ID from history, or null for the built-in default. Do not edit stored files directly.
 - To update an existing canvas, call `apply_artifact_icons` with the new revision as `expectedRevision`, the reviewed artifact's `expectedUpdatedAt`, `artifactId`, `projectId` and explicit `names`. All matching managed slots in that artifact change together. Re-read the artifact and verify unrelated icons, then open it. Report selection separately if applying is blocked. Never retry a stale write without comparing the newer versions. Respect locks.
-- When asked for files, call `export_project_icons` with `projectId`, `expectedRevision` and optionally `names`. Return the local ZIP path. For an external codebase, use the project's asset conventions and modify only requested mappings, then test its actual UI. The Studio tools update Antielement artifacts and the local icon library. They do not automatically edit a linked codebase.
+- When asked for files, call `export_project_icons` with `projectId`, `expectedRevision` and optionally `names`. Return the local ZIP path. For an external codebase, use the project's asset conventions and modify only requested mappings, then test its actual UI. The Studio tools update vibit artifacts and the local icon library. They do not automatically edit a linked codebase.

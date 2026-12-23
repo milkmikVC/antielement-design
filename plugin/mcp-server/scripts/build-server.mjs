@@ -34,6 +34,7 @@ async function buildServer() {
     outfile: outFile,
     bundle: true,
     platform: 'node',
+    loader: { '.svg': 'text' },
     target: 'node20',
     format: 'esm',
     sourcemap: false,

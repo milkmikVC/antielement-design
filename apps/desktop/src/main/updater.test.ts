@@ -56,22 +56,22 @@ describe('updater pure helpers', () => {
         body: '## Added\n- Auto update',
         assets: [
           {
-            name: 'Antielement-Design-0.2.0-x64-mac.zip',
+            name: 'vibit-0.2.0-x64-mac.zip',
             browser_download_url:
-              'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/Antielement-Design-0.2.0-x64-mac.zip',
+              'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/vibit-0.2.0-x64-mac.zip',
             size: 1000,
           },
           {
-            name: 'Antielement-Design-0.2.0-arm64-mac.zip',
+            name: 'vibit-0.2.0-arm64-mac.zip',
             browser_download_url:
-              'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/Antielement-Design-0.2.0-arm64-mac.zip',
+              'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/vibit-0.2.0-arm64-mac.zip',
             size: 2000,
             digest: `sha256:${sha}`,
           },
           {
-            name: 'Antielement-Design-0.2.0-arm64.dmg',
+            name: 'vibit-0.2.0-arm64.dmg',
             browser_download_url:
-              'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/Antielement-Design-0.2.0-arm64.dmg',
+              'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/vibit-0.2.0-arm64.dmg',
             size: 3000,
           },
           {
@@ -92,13 +92,13 @@ describe('updater pure helpers', () => {
       releaseUrl: 'https://github.com/milkmikVC/antielement-design/releases/tag/v0.2.0',
       notes: '## Added\n- Auto update',
       zipUrl:
-        'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/Antielement-Design-0.2.0-arm64-mac.zip',
-      zipName: 'Antielement-Design-0.2.0-arm64-mac.zip',
+        'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/vibit-0.2.0-arm64-mac.zip',
+      zipName: 'vibit-0.2.0-arm64-mac.zip',
       zipSize: 2000,
       zipSha256: sha,
       dmgUrl:
-        'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/Antielement-Design-0.2.0-arm64.dmg',
-      dmgName: 'Antielement-Design-0.2.0-arm64.dmg',
+        'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/vibit-0.2.0-arm64.dmg',
+      dmgName: 'vibit-0.2.0-arm64.dmg',
       checksumUrl:
         'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/checksums.sha256',
     });
@@ -106,8 +106,8 @@ describe('updater pure helpers', () => {
 
   it('resolves enclosing .app bundle path from execPath', () => {
     expect(
-      resolveAppBundlePath('/Applications/Antielement Design.app/Contents/MacOS/Antielement Design'),
-    ).toBe('/Applications/Antielement Design.app');
+      resolveAppBundlePath('/Applications/vibit.app/Contents/MacOS/vibit'),
+    ).toBe('/Applications/vibit.app');
     expect(resolveAppBundlePath('/usr/local/bin/electron')).toBeNull();
   });
 
@@ -128,11 +128,11 @@ describe('updater pure helpers', () => {
     const html = `
       <ul>
         <li class="Box-row">
-          <a href="/milkmikVC/antielement-design/releases/download/v0.2.0/Antielement-Design-0.2.0-arm64-mac.zip">zip</a>
+          <a href="/milkmikVC/antielement-design/releases/download/v0.2.0/vibit-0.2.0-arm64-mac.zip">zip</a>
           <span>sha256:${zipSha}</span>
         </li>
         <li class="Box-row">
-          <a href="/milkmikVC/antielement-design/releases/download/v0.2.0/Antielement-Design-0.2.0-arm64.dmg">dmg</a>
+          <a href="/milkmikVC/antielement-design/releases/download/v0.2.0/vibit-0.2.0-arm64.dmg">dmg</a>
           <span>sha256:${dmgSha}</span>
         </li>
         <li class="Box-row">
@@ -143,15 +143,15 @@ describe('updater pure helpers', () => {
 
     expect(parseExpandedAssetsHtml(html, 'milkmikVC/antielement-design')).toEqual([
       {
-        name: 'Antielement-Design-0.2.0-arm64-mac.zip',
+        name: 'vibit-0.2.0-arm64-mac.zip',
         browser_download_url:
-          'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/Antielement-Design-0.2.0-arm64-mac.zip',
+          'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/vibit-0.2.0-arm64-mac.zip',
         digest: `sha256:${zipSha}`,
       },
       {
-        name: 'Antielement-Design-0.2.0-arm64.dmg',
+        name: 'vibit-0.2.0-arm64.dmg',
         browser_download_url:
-          'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/Antielement-Design-0.2.0-arm64.dmg',
+          'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/vibit-0.2.0-arm64.dmg',
         digest: `sha256:${dmgSha}`,
       },
       {
@@ -171,7 +171,7 @@ describe('createAppUpdater state machine', () => {
       currentVersion: '0.1.1',
       platform: 'darwin',
       isPackaged: true,
-      execPath: '/Applications/Antielement Design.app/Contents/MacOS/Antielement Design',
+      execPath: '/Applications/vibit.app/Contents/MacOS/vibit',
       accessFn: async () => {},
       onStateChange: (s) => states.push(s),
       requestQuit: () => {},
@@ -197,7 +197,7 @@ describe('createAppUpdater state machine', () => {
       currentVersion: '0.1.1',
       platform: 'darwin',
       isPackaged: true,
-      execPath: '/Applications/Antielement Design.app/Contents/MacOS/Antielement Design',
+      execPath: '/Applications/vibit.app/Contents/MacOS/vibit',
       accessFn: async () => {},
       onStateChange: () => {},
       requestQuit: () => {},
@@ -223,7 +223,7 @@ describe('createAppUpdater state machine', () => {
       currentVersion: '0.1.1',
       platform: 'darwin',
       isPackaged: true,
-      execPath: '/Applications/Antielement Design.app/Contents/MacOS/Antielement Design',
+      execPath: '/Applications/vibit.app/Contents/MacOS/vibit',
       accessFn: async () => {},
       onStateChange: () => {},
       requestQuit: () => {},
@@ -234,9 +234,9 @@ describe('createAppUpdater state machine', () => {
             html_url: 'https://github.com/milkmikVC/antielement-design/releases/tag/v0.2.0',
             assets: [
               {
-                name: 'Antielement-Design-0.2.0-arm64-mac.zip',
+                name: 'vibit-0.2.0-arm64-mac.zip',
                 browser_download_url:
-                  'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/Antielement-Design-0.2.0-arm64-mac.zip',
+                  'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/vibit-0.2.0-arm64-mac.zip',
                 size: 1000,
               },
             ],
@@ -258,7 +258,7 @@ describe('createAppUpdater state machine', () => {
     const validSha = crypto.createHash('sha256').update(zipBytes).digest('hex');
 
     const zipUrl =
-      'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/Antielement-Design-0.2.0-arm64-mac.zip';
+      'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/vibit-0.2.0-arm64-mac.zip';
     const sumUrl =
       'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/checksums.sha256';
 
@@ -269,7 +269,7 @@ describe('createAppUpdater state machine', () => {
       platform: 'darwin',
       arch: 'arm64',
       isPackaged: true,
-      execPath: '/Applications/Antielement Design.app/Contents/MacOS/Antielement Design',
+      execPath: '/Applications/vibit.app/Contents/MacOS/vibit',
       userDataDir,
       accessFn: async () => {},
       onStateChange: () => {},
@@ -283,7 +283,7 @@ describe('createAppUpdater state machine', () => {
               html_url: 'https://github.com/milkmikVC/antielement-design/releases/tag/v0.2.0',
               assets: [
                 {
-                  name: 'Antielement-Design-0.2.0-arm64-mac.zip',
+                  name: 'vibit-0.2.0-arm64-mac.zip',
                   browser_download_url: zipUrl,
                   size: zipBytes.byteLength,
                 },
@@ -298,7 +298,7 @@ describe('createAppUpdater state machine', () => {
           );
         }
         if (url === sumUrl) {
-          return new Response(`${validSha}  Antielement-Design-0.2.0-arm64-mac.zip\n`, {
+          return new Response(`${validSha}  vibit-0.2.0-arm64-mac.zip\n`, {
             status: 200,
           });
         }
@@ -330,7 +330,7 @@ describe('createAppUpdater state machine', () => {
     expect(okDl.ok).toBe(true);
     expect(okDl.state.status).toBe('ready-to-install');
     expect(okDl.state.downloadedFilePath).toBe(
-      path.join(userDataDir, 'updates', '0.2.0', 'Antielement-Design-0.2.0-arm64-mac.zip'),
+      path.join(userDataDir, 'updates', '0.2.0', 'vibit-0.2.0-arm64-mac.zip'),
     );
     const saved = await fs.readFile(okDl.state.downloadedFilePath!);
     expect(saved.equals(zipBytes)).toBe(true);
@@ -344,7 +344,7 @@ describe('createAppUpdater state machine', () => {
       currentVersion: '0.1.1',
       platform: 'darwin',
       isPackaged: true,
-      execPath: '/Applications/Antielement Design.app/Contents/MacOS/Antielement Design',
+      execPath: '/Applications/vibit.app/Contents/MacOS/vibit',
       accessFn: async () => {},
       onStateChange: () => {},
       requestQuit: () => {},
@@ -381,7 +381,7 @@ describe('createAppUpdater state machine', () => {
       currentVersion: '0.1.1',
       platform: 'darwin',
       isPackaged: true,
-      execPath: '/Applications/Antielement Design.app/Contents/MacOS/Antielement Design',
+      execPath: '/Applications/vibit.app/Contents/MacOS/vibit',
       accessFn: async () => {},
       onStateChange: () => {},
       requestQuit: () => {},
@@ -413,7 +413,7 @@ describe('createAppUpdater state machine', () => {
       platform: 'darwin',
       arch: 'arm64',
       isPackaged: true,
-      execPath: '/Applications/Antielement Design.app/Contents/MacOS/Antielement Design',
+      execPath: '/Applications/vibit.app/Contents/MacOS/vibit',
       accessFn: async () => {},
       onStateChange: () => {},
       requestQuit: () => {},
@@ -432,11 +432,11 @@ describe('createAppUpdater state machine', () => {
           return new Response(
             `<ul>
               <li>
-                <a href="/milkmikVC/antielement-design/releases/download/v0.2.0/Antielement-Design-0.2.0-arm64-mac.zip">zip</a>
+                <a href="/milkmikVC/antielement-design/releases/download/v0.2.0/vibit-0.2.0-arm64-mac.zip">zip</a>
                 <span>sha256:${armZipSha}</span>
               </li>
               <li>
-                <a href="/milkmikVC/antielement-design/releases/download/v0.2.0/Antielement-Design-0.2.0-arm64.dmg">dmg</a>
+                <a href="/milkmikVC/antielement-design/releases/download/v0.2.0/vibit-0.2.0-arm64.dmg">dmg</a>
               </li>
             </ul>`,
             { status: 200 },
@@ -452,7 +452,7 @@ describe('createAppUpdater state machine', () => {
     expect(res.state.capability).toBe('auto-replace');
     expect(res.state.release?.version).toBe('0.2.0');
     expect(res.state.release?.zipSha256).toBe(armZipSha);
-    expect(res.state.release?.dmgName).toBe('Antielement-Design-0.2.0-arm64.dmg');
+    expect(res.state.release?.dmgName).toBe('vibit-0.2.0-arm64.dmg');
   });
 
   it('reports clear rate-limit error message when API is 403 and web fallback also fails', async () => {
@@ -460,7 +460,7 @@ describe('createAppUpdater state machine', () => {
       currentVersion: '0.1.1',
       platform: 'darwin',
       isPackaged: true,
-      execPath: '/Applications/Antielement Design.app/Contents/MacOS/Antielement Design',
+      execPath: '/Applications/vibit.app/Contents/MacOS/vibit',
       accessFn: async () => {},
       onStateChange: () => {},
       requestQuit: () => {},
@@ -494,15 +494,15 @@ describe('Windows updater support', () => {
         body: 'Windows release',
         assets: [
           {
-            name: 'Antielement-Design-0.2.0-arm64-mac.zip',
+            name: 'vibit-0.2.0-arm64-mac.zip',
             browser_download_url:
-              'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/Antielement-Design-0.2.0-arm64-mac.zip',
+              'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/vibit-0.2.0-arm64-mac.zip',
             size: 1000,
           },
           {
-            name: 'Antielement-Design-Setup-0.2.0-x64.exe',
+            name: 'vibit-Setup-0.2.0-x64.exe',
             browser_download_url:
-              'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/Antielement-Design-Setup-0.2.0-x64.exe',
+              'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/vibit-Setup-0.2.0-x64.exe',
             size: 4000,
             digest: `sha256:${exeSha}`,
           },
@@ -524,7 +524,7 @@ describe('Windows updater support', () => {
       'x64',
     );
 
-    expect(selected?.packageName).toBe('Antielement-Design-Setup-0.2.0-x64.exe');
+    expect(selected?.packageName).toBe('vibit-Setup-0.2.0-x64.exe');
     expect(selected?.packageSize).toBe(4000);
     expect(selected?.packageSha256).toBe(exeSha);
     expect(selected?.checksumUrl).toBe(
@@ -540,30 +540,30 @@ describe('Windows updater support', () => {
     const programFiles = await detectInstallCapability({
       platform: 'win32',
       isPackaged: true,
-      execPath: 'C:\\Program Files\\Antielement Design\\Antielement Design.exe',
+      execPath: 'C:\\Program Files\\vibit\\vibit.exe',
       accessFn: async () => {
         throw new Error('EACCES');
       },
     });
     expect(programFiles.capability).toBe('auto-replace');
     expect(programFiles.appBundlePath).toBe(
-      'C:\\Program Files\\Antielement Design\\Antielement Design.exe',
+      'C:\\Program Files\\vibit\\vibit.exe',
     );
 
     const perUser = await detectInstallCapability({
       platform: 'win32',
       isPackaged: true,
-      execPath: 'C:\\Users\\kirei\\AppData\\Local\\Programs\\Antielement Design\\Antielement Design.exe',
+      execPath: 'C:\\Users\\kirei\\AppData\\Local\\Programs\\vibit\\vibit.exe',
     });
     expect(perUser.capability).toBe('auto-replace');
     expect(perUser.appBundlePath).toBe(
-      'C:\\Users\\kirei\\AppData\\Local\\Programs\\Antielement Design\\Antielement Design.exe',
+      'C:\\Users\\kirei\\AppData\\Local\\Programs\\vibit\\vibit.exe',
     );
 
     const nonExe = await detectInstallCapability({
       platform: 'win32',
       isPackaged: true,
-      execPath: 'C:\\Program Files\\Antielement Design\\Antielement Design',
+      execPath: 'C:\\Program Files\\vibit\\vibit',
     });
     expect(nonExe.capability).toBe('manual-download');
     expect(nonExe.reason).toContain('executable');
@@ -591,6 +591,9 @@ describe('Windows updater support', () => {
     expect(script).toContain('/S --updated --force-run');
     expect(script).toContain('System.Diagnostics.ProcessStartInfo');
     expect(script).toContain('Resolve-InstalledAppExe');
+    expect(script).toContain("Name = 'vibit.exe'");
+    expect(script).toContain("DisplayName -like 'vibit*'");
+    expect(script).toContain('Programs\\vibit\\vibit.exe');
     expect(script).toContain('Launch-AppAsUser');
 
     expect(resolveWindowsPowerShellPath({ SystemRoot: 'C:\\Windows' })).toBe(
@@ -605,7 +608,7 @@ describe('Windows updater support', () => {
     const validSha = crypto.createHash('sha256').update(exeBytes).digest('hex');
 
     const exeUrl =
-      'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/Antielement-Design-Setup-0.2.0-x64.exe';
+      'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/vibit-Setup-0.2.0-x64.exe';
     const winSumUrl =
       'https://github.com/milkmikVC/antielement-design/releases/download/v0.2.0/checksums-win.sha256';
 
@@ -623,7 +626,7 @@ describe('Windows updater support', () => {
             html_url: 'https://github.com/milkmikVC/antielement-design/releases/tag/v0.2.0',
             assets: [
               {
-                name: 'Antielement-Design-Setup-0.2.0-x64.exe',
+                name: 'vibit-Setup-0.2.0-x64.exe',
                 browser_download_url: exeUrl,
                 size: exeBytes.byteLength,
               },
@@ -638,7 +641,7 @@ describe('Windows updater support', () => {
         );
       }
       if (url === winSumUrl) {
-        return new Response(`${validSha}  Antielement-Design-Setup-0.2.0-x64.exe\n`, {
+        return new Response(`${validSha}  vibit-Setup-0.2.0-x64.exe\n`, {
           status: 200,
         });
       }
@@ -657,7 +660,7 @@ describe('Windows updater support', () => {
       platform: 'win32',
       arch: 'x64',
       isPackaged: true,
-      execPath: 'C:\\Program Files\\Antielement Design\\Antielement Design.exe',
+      execPath: 'C:\\Program Files\\vibit\\vibit.exe',
       userDataDir,
       accessFn: async () => {},
       onStateChange: () => {},
@@ -679,7 +682,7 @@ describe('Windows updater support', () => {
     expect(checkRes.ok).toBe(true);
     expect(checkRes.state.status).toBe('available');
     expect(checkRes.state.capability).toBe('auto-replace');
-    expect(checkRes.state.release?.packageName).toBe('Antielement-Design-Setup-0.2.0-x64.exe');
+    expect(checkRes.state.release?.packageName).toBe('vibit-Setup-0.2.0-x64.exe');
     expect(checkRes.state.release?.packageSha256).toBe(validSha);
 
     const dlRes = await updater.downloadUpdate();
@@ -690,7 +693,7 @@ describe('Windows updater support', () => {
       userDataDir,
       'updates',
       '0.2.0',
-      'Antielement-Design-Setup-0.2.0-x64.exe',
+      'vibit-Setup-0.2.0-x64.exe',
     );
     expect(dlRes.state.downloadedFilePath).toBe(cachedExePath);
 
@@ -700,7 +703,7 @@ describe('Windows updater support', () => {
       platform: 'win32',
       arch: 'x64',
       isPackaged: true,
-      execPath: 'C:\\Program Files\\Antielement Design\\Antielement Design.exe',
+      execPath: 'C:\\Program Files\\vibit\\vibit.exe',
       userDataDir,
       accessFn: async () => {},
       onStateChange: () => {},
@@ -743,7 +746,7 @@ describe('Windows updater support', () => {
     };
     expect(jobJson.installerPath).toBe(cachedExePath);
     expect(jobJson.appExecPath).toBe(
-      'C:\\Program Files\\Antielement Design\\Antielement Design.exe',
+      'C:\\Program Files\\vibit\\vibit.exe',
     );
     expect(jobJson.targetVersion).toBe('0.2.0');
   });

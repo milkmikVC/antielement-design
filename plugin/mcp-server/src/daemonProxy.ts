@@ -210,7 +210,7 @@ export function createDaemonProxy(homeDirOrOptions?: string | DaemonProxyOptions
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
         throw new DaemonUnavailableError(
-          `Local Daemon is not running (${infoPath} not found). Open the Antielement Design desktop app to start it.`,
+          `Local Daemon is not running (${infoPath} not found). Open the vibit desktop app to start it.`,
         );
       }
       throw new DaemonUnavailableError(

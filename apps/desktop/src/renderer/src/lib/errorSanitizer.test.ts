@@ -78,18 +78,18 @@ describe('sanitizeErrorForUser', () => {
 
   it('maps legacy desktop owner and refused daemon restart errors to actionable localized copy', () => {
     const legacyEn = sanitizeErrorForUser(
-      'Older local service is hosted inside an open Antielement Design desktop window. Close the older desktop window to upgrade.',
+      'Older local service is hosted inside an open vibit desktop window. Close the older desktop window to upgrade.',
       'setup',
       'en',
     );
-    expect(legacyEn.message).toContain('older Antielement Design window');
+    expect(legacyEn.message).toContain('older vibit window');
 
     const legacyZh = sanitizeErrorForUser(
       'Older local service is hosted inside an open Antielement Design desktop window.',
       'setup',
       'zh-CN',
     );
-    expect(legacyZh.message).toContain('旧版 Antielement Design 窗口');
+    expect(legacyZh.message).toContain('旧版 vibit 窗口');
 
     const refusedEn = sanitizeErrorForUser('Daemon rejected graceful shutdown (HTTP 403).', 'setup', 'en');
     expect(refusedEn.message).toContain('could not be restarted');

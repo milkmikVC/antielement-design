@@ -627,7 +627,7 @@ export async function compileFontFromGrid(options: CompileFontOptions): Promise<
       familyname: familyName,
       subfamilyname: styleName,
       fullname: fullName,
-      copyright: `Derived via Antielement Font Forge from ${copyrightSourcesLabel}`,
+      copyright: `Derived via vibit Font Forge from ${copyrightSourcesLabel}`,
       description: `Custom display font "${fullName}" compiled by @antielement/font-forge.`,
       version: options.version ?? 'Version 1.0',
     }).buffer,

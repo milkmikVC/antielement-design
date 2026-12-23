@@ -31,7 +31,7 @@ type StatusFeedback =
 
 type QuickDeliveryMode = 'send' | 'attach';
 
-const app = new App({ name: 'Antielement Studio', version: APP_VERSION }, {});
+const app = new App({ name: 'vibit', version: APP_VERSION }, {});
 
 let state: StudioStatePayload | null = null;
 let selectedProjectId: string | undefined;

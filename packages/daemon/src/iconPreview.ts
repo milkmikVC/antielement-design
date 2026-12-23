@@ -43,7 +43,7 @@ export async function iconPreview(rows: IconPreviewRow[]) {
   });
   const html = `<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none';img-src data:;style-src 'unsafe-inline'">
-<title>Antielement · 图标预览</title><style>
+<title>vibit · 图标预览</title><style>
 body{margin:4vh auto;padding:0 24px;max-width:1080px;color:#192527;background:#f6f7f4;font:15px/1.6 system-ui}
 section{overflow:auto;margin-top:22px;border-radius:14px}table{background:white;width:100%;border-collapse:collapse}
 th,td{padding:16px 12px;border-bottom:1px solid #91959840;text-align:left}div{display:flex;align-items:center;gap:12px}
