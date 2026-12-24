@@ -92,6 +92,6 @@ Windows 安装包（`x64` NSIS）默认由 [`.github/workflows/release.yml`](../
 
 官网位于 `apps/website/`，由 [Deploy Website (Vercel)](../../.github/workflows/deploy-website.yml) 发布到 [vibit.design](https://vibit.design/)。`www.vibit.design` 跳转到主域名，原有 `.com` 和 `.cn` 域名继续可用。
 
-- **自动发布** — 合入 `main` 的变更涉及 `apps/website/**` 或工作流本身时，先检查必需文件、本地资源引用和内联脚本语法，再从官网目录执行 `vercel deploy --prod`。工作流用 `--scope` 和 `--project` 指定现有团队和项目，无需拉取生产环境变量或在本地构建。
+- **自动发布** — 合入 `main` 的变更涉及 `apps/website/**` 或工作流本身时，先检查必需文件、本地资源引用和内联脚本语法，再从官网目录执行 `vercel deploy --prod`。官网是纯静态站点，无需运行 `vercel pull` 或 `vercel build`。
 - **手动验证** — 在 GitHub Actions 选择该工作流并点击 **Run workflow**。选择功能分支或 `dev` 时仅执行试跑（`--dry`），检查项目访问和待上传文件。选择 `main` 会实际发布到生产环境。
-- **访问权限** — 在 GitHub 仓库的 **Settings → Secrets and variables → Actions** 配置 `VERCEL_TOKEN`，对应的 [Vercel 令牌](https://vercel.com/account/tokens) 需有权部署该项目。工作流不再读取 `VERCEL_ORG_ID` 或 `VERCEL_PROJECT_ID`。
+- **访问权限** — 在 GitHub 仓库的 **Settings → Secrets and variables → Actions** 配置 `VERCEL_ORG_ID`（团队 ID）、`VERCEL_PROJECT_ID`（官网项目 ID）和 `VERCEL_TOKEN`（仅限官网项目的 [Vercel 令牌](https://vercel.com/account/tokens)）。工作流通过两个 ID 关联已有项目。请保留[支持项目级令牌的部署命令](https://github.com/vercel/vercel/pull/16999)，避免用需要额外账号或团队权限的 `--scope` 或 `vercel pull`。
