@@ -16,11 +16,6 @@ concurrency:
   group: deploy-website-${{ github.ref }}
   cancel-in-progress: false
 
-env:
-  VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-  VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
-  VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
-
 jobs:
   deploy:
     name: Verify & Deploy Official Website
@@ -28,6 +23,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -79,39 +76,23 @@ jobs:
           console.log(`Verified apps/website: ${uniqueAssets.length} assets, ${scripts.length} script(s) OK.`);
           NODE
 
-      - name: Check Vercel deployment secrets
-        run: |
-          set -euo pipefail
-          missing=()
-          [ -z "${VERCEL_TOKEN:-}" ] && missing+=("VERCEL_TOKEN")
-          [ -z "${VERCEL_ORG_ID:-}" ] && missing+=("VERCEL_ORG_ID")
-          [ -z "${VERCEL_PROJECT_ID:-}" ] && missing+=("VERCEL_PROJECT_ID")
-          if [ "${#missing[@]}" -gt 0 ]; then
-            echo "::error::Missing required GitHub repository secrets: ${missing[*]}. Configure them under Settings -> Secrets and variables -> Actions."
-            exit 1
-          fi
-
       - name: Install Vercel CLI (pinned)
         run: npm install -g vercel@54.18.6
 
-      - name: Pull Vercel production settings
+      - name: Verify Vercel project and deploy only from main
         working-directory: apps/website
-        run: vercel pull --yes --environment=production
-
-      - name: Build production output
-        working-directory: apps/website
-        run: vercel build --prod
-
-      - name: Deploy prebuilt output to Vercel production
-        id: deploy
-        working-directory: apps/website
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
         run: |
           set -euo pipefail
-          URL="$(vercel deploy --prebuilt --prod)"
-          echo "url=${URL}" >> "$GITHUB_OUTPUT"
-          {
-            echo "### Website Production Deploy"
-            echo "- **Deployment URL**: ${URL}"
-            echo "- **Domains**: https://antielement-design.com , https://antielement-design.cn"
-            echo "- **Commit**: \`${GITHUB_SHA}\`"
-          } >> "$GITHUB_STEP_SUMMARY"
+          : "${VERCEL_TOKEN:?Configure the VERCEL_TOKEN repository secret}"
+
+          args=(--scope linescapecc-4402s-projects --project antielement-design --yes --prod)
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            vercel deploy "${args[@]}" --dry
+            echo "Dry run passed. No files were deployed." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          vercel deploy "${args[@]}"
+          echo "Deployed $GITHUB_SHA to [vibit.design](https://vibit.design/)." >> "$GITHUB_STEP_SUMMARY"
