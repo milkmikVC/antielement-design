@@ -1,7 +1,7 @@
 # 发布与部署指南（Release & Deployment）
 
 > Status: Current
-> Last reviewed: 2026-12-16
+> Last reviewed: 2026-12-24
 > Applies to: Dual-platform CI/CD (`ci.yml` + `release.yml`), macOS & Windows packaging, GitHub Release publishing, and in-app update artifact requirements.
 
 ## 1. 日常开发 CI 与发版流程
@@ -90,11 +90,8 @@ Windows 安装包（`x64` NSIS）默认由 [`.github/workflows/release.yml`](../
 
 ## 6. 官网自动部署（Vercel CI/CD）
 
-官网静态站点位于 `apps/website/`，由 [`.github/workflows/deploy-website.yml`](../../.github/workflows/deploy-website.yml) 自动发布至 Vercel 生产环境（绑定域名 `https://antielement-design.com` 与 `https://antielement-design.cn`）：
+官网位于 `apps/website/`，由 [Deploy Website (Vercel)](../../.github/workflows/deploy-website.yml) 发布到 [vibit.design](https://vibit.design/)。`www.vibit.design` 跳转到主域名，原有 `.com` 和 `.cn` 域名继续可用。
 
-- **触发条件**：仅当 `main` 分支产生变更且路径命中 `apps/website/**` 或 `.github/workflows/deploy-website.yml` 时自动运行；也支持在 GitHub Actions 页面通过 `workflow_dispatch` 手动触发。
-- **部署前校验**：自动检查 `index.html`、`favicon.svg`、`robots.txt`、`vercel.json` 及全部 `./assets/*` 静态文件完整性，并对内联 `<script>` 执行 `node --check` 语法校验，通过后再执行 `vercel pull` → `vercel build --prod` → `vercel deploy --prebuilt --prod`。
-- **所需 GitHub Repository Secrets**（`Settings → Secrets and variables → Actions`）：
-  - `VERCEL_ORG_ID`（Vercel Team ID）
-  - `VERCEL_PROJECT_ID`（Vercel Project ID）
-  - `VERCEL_TOKEN`（在 [Vercel Account Tokens](https://vercel.com/account/tokens) 创建的 Personal/Team Access Token）
+- **自动发布** — 合入 `main` 的变更涉及 `apps/website/**` 或工作流本身时，先检查必需文件、本地资源引用和内联脚本语法，再从官网目录执行 `vercel deploy --prod`。工作流用 `--scope` 和 `--project` 指定现有团队和项目，无需拉取生产环境变量或在本地构建。
+- **手动验证** — 在 GitHub Actions 选择该工作流并点击 **Run workflow**。选择功能分支或 `dev` 时仅执行试跑（`--dry`），检查项目访问和待上传文件。选择 `main` 会实际发布到生产环境。
+- **访问权限** — 在 GitHub 仓库的 **Settings → Secrets and variables → Actions** 配置 `VERCEL_TOKEN`，对应的 [Vercel 令牌](https://vercel.com/account/tokens) 需有权部署该项目。工作流不再读取 `VERCEL_ORG_ID` 或 `VERCEL_PROJECT_ID`。
