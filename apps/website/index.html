@@ -6,6 +6,7 @@
   <title>vibit — 属于自己的风格，一触即达。</title>
   <meta name="description" content="vibit（原 Antielement Design）— 属于自己的风格，一触即达。面向 Codex 与 Antigravity 的开源本地 AI 设计画布，支持专属字体与整套图标定制，从灵感到界面、从画布到代码自由往返。" />
   <meta name="theme-color" content="#ffffff" />
+  <link rel="canonical" href="https://vibit.design/" />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="preload" as="font" type="font/woff2" href="./assets/fonts/vgoogle.woff2" crossorigin />
   <link rel="preload" as="font" type="font/woff2" href="./assets/fonts/instrument-serif.woff2" crossorigin />
@@ -13,11 +14,12 @@
   <meta property="og:site_name" content="vibit" />
   <meta property="og:title" content="vibit — 属于自己的风格，一触即达。" />
   <meta property="og:description" content="面向 Codex 与 Antigravity 的开源本地 AI 设计画布。为你的应用定制专属字体与整套图标，从灵感到界面、从画布到代码自由往返。" />
-  <meta property="og:image" content="/assets/og-preview.webp?v=0.3.0" />
+  <meta property="og:url" content="https://vibit.design/" />
+  <meta property="og:image" content="https://vibit.design/assets/og-preview.webp?v=0.3.0" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="vibit — 属于自己的风格，一触即达。" />
   <meta name="twitter:description" content="面向 Codex 与 Antigravity 的开源本地 AI 设计画布。为你的应用定制专属字体与整套图标，从灵感到界面、从画布到代码自由往返。" />
-  <meta name="twitter:image" content="/assets/og-preview.webp?v=0.3.0" />
+  <meta name="twitter:image" content="https://vibit.design/assets/og-preview.webp?v=0.3.0" />
   <style>
 @font-face {
   font-family: "Google Sans";
@@ -1843,10 +1845,155 @@
 .vb.starry-center .logo .word{font-weight:650;letter-spacing:-.055em}
 .vb.starry-center .get h2 .word{font-weight:650;letter-spacing:-.065em}
 .vb.starry-center:not(:lang(en)) :is(.note,.fp-note){font-weight:400;letter-spacing:.01em}
+
+/* === Responsive Mobile Adaptations (Synced from Frame J) === */
+.vb.starry-center .nav-git-mobile{display:none}
+
+/* Frosted mobile menu drawer & compact header (<=740px) */
+@container page (max-width:740px){
+  .vb.starry-center{--bar:60px;--pad:5.4%}
+  .vb.starry-center .navrow{height:60px}
+  .vb.starry-center .top .logo{font-size:25px}
+  .vb.starry-center .actions{gap:10px}
+  .vb.starry-center .actions>.git{display:none}
+  .vb.starry-center .top .cta{height:34px;padding-inline:13px;font-size:13px}
+  .vb.starry-center .menu{width:36px;height:36px;border-radius:10px}
+  .vb.starry-center .nav-git-mobile{
+    display:inline-flex;border-top:1px solid rgba(15,23,42,.07);margin-top:3px;padding-top:11px;font-weight:480;
+  }
+  .vb.starry-center.menuopen .navrow nav{
+    top:calc(100% + 6px);right:0;min-width:176px;padding:8px;gap:2px;
+    border-radius:16px;background:rgba(255,255,255,.92);
+    border:1px solid rgba(15,23,42,.085);
+    box-shadow:0 18px 40px -12px rgba(15,23,42,.18),inset 0 1px 0 rgba(255,255,255,.95);
+    -webkit-backdrop-filter:blur(22px) saturate(180%);backdrop-filter:blur(22px) saturate(180%);
+  }
+  .vb.starry-center.menuopen nav a{
+    padding:10px 13px;border-radius:10px;font-size:14.5px;justify-content:space-between;
+  }
+  .vb.starry-center.menuopen nav a:hover{background:rgba(15,23,42,.045)}
+}
+
+/* Hairline horizontal tabs with downward-receding 3D motion + centered Forge stage (<=860px) */
+@container page (max-width:860px){
+  .vb.starry-center .rr{
+    --gutter:0px;
+    --demo:min(93%,(var(--demo-room) - 66px)*.56);
+    width:var(--demo);right:0;margin-inline:auto;
+  }
+  .vb.starry-center .rr-mac{
+    display:flex;flex-direction:column;align-items:center;gap:13px;
+  }
+  .vb.starry-center .rr-modes{
+    position:relative;left:auto;top:auto;transform:none;
+    display:grid;grid-template-columns:repeat(3,1fr);align-items:center;
+    grid-auto-rows:36px;row-gap:0;gap:0;
+    width:min(90%,288px);margin:0 auto;padding:0;
+    border-radius:0;background:none;
+    box-shadow:inset 0 -1px 0 rgba(106,131,184,.22);
+  }
+  .vb.starry-center .rr-modes::after{
+    display:block;content:"";position:absolute;pointer-events:none;
+    top:auto;bottom:0;left:0;right:auto;
+    width:calc(100% / 3);height:1.5px;
+    background:linear-gradient(90deg,#6a83b88c,#3a5fd8 50%,#6a83b88c) no-repeat center / 56% 100%;
+    transform:translateX(0);
+    transition:transform .46s cubic-bezier(.32,.68,.24,1);
+  }
+  .vb.starry-center .rr[data-scene="1"] .rr-modes::after{transform:translateX(100%)}
+  .vb.starry-center .rr[data-scene="2"] .rr-modes::after{transform:translateX(200%)}
+  .vb.starry-center .rr-modes button{
+    height:36px;padding:0 4px 5px;border-radius:6px;
+    background:none;box-shadow:none;
+    font-size:14.2px;font-weight:400;letter-spacing:.02em;color:#111622;
+    -webkit-mask-image:linear-gradient(180deg,#000 0%,#000 66%,rgba(0,0,0,.06) 100%);
+    mask-image:linear-gradient(180deg,#000 0%,#000 66%,rgba(0,0,0,.06) 100%);
+  }
+  .vb.starry-center:lang(en) .rr-modes button{
+    font-size:13px;font-weight:560;letter-spacing:-.02em;padding:0 4px 5px;
+  }
+  .vb.starry-center .rr-modes button span{
+    display:block;pointer-events:none;
+    opacity:.29;filter:blur(.42px);
+    transform-origin:50% 100%;
+    transform:translateY(7.5px) perspective(300px) translateZ(-52px) rotateX(-19deg);
+    transition:transform .46s cubic-bezier(.3,.14,.24,1),opacity .35s ease-in-out,filter .4s ease;
+  }
+  .vb.starry-center .rr-modes button[aria-pressed="true"]{background:none;box-shadow:none;color:#111622}
+  .vb.starry-center .rr-modes button[aria-pressed="true"] span{
+    opacity:1;filter:none;
+    transform:translateY(0) perspective(300px) translateZ(0) rotateX(0);
+    transition:transform .52s .045s cubic-bezier(.2,.77,.23,1.04),opacity .39s .05s ease,filter .34s .04s ease;
+  }
+  .vb.starry-center .rr-dock{font-size:5.3cqw;margin-top:2.4cqw}
+  .vb.starry-center .rr-desktop{width:84%;bottom:1.25cqw;font-size:clamp(12px,3.6cqw,14px)}
+}
+@media(hover:hover){
+  @container page (max-width:860px){
+    .vb.starry-center .rr-modes button[aria-pressed="false"]:hover span{opacity:.48;filter:none}
+  }
+}
+@media(prefers-reduced-motion:reduce){
+  @container page (max-width:860px){
+    .vb.starry-center .rr-modes::after,
+    .vb.starry-center .rr-modes button span{transition:none!important}
+  }
+}
+
+/* Mobile phone typography, semantic line breaks, FAQ margins & Download proportions (<=640px) */
+@container page (max-width:640px){
+  .vb.starry-center #i-why,
+  .vb.starry-center #i-flow{--rail:60px}
+  .vb.starry-center .hero{padding:clamp(182px,54cqw,232px) 0 76px}
+  .vb.starry-center .intro h1{font-size:min(20.4cqw,82px)}
+  .vb.starry-center .intro p{font-size:14.8px;line-height:1.72;margin:20px auto 30px}
+  .vb.starry-center .heroacts{gap:16px}
+  .vb.starry-center .heroacts .cta{height:45px;padding-inline:18px;font-size:15px}
+  .vb.starry-center .compat{font-size:12.5px;margin-top:14px}
+
+  .vb.starry-center .rr-pin{
+    --title-size:21px;
+    --sub-size:13.2px;
+    --sub-gap:6px;
+    --title-gap:12px;
+    --demo-room:calc(var(--room) - var(--title-size)*1.25 - var(--sub-gap) - var(--sub-size)*2.2 - var(--title-gap));
+  }
+  .vb.starry-center .rr-heading .rr-phrase{display:block}
+
+  .vb.starry-center .vf h2{font-size:21px;line-height:1.34;letter-spacing:.01em}
+  .vb.starry-center .vf h2 .vf-phrase{display:block}
+  .vb.starry-center:lang(en) .vf h2{font-size:20px;letter-spacing:-.03em;max-width:15.5em}
+  .vb.starry-center .vf-copy{font-size:13px;line-height:1.6;max-width:23.5em;margin-top:8px}
+  .vb.starry-center .vf-story{
+    width:min(94%,342px);
+    gap:clamp(10px,calc(var(--room)*.075 - 38px),28px);
+    margin-top:clamp(12px,calc(var(--room)*.055 - 24px),24px);
+  }
+
+  .vb.starry-center .faq{width:min(88%,306px);margin-inline:auto;padding-block:52px 42px}
+  .vb.starry-center .faq h2,
+  .vb.starry-center:not(:lang(en)) .faq h2{font-size:21px;margin-bottom:1.05em}
+  .vb.starry-center .faq summary,
+  .vb.starry-center:not(:lang(en)) .faq summary{font-size:14px;line-height:1.54;padding:13.5px 0;gap:14px}
+  .vb.starry-center .faq summary b{width:11.5px;height:1.25px}
+  .vb.starry-center .faq details p,
+  .vb.starry-center:not(:lang(en)) .faq details p{font-size:13px;line-height:1.72;padding:0 4% 16px 0}
+
+  .vb.starry-center .get{padding:46px 0 88px}
+  .vb.starry-center:not(:lang(en)) .get h2{font-size:26px}
+  .vb.starry-center .note{font-size:12.2px;line-height:1.55;max-width:none;white-space:nowrap;margin-top:11px}
+  .vb.starry-center .links{gap:8px;margin-top:44px}
+  .vb.starry-center .links .cta{height:44px;padding-inline:12px;font-size:13.5px;gap:5px}
+  .vb.starry-center .links .cta small{font-size:11px}
+  .vb.starry-center .foot{padding-block:20px 28px;font-size:12.5px}
+}
+@container page (max-width:350px){
+  .vb.starry-center .note{white-space:normal;max-width:92%;text-wrap:balance}
+}
 </style>
 <header class="top" data-dc-id="i-navigation">
   <div class="wrap navrow"><a class="logo" href="#i-top" aria-label="vibit"><img class="vmark" alt="" draggable="false" width="32" height="32" src="./assets/logo.svg"><span class="word">vibit</span></a>
-  <nav><a data-dc-id="i-nav-demo" href="#i-why"><span data-en="Demo">产品演示</span></a><a data-dc-id="i-nav-faq" href="#i-faq"><span data-en="FAQ">常见问题</span></a></nav>
+  <nav><a data-dc-id="i-nav-demo" href="#i-why"><span data-en="Demo">产品演示</span></a><a data-dc-id="i-nav-faq" href="#i-faq"><span data-en="FAQ">常见问题</span></a><a class="nav-git-mobile" data-dc-id="i-nav-github" target="_blank" rel="noreferrer" href="https://github.com/milkmikVC/antielement-design">GitHub <svg class="ico ico-external" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a></nav>
   <div class="actions"><a class="git" target="_blank" rel="noreferrer" href="https://github.com/milkmikVC/antielement-design">GitHub <svg class="ico ico-external" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a><button type="button" class="lang" aria-label="Switch language">EN</button>
   <a href="#i-download" class="cta small" data-dc-id="i-nav-download"><svg class="ico ico-down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v15m-6-6 6 6 6-6M4 21h16"/></svg><span data-en="Download">免费下载</span></a>
   <button type="button" class="menu" aria-label="Menu" aria-expanded="false"><svg class="ico ico-menu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h18M3 16h18"/></svg></button></div></div>
@@ -1863,7 +2010,7 @@
 <div class="rr-pin">
  <div class="rr-head" data-dc-id="i-forge-head"><style>.vb.starry-center .rr-pin{--sub-size:clamp(12.5px,min(3.9cqw,var(--room)*.0215),18px);--sub-gap:clamp(6px,var(--room)*.014,13px);--title-gap:clamp(11px,var(--room)*.032,30px);--demo-room:calc(var(--room) - var(--title-size)*1.25 - var(--sub-gap) - var(--sub-size)*1.6 - var(--title-gap))}.vb.starry-center:lang(en) .rr-pin{--demo-room:calc(var(--room) - var(--title-size)*1.25 - var(--sub-gap) - var(--sub-size)*2.5 - var(--title-gap))}@container page (min-width:640px){.vb.starry-center:lang(en) .rr-pin{--demo-room:calc(var(--room) - var(--title-size)*1.25 - var(--sub-gap) - var(--sub-size)*1.6 - var(--title-gap))}}.vb.starry-center .rr-head{flex:none;display:flex;flex-direction:column;align-items:center;gap:var(--sub-gap);text-align:center;max-width:100%}.vb.starry-center .rr-sub{color:var(--mid);font-size:var(--sub-size);font-weight:400;line-height:1.55;letter-spacing:.005em;margin:0;max-width:100%;text-wrap:balance}</style>
 <h2 class="rr-heading xp-copy" data-dc-id="i-explore-heading" data-en="One idea, three directions">一个想法，三种设计方向</h2><p class="rr-sub xp-copy" data-dc-id="i-explore-sub" data-en="Describe your app to your agent. Compare three prototypes on one canvas.">告诉 Agent 你想做什么，在画布上挑出喜欢的风格。</p>
-<h2 class="rr-heading" data-dc-id="i-forge-heading" data-en="A custom font and icon set for your app">为你的应用，定制专属字体和整套图标</h2><p class="rr-sub" data-dc-id="i-forge-sub" data-en="Now your design is one of a kind — and unmistakably yours.">至此，你的设计独一无二，只属于你。</p></div>
+<h2 class="rr-heading" data-dc-id="i-forge-heading" data-en="A custom font and icon set for your app"><span class="rr-phrase">为你的应用，</span><span class="rr-phrase">定制专属字体和整套图标</span></h2><p class="rr-sub" data-dc-id="i-forge-sub" data-en="Now your design is one of a kind — and unmistakably yours.">至此，你的设计独一无二，只属于你。</p></div>
  <section class="rr" data-dc-id="i-project-demo" data-scene="0" data-phase="idle" role="group">
 <svg aria-hidden="true" width="0" height="0" style="position:absolute"><defs><image width="1122" height="1402" id="rr-campaign" href="./assets/demo/rush-campaign.webp"/><g id="rr-plain-heart" stroke-width="1.7" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21S2 15 2 8.2A5.3 5.3 0 0 1 12 6 5.3 5.3 0 0 1 22 8.2C22 15 12 21 12 21Z"/></g>
  <g id="rr-glaze-heart" stroke-linejoin="round" stroke-linecap="round"><path d="M11.8 21C-4 13 1 2 7 3Q11 3 12 8C17 -1 24 4 22 11Q21 17 11.8 21Z" fill="#2347eb" stroke="#1d37b9" stroke-width=".9"/><path d="M5.8 9Q6 7 8 7" stroke="#fffbd9" stroke-width="2.2" fill="none"/></g><g id="rr-plain-bag" stroke-width="1.7" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 8H19.5L21 21H3ZM8 10V6A4 4 0 0 1 16 6V10"/></g>
@@ -2053,7 +2200,7 @@
 </section>
 </div></section>
 <section class="wrap vf" id="i-flow" aria-labelledby="i-flow-title" data-dc-id="i-workflow">
- <h2 id="i-flow-title" data-dc-id="i-flow-heading" data-en="From first spark to canvas, to code, and back.">从灵感到界面，<wbr>从画布到代码，<wbr>自由往返。</h2>
+ <h2 id="i-flow-title" data-dc-id="i-flow-heading" data-en="From first spark to canvas, to code, and back."><span class="vf-phrase">从灵感到界面，</span><span class="vf-phrase">从画布到代码，自由往返。</span></h2>
  <p class="vf-copy" data-dc-id="i-flow-copy"><span data-en="Start blank for clean, ready-to-use UI, or drop in references to explore a distinct style.">没有明确方向也能直接交付好界面；丢入参考素材，更能延展独特风格。</span><span data-en="Agents connect design tokens, styles, and components between canvas and codebase — work whichever way fits.">Agent 在画布与代码库之间双向连接 Token、样式与组件，怎么顺手就怎么设计。</span></p>
  <div class="vf-story" data-dc-id="i-glaze-flow">
   <figure class="vf-in" data-dc-id="i-flow-source">
@@ -3455,7 +3602,7 @@
   all('a[href^="#"]').forEach(a=>a.onclick=e=>{
     e.preventDefault();
     const target=find(a.hash)||page;
-    if(a.hash==="#i-why")playScene(0);
+    showMenu(false);if(a.hash==="#i-why")playScene(0);
     target.scrollIntoView({behavior:still?'instant':'smooth',block:'start',inline:'nearest'});
   });
   const label=find('.design-title');
