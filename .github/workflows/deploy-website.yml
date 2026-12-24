@@ -77,22 +77,26 @@ jobs:
           NODE
 
       - name: Install Vercel CLI (pinned)
-        run: npm install -g vercel@54.18.6
+        run: npm install -g vercel@69.10.0
 
+      # Project-scoped tokens can deploy a linked project but cannot run vercel pull.
       - name: Verify Vercel project and deploy only from main
         working-directory: apps/website
         env:
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
         run: |
           set -euo pipefail
+          : "${VERCEL_ORG_ID:?Configure the VERCEL_ORG_ID repository secret}"
+          : "${VERCEL_PROJECT_ID:?Configure the VERCEL_PROJECT_ID repository secret}"
           : "${VERCEL_TOKEN:?Configure the VERCEL_TOKEN repository secret}"
 
-          args=(--scope linescapecc-4402s-projects --project antielement-design --yes --prod)
           if [[ "$GITHUB_REF" != refs/heads/main ]]; then
-            vercel deploy "${args[@]}" --dry
+            vercel deploy --prod --yes --dry
             echo "Dry run passed. No files were deployed." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
 
-          vercel deploy "${args[@]}"
+          vercel deploy --prod --yes
           echo "Deployed $GITHUB_SHA to [vibit.design](https://vibit.design/)." >> "$GITHUB_STEP_SUMMARY"
