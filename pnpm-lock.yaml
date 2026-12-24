@@ -113,6 +113,9 @@ importers:
       '@antielement/font-forge':
         specifier: workspace:*
         version: link:../font-forge
+      '@antielement/icon-forge':
+        specifier: workspace:*
+        version: link:../icon-forge
       '@antielement/shared':
         specifier: workspace:*
         version: link:../shared
@@ -163,6 +166,28 @@ importers:
       '@types/pngjs':
         specifier: ^6.0.5
         version: 6.0.5
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.3
+      vitest:
+        specifier: ^3.1.4
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@22.20.7)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15)
+
+  packages/icon-forge:
+    dependencies:
+      '@antielement/font-forge':
+        specifier: workspace:*
+        version: link:../font-forge
+      '@iconify-json/heroicons':
+        specifier: ^1.2.3
+        version: 1.2.3
+      '@iconify-json/lucide':
+        specifier: ^1.2.163
+        version: 1.2.163
+    devDependencies:
+      '@types/node':
+        specifier: ^22.15.3
+        version: 22.20.7
       typescript:
         specifier: ^5.8.3
         version: 5.9.3

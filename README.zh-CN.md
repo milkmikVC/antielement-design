@@ -1,6 +1,6 @@
 <div align="center">
-  <img src="apps/desktop/build/icon.svg" alt="Antielement Design" width="84" height="84" />
-  <h1>Antielement Design</h1>
+  <img src="apps/desktop/build/icon.svg" alt="vibit" width="84" height="84" />
+  <h1>vibit</h1>
   <p>
     <strong>源于 Claude Design，不止于 Claude Design。</strong><br />
     为 <strong>Antigravity</strong> 与 <strong>ChatGPT (Codex)</strong> 打造的开源、纯本地独立可视化设计工作室，支持 macOS 与 Windows。
@@ -19,12 +19,12 @@
   </p>
 </div>
 
-**Antielement Design** 源于 **Claude Design** 多画板工作流，为 **Antigravity** 与 **ChatGPT (Codex)** 打造专注、高速的独立本地可视化画布桌面端，原生支持 **Apple Silicon macOS** 与 **Windows**。
+**vibit** 源于 **Claude Design** 多画板工作流，为 **Antigravity** 与 **ChatGPT (Codex)** 打造专注、高速的独立本地可视化画布桌面端，原生支持 **Apple Silicon macOS** 与 **Windows**。
 
 无需第二套 AI 对话框，无需额外购买高价设计会员，告别 BYOK API Key 与不稳定的第三方中转：**你正在使用的 AI 宿主始终是唯一大脑**，直接依托已有 Google 或 OpenAI 订阅全速出图。改字号、换字体、调间距与配色等日常微调全部在本地实时回写 HTML，**零额度消耗**；所有设计稿、设计系统、定制字体与批注均以清晰文件保存在你的电脑上 —— **GPL-3.0 全开源、无需登录、100% 本地隐私**。
 
 <p align="center">
-  <img src="docs/assets/screenshot-canvas-zh.png" alt="Antielement Design 多画板可视化画布界面" width="100%" />
+  <img src="docs/assets/screenshot-canvas-zh.png" alt="vibit 多画板可视化画布界面" width="100%" />
 </p>
 
 ## 核心特性
@@ -38,11 +38,11 @@
 - **钉选批注、压缩归档与原生导出**：在画布任意元素上钉选批注（已解决批注默认自动隐藏并支持快捷切换），支持一键压缩归档不活跃设计稿以节省空间，支持导入 Claude Design `.html` / `.zip` 归档，一键导出 `1x`/`2x` PNG、PDF、HTML 或 ZIP，并支持 macOS 与 Windows 应用内一键更新。
 
 <p align="center">
-  <img src="docs/assets/screenshot-design-system-zh.png" alt="Antielement Design 结构化设计系统侧栏与 Token 画布" width="100%" />
+  <img src="docs/assets/screenshot-design-system-zh.png" alt="vibit 结构化设计系统侧栏与 Token 画布" width="100%" />
 </p>
 
 <p align="center">
-  <img src="docs/assets/screenshot-home-zh.png" alt="Antielement Design 首页设计稿画廊" width="100%" />
+  <img src="docs/assets/screenshot-home-zh.png" alt="vibit 首页设计稿画廊" width="100%" />
 </p>
 
 ## 核心工作流
@@ -59,19 +59,19 @@
 
 ### 1. 安装桌面端应用
 
-- **macOS（Apple Silicon / `arm64`）**：前往 [GitHub Releases](https://github.com/milkmikVC/antielement-design/releases/latest)（或 [antielement-design.com](https://antielement-design.com/)）下载 `.dmg` 安装包，将 **Antielement Design.app** 拖入 **Applications（应用程序）**。
-- **Windows（`x64`）**：前往 [GitHub Releases](https://github.com/milkmikVC/antielement-design/releases/latest)（或 [antielement-design.com](https://antielement-design.com/)）下载 `Antielement-Design-Setup-<version>-x64.exe` 安装包并运行安装。
+- **macOS（Apple Silicon / `arm64`）**：前往 [GitHub Releases](https://github.com/milkmikVC/antielement-design/releases/latest)（或 [antielement-design.com](https://antielement-design.com/)）下载 `.dmg` 安装包，将 **vibit.app** 拖入 **Applications（应用程序）**。
+- **Windows（`x64`）**：前往 [GitHub Releases](https://github.com/milkmikVC/antielement-design/releases/latest)（或 [antielement-design.com](https://antielement-design.com/)）下载 `vibit-Setup-<version>-x64.exe` 安装包并运行安装。
 
 > [!NOTE]
-> - **macOS**：安装包采用本地 ad-hoc 签名（未使用付费 Apple Developer ID 公证），首次打开请在 **系统设置 → 隐私与安全性** 点击 **仍要打开**，或在终端执行 `xattr -dr com.apple.quarantine "/Applications/Antielement Design.app"`。
+> - **macOS**：安装包采用本地 ad-hoc 签名（未使用付费 Apple Developer ID 公证），首次打开请在 **系统设置 → 隐私与安全性** 点击 **仍要打开**，或在终端执行 `xattr -dr com.apple.quarantine "/Applications/vibit.app"`。
 > - **Windows**：安装包暂未配置代码签名证书，首次运行若触发 SmartScreen 提示，点击 **更多信息 → 仍要运行** 即可。安装完成后双端均支持在应用内检查并一键更新。
 
 ### 2. 连接 AI 宿主
 
-启动 **Antielement Design**，点击顶栏「**连接 AI**」（或「**AI 宿主**」）：
+启动 **vibit**，点击顶栏「**连接 AI**」（或「**AI 宿主**」）：
 
 - **Antigravity**：在 **Antigravity** 标签页点击「**安装插件**」，自动安装至 `~/.gemini/config/plugins/antielement-design`（Windows 下为 `%USERPROFILE%\.gemini\config\plugins\antielement-design`），随后**重启 Antigravity**（或新开窗口）。
-- **ChatGPT (Codex)**：在 **ChatGPT (Codex)** 标签页点击「**安装插件**」，自动注册本地原生 Codex 插件（兼容 ChatGPT/Codex 桌面端、Codex CLI 与 IDE 扩展，不修改 `~/.codex/AGENTS.md`），随后新建对话并 `@Antielement Design` 即可使用。
+- **ChatGPT (Codex)**：在 **ChatGPT (Codex)** 标签页点击「**安装插件**」，自动注册本地原生 Codex 插件（兼容 ChatGPT/Codex 桌面端、Codex CLI 与 IDE 扩展，不修改 `~/.codex/AGENTS.md`），随后新建对话并 `@vibit` 即可使用。
 
 > [!IMPORTANT]
 > 安装或自动同步更新插件后，请**重启 Antigravity** 或**开启新的 Codex 对话**，以确保加载最新的 `studio` MCP 工具与设计技能。
@@ -80,13 +80,13 @@
 
 点击首页顶栏「**捕获页面**」，可通过本机 `127.0.0.1` 将当前浏览页面直接推送到画布：
 
-- **一键书签**：将「**捕获到 Antielement**」拖到浏览器书签栏，在 `localhost` 开发页点击即可捕获。
+- **一键书签**：将「**捕获到 vibit**」拖到浏览器书签栏，在 `localhost` 开发页点击即可捕获。
 - **浏览器扩展**：点击「**打开目录**」，在 `chrome://extensions`（或 `edge://extensions`）开启开发者模式并加载内置的开源 MV3 扩展（仅申请 `activeTab` 权限，无任何远端上报），可稳定捕获 HTTPS 及严格 CSP 的已登录网页。
 
 > [!TIP]
-> 可以直接尝试以下提示词开启设计协作（在 ChatGPT / Codex 中加上 `@Antielement Design`）：
-> - `在 Antielement Design 中为我的产品探索 2 个不同风格的 1440px 定价页方案。`
-> - `将 http://localhost:3000 1:1 捕获到 Antielement Design，并基于项目现有 Tailwind 样式只重设计顶部数据概览区域。`
+> 可以直接尝试以下提示词开启设计协作（在 ChatGPT / Codex 中加上 `@vibit`）：
+> - `在 vibit 中为我的产品探索 2 个不同风格的 1440px 定价页方案。`
+> - `将 http://localhost:3000 1:1 捕获到 vibit，并基于项目现有 Tailwind 样式只重设计顶部数据概览区域。`
 > - `为这个首页主标题定制一款高对比度衬线展示字体，编译并应用到当前画布。`
 > - `/design-comments`（Antigravity）或 `$design-comments`（Codex）— `检查并处理当前设计稿上的未解决批注。`
 
@@ -114,6 +114,7 @@ pnpm dev:desktop
 | `frontend-prototype` | 编写响应式的单层 HTML 原型画板，并规范生成 `/*EDITMODE-BEGIN*/` 与 `data-dc-id` 锚点 |
 | `design-comments` | 读取当前设计稿未关闭批注，对未锁定区域进行精准修改（保留手动样式覆盖）并标记已解决 |
 | `custom-font` | 跨 Antigravity 与 Codex 设计、版权核验、编译并热注入原创 AI 展示字体（`.ttf` + `.woff2`） |
+| `custom-icons` | 生成与扩充图标、单枚迭代与回退、按名称应用到画稿并导出 SVG 或 PNG |
 
 ### 本地目录结构
 
@@ -131,6 +132,7 @@ pnpm dev:desktop
     ├── DESIGN.md                       # 设计系统规范与设计原则
     ├── design-system/                  # 结构化 Design System v2 资源包（Tokens、文档、资产）
     ├── fonts/                          # 注入字体与 AI 定制字体（含 _forge/ 锻造记录）
+    ├── icons/                          # 图标任务、候选与定稿版本、预览和 ZIP 导出
     ├── archives/                       # 压缩归档后的设计稿存储目录
     └── artifacts/<artifact-id>/
         ├── index.html                  # 单层画布文件（<section data-ae-frame>）
@@ -142,7 +144,7 @@ pnpm dev:desktop
 
 | 命令 | 说明 |
 | --- | --- |
-| `pnpm build` | 构建 `@antielement/shared`、`@antielement/font-forge`、`@antielement/daemon`、`@antielement/mcp-server` 与 `@antielement/desktop` |
+| `pnpm build` | 构建 `@antielement/shared`、`@antielement/font-forge`、`@antielement/icon-forge`、`@antielement/daemon`、`@antielement/mcp-server` 与 `@antielement/desktop` |
 | `pnpm typecheck` | 对全部工作区包执行严格 TypeScript 类型检查 |
 | `pnpm test` | 运行全部 Vitest 单元测试与端到端集成测试 |
 | `pnpm dev:desktop` | 以开发模式启动 Electron 桌面端 |

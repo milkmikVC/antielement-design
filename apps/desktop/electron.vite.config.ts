@@ -53,6 +53,9 @@ export default defineConfig(({ command }) => {
           exclude: [
             '@antielement/shared',
             '@antielement/font-forge',
+            '@antielement/icon-forge',
+            '@iconify-json/lucide',
+            '@iconify-json/heroicons',
             '@antielement/daemon',
             '@resvg/resvg-wasm',
             'fflate',
@@ -87,6 +90,8 @@ export default defineConfig(({ command }) => {
       },
     },
     renderer: {
+      // Share the transparent brand mark with the plugin. OS icons live in build/.
+      publicDir: path.resolve(__dirname, '../../plugin/assets'),
       plugins: [tailwindcss(), react()],
       build: {
         minify: isBuild ? 'esbuild' : false,

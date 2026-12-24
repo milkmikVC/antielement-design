@@ -5,20 +5,12 @@ import { APP_VERSION, BUILTIN_CURATED_FONTS, type AiHostId } from '@antielement/
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
+import STUDIO_ICON_SVG from '../../assets/logo.svg?raw';
 import { createDaemonProxy, DaemonUnavailableError } from './daemonProxy.js';
 
 export const STUDIO_PANE_URI = 'ui://antielement/studio-pane.html';
 export const STUDIO_PANE_MIME = 'text/html;profile=mcp-app';
 
-const STUDIO_ICON_SVG =
-  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none">' +
-  '<defs><linearGradient id="ae-bg" x1="0" y1="0" x2="0" y2="1">' +
-  '<stop offset="0%" stop-color="#ffffff"/><stop offset="100%" stop-color="#f1f2f4"/>' +
-  '</linearGradient></defs>' +
-  '<rect x="0.5" y="0.5" width="99" height="99" rx="22" fill="url(#ae-bg)" stroke="#111318" stroke-opacity="0.11" stroke-width="1"/>' +
-  '<path d="M 32.32 32.32 A 25 25 0 1 1 25 50" fill="none" stroke="#111318" stroke-width="11.5" stroke-linecap="butt"/>' +
-  '<rect x="19.25" y="44.25" width="40.75" height="11.5" fill="#c86446"/>' +
-  '</svg>';
 const STUDIO_ICON_DATA_URI = `data:image/svg+xml;base64,${Buffer.from(STUDIO_ICON_SVG, 'utf8').toString('base64')}`;
 
 const STUDIO_PANE_RESOURCE_META = {
@@ -72,7 +64,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
 
   const server = new McpServer({
     name: 'antielement-design-studio',
-    title: 'Antielement Studio',
+    title: 'vibit',
     version: APP_VERSION,
     icons: [
       {
@@ -87,8 +79,8 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     'antielement-studio-pane',
     STUDIO_PANE_URI,
     {
-      title: 'Antielement Studio Pane',
-      description: 'Live artifact preview and pending canvas comment bridge for Antielement Design.',
+      title: 'vibit',
+      description: 'Live artifact preview and pending canvas comment bridge for vibit.',
       mimeType: STUDIO_PANE_MIME,
       _meta: { ...STUDIO_PANE_RESOURCE_META },
     },
@@ -118,7 +110,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     {
       title: 'Get Local Daemon Status',
       description:
-        'Check whether the local Antielement Design Daemon is running and return its port, PID, and uptime.',
+        'Check whether the local vibit Daemon is running and return its port, PID, and uptime.',
     },
     async () => {
       try {
@@ -464,7 +456,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     {
       title: 'Get Artifact HTML, Defaults, Style Overrides, Comments & Locks',
       description:
-        'Fetch an artifact metadata (including locked state), full single-layer canvas HTML source, /*EDITMODE-BEGIN*/ defaults, user manual element styleOverrides (<style data-ae-overrides="1">), comments, and frame/element locks. Always read this before iterating on an existing artifact so you see and respect every property the user manually edited in Antielement Design.',
+        'Fetch an artifact metadata (including locked state), full single-layer canvas HTML source, /*EDITMODE-BEGIN*/ defaults, user manual element styleOverrides (<style data-ae-overrides="1">), comments, and frame/element locks. Always read this before iterating on an existing artifact so you see and respect every property the user manually edited in vibit.',
       inputSchema: {
         projectId: z.string().min(1),
         artifactId: z.string().min(1),
@@ -498,7 +490,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
             return `- ${scope}: ${props}`;
           });
           overrideSection =
-            `\n\n[USER MANUAL STYLE OVERRIDES — ${overrides.length} element(s) edited directly in Antielement Design]\n` +
+            `\n\n[USER MANUAL STYLE OVERRIDES — ${overrides.length} element(s) edited directly in vibit]\n` +
             `Respect and preserve these user-edited properties unless the user explicitly asks to change or revert them:\n` +
             `${lines.join('\n')}\n` +
             `(Stored in <style id="ae-style-overrides" data-ae-overrides="1">. Keep matching selectors/data-dc-id intact; omitting this style tag on upsert_artifact/patch_artifact_frame auto-preserves these rules, or include an updated <style data-ae-overrides="1"> / set preserveStyleOverrides: false only when the user explicitly asks to override them.)`;
@@ -590,7 +582,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     {
       title: 'Capture Live Page to Canvas',
       description:
-        'Capture a running local or remote web page (e.g. React + Tailwind + shadcn app on localhost) at 1:1 fidelity directly into an Antielement Design Artifact. Automatically preserves rendered DOM, stylesheets, SVG/charts, images, semantic data-dc-id anchors, and React dev component source hints; compiles and statically inlines the linked workspace Tailwind CSS; creates a locked baseline frame plus an editable 1:1 proposal clone by default; and returns a compact structural outline so you can surgically edit target regions with patch_artifact_element instead of hand-copying existing UI.',
+        'Capture a running local or remote web page (e.g. React + Tailwind + shadcn app on localhost) at 1:1 fidelity directly into an vibit Artifact. Automatically preserves rendered DOM, stylesheets, SVG/charts, images, semantic data-dc-id anchors, and React dev component source hints; compiles and statically inlines the linked workspace Tailwind CSS; creates a locked baseline frame plus an editable 1:1 proposal clone by default; and returns a compact structural outline so you can surgically edit target regions with patch_artifact_element instead of hand-copying existing UI.',
       inputSchema: {
         projectId: z.string().min(1),
         artifactId: z.string().min(1).describe('Artifact ID to create or overwrite with the captured canvas'),
@@ -870,7 +862,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     {
       title: 'Open Artifact in Desktop Canvas',
       description:
-        'Navigate the Antielement Design Electron desktop app to open a specific artifact canvas (and optionally focus a [data-ae-frame]). Checks the currently open canvas first: if the desktop app is already viewing that artifact, navigation is skipped completely so canvas zoom, pan, view mode, and selection are never reset. Call this as the final step after creating or modifying an artifact.',
+        'Navigate the vibit Electron desktop app to open a specific artifact canvas (and optionally focus a [data-ae-frame]). Checks the currently open canvas first: if the desktop app is already viewing that artifact, navigation is skipped completely so canvas zoom, pan, view mode, and selection are never reset. Call this as the final step after creating or modifying an artifact.',
       inputSchema: {
         projectId: z.string().min(1),
         artifactId: z.string().min(1),
@@ -888,10 +880,10 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
       runTool(async () => {
         const result = await proxy.openArtifact({ projectId, artifactId, frameId, focusWindow });
         const text = !result.opened
-          ? `Requested opening "${projectId}/${artifactId}", but no Antielement Design desktop window is currently connected.`
+          ? `Requested opening "${projectId}/${artifactId}", but no vibit desktop window is currently connected.`
           : result.alreadyActive
-            ? `Antielement Design is already showing "${projectId}/${artifactId}" ("${result.artifactTitle}"); skipped navigation to preserve canvas state.`
-            : `Opened "${projectId}/${artifactId}" ("${result.artifactTitle}") in Antielement Design desktop canvas.`;
+            ? `vibit is already showing "${projectId}/${artifactId}" ("${result.artifactTitle}"); skipped navigation to preserve canvas state.`
+            : `Opened "${projectId}/${artifactId}" ("${result.artifactTitle}") in vibit desktop canvas.`;
         return toolSuccess(text, { ...result });
       }),
   );
@@ -901,7 +893,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     {
       title: 'Report Live Agent Activity on Desktop Canvas',
       description:
-        'Broadcast a live working/progress indicator to the Antielement Design desktop canvas while you are designing, generating HTML, or modifying a frame so the user visibly sees live progress in the canvas. Call with phase "working" and a concise human-readable message right before authoring or revising HTML; it automatically transitions to a completion reveal animation when you persist via upsert_artifact / patch_artifact_frame / patch_artifact_editmode / upsert_design_system_package (or call phase "idle" to clear early).',
+        'Broadcast a live working/progress indicator to the vibit desktop canvas while you are designing, generating HTML, or modifying a frame so the user visibly sees live progress in the canvas. Call with phase "working" and a concise human-readable message right before authoring or revising HTML; it automatically transitions to a completion reveal animation when you persist via upsert_artifact / patch_artifact_frame / patch_artifact_editmode / upsert_design_system_package (or call phase "idle" to clear early).',
       inputSchema: {
         projectId: z.string().min(1),
         artifactId: z
@@ -943,7 +935,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     {
       title: 'Get Active Studio Artifact & Open Comments',
       description:
-        'Detect the Artifact currently open in Antielement Design Electron (or fall back to the most recently commented Artifact with open comments) and return its open comments.',
+        'Detect the Artifact currently open in vibit Electron (or fall back to the most recently commented Artifact with open comments) and return its open comments.',
     },
     () =>
       runTool(async () => {
@@ -1090,7 +1082,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     {
       title: 'List Workspace & Built-in Fonts',
       description:
-        'List all fonts available to the project and optional artifact: (1) workspace/Design System fonts, and (2) built-in curated EN/ZH fonts that Antielement Design pre-loads automatically and can be used directly in CSS font-family without calling inject_fonts.',
+        'List all fonts available to the project and optional artifact: (1) workspace/Design System fonts, and (2) built-in curated EN/ZH fonts that vibit pre-loads automatically and can be used directly in CSS font-family without calling inject_fonts.',
       inputSchema: {
         projectId: z.string().min(1),
         artifactId: z.string().optional().describe('Optional artifactId to include artifact-scoped fonts'),
@@ -1220,6 +1212,168 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
       }),
   );
 
+  const iconKey = z.string().regex(/^(?:lucide|heroicons|custom):[a-z0-9][a-z0-9-]{0,63}$/);
+  const iconProject = z.string().min(1);
+  const revision = z.number().int().nonnegative();
+  server.registerTool(
+    'list_project_icons',
+    {
+      title: 'Inspect project icons and artifact slots',
+      description:
+        'Get approved project icon files, version history and revision. Include artifactId to scan data-ae-icon slots and get updatedAt before applying.',
+      inputSchema: { projectId: iconProject, artifactId: z.string().min(1).optional() },
+    },
+    ({ projectId, ...args }) =>
+      runTool(async () => {
+        const data = await proxy.icons(projectId, 'list', args);
+        return toolSuccess(`Project icons at revision ${data.revision}.`, data);
+      }),
+  );
+
+  server.registerTool(
+    'prepare_icon_grid',
+    {
+      title: 'Prepare an editable icon sheet',
+      description:
+        'Render a square PNG and editing prompt. Use the host image tool on gridPath. Repeat a name for alternatives. Version IDs can seed further edits. Reference cells are never compiled into candidates.',
+      inputSchema: {
+        projectId: iconProject,
+        style: z.enum(['outline', 'chunky', 'solid', 'duotone', 'clay']),
+        brief: z.string().max(2000).optional(),
+        cells: z
+          .array(
+            z.object({
+              name: iconKey,
+              brief: z.string().max(400).optional(),
+              source: iconKey
+                .optional()
+                .describe('Optional built-in skeleton, instead of the current version'),
+              versionId: z.string().uuid().optional(),
+              reference: z.boolean().optional(),
+            }),
+          )
+          .min(1)
+          .max(16),
+      },
+    },
+    ({ projectId, ...args }) =>
+      runTool(async () => {
+        const data = await proxy.icons(projectId, 'prepare', args);
+        return toolSuccess(
+          `Edit ${data.gridPath} using the supplied prompt. Job ${data.jobId}.`,
+          data,
+        );
+      }),
+  );
+
+  server.registerTool(
+    'compile_icon_grid',
+    {
+      title: 'Preview icon candidates from a generated sheet',
+      description:
+        'Extract SVG or transparent PNG candidates without applying them. Inspect previewPng and previewPath. A new call preserves earlier versions.',
+      inputSchema: {
+        projectId: iconProject,
+        jobId: z.string().uuid(),
+        imagePath: z
+          .string()
+          .min(1)
+          .describe('Absolute local path to the generated PNG or JPEG sheet'),
+      },
+    },
+    ({ projectId, jobId, imagePath }) =>
+      runTool(async () => {
+        if (!path.isAbsolute(imagePath)) throw new Error('Provide an absolute local image path.');
+        const stat = await fs.stat(imagePath);
+        if (!stat.isFile() || stat.size > 18 * 1024 * 1024)
+          throw new Error('Expected a PNG or JPEG file up to 18 MiB.');
+        const bytes = await fs.readFile(imagePath);
+        if (
+          bytes.length < 4 ||
+          (bytes.readUInt16BE(0) !== 0x8950 && bytes.readUInt16BE(0) !== 0xffd8)
+        )
+          throw new Error('Expected PNG or JPEG.');
+        const data = await proxy.icons(projectId, 'compile', {
+          jobId,
+          imageBase64: bytes.toString('base64'),
+        });
+        const warnings = Array.isArray(data.warnings) ? data.warnings : [];
+        return toolSuccess(
+          [
+            `Show the compiled preview ${data.previewPng} and link ${data.previewPath}.`,
+            'Number options by preview row starting at 1. No icons have been selected.',
+            ...warnings,
+          ].join(' '),
+          data,
+        );
+      }),
+  );
+
+  server.registerTool(
+    'select_project_icons',
+    {
+      title: 'Select or restore specific project icons',
+      description:
+        'Approve only specified name/version pairs. Use a historical version to undo one icon, or null for a built-in. Does not modify existing artifacts.',
+      inputSchema: {
+        projectId: iconProject,
+        expectedRevision: revision,
+        changes: z
+          .array(z.object({ name: iconKey, versionId: z.string().uuid().nullable() }))
+          .min(1)
+          .max(100),
+      },
+    },
+    ({ projectId, ...args }) =>
+      runTool(async () => {
+        const data = await proxy.icons(projectId, 'select', args);
+        return toolSuccess(
+          `Selected ${args.changes.length} icons at revision ${data.revision}.`,
+          data,
+        );
+      }),
+  );
+
+  server.registerTool(
+    'apply_artifact_icons',
+    {
+      title: 'Apply selected icon names to an artifact',
+      description:
+        'Update all matching managed span or i data-ae-icon slots in one artifact. Use list_project_icons first for revision and updatedAt. Preserves other names and respects locks.',
+      inputSchema: {
+        projectId: iconProject,
+        artifactId: z.string().min(1),
+        expectedUpdatedAt: z.string().min(1),
+        expectedRevision: revision,
+        names: z.array(iconKey).min(1).max(100),
+      },
+    },
+    ({ projectId, ...args }) =>
+      runTool(async () => {
+        const data = await proxy.icons(projectId, 'apply', args);
+        return toolSuccess(`Applied selected icons to ${args.artifactId}.`, data);
+      }),
+  );
+
+  server.registerTool(
+    'export_project_icons',
+    {
+      title: 'Export approved icons as a ZIP archive',
+      description:
+        'Export approved SVG/PNG files, an icon name map and reference notices. Optionally limit to specific icon names.',
+      inputSchema: {
+        projectId: iconProject,
+        expectedRevision: revision,
+        names: z.array(iconKey).min(1).max(500).optional(),
+      },
+    },
+    ({ projectId, ...args }) =>
+      runTool(async () => {
+        const data = await proxy.icons(projectId, 'export', args);
+        return toolSuccess(`Exported approved icon files to ${data.zipPath}.`, data);
+      }),
+  );
+
   server.registerTool(
     'prepare_font_grid',
     {
@@ -1305,7 +1459,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     {
       title: 'Compile Custom Display Font (TTF + WOFF2) from Generated Grid Image',
       description:
-        'Slice and sub-pixel vectorize a generated glyph grid image (PNG/JPEG from Nano Banana 3 or any compatible image editor) into real installable .ttf + lightweight .woff2 + LICENSE-OFL-DERIVED.txt, and auto-inject it into the Antielement workspace for immediate live canvas use and FontPicker export.',
+        'Slice and sub-pixel vectorize a generated glyph grid image (PNG/JPEG from Nano Banana 3 or any compatible image editor) into real installable .ttf + lightweight .woff2 + LICENSE-OFL-DERIVED.txt, and auto-inject it into the vibit workspace for immediate live canvas use and FontPicker export.',
       inputSchema: {
         projectId: z.string().min(1),
         jobId: z.string().min(1).describe('jobId returned by prepare_font_grid'),
@@ -1404,15 +1558,15 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
   server.registerTool(
     'open_studio_pane',
     {
-      title: 'Antielement Studio',
+      title: 'vibit',
       description:
-        'Open the Antielement Studio side pane / thread tab (supported in Antigravity sidebar and ChatGPT / Codex thread & global panels) to switch projects and artifacts, jump to the Electron desktop canvas, and send pinned canvas comments directly back into the active conversation.',
+        'Open the vibit side pane / thread tab (supported in Antigravity sidebar and ChatGPT / Codex thread & global panels) to switch projects and artifacts, jump to the Electron desktop canvas, and send pinned canvas comments directly back into the active conversation.',
       inputSchema: {
         projectId: z.string().optional(),
         artifactId: z.string().optional(),
       },
       annotations: {
-        title: 'Antielement Studio',
+        title: 'vibit',
         readOnlyHint: true,
       },
       _meta: {
@@ -1421,8 +1575,8 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
         },
         'com.google.antigravity/ui': {
           entrypoints: [
-            { type: 'aux_pane', title: 'Antielement Studio' },
-            { type: 'global', title: 'Antielement Studio' },
+            { type: 'aux_pane', title: 'vibit' },
+            { type: 'global', title: 'vibit' },
           ],
         },
         'openai/ui': {
@@ -1436,8 +1590,8 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
         const openCount = (state.comments ?? []).filter((c) => c.status === 'open').length;
         const text = state.daemonOnline
           ? state.snapshot
-            ? `Antielement Studio pane ready for "${state.snapshot.project.name}" (${state.snapshot.project.artifacts.length} artifact(s), ${openCount} open comments).`
-            : `Antielement Studio pane ready (${state.projects.length} project(s)).`
+            ? `vibit pane ready for "${state.snapshot.project.name}" (${state.snapshot.project.artifacts.length} artifact(s), ${openCount} open comments).`
+            : `vibit pane ready (${state.projects.length} project(s)).`
           : state.error ?? 'Local Daemon offline.';
         return toolSuccess(text, { ...state });
       }),

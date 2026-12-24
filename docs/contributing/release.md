@@ -24,7 +24,7 @@
    - 将已完成 `release:prepare` 的 `dev` 分支通过 PR 合入 `main`（确认双端 CI 通过）。
    - 在 `main` 上创建并推送 `v<version>` Tag（例如 `git tag v0.1.5 && git push origin v0.1.5`），自动触发 `Release (macOS & Windows)`：
      1. `prepare` 任务校验 `v<version>` 与 `package.json` 一致及 `pnpm version:check`；
-     2. 并行在 **`macos-latest`** 打包 `.dmg` + `.zip` + `checksums.sha256`，在 **`windows-latest`** 打包 `Antielement-Design-Setup-<version>-x64.exe` + `checksums-win.sha256`；
+     2. 并行在 **`macos-latest`** 打包 `.dmg` + `.zip` + `checksums.sha256`，在 **`windows-latest`** 打包 `vibit-Setup-<version>-x64.exe` + `checksums-win.sha256`；
      3. `publish` 任务通过 `node scripts/version-manager.mjs notes <version>` 提取当前版本双语更新日志，自动创建或更新对应的 GitHub Release 并挂载双端所有产物。
    - 也可在 GitHub Actions 页面手动触发 `workflow_dispatch`（选择 `all` / `windows` / `macos`），若留空 `publish_release_tag` 则仅产出构建产物用于试装验证，不创建 Release。
 4. **本地发布前校验**：
@@ -50,7 +50,7 @@ pnpm --filter @antielement/desktop dist:mac
 
 | 产物 | 用途 | 是否必须上传 |
 | --- | --- | --- |
-| `*.dmg` | macOS 首次安装（拖拽 `Antielement Design.app` 到 `Applications`） | **必须** |
+| `*.dmg` | macOS 首次安装（拖拽 `vibit.app` 到 `Applications`） | **必须** |
 | `*.zip` | macOS 应用内更新器（自动下载、校验并替换 `.app`） | **必须** |
 | `checksums.sha256` | 由 `scripts/generate-checksums.mjs` 生成的 macOS `.dmg` / `.zip` SHA-256 校验清单 | **必须** |
 
@@ -67,7 +67,7 @@ Windows 安装包（`x64` NSIS）默认由 [`.github/workflows/release.yml`](../
    ANTIELEMENT_CHECKSUMS_FILE=checksums-win.sha256 pnpm dist:win
    ```
 
-   会在 `apps/desktop/release/` 下产出 `Antielement-Design-Setup-<version>-x64.exe` 与 `checksums-win.sha256`。
+   会在 `apps/desktop/release/` 下产出 `vibit-Setup-<version>-x64.exe` 与 `checksums-win.sha256`。
 
 ## 4. GitHub Release 产物清单（确保双端应用内更新生效）
 
@@ -83,7 +83,7 @@ Windows 安装包（`x64` NSIS）默认由 [`.github/workflows/release.yml`](../
 
 - **AGY 插件自动同步**：用户通过应用内更新重启进入新版本后，若本机已安装 `~/.gemini/config/plugins/antielement-design`（Windows 下为 `%USERPROFILE%\.gemini\config\plugins\antielement-design`）且非开发期软链接，桌面端会在启动时比对 `plugin.json` 版本号并在落后时自动静默覆盖同步（Windows 下自动生成调用 `bin\start-mcp.cmd` 的 `mcp_config.json`）。
 - **macOS 签名与首次启动说明**：当前 macOS 构建使用 ad-hoc 签名（`identity: "-"`、`notarize: false`）。首次通过 `.dmg` 手动安装打开时可能需在「系统设置 → 隐私与安全性」点击 **仍要打开**；后续通过应用内更新下载 `.zip` 并由更新脚本替换后会自动清理 `com.apple.quarantine`。
-- **Windows SmartScreen 与安装目录**：当前 Windows 构建暂未配置代码签名证书，首次运行 `.exe` 安装包时 Windows Defender SmartScreen 可能提示未知发布者，点击「更多信息 → 仍要运行」即可。安装包采用 `perMachine: true`（触发 UAC 提权）并配置了 `InstallDir "$PROGRAMFILES64\${APP_FILENAME}"`，默认安装到 `C:\Program Files\Antielement Design`，用户在浏览目录界面选择任意路径时会自动补全 `\Antielement Design` 子目录；应用内一键更新会在退出前于前台发起系统 UAC 提权（用户取消 UAC 时保持应用打开并保留已校验安装包，再次点击无需重新下载），提权后静默执行 `/S --updated --force-run` 覆盖安装并以普通用户权限重启新版本。
+- **Windows SmartScreen 与安装目录**：当前 Windows 构建暂未配置代码签名证书，首次运行 `.exe` 安装包时 Windows Defender SmartScreen 可能提示未知发布者，点击「更多信息 → 仍要运行」即可。安装包采用 `perMachine: true`（触发 UAC 提权）并配置了 `InstallDir "$PROGRAMFILES64\${APP_FILENAME}"`，默认安装到 `C:\Program Files\vibit`，用户在浏览目录界面选择任意路径时会自动补全 `\vibit` 子目录；应用内一键更新会在退出前于前台发起系统 UAC 提权（用户取消 UAC 时保持应用打开并保留已校验安装包，再次点击无需重新下载），提权后静默执行 `/S --updated --force-run` 覆盖安装并以普通用户权限重启新版本。
 - **本地联调更新源环境变量**：
   - `ANTIELEMENT_UPDATE_REPO`：覆盖默认 GitHub 仓库（默认 `milkmikVC/antielement-design`）。
   - `ANTIELEMENT_UPDATE_FEED_URL`：覆盖最新 Release JSON 接口地址（用于本地测试服务联调）。

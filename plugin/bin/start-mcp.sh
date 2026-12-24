@@ -140,6 +140,10 @@ if [ -f "${PLUGIN_ROOT}/bin/desktop-exec-path.txt" ]; then
 fi
 
 for app_bin in \
+  "/Applications/vibit.app/Contents/MacOS/vibit" \
+  "${HOME}/Applications/vibit.app/Contents/MacOS/vibit" \
+  "/Applications/Antielement Design.app/Contents/MacOS/vibit" \
+  "${HOME}/Applications/Antielement Design.app/Contents/MacOS/vibit" \
   "/Applications/Antielement Design.app/Contents/MacOS/Antielement Design" \
   "${HOME}/Applications/Antielement Design.app/Contents/MacOS/Antielement Design"
 do
@@ -149,5 +153,5 @@ do
   fi
 done
 
-echo "antielement-design: Node.js not found in PATH or standard macOS locations, and Antielement Design.app was not found under /Applications" >&2
+echo "antielement-design: Node.js not found in PATH or standard macOS locations, and vibit.app was not found under /Applications" >&2
 exit 1

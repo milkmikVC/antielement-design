@@ -1,11 +1,45 @@
 # Changelog
 
-All notable changes to Antielement Design will be documented in this file.
+All notable changes to vibit (formerly Antielement Design) will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [0.3.0] - 2026-12-24
+
+### 中文
+
+Antielement Design 正式更名为 **vibit**。现在可以在 Codex 或 Antigravity 里定制整套图标，也可以只改其中一枚。原有项目和设计稿无需迁移。
+
+#### 新增
+- 可以参考项目里已定稿的图标，**按原有风格补齐一套图标**，也可以从内置的 Lucide 或 Heroicons 图标库开始。支持线框、粗线条、实心、双色和 3D 黏土五种风格。
+- 试试对 AI 说「给日历图标画三个方案，线条和侧栏里的其他图标一样粗」。你可以在深浅两种背景下**并排对比原图和新方案**，查看 16、20、24 和 48 像素的实际效果。预览不会改动画稿。
+- 如果侧栏和工具栏引用了同一个日历图标，选好方案后就能**同时替换画稿中的两处图标**。也可以单独恢复日历图标的旧版本，保留其他图标的修改。
+- 支持将一枚或多枚定稿图标**打包导出为 ZIP**，附带图标清单和许可说明。3D 黏土图标导出为透明背景 PNG，其余四种风格导出为 SVG。
+
+#### 变更
+- 桌面应用、AI 插件和浏览器捕获扩展换上了 vibit 的新名称和图标。插件更新后，在 Codex 新对话中输入 `@vibit` 即可使用。Antigravity 用户请重启应用以加载新工具。
+
+#### 修复
+- 修复了同一台电脑上运行另一份插件时，vibit 误报 Codex 或 Antigravity「已连接」的问题。
+
+### English
+
+Antielement Design is now **vibit**. You can design a full icon set or refine a single icon in Codex or Antigravity. Your existing projects and designs open without migration.
+
+#### Added
+- **Extend an icon set** using approved icons from your project or start with the built-in Lucide or Heroicons libraries. Choose from five styles — outline, chunky, solid, duotone, and 3D clay.
+- Try asking, “Show me three calendar icons that match the stroke weight of the other icons in the sidebar.” **Compare each option side by side with the original** at 16, 20, 24, and 48 px on light and dark backgrounds without changing your design.
+- If the sidebar and toolbar use the same calendar icon, you can **update both at once** in the current design. You can also restore an earlier version of the calendar icon without losing changes to other icons.
+- **Export one or more approved icons** in a ZIP with an icon list and license notices. 3D clay icons use transparent PNGs. The other four styles use SVG.
+
+#### Changed
+- The desktop app, AI plugins, and browser capture extension now use the vibit name and icons. After updating the plugin, start a new Codex chat and type `@vibit`, or restart Antigravity to load the new tools.
+
+#### Fixed
+- Fixed an issue where vibit showed Codex or Antigravity as connected when a different copy of the plugin was running on the same computer.
 
 ## [0.2.0] - 2026-12-16
 

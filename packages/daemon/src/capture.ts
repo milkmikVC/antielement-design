@@ -1942,7 +1942,7 @@ async function captureLivePageBundleInternal(
 }
 
 /**
- * Assemble a complete, self-contained single-layer Antielement Design Artifact HTML
+ * Assemble a complete, self-contained single-layer vibit Artifact HTML
  * from a captured live page bundle, with optional side-by-side editable Proposal frame.
  */
 export function buildCapturedArtifactHtml(options: {
@@ -2014,7 +2014,7 @@ export function buildCapturedArtifactHtml(options: {
       );
 
   const containmentCss = `
-/* Antielement captured-frame containment */
+/* vibit captured-frame containment */
 [data-ae-frame][data-ae-captured="1"] {
   position: relative;
   width: 100%;
@@ -2222,7 +2222,7 @@ export async function processCapturedSnapshot(
 export function buildStandaloneCaptureClientScript(daemonBaseUrl: string): string {
   const captureExpr = buildCaptureBrowserScript({});
   const baseJson = JSON.stringify(daemonBaseUrl.replace(/\/$/, ''));
-  return `/* Antielement Design Local Capture Client (loopback-only) */
+  return `/* vibit Local Capture Client (loopback-only) */
 (function () {
   var DAEMON_BASE = ${baseJson};
   async function capturePageSnapshot() {
@@ -2275,7 +2275,7 @@ export function buildStandaloneCaptureClientScript(daemonBaseUrl: string): strin
 export function buildCapturePickerScript(daemonBaseUrl: string): string {
   const captureExpr = buildCaptureBrowserScript({});
   const baseJson = JSON.stringify(daemonBaseUrl.replace(/\/$/, ''));
-  return `/* Antielement Design One-Click Bookmarklet Picker (loopback-only) */
+  return `/* vibit One-Click Bookmarklet Picker (loopback-only) */
 (function () {
   var EXISTING_ID = 'ae-capture-picker-host';
   var existing = document.getElementById(EXISTING_ID);
@@ -2347,7 +2347,7 @@ export function buildCapturePickerScript(daemonBaseUrl: string): string {
     '.foot{font-size:10.5px;color:#6b7280;line-height:1.4;border-top:1px solid rgba(17,24,39,0.06);padding:8px 14px;background:#fafafa;}' +
     '</style>' +
     '<div class="card">' +
-      '<div class="head"><div class="title"><span class="dot" id="ae-dot"></span>Antielement Capture</div><button class="close" id="ae-close" type="button" title="Close">×</button></div>' +
+      '<div class="head"><div class="title"><span class="dot" id="ae-dot"></span>vibit Capture</div><button class="close" id="ae-close" type="button" title="Close">×</button></div>' +
       '<div class="body">' +
         '<label>Project<select id="ae-project"><option value="">Connecting to local Daemon…</option></select></label>' +
         '<label>Artifact ID<input id="ae-artifact" type="text" /></label>' +
@@ -2396,7 +2396,7 @@ export function buildCapturePickerScript(daemonBaseUrl: string): string {
     if (!activeBase) {
       dotEl.style.background = '#ef4444';
       projSel.innerHTML = '<option value="">Daemon offline</option>';
-      showMsg('err', 'Antielement Design Daemon is not running. Open the desktop app first.');
+      showMsg('err', 'vibit Daemon is not running. Open the desktop app first.');
       return;
     }
     try {
@@ -2405,8 +2405,8 @@ export function buildCapturePickerScript(daemonBaseUrl: string): string {
       var list = Array.isArray(data.projects) ? data.projects : [];
       projSel.innerHTML = '';
       if (list.length === 0) {
-        projSel.innerHTML = '<option value="">No projects yet (create one in Antielement)</option>';
-        showMsg('err', 'Create a project in Antielement Design first.');
+        projSel.innerHTML = '<option value="">No projects yet (create one in vibit)</option>';
+        showMsg('err', 'Create a project in vibit first.');
         return;
       }
       var lastPid = '';
@@ -2459,7 +2459,7 @@ export function buildCapturePickerScript(daemonBaseUrl: string): string {
         throw new Error(data.error || ('HTTP ' + res.status));
       }
       var savedId = data.artifactId || artifactId;
-      showMsg('ok', 'Captured to ' + projectId + ' / ' + savedId + (data.tailwindCompiled ? ' (Tailwind compiled)' : '') + '. Opened in Antielement Design.');
+      showMsg('ok', 'Captured to ' + projectId + ' / ' + savedId + (data.tailwindCompiled ? ' (Tailwind compiled)' : '') + '. Opened in vibit.');
       goBtn.textContent = 'Captured ✓';
       setTimeout(cleanup, 1800);
     } catch (err) {

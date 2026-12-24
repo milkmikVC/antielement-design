@@ -2784,6 +2784,12 @@ describe('local daemon server', () => {
 
   it('refuses legacy SIGTERM for embedded Electron desktop windows and isolates host error activity', async () => {
     expect(
+      isStandaloneDaemonCommandLine('/Applications/vibit.app/Contents/MacOS/vibit --antielement-daemon'),
+    ).toBe(false);
+    expect(
+      isStandaloneDaemonCommandLine('C:\\Program Files\\vibit\\vibit.exe --antielement-daemon'),
+    ).toBe(false);
+    expect(
       isStandaloneDaemonCommandLine(
         '/Applications/Antielement Design.app/Contents/MacOS/Antielement Design',
       ),

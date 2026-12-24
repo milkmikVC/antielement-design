@@ -9,3 +9,4 @@ coverage/
 docs/research/
 .vercel/
 .env.local
+.agents/code-map/

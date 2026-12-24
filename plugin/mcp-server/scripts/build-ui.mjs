@@ -9,9 +9,10 @@ const uiDir = path.join(rootDir, 'src', 'ui');
 const distDir = path.join(rootDir, 'dist');
 
 async function buildUi() {
-  const [templateHtml, stylesCss, jsResult] = await Promise.all([
+  const [templateHtml, stylesCss, logo, jsResult] = await Promise.all([
     fs.readFile(path.join(uiDir, 'index.html'), 'utf8'),
     fs.readFile(path.join(uiDir, 'styles.css'), 'utf8'),
+    fs.readFile(path.join(rootDir, '../assets/logo.svg'), 'base64'),
     esbuild.build({
       entryPoints: [path.join(uiDir, 'app.ts')],
       bundle: true,
@@ -24,6 +25,7 @@ async function buildUi() {
 
   const bundledJs = jsResult.outputFiles[0]?.text ?? '';
   const finalHtml = templateHtml
+    .replace('__LOGO_URL__', `data:image/svg+xml;base64,${logo}`)
     .replace('<!--INLINE_CSS-->', () => `<style>${stylesCss}</style>`)
     .replace('<!--INLINE_JS-->', () => `<script>${bundledJs}</script>`);
 

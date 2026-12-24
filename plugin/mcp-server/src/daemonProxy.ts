@@ -210,7 +210,7 @@ export function createDaemonProxy(homeDirOrOptions?: string | DaemonProxyOptions
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
         throw new DaemonUnavailableError(
-          `Local Daemon is not running (${infoPath} not found). Open the Antielement Design desktop app to start it.`,
+          `Local Daemon is not running (${infoPath} not found). Open the vibit desktop app to start it.`,
         );
       }
       throw new DaemonUnavailableError(
@@ -668,6 +668,19 @@ export function createDaemonProxy(homeDirOrOptions?: string | DaemonProxyOptions
       }>(
         `/api/projects/${encodeURIComponent(projectId)}/fonts/${encodeURIComponent(fontId)}${suffix}`,
         { method: 'DELETE' },
+      );
+      return data;
+    },
+
+    async icons(
+      projectId: string,
+      operation: 'prepare' | 'compile' | 'list' | 'select' | 'apply' | 'export',
+      input: Record<string, unknown>,
+    ) {
+      const { data } = await requestJson<Record<string, unknown>>(
+        `/api/projects/${encodeURIComponent(projectId)}/icons/${operation}`,
+        { method: 'POST', body: JSON.stringify(input) },
+        60000,
       );
       return data;
     },

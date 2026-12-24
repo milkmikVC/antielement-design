@@ -13,10 +13,12 @@ export {
   isCjkChar,
   loadFontkitFace,
   prepareFontGrid,
+  renderGridPng,
 } from './gridRenderer.js';
 export { detectGridLayout } from './gridDetector.js';
 export {
   contourToSvgPath,
+  formatContourPath,
   extractIsoContours,
   mapContourPoints,
   pointInPolygon,

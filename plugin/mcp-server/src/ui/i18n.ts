@@ -5,18 +5,18 @@ import {
 } from '@antielement/shared/i18n';
 
 export const paneEnMessages = {
-  'pane.title': 'Antielement Studio',
+  'pane.title': 'vibit',
   'pane.refresh': 'Refresh',
   'pane.connectingBadge': 'Connecting...',
-  'pane.connectingBody': 'Loading Antielement Studio state...',
+  'pane.connectingBody': 'Loading vibit state...',
   'pane.offlineBadge': 'Offline',
   'pane.offlineTitle': 'Local Daemon Not Running',
   'pane.offlineDesc':
-    'Open the Antielement Design Electron app or run "pnpm dev:daemon", then click Refresh.',
+    'Open the vibit Electron app or run "pnpm dev:daemon", then click Refresh.',
   'pane.refreshError': 'Failed to refresh studio state.',
   'pane.emptyProjectsTitle': 'No Design Projects Yet',
   'pane.emptyProjectsDesc':
-    'Ask your AI assistant to explore design options or create a starter project in the Antielement Design desktop studio.',
+    'Ask your AI assistant to explore design options or create a starter project in the vibit desktop studio.',
   'pane.projectAndArtifact': 'Project & Artifact',
   'pane.openDesktopCanvas': 'Open in Desktop',
   'pane.openingDesktop': 'Opening...',
@@ -56,9 +56,9 @@ export const paneEnMessages = {
   'pane.cmdOptionsLabel': 'Explore Options',
   'pane.cmdOptionsHint': '2–3 layout directions',
   'pane.cmdOptionsPromptProject':
-    'Use design-options to generate 2–3 contrasting layout directions in one canvas artifact for project "{projectName}" ({projectId}), then open it in Antielement Design.',
+    'Use design-options to generate 2–3 contrasting layout directions in one canvas artifact for project "{projectName}" ({projectId}), then open it in vibit.',
   'pane.cmdOptionsPromptGeneric':
-    'Use design-options to generate 2–3 contrasting layout directions in one Antielement Design canvas artifact.',
+    'Use design-options to generate 2–3 contrasting layout directions in one vibit canvas artifact.',
   'pane.cmdExtractLabel': 'Extract DESIGN.md',
   'pane.cmdExtractHint': 'Tokens & v2 specs',
   'pane.cmdExtractPromptProject':
@@ -70,7 +70,7 @@ export const paneEnMessages = {
   'pane.cmdPrototypePromptProject':
     'Follow DESIGN.md for project "{projectName}" ({projectId}) and use frontend-prototype to create or iterate a high-fidelity interactive HTML artifact with EDITMODE tweaks and data-dc-id anchors, then open it on the canvas.',
   'pane.cmdPrototypePromptGeneric':
-    'Use frontend-prototype to create a high-fidelity interactive HTML artifact in Antielement Design with EDITMODE tweaks and data-dc-id anchors.',
+    'Use frontend-prototype to create a high-fidelity interactive HTML artifact in vibit with EDITMODE tweaks and data-dc-id anchors.',
   'pane.promptHeader':
     'Apply the following pinned canvas comments for "{projectName}" ({projectId}) / artifact "{artifactId}", preserving any existing /*EDITMODE-BEGIN*/ user tweaks, update the artifact via upsert_artifact, and mark each applied comment resolved via resolve_comment:',
 } as const;
@@ -79,18 +79,18 @@ export type PaneMessageKey = keyof typeof paneEnMessages;
 export type PaneMessages = Record<PaneMessageKey, string>;
 
 export const paneZhCNMessages: PaneMessages = {
-  'pane.title': 'Antielement Studio',
+  'pane.title': 'vibit',
   'pane.refresh': '刷新',
   'pane.connectingBadge': '连接中...',
-  'pane.connectingBody': '正在加载 Antielement Studio 状态...',
+  'pane.connectingBody': '正在加载 vibit 状态...',
   'pane.offlineBadge': '离线',
   'pane.offlineTitle': '本地 Daemon 未运行',
   'pane.offlineDesc':
-    '请打开 Antielement Design 桌面端或运行 "pnpm dev:daemon"，然后点击“刷新”。',
+    '请打开 vibit 桌面端或运行 "pnpm dev:daemon"，然后点击“刷新”。',
   'pane.refreshError': '刷新 Studio 状态失败。',
   'pane.emptyProjectsTitle': '暂无设计项目',
   'pane.emptyProjectsDesc':
-    '可以在当前 AI 对话中探索设计方向，或在 Antielement Design 桌面端中创建一个示例项目。',
+    '可以在当前 AI 对话中探索设计方向，或在 vibit 桌面端中创建一个示例项目。',
   'pane.projectAndArtifact': '项目与设计稿',
   'pane.openDesktopCanvas': '在桌面端打开',
   'pane.openingDesktop': '正在打开...',
@@ -132,7 +132,7 @@ export const paneZhCNMessages: PaneMessages = {
   'pane.cmdOptionsPromptProject':
     '请使用 design-options 技能，在项目「{projectName}」({projectId}) 的同一画布中生成 2–3 套对比鲜明的布局方向方案，完成后在桌面端打开。',
   'pane.cmdOptionsPromptGeneric':
-    '请使用 design-options 技能，在 Antielement Design 画布中生成 2–3 套对比鲜明的布局方向方案。',
+    '请使用 design-options 技能，在 vibit 画布中生成 2–3 套对比鲜明的布局方向方案。',
   'pane.cmdExtractLabel': '提取设计系统',
   'pane.cmdExtractHint': '扫描代码库生成 v2 规范',
   'pane.cmdExtractPromptProject':
@@ -144,7 +144,7 @@ export const paneZhCNMessages: PaneMessages = {
   'pane.cmdPrototypePromptProject':
     '请遵循项目「{projectName}」({projectId}) 的 DESIGN.md 规范，使用 frontend-prototype 技能创建或迭代高保真可交互 HTML 原型（含 EDITMODE 与 data-dc-id），并在桌面端打开画布。',
   'pane.cmdPrototypePromptGeneric':
-    '请使用 frontend-prototype 技能，在 Antielement Design 中创建包含 EDITMODE 微调参数与 data-dc-id 批注锚点的高保真可交互 HTML 原型。',
+    '请使用 frontend-prototype 技能，在 vibit 中创建包含 EDITMODE 微调参数与 data-dc-id 批注锚点的高保真可交互 HTML 原型。',
   'pane.promptHeader':
     '请为 "{projectName}" ({projectId}) / 设计稿 "{artifactId}" 应用以下画布批注，保留现有的 /*EDITMODE-BEGIN*/ 用户微调参数，通过 upsert_artifact 更新设计稿，并通过 resolve_comment 将每条已处理的批注标记为 resolved：',
 };

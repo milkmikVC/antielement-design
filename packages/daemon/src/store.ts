@@ -131,7 +131,7 @@ function assertSafeIdOrThrow(id: string, label: string): void {
   }
 }
 
-async function withProjectLock<T>(
+export async function withProjectLock<T>(
   projectId: string,
   homeDir: string | undefined,
   fn: () => Promise<T>,
@@ -353,7 +353,7 @@ export async function readDesignSystemPackage(
   }
 }
 
-async function writeFileAtomic(filePath: string, content: string | Buffer): Promise<void> {
+export async function writeFileAtomic(filePath: string, content: string | Buffer): Promise<void> {
   const dir = path.dirname(filePath);
   await fs.mkdir(dir, { recursive: true });
   const tempPath = `${filePath}.${process.pid}.${crypto.randomUUID().slice(0, 8)}.tmp`;
@@ -751,7 +751,7 @@ export async function upsertDesignSystem(
     if (isProjectDesignSystemLocked(manifest)) {
       throw new StoreError(
         423,
-        'Design System is locked by the user. Ask the user to unlock it in Antielement Design before updating DESIGN.md.',
+        'Design System is locked by the user. Ask the user to unlock it in vibit before updating DESIGN.md.',
       );
     }
     await writeFileAtomic(getProjectDesignSystemPath(projectId, homeDir), content);
@@ -889,6 +889,7 @@ export async function upsertArtifact(
   artifactId: string,
   input: UpsertArtifactInput,
   homeDir?: string,
+  transformHtml?: (html: string, existing?: ArtifactMeta) => Promise<string>,
 ): Promise<{
   meta: ArtifactMeta;
   editModeDefaults: Record<string, unknown> | null;
@@ -914,7 +915,7 @@ export async function upsertArtifact(
     if (existing?.locked) {
       throw new StoreError(
         423,
-        `Artifact "${artifactId}" is locked by the user. Ask the user to unlock it in Antielement Design before editing.`,
+        `Artifact "${artifactId}" is locked by the user. Ask the user to unlock it in vibit before editing.`,
       );
     }
 
@@ -931,7 +932,8 @@ export async function upsertArtifact(
       );
     }
 
-    let finalHtml = input.html;
+    // Resolve icon slots against one project revision before checking frame/element locks.
+    let finalHtml = transformHtml ? await transformHtml(input.html, existing) : input.html;
     let preservedStyleOverridesCount = 0;
     let existingLockedFrameIds: string[] = [];
     let existingLockedElements: LockedElementEntry[] = [];
@@ -959,7 +961,7 @@ export async function upsertArtifact(
             if (!check.ok) {
               throw new StoreError(
                 423,
-                `Cannot update artifact "${artifactId}": ${check.violations.join('; ')}. Ask the user to unlock in Antielement Design or use patch_artifact_frame on an unlocked frame.`,
+                `Cannot update artifact "${artifactId}": ${check.violations.join('; ')}. Ask the user to unlock in vibit or use patch_artifact_frame on an unlocked frame.`,
               );
             }
             finalHtml = preserveFrozenTailwindStylesInHtml(oldHtml, finalHtml, locks);
@@ -1245,7 +1247,7 @@ export async function patchArtifactFrame(
     if (meta.locked) {
       throw new StoreError(
         423,
-        `Artifact "${artifactId}" is locked by the user. Ask the user to unlock it in Antielement Design before editing.`,
+        `Artifact "${artifactId}" is locked by the user. Ask the user to unlock it in vibit before editing.`,
       );
     }
 
@@ -1253,7 +1255,7 @@ export async function patchArtifactFrame(
     if (locks.frames.includes(cleanFrameId)) {
       throw new StoreError(
         423,
-        `Frame "${cleanFrameId}" is locked by the user. Ask the user to unlock it in Antielement Design before editing.`,
+        `Frame "${cleanFrameId}" is locked by the user. Ask the user to unlock it in vibit before editing.`,
       );
     }
 
@@ -1295,7 +1297,7 @@ export async function patchArtifactFrame(
       if (!check.ok) {
         throw new StoreError(
           423,
-          `Cannot update frame "${cleanFrameId}" in "${artifactId}": ${check.violations.join('; ')}. Ask the user to unlock in Antielement Design.`,
+          `Cannot update frame "${cleanFrameId}" in "${artifactId}": ${check.violations.join('; ')}. Ask the user to unlock in vibit.`,
         );
       }
     }
@@ -1437,8 +1439,8 @@ export async function patchArtifactElement(
       throw new StoreError(
         423,
         meta.kind === 'design-system' && manifest.designSystemLocked
-          ? `Design System "${artifactId}" is locked at the project level. Ask the user to unlock it in Antielement Design before editing.`
-          : `Artifact "${artifactId}" is locked by the user. Ask the user to unlock it in Antielement Design before editing.`,
+          ? `Design System "${artifactId}" is locked at the project level. Ask the user to unlock it in vibit before editing.`
+          : `Artifact "${artifactId}" is locked by the user. Ask the user to unlock it in vibit before editing.`,
       );
     }
 
@@ -1446,7 +1448,7 @@ export async function patchArtifactElement(
     if (locks.frames.includes(cleanFrameId)) {
       throw new StoreError(
         423,
-        `Frame "${cleanFrameId}" is locked by the user. Ask the user to unlock it in Antielement Design before editing.`,
+        `Frame "${cleanFrameId}" is locked by the user. Ask the user to unlock it in vibit before editing.`,
       );
     }
 
@@ -1496,7 +1498,7 @@ export async function patchArtifactElement(
       if (!check.ok) {
         throw new StoreError(
           423,
-          `Cannot patch element "${cleanDcId}" in frame "${cleanFrameId}": ${check.violations.join('; ')}. Ask the user to unlock in Antielement Design.`,
+          `Cannot patch element "${cleanDcId}" in frame "${cleanFrameId}": ${check.violations.join('; ')}. Ask the user to unlock in vibit.`,
         );
       }
     }
@@ -1611,8 +1613,8 @@ async function persistCapturedBundleToArtifact(options: {
       throw new StoreError(
         423,
         existing.kind === 'design-system' && manifest.designSystemLocked
-          ? `Design System "${artifactId}" is locked at the project level. Ask the user to unlock it in Antielement Design before editing.`
-          : `Artifact "${artifactId}" is locked by the user. Ask the user to unlock it in Antielement Design before editing.`,
+          ? `Design System "${artifactId}" is locked at the project level. Ask the user to unlock it in vibit before editing.`
+          : `Artifact "${artifactId}" is locked by the user. Ask the user to unlock it in vibit before editing.`,
       );
     }
 
@@ -1659,7 +1661,7 @@ async function persistCapturedBundleToArtifact(options: {
       trustedWorkspaceDirs.length === 0 &&
       options.compileTailwind !== false
         ? [
-            'Workspace Tailwind compilation skipped: authorize this repository in Antielement Design (··· → Linked repos) to compile workspace Tailwind CSS.',
+            'Workspace Tailwind compilation skipped: authorize this repository in vibit (··· → Linked repos) to compile workspace Tailwind CSS.',
           ]
         : [];
     const warnings = [
@@ -1679,7 +1681,7 @@ async function persistCapturedBundleToArtifact(options: {
       if (existingLocks.frames.length > 0 || existingLocks.elements.length > 0) {
         throw new StoreError(
           423,
-          `Cannot overwrite artifact "${artifactId}" because it contains locked frames or elements (${existingLocks.frames.length} locked frame(s), ${existingLocks.elements.length} locked element(s)). Ask the user to unlock in Antielement Design or capture with onConflict: "unique" / a new artifact ID.`,
+          `Cannot overwrite artifact "${artifactId}" because it contains locked frames or elements (${existingLocks.frames.length} locked frame(s), ${existingLocks.elements.length} locked element(s)). Ask the user to unlock in vibit or capture with onConflict: "unique" / a new artifact ID.`,
         );
       }
       const oldHtml = await fs
@@ -1821,14 +1823,14 @@ export async function captureLivePageIntoArtifact(
     ) {
       throw new StoreError(
         423,
-        `Artifact "${artifactId}" is locked by the user. Ask the user to unlock it in Antielement Design before capturing into it.`,
+        `Artifact "${artifactId}" is locked by the user. Ask the user to unlock it in vibit before capturing into it.`,
       );
     }
     const preLocks = await readArtifactLocks(projectId, artifactId, homeDir);
     if (preLocks.frames.length > 0 || preLocks.elements.length > 0) {
       throw new StoreError(
         423,
-        `Artifact "${artifactId}" contains locked frames or elements. Ask the user to unlock them in Antielement Design or capture into a new artifact ID.`,
+        `Artifact "${artifactId}" contains locked frames or elements. Ask the user to unlock them in vibit or capture into a new artifact ID.`,
       );
     }
   }
@@ -1948,7 +1950,7 @@ export async function patchArtifactEditMode(
     if (meta.locked) {
       throw new StoreError(
         423,
-        `Artifact "${artifactId}" is locked by the user. Ask the user to unlock it in Antielement Design before editing.`,
+        `Artifact "${artifactId}" is locked by the user. Ask the user to unlock it in vibit before editing.`,
       );
     }
 
@@ -2625,7 +2627,7 @@ export async function upsertDesignSystemPackage(
     if (syncToProject && isProjectDesignSystemLocked(manifest)) {
       throw new StoreError(
         423,
-        'Design System is locked by the user. Ask the user to unlock it in Antielement Design before updating.',
+        'Design System is locked by the user. Ask the user to unlock it in vibit before updating.',
       );
     }
 
@@ -2643,7 +2645,7 @@ export async function upsertDesignSystemPackage(
       if (targetExisting?.locked) {
         throw new StoreError(
           423,
-          `Design System artifact "${targetArtifactId}" is locked by the user. Ask the user to unlock it in Antielement Design before updating.`,
+          `Design System artifact "${targetArtifactId}" is locked by the user. Ask the user to unlock it in vibit before updating.`,
         );
       }
     }

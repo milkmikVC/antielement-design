@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '@iconify/react';
+import { VibitBrand } from './components/VibitBrand';
 import type {
   AgentActivityState,
   AiHostId,
@@ -3758,11 +3759,10 @@ export const App: React.FC = () => {
             <button
               type="button"
               onClick={handleReturnHome}
-              className="flex shrink-0 cursor-pointer items-baseline gap-1.5 select-none p-0 text-[16px] leading-none transition-opacity hover:opacity-75"
+              className="flex shrink-0 cursor-pointer select-none p-0 transition-opacity hover:opacity-75"
               title={t('canvas.backToHome')}
             >
-              <span className="font-semibold tracking-[-0.025em] text-foreground">Antielement</span>
-              <span className="font-normal tracking-[-0.015em] text-muted-foreground">Design</span>
+              <VibitBrand />
             </button>
             <div className="h-4 w-px shrink-0 bg-border" />
             <Tooltip>

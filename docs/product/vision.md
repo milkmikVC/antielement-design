@@ -2,11 +2,13 @@
 
 > Status: Current
 > Last reviewed: 2026-12-14
-> Applies to: Product thesis, established principles, and explicit non-goals for antielement-design.
+> Applies to: Product thesis, established principles, and explicit non-goals for vibit.
 
 ## 产品定位
 
-**Antielement Design** 是面向 **Antigravity（AGY）**、**ChatGPT / Codex** 等外部 AI 宿主的本地优先可视化设计工作室，由 **宿主原生插件（Skills + 共享 MCP Server，AGY 额外提供轻量 MCP App）** 与 **`antielement-design` Electron 独立桌面应用** 构成，以本地独立文件目录形式的 **Artifact** 作为一等载体，复刻并融合 Claude Design 的多画板设计、实时调参与精准批注体验。
+**vibit** 是面向 **Antigravity（AGY）**、**ChatGPT / Codex** 等外部 AI 宿主的本地优先可视化设计工作室，由 **宿主原生插件（Skills + 共享 MCP Server，AGY 额外提供轻量 MCP App）** 与 **`antielement-design` Electron 独立桌面应用** 构成，以本地独立文件目录形式的 **Artifact** 作为一等载体，复刻并融合 Claude Design 的多画板设计、实时调参与精准批注体验。
+
+产品名统一写作 **vibit**。为兼容旧版安装和已连接的 AI 宿主，应用 ID `com.antielement.design`、插件 ID `antielement-design` 和项目数据目录 `~/.antielement-design/` 保持不变。
 
 ## 核心主张（Product Thesis）
 

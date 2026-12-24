@@ -1,6 +1,6 @@
 <div align="center">
-  <img src="apps/desktop/build/icon.svg" alt="Antielement Design" width="84" height="84" />
-  <h1>Antielement Design</h1>
+  <img src="apps/desktop/build/icon.svg" alt="vibit" width="84" height="84" />
+  <h1>vibit</h1>
   <p>
     <strong>From Claude Design. More than Claude Design.</strong><br />
     A dedicated, open-source, local-first visual design studio for <strong>Antigravity</strong> &amp; <strong>ChatGPT (Codex)</strong> on macOS &amp; Windows.
@@ -19,12 +19,12 @@
   </p>
 </div>
 
-**Antielement Design** brings the **Claude Design** multi-artboard workflow into a fast, local-first desktop canvas built for **Antigravity** and **ChatGPT (Codex)** — native to **Apple Silicon macOS** and **Windows**.
+**vibit** brings the **Claude Design** multi-artboard workflow into a fast, local-first desktop canvas built for **Antigravity** and **ChatGPT (Codex)** — native to **Apple Silicon macOS** and **Windows**.
 
 No second AI chat box, no extra design subscriptions, no BYOK API keys, and no third-party relays. **Your existing AI host stays your sole AI brain**, powered directly by the Google or OpenAI subscription you already use. Everyday typography, color, spacing, and layout tweaks save straight to local HTML with **zero token cost**, while every artboard, design system, custom font, and comment lives strictly as plain files on your machine — **GPL-3.0 open source, zero sign-in, and 100% local privacy**.
 
 <p align="center">
-  <img src="docs/assets/screenshot-canvas.png" alt="Antielement Design multi-artboard visual canvas" width="100%" />
+  <img src="docs/assets/screenshot-canvas.png" alt="vibit multi-artboard visual canvas" width="100%" />
 </p>
 
 ## Highlights
@@ -38,11 +38,11 @@ No second AI chat box, no extra design subscriptions, no BYOK API keys, and no t
 - **Pinned Comments, Compressed Archiving & Native Export**: Drop pin comments anywhere (resolved notes auto-hide with quick visibility toggles), compress inactive designs to save disk space, import Claude Design `.html` / `.zip` bundles, export `1x`/`2x` PNG, PDF, HTML, or ZIP archives, and update in-app on both macOS and Windows.
 
 <p align="center">
-  <img src="docs/assets/screenshot-design-system.png" alt="Antielement Design structured Design System sidebar and token canvas" width="100%" />
+  <img src="docs/assets/screenshot-design-system.png" alt="vibit structured Design System sidebar and token canvas" width="100%" />
 </p>
 
 <p align="center">
-  <img src="docs/assets/screenshot-home.png" alt="Antielement Design home gallery" width="100%" />
+  <img src="docs/assets/screenshot-home.png" alt="vibit home gallery" width="100%" />
 </p>
 
 ## Core Workflows
@@ -59,19 +59,19 @@ No second AI chat box, no extra design subscriptions, no BYOK API keys, and no t
 
 ### 1. Install the Desktop App
 
-- **macOS (Apple Silicon / `arm64`)**: Download the `.dmg` from [GitHub Releases](https://github.com/milkmikVC/antielement-design/releases/latest) (or [antielement-design.com](https://antielement-design.com/)) and drag **Antielement Design.app** into **Applications**.
-- **Windows (`x64`)**: Download `Antielement-Design-Setup-<version>-x64.exe` from [GitHub Releases](https://github.com/milkmikVC/antielement-design/releases/latest) (or [antielement-design.com](https://antielement-design.com/)) and run the installer.
+- **macOS (Apple Silicon / `arm64`)**: Download the `.dmg` from [GitHub Releases](https://github.com/milkmikVC/antielement-design/releases/latest) (or [antielement-design.com](https://antielement-design.com/)) and drag **vibit.app** into **Applications**.
+- **Windows (`x64`)**: Download `vibit-Setup-<version>-x64.exe` from [GitHub Releases](https://github.com/milkmikVC/antielement-design/releases/latest) (or [antielement-design.com](https://antielement-design.com/)) and run the installer.
 
 > [!NOTE]
-> - **macOS**: Builds are locally ad-hoc signed (not notarized with a paid Apple Developer ID). On first launch, open **System Settings → Privacy & Security → Open Anyway**, or run `xattr -dr com.apple.quarantine "/Applications/Antielement Design.app"`.
+> - **macOS**: Builds are locally ad-hoc signed (not notarized with a paid Apple Developer ID). On first launch, open **System Settings → Privacy & Security → Open Anyway**, or run `xattr -dr com.apple.quarantine "/Applications/vibit.app"`.
 > - **Windows**: Builds are currently unsigned, so Windows Defender SmartScreen may show an unknown publisher warning on first run — click **More info → Run anyway**. Subsequent updates can be checked and applied in-app on both platforms.
 
 ### 2. Connect Your AI Host(s)
 
-Launch **Antielement Design** and click **Connect AI** (or **AI Hosts**) in the top bar:
+Launch **vibit** and click **Connect AI** (or **AI Hosts**) in the top bar:
 
 - **Antigravity**: Open the **Antigravity** tab and click **Install Plugin** to install the bundled plugin into `~/.gemini/config/plugins/antielement-design` (`%USERPROFILE%\.gemini\config\plugins\antielement-design` on Windows), then **restart Antigravity** (or open a new window).
-- **ChatGPT (Codex)**: Open the **ChatGPT (Codex)** tab and click **Install Plugin** to register the native local Codex plugin (supports ChatGPT/Codex desktop, Codex CLI, and IDE extension without modifying `~/.codex/AGENTS.md`), then start a new thread and mention `@Antielement Design`.
+- **ChatGPT (Codex)**: Open the **ChatGPT (Codex)** tab and click **Install Plugin** to register the native local Codex plugin (supports ChatGPT/Codex desktop, Codex CLI, and IDE extension without modifying `~/.codex/AGENTS.md`), then start a new thread and mention `@vibit`.
 
 > [!IMPORTANT]
 > After installing or auto-updating a plugin, **restart Antigravity** or **start a new Codex thread** so your AI host loads the latest `studio` MCP tools and skills.
@@ -80,13 +80,13 @@ Launch **Antielement Design** and click **Connect AI** (or **AI Hosts**) in the 
 
 Click **Capture** on the Home toolbar to send any open webpage straight to your local canvas over `127.0.0.1`:
 
-- **Bookmarklet**: Drag **Capture to Antielement** to your bookmarks bar for instant one-click capture on `localhost` dev servers.
+- **Bookmarklet**: Drag **Capture to vibit** to your bookmarks bar for instant one-click capture on `localhost` dev servers.
 - **Chrome / Edge Extension**: Click **Open folder** to load the bundled open-source MV3 extension (`activeTab`-only, zero remote telemetry) via `chrome://extensions` → **Developer mode** → **Load unpacked** — works on HTTPS and strict-CSP logged-in pages.
 
 > [!TIP]
-> Ready-to-try prompts (prefix with `@Antielement Design` in ChatGPT / Codex):
-> - `Explore 2 contrasting 1440px directions for a calm SaaS billing page in Antielement Design.`
-> - `Capture http://localhost:3000 1:1 in Antielement Design and redesign only the top metrics section using our Tailwind tokens.`
+> Ready-to-try prompts (prefix with `@vibit` in ChatGPT / Codex):
+> - `Explore 2 contrasting 1440px directions for a calm SaaS billing page in vibit.`
+> - `Capture http://localhost:3000 1:1 in vibit and redesign only the top metrics section using our Tailwind tokens.`
 > - `Forge a custom high-contrast serif display font for our landing page hero headline and apply it on the canvas.`
 > - `/design-comments` *(Antigravity)* or `$design-comments` *(Codex)* — `Inspect and resolve all open comments on the active Artifact.`
 
@@ -114,6 +114,7 @@ pnpm dev:desktop
 | `frontend-prototype` | Authors responsive single-layer HTML artboards with `/*EDITMODE-BEGIN*/` defaults and `data-dc-id` anchors |
 | `design-comments` | Inspects open pinned comments on the active artifact, updates unlocked HTML surgically while preserving manual style overrides, and resolves addressed comments |
 | `custom-font` | Designs, license-audits, compiles, and hot-injects copyright-clean AI display fonts (`.ttf` + `.woff2`) across Antigravity and Codex |
+| `custom-icons` | Create and refine project icons, select individual versions, apply them to a canvas and export named SVG or PNG files |
 
 ### Local Storage Layout
 
@@ -131,6 +132,7 @@ pnpm dev:desktop
     ├── DESIGN.md                       # Design system tokens & aesthetic rules
     ├── design-system/                  # Structured Design System v2 package (tokens, specs, assets)
     ├── fonts/                          # Injected & AI-forged workspace fonts (+ _forge/ job artifacts)
+    ├── icons/                          # Icon jobs, approved versions, previews and ZIP exports
     ├── archives/                       # Compressed archived artifact bundles
     └── artifacts/<artifact-id>/
         ├── index.html                  # Single-layer canvas (<section data-ae-frame>)
@@ -142,7 +144,7 @@ pnpm dev:desktop
 
 | Command | Description |
 | --- | --- |
-| `pnpm build` | Build `@antielement/shared`, `@antielement/font-forge`, `@antielement/daemon`, `@antielement/mcp-server`, and `@antielement/desktop` |
+| `pnpm build` | Build `@antielement/shared`, `@antielement/font-forge`, `@antielement/icon-forge`, `@antielement/daemon`, `@antielement/mcp-server`, and `@antielement/desktop` |
 | `pnpm typecheck` | Run strict TypeScript typechecking across all workspace packages |
 | `pnpm test` | Run all Vitest unit and end-to-end integration suites |
 | `pnpm dev:desktop` | Launch the Electron desktop studio in development mode |

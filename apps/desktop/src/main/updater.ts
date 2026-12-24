@@ -397,7 +397,7 @@ export function selectMacReleaseAssets(
 
 /**
  * Resolve the enclosing macOS `.app` bundle path from `process.execPath`
- * (`/Applications/Antielement Design.app/Contents/MacOS/Antielement Design`).
+ * (`/Applications/vibit.app/Contents/MacOS/vibit`).
  */
 export function resolveAppBundlePath(execPath: string): string | null {
   if (!execPath) {
@@ -550,11 +550,11 @@ export function buildWindowsUpdateScript(): string {
     '  foreach ($root in $regRoots) {',
     '    try {',
     '      $items = Get-ItemProperty -Path $root -ErrorAction SilentlyContinue | Where-Object {',
-    '        $_.DisplayName -like \'Antielement Design*\'',
+    '        $_.DisplayName -like \'vibit*\'',
     '      }',
     '      foreach ($item in $items) {',
     '        if ($item.InstallLocation) {',
-    '          $cand = Join-Path $item.InstallLocation \'Antielement Design.exe\'',
+    '          $cand = Join-Path $item.InstallLocation \'vibit.exe\'',
     '          if (Test-Path -LiteralPath $cand) { return $cand }',
     '        }',
     '        if ($item.UninstallString) {',
@@ -562,7 +562,7 @@ export function buildWindowsUpdateScript(): string {
     '          if ($raw -match \'"([^"]+)"\') {',
     '            $uninstDir = [System.IO.Path]::GetDirectoryName($Matches[1])',
     '            if ($uninstDir) {',
-    '              $cand = Join-Path $uninstDir \'Antielement Design.exe\'',
+    '              $cand = Join-Path $uninstDir \'vibit.exe\'',
     '              if (Test-Path -LiteralPath $cand) { return $cand }',
     '            }',
     '          }',
@@ -571,9 +571,9 @@ export function buildWindowsUpdateScript(): string {
     '    } catch {}',
     '  }',
     '  $candidates = @(',
-    '    (Join-Path $env:ProgramFiles \'Antielement Design\\Antielement Design.exe\'),',
+    '    (Join-Path $env:ProgramFiles \'vibit\\vibit.exe\'),',
     '    $FallbackExecPath,',
-    '    (Join-Path $env:LOCALAPPDATA \'Programs\\Antielement Design\\Antielement Design.exe\')',
+    '    (Join-Path $env:LOCALAPPDATA \'Programs\\vibit\\vibit.exe\')',
     '  )',
     '  foreach ($cand in $candidates) {',
     '    if ($cand -and (Test-Path -LiteralPath $cand)) { return $cand }',
@@ -592,7 +592,7 @@ export function buildWindowsUpdateScript(): string {
     '',
     'function Test-GuiAppRunning {',
     '  try {',
-    '    $procs = Get-CimInstance -ClassName Win32_Process -Filter "Name = \'Antielement Design.exe\'" -ErrorAction SilentlyContinue',
+    '    $procs = Get-CimInstance -ClassName Win32_Process -Filter "Name = \'vibit.exe\'" -ErrorAction SilentlyContinue',
     '    foreach ($p in $procs) {',
     '      $cmd = [string]$p.CommandLine',
     '      if ($cmd -notmatch \'mcp-server[\\\\/]+dist[\\\\/]+index\\.(mjs|js)\' -and $cmd -notmatch \'--type=\') {',
@@ -627,7 +627,7 @@ export function buildWindowsUpdateScript(): string {
     '    for ($i = 0; $i -lt 20; $i++) {',
     '      $remaining = @()',
     '      try {',
-    '        $remaining = @(Get-CimInstance -ClassName Win32_Process -Filter "Name = \'Antielement Design.exe\'" -ErrorAction SilentlyContinue | Where-Object {',
+    '        $remaining = @(Get-CimInstance -ClassName Win32_Process -Filter "Name = \'vibit.exe\'" -ErrorAction SilentlyContinue | Where-Object {',
     '          $_.ExecutablePath -and $_.ExecutablePath.StartsWith($appDir, [System.StringComparison]::OrdinalIgnoreCase) -and ([string]$_.CommandLine -notmatch \'mcp-server[\\\\/]+dist[\\\\/]+index\\.(mjs|js)\')',
     '        })',
     '      } catch {',
@@ -751,7 +751,7 @@ export async function detectInstallCapability(
   ) {
     return {
       capability: 'manual-download',
-      reason: 'Move Antielement Design.app into Applications to enable one-click updates.',
+      reason: 'Move vibit.app into Applications to enable one-click updates.',
       appBundlePath: null,
     };
   }
@@ -903,7 +903,7 @@ export function createAppUpdater(options: AppUpdaterOptions): AppUpdaterControll
     const webRes = await fetchFn(webLatestUrl, {
       headers: {
         Accept: 'application/json',
-        'User-Agent': `Antielement-Design/${currentVersion}`,
+        'User-Agent': `vibit/${currentVersion}`,
       },
       signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
     });
@@ -956,7 +956,7 @@ export function createAppUpdater(options: AppUpdaterOptions): AppUpdaterControll
         const assetsRes = await fetchFn(expandedAssetsUrl, {
           headers: {
             Accept: 'text/html',
-            'User-Agent': `Antielement-Design/${currentVersion}`,
+            'User-Agent': `vibit/${currentVersion}`,
           },
           signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
         });
@@ -1046,7 +1046,7 @@ export function createAppUpdater(options: AppUpdaterOptions): AppUpdaterControll
 
       const requestHeaders: Record<string, string> = {
         Accept: 'application/vnd.github+json',
-        'User-Agent': `Antielement-Design/${currentVersion}`,
+        'User-Agent': `vibit/${currentVersion}`,
       };
       if (cachedFeedEtag) {
         requestHeaders['If-None-Match'] = cachedFeedEtag;
@@ -1105,7 +1105,7 @@ export function createAppUpdater(options: AppUpdaterOptions): AppUpdaterControll
             throw new Error('Blocked unsafe checksum asset URL.');
           }
           const sumRes = await fetchFn(checksumUrl, {
-            headers: { 'User-Agent': `Antielement-Design/${currentVersion}` },
+            headers: { 'User-Agent': `vibit/${currentVersion}` },
             signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
           });
           if (sumRes.ok) {
@@ -1282,7 +1282,7 @@ export function createAppUpdater(options: AppUpdaterOptions): AppUpdaterControll
 
     try {
       const res = await fetchFn(pkgUrl, {
-        headers: { 'User-Agent': `Antielement-Design/${currentVersion}` },
+        headers: { 'User-Agent': `vibit/${currentVersion}` },
         signal: controller.signal,
       });
       if (!res.ok) {

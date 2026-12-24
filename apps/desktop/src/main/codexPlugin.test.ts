@@ -95,13 +95,19 @@ enabled = false
   it('builds valid Codex plugin manifest, marketplace catalog, and cross-platform .mcp.json', () => {
     const marketplace = buildCodexMarketplaceManifest();
     expect(marketplace.name).toBe(CODEX_MARKETPLACE_NAME);
+    expect(marketplace.interface).toMatchObject({ displayName: 'vibit' });
 
     const manifest = buildCodexPluginManifest('0.1.6') as Record<string, unknown>;
     expect(manifest.name).toBe(CODEX_PLUGIN_NAME);
     expect(manifest.version).toBe('0.1.6');
     expect(manifest.skills).toBe('./skills/');
     expect(manifest.mcpServers).toBe('./.mcp.json');
-    expect(String(manifest.description)).toContain('@Antielement Design');
+    expect(String(manifest.description)).toContain('@vibit');
+    expect(manifest.interface).toMatchObject({
+      displayName: 'vibit',
+      logo: './assets/logo.svg',
+      composerIcon: './assets/logo.svg',
+    });
 
     const macMcp = buildCodexMcpConfig('/Users/dev/.antielement-design/runtime', 'darwin') as {
       mcpServers: { studio: { command: string; args: string[]; env_vars: string[] } };

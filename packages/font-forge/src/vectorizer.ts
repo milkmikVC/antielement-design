@@ -624,25 +624,79 @@ function fitSpanRecursive(
   fitSpanRecursive(pts.slice(sp), scalePt(tHatCenter, -1), tHat2, maxErrorSq, out, depth + 1);
 }
 
+/** Level long, nearly axis-aligned runs and retain their direction at round joins. */
+function straightenIconEdges(loop: Point2D[], upscale: number): Map<Point2D, Point2D> {
+  const tangents = new Map<Point2D, Point2D>();
+  const n = loop.length;
+  for (const fixed of ['x', 'y'] as const) {
+    const along = fixed === 'x' ? 'y' : 'x';
+    // Adjacent grid crossings can be arbitrarily close. Use both neighbours
+    // to estimate the direction, then check the spread of the entire run.
+    const aligned = (i: number) => {
+      const prev = loop[(i + n - 1) % n]!;
+      const next = loop[(i + 1) % n]!;
+      return Math.abs(next[fixed] - prev[fixed]) <= 0.09 * Math.abs(next[along] - prev[along]);
+    };
+    // Start off the edge so a run crossing the loop seam is processed once.
+    const seam = loop.findIndex((_, i) => !aligned(i));
+    if (seam < 0) continue;
+    let i = seam + 1;
+    while (i < seam + n) {
+      if (!aligned(i)) {
+        i++;
+        continue;
+      }
+      const start = i;
+      let sum = 0;
+      let min = Infinity;
+      let max = -Infinity;
+      do {
+        const value = loop[i % n]![fixed];
+        sum += value;
+        min = Math.min(min, value);
+        max = Math.max(max, value);
+        i++;
+      } while (i < seam + n && aligned(i));
+      const first = loop[start % n]!;
+      const last = loop[(i - 1) % n]!;
+      const length = Math.abs(last[along] - first[along]);
+      // Limit movement in source pixels and relative to length so short
+      // patches at the top or side of a circle aren't turned into chords.
+      if (length < 5 * upscale || max - min > Math.min(0.3 * upscale, 0.01 * length)) continue;
+      const level = sum / (i - start);
+      for (let j = start; j < i; j++) loop[j % n]![fixed] = level;
+      const direction = normalize(sub(last, first));
+      tangents.set(first, direction);
+      tangents.set(last, direction);
+    }
+  }
+  return tangents;
+}
+
 function fitClosedLoopToBezier(
-  rawLoop: Point2D[],
+  loop: Point2D[],
   cornerAngleDeg: number,
   fitError: number,
   chordRadiusPx: number,
+  edgeTangents?: ReadonlyMap<Point2D, Point2D>,
 ): VectorContour {
-  const loop = simplifyClosedPolyline(rawLoop, 0.14);
+  // Simplify only for corner detection and containment. A long straight edge may
+  // lose all interior samples here, letting a cubic bow between its endpoints.
+  const polygon = simplifyClosedPolyline(loop, 0.14);
+  const corners = detectSharpCorners(polygon, cornerAngleDeg, chordRadiusPx);
+  const isSmoothClosed = corners.length === 0;
+  const splits = isSmoothClosed ? findExtremaIndices(polygon) : corners;
+
+  // Simplification keeps the original point objects. Fit and check errors against
+  // the full spans while keeping the same corner and extrema locations.
+  const splitPoints = new Set(splits.map((i) => polygon[i]!));
+  edgeTangents?.forEach((_, point) => splitPoints.add(point));
+  const splitIndices: number[] = [];
+  loop.forEach((point, i) => {
+    if (splitPoints.has(point)) splitIndices.push(i);
+  });
+
   const n = loop.length;
-  let splitIndices = detectSharpCorners(loop, cornerAngleDeg, chordRadiusPx);
-  const isSmoothClosed = splitIndices.length === 0;
-
-  if (splitIndices.length === 0) {
-    // Split smooth closed loops (e.g. 'O' outer/inner counter) at extrema for TrueType best practice
-    splitIndices = findExtremaIndices(loop);
-  }
-  if (splitIndices.length === 0) {
-    splitIndices = [0];
-  }
-
   const maxErrorSq = fitError * fitError;
   const segments: BezierSegment[] = [];
   const startIdx = splitIndices[0]!;
@@ -675,19 +729,23 @@ function fitClosedLoopToBezier(
       tHat2 = estimateEndTangent(span, false);
     }
 
+    const startDirection = edgeTangents?.get(loop[i0]!);
+    const endDirection = edgeTangents?.get(loop[i1]!);
+    if (startDirection) tHat1 = startDirection;
+    if (endDirection) tHat2 = scalePt(endDirection, -1);
     fitSpanRecursive(span, tHat1, tHat2, maxErrorSq, segments);
   }
 
   return {
     start: startPt,
     segments,
-    polygon: loop,
+    polygon,
   };
 }
 
 /**
  * Full cell vectorization pipeline:
- * 2x bicubic upscaling -> gentle Gaussian denoising -> sub-pixel Marching Squares ->
+ * Bicubic upscaling -> gentle Gaussian denoising -> sub-pixel Marching Squares ->
  * corner-preserving Schneider cubic Bezier fitting.
  */
 export function vectorizeInkCell(
@@ -712,7 +770,8 @@ export function vectorizeInkCell(
 
   for (const loop of rawLoops) {
     if (Math.abs(signedArea(loop)) < minAreaPx) continue;
-    contours.push(fitClosedLoopToBezier(loop, cornerAngleDeg, fitError, chordRadiusPx));
+    const edgeTangents = options.straightenEdges ? straightenIconEdges(loop, upscale) : undefined;
+    contours.push(fitClosedLoopToBezier(loop, cornerAngleDeg, fitError, chordRadiusPx, edgeTangents));
   }
 
   return {
@@ -767,10 +826,12 @@ export function mapContourPoints(c: VectorContour, fn: (p: Point2D) => Point2D):
 }
 
 export function contourToSvgPath(c: VectorContour): string {
-  const fmt = (n: number) => {
-    const r = Math.round(n * 10) / 10;
-    return Number.isInteger(r) ? String(r) : r.toFixed(1);
-  };
+  return formatContourPath(c, 1);
+}
+
+export function formatContourPath(c: VectorContour, precision: 1 | 2): string {
+  const scale = 10 ** precision;
+  const fmt = (n: number) => String(Math.round(n * scale) / scale);
   const parts: string[] = [`M${fmt(c.start.x)} ${fmt(c.start.y)}`];
   for (const seg of c.segments) {
     if (seg.type === 'L') {

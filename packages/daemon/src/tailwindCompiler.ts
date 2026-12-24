@@ -581,7 +581,7 @@ export async function discoverWorkspaceTailwindAcrossDirs(
   if (firstDeniedPath) {
     return {
       discovered: null,
-      warning: `Workspace Tailwind compilation skipped: "${firstDeniedPath}" is not trusted or has been revoked in Antielement Design (··· → Linked repos).`,
+      warning: `Workspace Tailwind compilation skipped: "${firstDeniedPath}" is not trusted or has been revoked in vibit (··· → Linked repos).`,
     };
   }
 

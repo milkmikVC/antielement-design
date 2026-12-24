@@ -828,7 +828,7 @@ export async function buildWorkspaceFontExportZip(
 
   const anyTtf = styleReadmes.some((s) => s.hasTtf);
   const readmeLines: string[] = [
-    `${entry.family} — Antielement Design Font Package`,
+    `${entry.family} — vibit Font Package`,
     '=================================================',
     '',
     `Family: ${entry.family}`,

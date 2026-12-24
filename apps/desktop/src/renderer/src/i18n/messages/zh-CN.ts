@@ -182,8 +182,8 @@ export const zhCNMessages: DesktopMessages = {
   'canvas.installNoticeCopied':
     '插件已安装到 ~/.gemini/config/plugins/antielement-design。请重启 Antigravity 以激活。',
   'canvas.installNoticeCodexInstalled':
-    'Codex 插件已安装并启用。新建 ChatGPT / Codex 对话即可使用 @Antielement Design。',
-  'canvas.installNoticeCodexUninstalled': '已从本地 Codex 配置与缓存中移除 Antielement Design 插件。',
+    'Codex 插件已安装并启用。新建 ChatGPT / Codex 对话即可使用 @vibit。',
+  'canvas.installNoticeCodexUninstalled': '已从本地 Codex 配置与缓存中移除 vibit 插件。',
   'canvas.daemonRestartedNotice': '本地工作室服务已重启接管（:{port}, PID {pid}）。',
   'canvas.lockArtifactAria': '锁定设计稿',
   'canvas.unlockArtifactAria': '解锁设计稿',
@@ -249,7 +249,7 @@ export const zhCNMessages: DesktopMessages = {
   'setup.badgeNeedsRestart': '需要重启',
   'setup.badgeDisabled': '已禁用',
   'setup.badgeNotInstalled': '未安装',
-  'setup.notInstalledSubtitle': '只需 2 步，将 Antielement Design 连接到 Antigravity。',
+  'setup.notInstalledSubtitle': '只需 2 步，将 vibit 连接到 Antigravity。',
   'setup.installStep1Title': '1. 安装 Antigravity 插件',
   'setup.installStep1Desc': '安装 Studio MCP 服务与设计技能。',
   'setup.installing': '安装中...',
@@ -258,7 +258,7 @@ export const zhCNMessages: DesktopMessages = {
   'setup.installStep2Desc': '重启 Antigravity 以加载 Studio 工具。',
   'setup.manualSetupCopied': '已复制配置提示词 — 请粘贴到 Antigravity',
   'setup.manualSetupLink': '需要手动配置？复制 Agent 提示词',
-  'setup.disabledStep1Title': '1. 启用 Antielement Design',
+  'setup.disabledStep1Title': '1. 启用 vibit',
   'setup.disabledStep1Desc': '请在 Antigravity → 插件管理器中启用。',
   'setup.copyHelpPrompt': '复制帮助提示词',
   'setup.disabledStep2Title': '2. 重启 Antigravity 后再次检查',
@@ -279,23 +279,23 @@ export const zhCNMessages: DesktopMessages = {
   'setup.recheck': '重新检查',
   'setup.done': '完成',
   'setup.presetExploreTitle': '创建页面布局',
-  'setup.presetExplorePreview': '在 Antielement Design 中探索 2 套对比鲜明的 1440px 布局方向。',
+  'setup.presetExplorePreview': '在 vibit 中探索 2 套对比鲜明的 1440px 布局方向。',
   'setup.presetExplorePrompt':
-    '先调用 Antielement Design studio MCP 的 get_daemon_status 和 list_projects 验证桌面端连接。匹配或创建一个设计项目，然后使用 design-options 在同一画布设计稿中生成 2 套风格对比鲜明的 1440px 布局方向。',
+    '先调用 vibit studio MCP 的 get_daemon_status 和 list_projects 验证桌面端连接。匹配或创建一个设计项目，然后使用 design-options 在同一画布设计稿中生成 2 套风格对比鲜明的 1440px 布局方向。',
   'setup.presetDsTitle': '提取设计系统',
-  'setup.presetDsPreview': '从当前代码库提取 DESIGN.md 设计系统并保存到 Antielement Design。',
+  'setup.presetDsPreview': '从当前代码库提取 DESIGN.md 设计系统并保存到 vibit。',
   'setup.presetDsPrompt':
-    '先调用 get_daemon_status 验证 Antielement Design 已连接，然后扫描当前代码库的样式 Token 与组件，提取并通过 upsert_design_system 保存双层 DESIGN.md 契约。',
+    '先调用 get_daemon_status 验证 vibit 已连接，然后扫描当前代码库的样式 Token 与组件，提取并通过 upsert_design_system 保存双层 DESIGN.md 契约。',
   'setup.presetCommentsTitle': '处理批注',
   'setup.presetCommentsPreview': '/design-comments 检查并解决当前活动设计稿上所有未处理的批注。',
   'setup.presetCommentsPrompt':
     '/design-comments 检查并解决当前活动设计稿上所有未处理的批注。',
   'setup.disabledPrompt':
-    '请帮我检查并在 Antigravity 中重新启用 Antielement Design 插件：\n1. 验证 {pluginDir}/plugin.json 和 {pluginDir}/mcp-server/dist/index.mjs 是否存在。\n2. 给我可点击的管理链接 [Antielement Design](customization://antielement-design)，让我可以在 Customizations 中启用它（不要直接修改 ~/.gemini/config/config.json）。\n3. 启用后，提醒我重启 Antigravity（或新建一个对话）以加载 studio MCP 服务，然后调用 get_daemon_status 确认桌面端连接正常。',
+    '请帮我检查并在 Antigravity 中重新启用 vibit 插件：\n1. 验证 {pluginDir}/plugin.json 和 {pluginDir}/mcp-server/dist/index.mjs 是否存在。\n2. 给我可点击的管理链接 [vibit](customization://antielement-design)，让我可以在 Customizations 中启用它（不要直接修改 ~/.gemini/config/config.json）。\n3. 启用后，提醒我重启 Antigravity（或新建一个对话）以加载 studio MCP 服务，然后调用 get_daemon_status 确认桌面端连接正常。',
   'setup.installPrompt':
-    '请帮我检查并连接适用于 Antigravity（macOS）的 Antielement Design 插件：\n1. 检查 {pluginDir} 是否已安装（包含 plugin.json、mcp_config.json、bin/start-mcp.sh 与 mcp-server/dist/index.mjs）。若缺失，请从 "/Applications/Antielement Design.app/Contents/Resources/plugin"（或 "~/Applications/Antielement Design.app/Contents/Resources/plugin"）复制内置插件目录到 "{pluginDir}"，切勿手动修改 ~/.gemini/config/config.json。\n2. 验证 "bash {pluginDir}/bin/start-mcp.sh" 可通过 stdio 正常启动。\n3. 安装完成后，明确提示我重启 Antigravity 以加载新插件与 studio MCP 工具。\n4. 重启后调用 get_daemon_status 确认桌面端已连接。',
+    '请帮我检查并连接适用于 Antigravity（macOS）的 vibit 插件：\n1. 检查 {pluginDir} 是否已安装（包含 plugin.json、mcp_config.json、bin/start-mcp.sh 与 mcp-server/dist/index.mjs）。若缺失，请从 "/Applications/vibit.app/Contents/Resources/plugin"（或 "~/Applications/vibit.app/Contents/Resources/plugin"）复制内置插件目录到 "{pluginDir}"，切勿手动修改 ~/.gemini/config/config.json。\n2. 验证 "bash {pluginDir}/bin/start-mcp.sh" 可通过 stdio 正常启动。\n3. 安装完成后，明确提示我重启 Antigravity 以加载新插件与 studio MCP 工具。\n4. 重启后调用 get_daemon_status 确认桌面端已连接。',
   'setup.installPromptWin':
-    '请帮我检查并连接适用于 Antigravity（Windows）的 Antielement Design 插件：\n1. 检查 {pluginDir} 是否已安装（包含 plugin.json、mcp_config.json、bin\\start-mcp.cmd 与 mcp-server\\dist\\index.mjs）。若缺失，请从 "%ProgramFiles%\\Antielement Design\\resources\\plugin"（或 "%LOCALAPPDATA%\\Programs\\Antielement Design\\resources\\plugin"）复制内置插件目录到 "{pluginDir}"，并确保 mcp_config.json 使用 cmd.exe 与 ["/d", "/c", "${PLUGIN_ROOT}\\bin\\start-mcp.cmd"] 启动，切勿手动修改 %USERPROFILE%\\.gemini\\config\\config.json。\n2. 验证 cmd /d /c "{pluginDir}\\bin\\start-mcp.cmd" 可通过 stdio 正常启动。\n3. 安装完成后，明确提示我重启 Antigravity 以加载新插件与 studio MCP 工具。\n4. 重启后调用 get_daemon_status 确认桌面端已连接。',
+    '请帮我检查并连接适用于 Antigravity（Windows）的 vibit 插件：\n1. 检查 {pluginDir} 是否已安装（包含 plugin.json、mcp_config.json、bin\\start-mcp.cmd 与 mcp-server\\dist\\index.mjs）。若缺失，请从 "%ProgramFiles%\\vibit\\resources\\plugin"（或 "%LOCALAPPDATA%\\Programs\\vibit\\resources\\plugin"）复制内置插件目录到 "{pluginDir}"，并确保 mcp_config.json 使用 cmd.exe 与 ["/d", "/c", "${PLUGIN_ROOT}\\bin\\start-mcp.cmd"] 启动，切勿手动修改 %USERPROFILE%\\.gemini\\config\\config.json。\n2. 验证 cmd /d /c "{pluginDir}\\bin\\start-mcp.cmd" 可通过 stdio 正常启动。\n3. 安装完成后，明确提示我重启 Antigravity 以加载新插件与 studio MCP 工具。\n4. 重启后调用 get_daemon_status 确认桌面端已连接。',
   'setup.codexNotInstalledSubtitle':
     '以原生 Codex 插件形态接入，支持 ChatGPT 桌面端（Codex）、Codex CLI 与 IDE 扩展，零侵入全局配置。',
   'setup.codexInstallStep1Title': '1. 安装 Codex 插件',
@@ -303,7 +303,7 @@ export const zhCNMessages: DesktopMessages = {
     '自动注册本地插件市场并安装 Studio MCP 与 5 套设计技能，不修改你的 AGENTS.md。',
   'setup.codexInstallStep2Title': '2. 新建 Codex 对话',
   'setup.codexInstallStep2Desc':
-    '在 ChatGPT（Codex）或 Codex CLI 中开启新对话，直接 @Antielement Design 即可开始设计。',
+    '在 ChatGPT（Codex）或 Codex CLI 中开启新对话，直接 @vibit 即可开始设计。',
   'setup.codexCliDetected': '已自动检测到本机 Codex CLI',
   'setup.codexCliMissingHint':
     '请先安装包含 Codex 的 ChatGPT 桌面端或 @openai/codex，然后点击「安装插件」。',
@@ -311,9 +311,9 @@ export const zhCNMessages: DesktopMessages = {
   'setup.codexManualCliPreparing': '正在准备本地插件市场文件…',
   'setup.codexManualCliCopied': '已复制 Codex CLI 安装命令',
   'setup.codexManualCliError': '无法准备本地插件市场文件，请尝试使用上方一键安装。',
-  'setup.codexDisabledStep1Title': '1. 在 Codex 中启用 Antielement Design',
+  'setup.codexDisabledStep1Title': '1. 在 Codex 中启用 vibit',
   'setup.codexDisabledStep1Desc':
-    '请在 ChatGPT / Codex → 插件面板中启用 Antielement Design，或点击下方重新安装。',
+    '请在 ChatGPT / Codex → 插件面板中启用 vibit，或点击下方重新安装。',
   'setup.codexDisabledStep2Title': '2. 新建对话后再次检查',
   'setup.codexDisabledStep2Desc': 'Codex 会在开启新对话时按需拉起 Studio MCP 服务。',
   'setup.codexReadyBanner':
@@ -322,15 +322,15 @@ export const zhCNMessages: DesktopMessages = {
   'setup.codexAutoSyncedNotice':
     'Codex 插件已自动更新至 v{version}。如果工具仍为旧版本，请新建 Codex 对话。',
   'setup.codexQuickPromptsHint': '点击任意提示词即可复制，然后粘贴到 ChatGPT（Codex）：',
-  'setup.codexPresetExplorePreview': '使用 @Antielement Design 探索 2 套对比鲜明的 1440px 布局方向。',
+  'setup.codexPresetExplorePreview': '使用 @vibit 探索 2 套对比鲜明的 1440px 布局方向。',
   'setup.codexPresetExplorePrompt':
-    '使用 @Antielement Design 先调用 get_daemon_status 与 list_projects 确认桌面端在线，匹配或创建一个设计项目，然后在同一画布设计稿中生成 2 套对比鲜明的 1440px 布局方向。',
-  'setup.codexPresetDsPreview': '使用 @Antielement Design 从当前代码库提取结构化 Design System v2。',
+    '使用 @vibit 先调用 get_daemon_status 与 list_projects 确认桌面端在线，匹配或创建一个设计项目，然后在同一画布设计稿中生成 2 套对比鲜明的 1440px 布局方向。',
+  'setup.codexPresetDsPreview': '使用 @vibit 从当前代码库提取结构化 Design System v2。',
   'setup.codexPresetDsPrompt':
-    '使用 @Antielement Design 先调用 get_daemon_status 确认桌面端在线，然后扫描当前代码库的样式 Token 与组件，提取并保存为结构化 Design System v2 设计系统包。',
+    '使用 @vibit 先调用 get_daemon_status 确认桌面端在线，然后扫描当前代码库的样式 Token 与组件，提取并保存为结构化 Design System v2 设计系统包。',
   'setup.codexPresetCommentsPreview': '$design-comments 检查并解决当前活动设计稿上所有未处理的批注。',
   'setup.codexPresetCommentsPrompt':
-    '$design-comments 检查并解决当前 Antielement Design 活跃画布上所有未处理的批注。',
+    '$design-comments 检查并解决当前 vibit 活跃画布上所有未处理的批注。',
   'setup.uninstallPlugin': '卸载插件',
   'setup.uninstalling': '卸载中...',
   'setup.diagnosticsToggle': '本地服务与连接诊断',
@@ -368,12 +368,12 @@ export const zhCNMessages: DesktopMessages = {
   'import.submit': '导入设计稿',
 
   'changelog.title': '更新日志与版本更新',
-  'changelog.subtitle': 'Antielement Design 版本发布说明与应用更新',
+  'changelog.subtitle': 'vibit 版本发布说明与应用更新',
   'changelog.closeAria': '关闭更新日志',
   'changelog.currentBadge': '当前版本',
   'changelog.emptyTitle': '暂无版本说明',
   'changelog.emptyDesc': '发布新版本后，更新记录将在此展示。',
-  'changelog.footerBrand': 'Antielement Design v{version}',
+  'changelog.footerBrand': 'vibit v{version}',
   'changelog.catAdded': '新增',
   'changelog.catChanged': '变更',
   'changelog.catFixed': '修复',
@@ -569,7 +569,7 @@ export const zhCNMessages: DesktopMessages = {
   'notes.copyForAiTooltip':
     '将所有未处理批注打包为结构化提示词，可直接粘贴到 Codex（$design-comments）或 Antigravity（/design-comments）',
   'notes.copyPromptHeader':
-    '请检查并处理以下来自 Antielement Design 项目「{projectName}」（projectId="{projectId}", artifactId="{artifactId}"）的未处理画布批注。先调用 get_artifact 读取最新源码（严格遵守锁状态并保留 EDITMODE 默认值与用户手动 styleOverrides），局部修改完成后对每条已处理批注调用 resolve_comment，最后调用 open_artifact：',
+    '请检查并处理以下来自 vibit 项目「{projectName}」（projectId="{projectId}", artifactId="{artifactId}"）的未处理画布批注。先调用 get_artifact 读取最新源码（严格遵守锁状态并保留 EDITMODE 默认值与用户手动 styleOverrides），局部修改完成后对每条已处理批注调用 resolve_comment，最后调用 open_artifact：',
 
   'properties.asideAria': '元素属性',
   'properties.title': '属性',
@@ -722,7 +722,7 @@ export const zhCNMessages: DesktopMessages = {
   'captureDialog.tabBookmarklet': '一键书签',
   'captureDialog.tabExtension': '浏览器扩展',
   'captureDialog.dragHint': '拖到浏览器书签栏，打开目标页面后点击即可捕获：',
-  'captureDialog.bookmarkLabel': '捕获到 Antielement',
+  'captureDialog.bookmarkLabel': '捕获到 vibit',
   'captureDialog.copyBookmarklet': '复制地址',
   'captureDialog.consoleLabel': '或在控制台运行：',
   'captureDialog.copySnippet': '复制',

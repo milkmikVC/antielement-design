@@ -1,4 +1,4 @@
-# Antielement Design 文档总览
+# vibit 文档总览
 
 > Status: Current
 > Last reviewed: 2026-12-14

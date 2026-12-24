@@ -181,7 +181,7 @@ export const enMessages = {
   'canvas.installNoticeCopied':
     'Plugin installed to ~/.gemini/config/plugins/antielement-design. Restart Antigravity to activate.',
   'canvas.installNoticeCodexInstalled':
-    'Codex plugin installed and enabled. Start a new ChatGPT / Codex thread to use @Antielement Design.',
+    'Codex plugin installed and enabled. Start a new ChatGPT / Codex thread to use @vibit.',
   'canvas.installNoticeCodexUninstalled':
     'Codex plugin removed from local Codex configuration and cache.',
   'canvas.daemonRestartedNotice': 'Local studio service restarted (:{port}, PID {pid}).',
@@ -249,7 +249,7 @@ export const enMessages = {
   'setup.badgeNeedsRestart': 'Restart needed',
   'setup.badgeDisabled': 'Disabled',
   'setup.badgeNotInstalled': 'Not installed',
-  'setup.notInstalledSubtitle': 'Connect Antielement Design to Antigravity in 2 quick steps.',
+  'setup.notInstalledSubtitle': 'Connect vibit to Antigravity in 2 quick steps.',
   'setup.installStep1Title': '1. Install the Antigravity plugin',
   'setup.installStep1Desc': 'Adds the studio MCP server and design skills.',
   'setup.installing': 'Installing...',
@@ -258,7 +258,7 @@ export const enMessages = {
   'setup.installStep2Desc': 'Restart Antigravity so it loads the studio tools.',
   'setup.manualSetupCopied': 'Copied setup prompt — paste it into Antigravity',
   'setup.manualSetupLink': 'Need manual setup? Copy agent prompt',
-  'setup.disabledStep1Title': '1. Turn on Antielement Design',
+  'setup.disabledStep1Title': '1. Turn on vibit',
   'setup.disabledStep1Desc': 'Enable it in Antigravity → Plugins Manager.',
   'setup.copyHelpPrompt': 'Copy help prompt',
   'setup.disabledStep2Title': '2. Restart Antigravity, then check again',
@@ -279,33 +279,33 @@ export const enMessages = {
   'setup.recheck': 'Re-check',
   'setup.done': 'Done',
   'setup.presetExploreTitle': 'Create a layout',
-  'setup.presetExplorePreview': 'Explore 2 contrasting 1440px layout directions in Antielement Design.',
+  'setup.presetExplorePreview': 'Explore 2 contrasting 1440px layout directions in vibit.',
   'setup.presetExplorePrompt':
-    'Call get_daemon_status and list_projects from the Antielement Design studio MCP first to verify the desktop app is connected. Match or create a design project, then use design-options to generate 2 contrasting 1440px layout directions inside one canvas artifact.',
+    'Call get_daemon_status and list_projects from the vibit studio MCP first to verify the desktop app is connected. Match or create a design project, then use design-options to generate 2 contrasting 1440px layout directions inside one canvas artifact.',
   'setup.presetDsTitle': 'Extract design system',
   'setup.presetDsPreview':
-    'Extract a DESIGN.md design system from this codebase and save it to Antielement Design.',
+    'Extract a DESIGN.md design system from this codebase and save it to vibit.',
   'setup.presetDsPrompt':
-    'Call get_daemon_status to verify Antielement Design is connected, then scan the current codebase styling tokens and components to extract and save a dual-layer DESIGN.md contract via upsert_design_system.',
+    'Call get_daemon_status to verify vibit is connected, then scan the current codebase styling tokens and components to extract and save a dual-layer DESIGN.md contract via upsert_design_system.',
   'setup.presetCommentsTitle': 'Resolve comments',
   'setup.presetCommentsPreview':
     '/design-comments Inspect and resolve all open comments on the active Artifact.',
   'setup.presetCommentsPrompt':
     '/design-comments Inspect and resolve all open comments on the currently active Artifact.',
   'setup.disabledPrompt':
-    'Help me inspect and re-enable the Antielement Design plugin in Antigravity:\n1. Verify that {pluginDir}/plugin.json and {pluginDir}/mcp-server/dist/index.mjs exist.\n2. Give me the clickable management link [Antielement Design](customization://antielement-design) so I can enable it from Customizations (do not edit ~/.gemini/config/config.json directly).\n3. Once enabled, instruct me to restart Antigravity (or start a new conversation) so the studio MCP server loads, then run get_daemon_status to confirm the desktop connection.',
+    'Help me inspect and re-enable the vibit plugin in Antigravity:\n1. Verify that {pluginDir}/plugin.json and {pluginDir}/mcp-server/dist/index.mjs exist.\n2. Give me the clickable management link [vibit](customization://antielement-design) so I can enable it from Customizations (do not edit ~/.gemini/config/config.json directly).\n3. Once enabled, instruct me to restart Antigravity (or start a new conversation) so the studio MCP server loads, then run get_daemon_status to confirm the desktop connection.',
   'setup.installPrompt':
-    'Help me verify and connect the Antielement Design plugin for Antigravity (macOS):\n1. Check if {pluginDir} is installed (containing plugin.json, mcp_config.json, bin/start-mcp.sh, and mcp-server/dist/index.mjs). If missing, copy the bundled plugin directory from "/Applications/Antielement Design.app/Contents/Resources/plugin" to "{pluginDir}" (or "~/Applications/Antielement Design.app/Contents/Resources/plugin"). Never hand-edit ~/.gemini/config/config.json.\n2. Verify "bash {pluginDir}/bin/start-mcp.sh" can start cleanly via stdio.\n3. Once installed, clearly instruct me to restart Antigravity so the new plugin and studio MCP tools load.\n4. After restarting, call get_daemon_status to confirm the desktop app is connected.',
+    'Help me verify and connect the vibit plugin for Antigravity (macOS):\n1. Check if {pluginDir} is installed (containing plugin.json, mcp_config.json, bin/start-mcp.sh, and mcp-server/dist/index.mjs). If missing, copy the bundled plugin directory from "/Applications/vibit.app/Contents/Resources/plugin" to "{pluginDir}" (or "~/Applications/vibit.app/Contents/Resources/plugin"). Never hand-edit ~/.gemini/config/config.json.\n2. Verify "bash {pluginDir}/bin/start-mcp.sh" can start cleanly via stdio.\n3. Once installed, clearly instruct me to restart Antigravity so the new plugin and studio MCP tools load.\n4. After restarting, call get_daemon_status to confirm the desktop app is connected.',
   'setup.installPromptWin':
-    'Help me verify and connect the Antielement Design plugin for Antigravity (Windows):\n1. Check if {pluginDir} is installed (containing plugin.json, mcp_config.json, bin\\start-mcp.cmd, and mcp-server\\dist\\index.mjs). If missing, copy the bundled plugin directory from "%ProgramFiles%\\Antielement Design\\resources\\plugin" (or "%LOCALAPPDATA%\\Programs\\Antielement Design\\resources\\plugin") to "{pluginDir}", and ensure mcp_config.json runs cmd.exe with ["/d", "/c", "${PLUGIN_ROOT}\\bin\\start-mcp.cmd"]. Never hand-edit %USERPROFILE%\\.gemini\\config\\config.json.\n2. Verify cmd /d /c "{pluginDir}\\bin\\start-mcp.cmd" can start cleanly via stdio.\n3. Once installed, clearly instruct me to restart Antigravity so the new plugin and studio MCP tools load.\n4. After restarting, call get_daemon_status to confirm the desktop app is connected.',
+    'Help me verify and connect the vibit plugin for Antigravity (Windows):\n1. Check if {pluginDir} is installed (containing plugin.json, mcp_config.json, bin\\start-mcp.cmd, and mcp-server\\dist\\index.mjs). If missing, copy the bundled plugin directory from "%ProgramFiles%\\vibit\\resources\\plugin" (or "%LOCALAPPDATA%\\Programs\\vibit\\resources\\plugin") to "{pluginDir}", and ensure mcp_config.json runs cmd.exe with ["/d", "/c", "${PLUGIN_ROOT}\\bin\\start-mcp.cmd"]. Never hand-edit %USERPROFILE%\\.gemini\\config\\config.json.\n2. Verify cmd /d /c "{pluginDir}\\bin\\start-mcp.cmd" can start cleanly via stdio.\n3. Once installed, clearly instruct me to restart Antigravity so the new plugin and studio MCP tools load.\n4. After restarting, call get_daemon_status to confirm the desktop app is connected.',
   'setup.codexNotInstalledSubtitle':
-    'Install Antielement Design as a native Codex plugin — works across ChatGPT Desktop (Codex), Codex CLI, and IDE extensions.',
+    'Install vibit as a native Codex plugin — works across ChatGPT Desktop (Codex), Codex CLI, and IDE extensions.',
   'setup.codexInstallStep1Title': '1. Install the Codex plugin',
   'setup.codexInstallStep1Desc':
     'Registers the local plugin marketplace and bundles Studio MCP + 5 design skills cleanly without modifying AGENTS.md.',
   'setup.codexInstallStep2Title': '2. Start a new Codex thread',
   'setup.codexInstallStep2Desc':
-    'Open a fresh thread in ChatGPT (Codex) or Codex CLI and mention @Antielement Design.',
+    'Open a fresh thread in ChatGPT (Codex) or Codex CLI and mention @vibit.',
   'setup.codexCliDetected': 'Detected Codex CLI automatically',
   'setup.codexCliMissingHint':
     'Install the ChatGPT Desktop app (with Codex) or @openai/codex first, then click Install Plugin.',
@@ -314,9 +314,9 @@ export const enMessages = {
   'setup.codexManualCliCopied': 'Copied Codex CLI commands',
   'setup.codexManualCliError':
     'Could not prepare local plugin files. Try installing from the button above.',
-  'setup.codexDisabledStep1Title': '1. Enable Antielement Design in Codex',
+  'setup.codexDisabledStep1Title': '1. Enable vibit in Codex',
   'setup.codexDisabledStep1Desc':
-    'Turn on Antielement Design in ChatGPT / Codex → Plugins, or click Reinstall below.',
+    'Turn on vibit in ChatGPT / Codex → Plugins, or click Reinstall below.',
   'setup.codexDisabledStep2Title': '2. Start a new thread, then check again',
   'setup.codexDisabledStep2Desc':
     'Codex connects to the Studio MCP server on demand as soon as a thread starts.',
@@ -328,17 +328,17 @@ export const enMessages = {
     'Codex plugin updated to v{version}. Start a new Codex thread if tools seem outdated.',
   'setup.codexQuickPromptsHint': 'Click any prompt to copy, then paste it into ChatGPT (Codex):',
   'setup.codexPresetExplorePreview':
-    'Use @Antielement Design to explore 2 contrasting 1440px layout directions.',
+    'Use @vibit to explore 2 contrasting 1440px layout directions.',
   'setup.codexPresetExplorePrompt':
-    'Use @Antielement Design to verify the desktop app via get_daemon_status and list_projects, match or create a design project, and generate 2 contrasting 1440px layout directions inside one canvas artifact.',
+    'Use @vibit to verify the desktop app via get_daemon_status and list_projects, match or create a design project, and generate 2 contrasting 1440px layout directions inside one canvas artifact.',
   'setup.codexPresetDsPreview':
-    'Use @Antielement Design to extract a Design System v2 from this codebase.',
+    'Use @vibit to extract a Design System v2 from this codebase.',
   'setup.codexPresetDsPrompt':
-    'Use @Antielement Design to verify the desktop app via get_daemon_status, then scan the current codebase styling tokens and components to extract and save a structured Design System v2 package.',
+    'Use @vibit to verify the desktop app via get_daemon_status, then scan the current codebase styling tokens and components to extract and save a structured Design System v2 package.',
   'setup.codexPresetCommentsPreview':
     '$design-comments Inspect and resolve all open comments on the active Artifact.',
   'setup.codexPresetCommentsPrompt':
-    '$design-comments Inspect and resolve all open pinned comments on my active Antielement Design canvas.',
+    '$design-comments Inspect and resolve all open pinned comments on my active vibit canvas.',
   'setup.uninstallPlugin': 'Uninstall',
   'setup.uninstalling': 'Removing...',
   'setup.diagnosticsToggle': 'Local service & connections',
@@ -376,12 +376,12 @@ export const enMessages = {
   'import.submit': 'Import Artifact',
 
   'changelog.title': "What's New & Updates",
-  'changelog.subtitle': 'Release notes and application updates for Antielement Design',
+  'changelog.subtitle': 'Release notes and application updates for vibit',
   'changelog.closeAria': 'Close release notes',
   'changelog.currentBadge': 'Current',
   'changelog.emptyTitle': 'No release notes available yet',
   'changelog.emptyDesc': 'Changelog entries will appear here once published.',
-  'changelog.footerBrand': 'Antielement Design v{version}',
+  'changelog.footerBrand': 'vibit v{version}',
   'changelog.catAdded': 'Added',
   'changelog.catChanged': 'Changed',
   'changelog.catFixed': 'Fixed',
@@ -580,7 +580,7 @@ export const enMessages = {
   'notes.copyForAiTooltip':
     'Copy all open comments as a structured prompt for Codex ($design-comments) or Antigravity (/design-comments)',
   'notes.copyPromptHeader':
-    'Please inspect and resolve the following open Antielement Design comments on project "{projectName}" (projectId="{projectId}", artifactId="{artifactId}"). Read the latest artifact via get_artifact (respecting locks, EDITMODE defaults, and manual styleOverrides), apply surgical visual edits, call resolve_comment for each addressed item, and open_artifact when done:',
+    'Please inspect and resolve the following open vibit comments on project "{projectName}" (projectId="{projectId}", artifactId="{artifactId}"). Read the latest artifact via get_artifact (respecting locks, EDITMODE defaults, and manual styleOverrides), apply surgical visual edits, call resolve_comment for each addressed item, and open_artifact when done:',
 
   'properties.asideAria': 'Element Properties',
   'properties.title': 'Properties',
@@ -733,7 +733,7 @@ export const enMessages = {
   'captureDialog.tabBookmarklet': 'Bookmarklet',
   'captureDialog.tabExtension': 'Extension',
   'captureDialog.dragHint': 'Drag to your bookmarks bar, then click it on any local page:',
-  'captureDialog.bookmarkLabel': 'Capture to Antielement',
+  'captureDialog.bookmarkLabel': 'Capture to vibit',
   'captureDialog.copyBookmarklet': 'Copy URL',
   'captureDialog.consoleLabel': 'Or run in DevTools Console:',
   'captureDialog.copySnippet': 'Copy',

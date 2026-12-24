@@ -57,14 +57,16 @@ if exist "%PLUGIN_ROOT%\bin\desktop-exec-path.txt" (
   )
 )
 
-if not defined APP_BIN if defined ProgramFiles if exist "%ProgramFiles%\Antielement Design\Antielement Design.exe" (
-  set "APP_BIN=%ProgramFiles%\Antielement Design\Antielement Design.exe"
-)
-if not defined APP_BIN if defined LOCALAPPDATA if exist "%LOCALAPPDATA%\Programs\Antielement Design\Antielement Design.exe" (
-  set "APP_BIN=%LOCALAPPDATA%\Programs\Antielement Design\Antielement Design.exe"
-)
-if not defined APP_BIN if defined LOCALAPPDATA if exist "%LOCALAPPDATA%\Programs\antielement-design\Antielement Design.exe" (
-  set "APP_BIN=%LOCALAPPDATA%\Programs\antielement-design\Antielement Design.exe"
+for %%F in (
+  "%ProgramFiles%\vibit\vibit.exe"
+  "%LOCALAPPDATA%\Programs\vibit\vibit.exe"
+  "%ProgramFiles%\Antielement Design\vibit.exe"
+  "%LOCALAPPDATA%\Programs\Antielement Design\vibit.exe"
+  "%ProgramFiles%\Antielement Design\Antielement Design.exe"
+  "%LOCALAPPDATA%\Programs\Antielement Design\Antielement Design.exe"
+  "%LOCALAPPDATA%\Programs\antielement-design\Antielement Design.exe"
+) do (
+  if not defined APP_BIN if exist "%%~fF" set "APP_BIN=%%~fF"
 )
 
 if defined APP_BIN (
@@ -73,5 +75,5 @@ if defined APP_BIN (
   exit /b %ERRORLEVEL%
 )
 
-echo antielement-design: Node.js not found in PATH or standard Windows locations, and Antielement Design.exe was not found. >&2
+echo antielement-design: Node.js not found in PATH or standard Windows locations, and vibit.exe was not found. >&2
 exit /b 1

@@ -65,6 +65,21 @@ async function ensureResvgInitialized(): Promise<void> {
   await resvgInitPromise;
 }
 
+export async function renderGridPng(svg: string): Promise<Buffer> {
+  await ensureResvgInitialized();
+  const renderer = new Resvg(svg);
+  try {
+    const image = renderer.render();
+    try {
+      return Buffer.from(image.asPng());
+    } finally {
+      image.free();
+    }
+  } finally {
+    renderer.free();
+  }
+}
+
 function resolveDefaultBuiltinFontsDir(): string {
   const envDir = process.env.ANTIELEMENT_BUILTIN_FONTS_DIR?.trim();
   if (envDir && fs.existsSync(envDir)) {

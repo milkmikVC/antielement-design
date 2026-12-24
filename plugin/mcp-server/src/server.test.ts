@@ -112,8 +112,8 @@ describe('studio MCP server end-to-end', () => {
       ui: { resourceUri: STUDIO_PANE_URI },
       'com.google.antigravity/ui': {
         entrypoints: [
-          { type: 'aux_pane', title: 'Antielement Studio' },
-          { type: 'global', title: 'Antielement Studio' },
+          { type: 'aux_pane', title: 'vibit' },
+          { type: 'global', title: 'vibit' },
         ],
       },
       'openai/ui': {
@@ -121,7 +121,7 @@ describe('studio MCP server end-to-end', () => {
       },
     });
     expect(openPane?.annotations).toMatchObject({
-      title: 'Antielement Studio',
+      title: 'vibit',
       readOnlyHint: true,
     });
 
@@ -144,7 +144,7 @@ describe('studio MCP server end-to-end', () => {
       },
     });
     const text = (res.contents[0] as { text?: string }).text ?? '';
-    expect(text).toContain('Antielement Studio');
+    expect(text).toContain('vibit');
     expect(text).toContain('<script>');
     expect(Buffer.byteLength(text)).toBeLessThan(10 * 1024 * 1024);
   });
@@ -750,6 +750,141 @@ describe('studio MCP server end-to-end', () => {
     expect(afterStruct.fonts.some((f) => f.id === 'hero-sans')).toBe(false);
     expect(afterStruct.fonts.some((f) => f.id === 'noto-serif-sc')).toBe(true);
   });
+
+  it('previews, selects, applies and restores named icons without overwriting unrelated or locked slots', async () => {
+    const { client, baseUrl } = await setupMcpAndDaemon();
+    const projectId = 'icon-flow',
+      artifactId = 'screen';
+    await client.callTool({ name: 'create_project', arguments: { id: projectId, name: 'Icons' } });
+    const call = (name: string, args: Record<string, unknown>) =>
+      client.callTool({ name, arguments: { projectId, ...args } });
+    const ok = async (name: string, args: Record<string, unknown>) => {
+      const response = await call(name, args);
+      expect(response.isError, JSON.stringify(response.content)).toBeFalsy();
+      return response.structuredContent as Record<string, unknown>;
+    };
+    const calendar = 'lucide:calendar',
+      mail = 'lucide:mail';
+    const slot = `<span data-ae-icon="${calendar}"></span>`;
+    const html = `<section data-ae-frame="a">${slot}${slot}<i data-ae-icon="${mail}"></i></section>
+      <script>const literal='${slot}'</script>`;
+    await ok('upsert_artifact', { artifactId, title: 'Icons', html });
+    const getHtml = async () => (await ok('get_artifact', { artifactId })).html as string;
+    const original = await getHtml();
+    expect(original.match(/data-ae-generated/g)).toHaveLength(3);
+    expect(original).toContain(`const literal='${slot}'`);
+    const list = () => ok('list_project_icons', { artifactId });
+    const first = await list();
+    expect(first.slots).toHaveLength(3);
+    // Some hosts show only the tool's text. A first edit must still surface
+    // the mismatch between the 1.5-unit reference and the 2-unit calendar.
+    const mixed = await ok('prepare_icon_grid', {
+      style: 'outline',
+      cells: [{ name: 'heroicons:bell', reference: true }, { name: calendar }],
+    });
+    const mismatch = await call('compile_icon_grid', {
+      jobId: mixed.jobId,
+      imagePath: mixed.gridPath,
+    });
+    expect(mismatch.content).toMatchObject([
+      { type: 'text', text: expect.stringContaining('Estimated line weight change') },
+    ]);
+    const grid = await ok('prepare_icon_grid', {
+      style: 'outline',
+      cells: [
+        { name: mail, reference: true },
+        { name: calendar },
+        { name: calendar, source: 'lucide:calendar-check' },
+      ],
+    });
+    expect(grid.referenceWeight).toBe(2);
+    expect(grid.prompt).toContain('2 units on a 24-unit canvas');
+    // Deterministic fixture: feed back the actual grid, without calling any image provider.
+    const draft = await ok('compile_icon_grid', { jobId: grid.jobId, imagePath: grid.gridPath });
+    const versions = draft.versions as {
+      name: string;
+      versionId: string;
+      filePath: string;
+      cell: number;
+      option: number;
+    }[];
+    expect(versions.map((v) => v.cell)).toEqual([2, 3]);
+    expect(versions.map((v) => v.option)).toEqual([1, 2]);
+    expect(await fs.readFile(draft.previewPath as string, 'utf8')).toContain('lucide:calendar');
+    expect((await fs.stat(draft.previewPng as string)).size).toBeGreaterThan(200);
+    expect((await list()).revision).toBe(0);
+    expect(await getHtml()).toBe(original);
+    const changes = [{ name: calendar, versionId: versions[1]!.versionId }];
+    const invalid = await call('select_project_icons', {
+      expectedRevision: 0,
+      changes: [...changes, { name: mail, versionId: versions[0]!.versionId }],
+    });
+    expect(invalid.isError).toBe(true);
+    expect((await list()).revision).toBe(0);
+    const writes = await Promise.all(
+      [0, 1].map(() => call('select_project_icons', { expectedRevision: 0, changes })),
+    );
+    expect(writes.filter((r) => r.isError)).toHaveLength(1);
+    const apply = {
+      artifactId,
+      expectedRevision: 1,
+      expectedUpdatedAt: first.updatedAt,
+      names: [calendar],
+    };
+    expect((await call('apply_artifact_icons', { ...apply, expectedRevision: 0 })).isError).toBe(
+      true,
+    );
+    await ok('apply_artifact_icons', apply);
+    const changed = await getHtml();
+    expect(changed).not.toEqual(original);
+    expect(changed.slice(changed.indexOf('<i '))).toEqual(original.slice(original.indexOf('<i ')));
+    const pathD = (await fs.readFile(versions[1]!.filePath, 'utf8')).match(/ d="([^"]+)"/)![1]!;
+    expect(changed.split(pathD)).toHaveLength(3);
+    expect((await call('apply_artifact_icons', apply)).isError).toBe(true);
+    const unmanaged = '<span data-ae-icon="lucide:calendar">Customer notes</span>';
+    await ok('upsert_artifact', { artifactId: 'notes', title: 'Notes', html: unmanaged });
+    const notes = await ok('list_project_icons', { artifactId: 'notes' });
+    const blocked = await call('apply_artifact_icons', {
+      ...apply,
+      artifactId: 'notes',
+      expectedUpdatedAt: notes.updatedAt,
+    });
+    expect(blocked.isError).toBe(true);
+    expect((await ok('get_artifact', { artifactId: 'notes' })).html).toEqual(unmanaged);
+    const exported = await ok('export_project_icons', { expectedRevision: 1 });
+    expect(exported.files).toEqual({ [calendar]: 'lucide-calendar.svg' });
+    expect((await fs.readFile(exported.zipPath as string)).subarray(0, 2).toString()).toBe('PK');
+    const state = await list();
+    await ok('select_project_icons', {
+      expectedRevision: 1,
+      changes: [{ name: calendar, versionId: null }],
+    });
+    const restore = { ...apply, expectedRevision: 2, expectedUpdatedAt: state.updatedAt };
+    const lock = async (frames: string[]) => {
+      const response = await fetch(
+        `${baseUrl}/api/projects/${projectId}/artifacts/${artifactId}/locks`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ frames, elements: [] }),
+        },
+      );
+      expect(response.ok).toBe(true);
+    };
+    await lock(['a']);
+    expect((await call('apply_artifact_icons', restore)).isError).toBe(true);
+    expect(await getHtml()).toEqual(changed);
+    await lock([]);
+    await ok('apply_artifact_icons', restore);
+    expect(await getHtml()).toEqual(original);
+    expect((await list()).icons).toMatchObject([
+      { current: null, previous: versions[1]!.versionId, history: [versions[1]!.versionId] },
+    ]);
+    expect(
+      (await call('prepare_icon_grid', { style: 'outline', cells: [{ name: 'custom:unknown' }] }))
+        .isError,
+    ).toBe(true);
+  }, 30000);
 
   it('forges a custom display font end-to-end (prepare -> compile -> auto-inject -> export zip)', async () => {
     const { client, baseUrl } = await setupMcpAndDaemon();

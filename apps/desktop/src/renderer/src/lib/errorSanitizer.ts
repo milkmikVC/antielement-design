@@ -244,12 +244,12 @@ const PATTERN_COPY_BY_LOCALE: Record<SupportedLocale, LocalizedPatternCopy> = {
     codexCliMissingSuggestion:
       'Install the ChatGPT desktop app (with Codex) or @openai/codex CLI, then try installing again.',
     legacyDesktopOwnerMessage:
-      'An older Antielement Design window is currently running the local service.',
+      'An older vibit window is currently running the local service.',
     legacyDesktopOwnerSuggestion:
-      'Close the older Antielement Design window first, then try restarting again.',
+      'Close the older vibit window first, then try restarting again.',
     daemonRestartRefusedMessage: 'The running local service could not be restarted automatically.',
     daemonRestartRefusedSuggestion:
-      'Close any other Antielement Design windows or background services and try again.',
+      'Close any other vibit windows or background services and try again.',
   },
   'zh-CN': {
     timeoutMessage: '操作耗时超出预期，已自动中止。',
@@ -273,10 +273,10 @@ const PATTERN_COPY_BY_LOCALE: Record<SupportedLocale, LocalizedPatternCopy> = {
     codexCliMissingSuggestion:
       '请先安装包含 Codex 的 ChatGPT 桌面端或 @openai/codex CLI，然后重试安装。',
     legacyDesktopOwnerMessage:
-      '当前本地服务正由另一个旧版 Antielement Design 窗口托管，无法自动关闭。',
-    legacyDesktopOwnerSuggestion: '请先关闭旧版 Antielement Design 窗口，然后再重试重启。',
+      '当前本地服务正由另一个旧版 vibit 窗口托管，无法自动关闭。',
+    legacyDesktopOwnerSuggestion: '请先关闭旧版 vibit 窗口，然后再重试重启。',
     daemonRestartRefusedMessage: '当前运行中的本地服务未能自动重启。',
-    daemonRestartRefusedSuggestion: '请关闭其他 Antielement Design 窗口或后台服务后重试。',
+    daemonRestartRefusedSuggestion: '请关闭其他 vibit 窗口或后台服务后重试。',
   },
 };
 
@@ -372,7 +372,7 @@ export function sanitizeErrorForUser(
     };
   }
 
-  if (context === 'setup' && /hosted inside an open antielement design desktop window/.test(raw)) {
+  if (context === 'setup' && /hosted inside an open (?:vibit|antielement design) desktop window/.test(raw)) {
     return {
       title: base.title,
       message: patternCopy.legacyDesktopOwnerMessage,
