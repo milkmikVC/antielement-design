@@ -8,7 +8,7 @@ export const DEFAULT_DAEMON_PORT_FALLBACK_COUNT = 20;
  * Bump whenever new Daemon endpoints/payload fields (e.g. mcpHosts, graceful shutdown)
  * require a newer Daemon process to supersede an older running one.
  */
-export const DAEMON_PROTOCOL_VERSION = 4;
+export const DAEMON_PROTOCOL_VERSION = 5;
 
 const SAFE_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 
@@ -161,6 +161,15 @@ export function getArtifactHtmlPath(
   homeDir?: string,
 ): string {
   return path.join(getArtifactDir(projectId, artifactId, homeDir), 'index.html');
+}
+
+export function getArtifactPayloadPath(
+  projectId: string,
+  artifactId: string,
+  kind: 'icon' | 'font' | 'palette' | 'logo',
+  homeDir?: string,
+): string {
+  return path.join(getArtifactDir(projectId, artifactId, homeDir), `${kind}-artifact.json`);
 }
 
 export function getArtifactCommentsPath(

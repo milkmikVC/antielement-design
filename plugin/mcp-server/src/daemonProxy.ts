@@ -14,6 +14,7 @@ import {
   type ArtifactDetail,
   type ArtifactMeta,
   type ArtifactOutlineResponse,
+  type ArtifactRef,
   type CaptureLivePageInput,
   type CaptureLivePageResult,
   type CommentItem,
@@ -22,11 +23,13 @@ import {
   type CreateProjectInput,
   type DaemonInfo,
   type DesignSystemFilePayload,
+  type DuplicateArtifactInput,
   type ElementPatchMode,
   type ImportArtifactInput,
   type ImportArtifactResult,
   type InjectFontsRequest,
   type InjectFontsResult,
+  type MoveArtifactInput,
   type OpenArtifactRequest,
   type OpenArtifactResult,
   type PatchArtifactElementInput,
@@ -42,6 +45,7 @@ import {
   type UpdateArtifactMetaInput,
   type UpdateProjectInput,
   type UpsertArtifactInput,
+  type UpsertArtifactPayloadInput,
   type UpsertDesignSystemPackageInput,
   type UpsertDesignSystemPackageResult,
   type WorkspaceFontsResponse,
@@ -484,6 +488,96 @@ export function createDaemonProxy(homeDirOrOptions?: string | DaemonProxyOptions
         `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}`,
         {
           method: 'PATCH',
+          body: JSON.stringify(input),
+        },
+      );
+      return data;
+    },
+
+    async upsertArtifactPayload(
+      projectId: string,
+      artifactId: string,
+      input: UpsertArtifactPayloadInput,
+    ): Promise<{
+      meta: ArtifactMeta;
+      payload: Record<string, unknown>;
+      manifest: ProjectManifest;
+    }> {
+      const { data } = await requestJson<{
+        meta: ArtifactMeta;
+        payload: Record<string, unknown>;
+        manifest: ProjectManifest;
+      }>(
+        `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/payload`,
+        {
+          method: 'PUT',
+          body: JSON.stringify(input),
+        },
+      );
+      return data;
+    },
+
+    async updateArtifactRefs(
+      projectId: string,
+      artifactId: string,
+      refs: ArtifactRef[],
+    ): Promise<{
+      meta: ArtifactMeta;
+      refs: ArtifactRef[];
+      effectiveRefs?: Record<string, unknown>;
+      manifest?: ProjectManifest;
+    }> {
+      const { data } = await requestJson<{
+        meta: ArtifactMeta;
+        refs: ArtifactRef[];
+        effectiveRefs?: Record<string, unknown>;
+        manifest?: ProjectManifest;
+      }>(
+        `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/refs`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ refs }),
+        },
+      );
+      return data;
+    },
+
+    async duplicateArtifact(
+      projectId: string,
+      artifactId: string,
+      input?: DuplicateArtifactInput,
+    ): Promise<{ meta: ArtifactMeta; manifest: ProjectManifest }> {
+      const { data } = await requestJson<{ meta: ArtifactMeta; manifest: ProjectManifest }>(
+        `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/duplicate`,
+        {
+          method: 'POST',
+          body: JSON.stringify(input ?? {}),
+        },
+      );
+      return data;
+    },
+
+    async moveArtifact(
+      projectId: string,
+      artifactId: string,
+      input: MoveArtifactInput,
+    ): Promise<{
+      meta: ArtifactMeta;
+      sourceProjectId: string;
+      targetProjectId: string;
+      sourceManifest: ProjectManifest;
+      targetManifest: ProjectManifest;
+    }> {
+      const { data } = await requestJson<{
+        meta: ArtifactMeta;
+        sourceProjectId: string;
+        targetProjectId: string;
+        sourceManifest: ProjectManifest;
+        targetManifest: ProjectManifest;
+      }>(
+        `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/move`,
+        {
+          method: 'POST',
           body: JSON.stringify(input),
         },
       );

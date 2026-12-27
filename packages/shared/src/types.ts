@@ -40,7 +40,63 @@ export interface DaemonDiagnostics {
   activeMcpClients: DaemonMcpClientEntry[];
 }
 
-export type ArtifactKind = 'design' | 'design-system';
+export type ArtifactKind =
+  | 'design'
+  | 'design-system'
+  | 'icon'
+  | 'font'
+  | 'palette'
+  | 'logo';
+
+export type HtmlArtifactKind = 'design' | 'design-system';
+
+export type TypedArtifactKind = 'icon' | 'font' | 'palette' | 'logo';
+
+export const ARTIFACT_KIND_TIER: Record<ArtifactKind, number> = {
+  palette: 0,
+  font: 1,
+  icon: 1,
+  logo: 2,
+  'design-system': 3,
+  design: 4,
+};
+
+export interface ArtifactRef {
+  artifactId: string;
+  kind: ArtifactKind;
+  alias: string;
+  lastSyncedRevision?: number;
+}
+
+export type ArtifactSummary =
+  | {
+      kind: 'icon';
+      style: string;
+      count: number;
+      revision: number;
+      pendingCandidates?: number;
+      previewSvgs?: string[];
+    }
+  | {
+      kind: 'font';
+      family: string;
+      styles: string[];
+      glyphCount: number;
+      sampleText?: string;
+    }
+  | {
+      kind: 'palette';
+      primaryColors: string[];
+      tokenCount: number;
+      hasDarkTheme?: boolean;
+    }
+  | {
+      kind: 'logo';
+      lockups: string[];
+      colorways: string[];
+      primarySvg?: string;
+      revision: number;
+    };
 
 export interface ArtifactMeta {
   id: string;
@@ -55,6 +111,9 @@ export interface ArtifactMeta {
   archiveOriginalBytes?: number;
   archiveCompressedBytes?: number;
   designSystemId?: string;
+  refs?: ArtifactRef[];
+  summary?: ArtifactSummary;
+  primaryDesignSystem?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -87,6 +146,7 @@ export interface ProjectManifest {
   workspaces?: LinkedWorkspaceEntry[];
   tailwindCssPath?: string;
   designSystemLocked?: boolean;
+  primaryDesignSystemId?: string;
   createdAt: string;
   updatedAt: string;
   artifacts: ArtifactMeta[];
@@ -112,6 +172,7 @@ export interface LockedElementEntry {
 export interface ArtifactLocks {
   frames: string[];
   elements: LockedElementEntry[];
+  items?: string[];
 }
 
 export interface PatchArtifactFrameInput {
@@ -132,10 +193,16 @@ export interface StyleOverrideRule {
   properties: Record<string, string>;
 }
 
+export type CommentAnchorKind = 'element' | 'glyph' | 'icon' | 'swatch' | 'logo-variant';
+
 export interface CommentAnchor {
+  kind?: CommentAnchorKind;
   frameId?: string;
   dcId?: string;
   selector?: string;
+  itemKey?: string;
+  variantKey?: string;
+  label?: string;
   xRatio: number;
   yRatio: number;
 }
@@ -325,6 +392,7 @@ export interface UpdateProjectInput {
   workspacePaths?: string[] | null;
   tailwindCssPath?: string | null;
   designSystemLocked?: boolean;
+  primaryDesignSystemId?: string | null;
 }
 
 export interface UpsertArtifactInput {
@@ -349,6 +417,30 @@ export interface UpdateArtifactMetaInput {
   pinned?: boolean;
   locked?: boolean;
   designSystemId?: string | null;
+  summary?: ArtifactSummary | null;
+  primaryDesignSystem?: boolean;
+}
+
+export interface UpsertArtifactPayloadInput {
+  kind?: ArtifactKind;
+  title?: string;
+  description?: string;
+  pinned?: boolean;
+  payload: Record<string, unknown>;
+  summary?: ArtifactSummary | null;
+  refs?: ArtifactRef[];
+  /** Optional optimistic concurrency check: rejects with 409 VERSION_CONFLICT if disk updatedAt differs. */
+  expectedUpdatedAt?: string;
+}
+
+export interface DuplicateArtifactInput {
+  title?: string;
+  targetArtifactId?: string;
+}
+
+export interface MoveArtifactInput {
+  targetProjectId: string;
+  targetArtifactId?: string;
 }
 
 export interface DesignSystemColorToken {
@@ -618,6 +710,7 @@ export interface ProjectSnapshot {
 export interface ArtifactDetail {
   meta: ArtifactMeta;
   html: string;
+  payload?: Record<string, unknown> | null;
   editModeDefaults: Record<string, unknown> | null;
   comments: CommentItem[];
   locks: ArtifactLocks;
