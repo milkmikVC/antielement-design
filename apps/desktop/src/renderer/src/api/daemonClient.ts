@@ -27,6 +27,15 @@ import type {
   WorkspaceFontsResponse,
   WorkspaceTrustState,
 } from '@antielement/shared';
+import type {
+  ArtifactRef,
+  DuplicateArtifactClientInput,
+  LinkedAssetsBundle,
+  MoveArtifactClientInput,
+  PolymorphicArtifactMeta,
+  UpsertArtifactPayloadClientInput,
+  WorkbenchDomainOp,
+} from '../workbenches/types';
 
 export interface MutationOptions {
   mutationId?: string;
@@ -76,6 +85,40 @@ export interface DaemonClient {
   archiveArtifact: (projectId: string, artifactId: string) => Promise<ArchiveArtifactResult>;
   unarchiveArtifact: (projectId: string, artifactId: string) => Promise<{ meta: ArtifactMeta }>;
   deleteArtifact: (projectId: string, artifactId: string) => Promise<void>;
+  duplicateArtifact: (
+    projectId: string,
+    artifactId: string,
+    input?: DuplicateArtifactClientInput,
+  ) => Promise<{ meta: PolymorphicArtifactMeta; manifest?: ProjectManifest }>;
+  moveArtifact: (
+    projectId: string,
+    artifactId: string,
+    input: MoveArtifactClientInput,
+  ) => Promise<{
+    meta: PolymorphicArtifactMeta;
+    sourceManifest?: ProjectManifest;
+    targetManifest?: ProjectManifest;
+  }>;
+  upsertArtifactPayload: (
+    projectId: string,
+    artifactId: string,
+    input: UpsertArtifactPayloadClientInput,
+    options?: MutationOptions,
+  ) => Promise<{ meta: PolymorphicArtifactMeta; payload?: Record<string, unknown> }>;
+  updateArtifactRefs: (
+    projectId: string,
+    artifactId: string,
+    refs: ArtifactRef[],
+    options?: MutationOptions,
+  ) => Promise<{ meta: PolymorphicArtifactMeta; effectiveRefs?: ArtifactRef[] }>;
+  invokeArtifactDomainOp: <T = unknown>(
+    projectId: string,
+    artifactId: string,
+    domain: WorkbenchDomainOp,
+    body: Record<string, unknown>,
+    options?: MutationOptions,
+  ) => Promise<T>;
+  getLinkedAssets: (projectId: string, artifactId: string) => Promise<LinkedAssetsBundle>;
   listFonts: (projectId: string, artifactId?: string) => Promise<WorkspaceFontsResponse>;
   injectFonts: (projectId: string, input: InjectFontsRequest) => Promise<InjectFontsResult>;
   removeFont: (
@@ -308,6 +351,75 @@ export function createDaemonClient(daemonInfo: DaemonInfo): DaemonClient {
       await authedRequestJson<{ deleted: boolean }>(
         `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}`,
         { method: 'DELETE' },
+      );
+    },
+    duplicateArtifact(projectId, artifactId, input) {
+      return authedRequestJson<{ meta: PolymorphicArtifactMeta; manifest?: ProjectManifest }>(
+        `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/duplicate`,
+        {
+          method: 'POST',
+          body: JSON.stringify(input ?? {}),
+        },
+      );
+    },
+    moveArtifact(projectId, artifactId, input) {
+      return authedRequestJson<{
+        meta: PolymorphicArtifactMeta;
+        sourceManifest?: ProjectManifest;
+        targetManifest?: ProjectManifest;
+      }>(
+        `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/move`,
+        {
+          method: 'POST',
+          body: JSON.stringify(input),
+        },
+      );
+    },
+    upsertArtifactPayload(projectId, artifactId, input, options) {
+      return authedRequestJson<{ meta: PolymorphicArtifactMeta; payload?: Record<string, unknown> }>(
+        `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/payload`,
+        {
+          method: 'PUT',
+          headers: options?.mutationId
+            ? { 'X-Antielement-Mutation-Id': options.mutationId }
+            : undefined,
+          body: JSON.stringify(input),
+        },
+      );
+    },
+    updateArtifactRefs(projectId, artifactId, refs, options) {
+      return authedRequestJson<{ meta: PolymorphicArtifactMeta; effectiveRefs?: ArtifactRef[] }>(
+        `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/refs`,
+        {
+          method: 'PATCH',
+          headers: options?.mutationId
+            ? { 'X-Antielement-Mutation-Id': options.mutationId }
+            : undefined,
+          body: JSON.stringify({ refs }),
+        },
+      );
+    },
+    invokeArtifactDomainOp<T = unknown>(
+      projectId: string,
+      artifactId: string,
+      domain: WorkbenchDomainOp,
+      body: Record<string, unknown>,
+      options?: MutationOptions,
+    ) {
+      return authedRequestJson<T>(
+        `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/${encodeURIComponent(domain)}`,
+        {
+          method: 'POST',
+          headers: options?.mutationId
+            ? { 'X-Antielement-Mutation-Id': options.mutationId }
+            : undefined,
+          body: JSON.stringify(body),
+        },
+      );
+    },
+    getLinkedAssets(projectId, artifactId) {
+      return authedRequestJson<LinkedAssetsBundle>(
+        `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/linked-assets`,
       );
     },
     listFonts(projectId, artifactId) {
