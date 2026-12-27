@@ -1307,4 +1307,140 @@ describe('studio MCP server end-to-end', () => {
     expect(projects).toEqual([]);
     expect(getDropHits).toBe(2);
   });
+
+  it('supports polymorphic get_artifact, upsert_typed_artifact, update_artifact_refs, duplicate_artifact, and move_artifact MCP tools', async () => {
+    const { client } = await setupMcpAndDaemon();
+
+    const toolsRes = await client.listTools();
+    const toolNames = new Set(toolsRes.tools.map((t) => t.name));
+    expect(toolNames.has('upsert_typed_artifact')).toBe(true);
+    expect(toolNames.has('update_artifact_refs')).toBe(true);
+    expect(toolNames.has('duplicate_artifact')).toBe(true);
+    expect(toolNames.has('move_artifact')).toBe(true);
+
+    await client.callTool({
+      name: 'create_project',
+      arguments: { id: 'mcp-poly-a', name: 'MCP Poly A' },
+    });
+    await client.callTool({
+      name: 'create_project',
+      arguments: { id: 'mcp-poly-b', name: 'MCP Poly B' },
+    });
+
+    const palUpsert = await client.callTool({
+      name: 'upsert_typed_artifact',
+      arguments: {
+        projectId: 'mcp-poly-a',
+        artifactId: 'core-palette',
+        kind: 'palette',
+        title: 'Core Palette',
+        payload: { seed: '#D97757', tokens: { accent: '#D97757' } },
+        summary: {
+          kind: 'palette',
+          primaryColors: ['#D97757'],
+          tokenCount: 1,
+          hasDarkTheme: false,
+        },
+      },
+    });
+    expect(palUpsert.isError).toBeFalsy();
+
+    const iconUpsert = await client.callTool({
+      name: 'upsert_typed_artifact',
+      arguments: {
+        projectId: 'mcp-poly-a',
+        artifactId: 'core-icons',
+        kind: 'icon',
+        title: 'Core Icons',
+        payload: { style: 'outline', revision: 1, icons: { home: '<svg/>' } },
+        summary: { kind: 'icon', style: 'outline', count: 1, revision: 1 },
+        refs: [{ artifactId: 'core-palette', kind: 'palette', alias: 'pal' }],
+      },
+    });
+    expect(iconUpsert.isError).toBeFalsy();
+
+    // Polymorphic get_artifact returns payload & refs
+    const iconGet = await client.callTool({
+      name: 'get_artifact',
+      arguments: { projectId: 'mcp-poly-a', artifactId: 'core-icons' },
+    });
+    expect(iconGet.isError).toBeFalsy();
+    expect(iconGet.structuredContent).toMatchObject({
+      html: '',
+      payload: { style: 'outline', revision: 1 },
+      refs: [{ artifactId: 'core-palette', kind: 'palette', alias: 'pal' }],
+    });
+
+    // Tier violation rejected by update_artifact_refs
+    const badRefs = await client.callTool({
+      name: 'update_artifact_refs',
+      arguments: {
+        projectId: 'mcp-poly-a',
+        artifactId: 'core-palette',
+        refs: [{ artifactId: 'core-icons', kind: 'icon', alias: 'invalid-upward' }],
+      },
+    });
+    expect(badRefs.isError).toBe(true);
+
+    // Duplicate typed artifact, unlink refs on clone, then move clone to mcp-poly-b
+    const dup = await client.callTool({
+      name: 'duplicate_artifact',
+      arguments: {
+        projectId: 'mcp-poly-a',
+        artifactId: 'core-icons',
+        targetArtifactId: 'portable-icons',
+        title: 'Portable Icons',
+      },
+    });
+    expect(dup.isError).toBeFalsy();
+    expect(dup.structuredContent).toMatchObject({
+      meta: { id: 'portable-icons', title: 'Portable Icons' },
+    });
+
+    // Blocked move while portable-icons still references core-palette
+    const blockedMove = await client.callTool({
+      name: 'move_artifact',
+      arguments: {
+        projectId: 'mcp-poly-a',
+        artifactId: 'portable-icons',
+        targetProjectId: 'mcp-poly-b',
+      },
+    });
+    expect(blockedMove.isError).toBe(true);
+
+    // Unlink refs, then move succeeds
+    const clearRefs = await client.callTool({
+      name: 'update_artifact_refs',
+      arguments: {
+        projectId: 'mcp-poly-a',
+        artifactId: 'portable-icons',
+        refs: [],
+      },
+    });
+    expect(clearRefs.isError).toBeFalsy();
+
+    const moved = await client.callTool({
+      name: 'move_artifact',
+      arguments: {
+        projectId: 'mcp-poly-a',
+        artifactId: 'portable-icons',
+        targetProjectId: 'mcp-poly-b',
+      },
+    });
+    expect(moved.isError).toBeFalsy();
+    expect(moved.structuredContent).toMatchObject({
+      targetProjectId: 'mcp-poly-b',
+      meta: { id: 'portable-icons' },
+    });
+
+    const movedGet = await client.callTool({
+      name: 'get_artifact',
+      arguments: { projectId: 'mcp-poly-b', artifactId: 'portable-icons' },
+    });
+    expect(movedGet.isError).toBeFalsy();
+    expect(movedGet.structuredContent).toMatchObject({
+      payload: { style: 'outline', revision: 1 },
+      refs: [],
+    });
+  });
 });

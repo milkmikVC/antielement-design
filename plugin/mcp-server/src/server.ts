@@ -1,7 +1,14 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { APP_VERSION, BUILTIN_CURATED_FONTS, type AiHostId } from '@antielement/shared';
+import {
+  APP_VERSION,
+  BUILTIN_CURATED_FONTS,
+  type AiHostId,
+  type ArtifactKind,
+  type ArtifactRef,
+  type ArtifactSummary,
+} from '@antielement/shared';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
@@ -256,7 +263,13 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
         const snapshot = await proxy.getProjectSnapshot(projectId);
         const dsLocked = Boolean(
           snapshot.project.designSystemLocked ||
-            snapshot.project.artifacts.some((a) => a.kind === 'design-system' && a.locked),
+            (snapshot.project.primaryDesignSystemId &&
+              snapshot.project.artifacts.some(
+                (a) =>
+                  a.id === snapshot.project.primaryDesignSystemId &&
+                  a.kind === 'design-system' &&
+                  a.locked,
+              )),
         );
         const lockedArtifacts = snapshot.project.artifacts.filter((a) => a.locked).length;
         const archivedArtifacts = snapshot.project.artifacts.filter((a) => a.archived).length;
@@ -454,9 +467,9 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
   server.registerTool(
     'get_artifact',
     {
-      title: 'Get Artifact HTML, Defaults, Style Overrides, Comments & Locks',
+      title: 'Get Artifact HTML/Payload, Refs, Defaults, Style Overrides, Comments & Locks',
       description:
-        'Fetch an artifact metadata (including locked state), full single-layer canvas HTML source, /*EDITMODE-BEGIN*/ defaults, user manual element styleOverrides (<style data-ae-overrides="1">), comments, and frame/element locks. Always read this before iterating on an existing artifact so you see and respect every property the user manually edited in vibit.',
+        'Fetch polymorphic artifact metadata (kind, locked state, tiered refs, summary), HTML source (for design/design-system canvases) or structured JSON payload (for icon/font/palette/logo artifacts), /*EDITMODE-BEGIN*/ defaults, user manual element styleOverrides (<style data-ae-overrides="1">), comments, and frame/element/item locks. Always read this before iterating on an existing artifact.',
       inputSchema: {
         projectId: z.string().min(1),
         artifactId: z.string().min(1),
@@ -465,6 +478,8 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     ({ projectId, artifactId }) =>
       runTool(async () => {
         const detail = await proxy.getArtifact(projectId, artifactId);
+        const kind = detail.meta.kind ?? 'design';
+        const refs = detail.meta.refs ?? [];
         const lockParts: string[] = [];
         if (detail.meta.locked) {
           lockParts.push('LOCKED ARTIFACT (do not modify)');
@@ -478,7 +493,27 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
             .join(', ');
           lockParts.push(`Locked elements: [${elDesc}]`);
         }
+        if (detail.locks.items && detail.locks.items.length > 0) {
+          lockParts.push(`Locked items: [${detail.locks.items.join(', ')}]`);
+        }
         const lockSummary = lockParts.length > 0 ? ` — ${lockParts.join('; ')}` : '';
+        const refsNote =
+          refs.length > 0
+            ? `, ${refs.length} ref(s): [${refs.map((r) => `${r.alias}->${r.artifactId}(${r.kind})`).join(', ')}]`
+            : '';
+
+        if (kind === 'icon' || kind === 'font' || kind === 'palette' || kind === 'logo') {
+          const payloadKeys = detail.payload ? Object.keys(detail.payload) : [];
+          return toolSuccess(
+            `Artifact "${artifactId}" [kind=${kind}] (${detail.payload ? `${payloadKeys.length} payload key(s)` : 'empty payload'}, ${detail.comments.length} comments${refsNote}${lockSummary}).`,
+            {
+              ...detail,
+              payload: detail.payload ?? null,
+              refs,
+            },
+          );
+        }
+
         const overrides = detail.styleOverrides ?? [];
         let overrideSection = '';
         if (overrides.length > 0) {
@@ -496,8 +531,12 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
             `(Stored in <style id="ae-style-overrides" data-ae-overrides="1">. Keep matching selectors/data-dc-id intact; omitting this style tag on upsert_artifact/patch_artifact_frame auto-preserves these rules, or include an updated <style data-ae-overrides="1"> / set preserveStyleOverrides: false only when the user explicitly asks to override them.)`;
         }
         return toolSuccess(
-          `Artifact "${artifactId}" (${detail.html.length} chars, ${detail.comments.length} comments, ${overrides.length} manual style override(s)${lockSummary}).${overrideSection}`,
-          { ...detail },
+          `Artifact "${artifactId}" (${detail.html.length} chars, ${detail.comments.length} comments, ${overrides.length} manual style override(s)${refsNote}${lockSummary}).${overrideSection}`,
+          {
+            ...detail,
+            payload: detail.payload ?? null,
+            refs,
+          },
         );
       }),
   );
@@ -833,6 +872,150 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
           artifactId,
           ...result,
         });
+      }),
+  );
+
+  const artifactRefSchema = z.object({
+    artifactId: z.string().min(1),
+    kind: z.enum(['design', 'design-system', 'icon', 'font', 'palette', 'logo']),
+    alias: z.string().min(1),
+    lastSyncedRevision: z.number().int().nonnegative().optional(),
+  });
+
+  server.registerTool(
+    'upsert_typed_artifact',
+    {
+      title: 'Upsert Typed Non-Web Artifact (Icon / Font / Palette / Logo)',
+      description:
+        'Create or update a typed non-HTML artifact (icon, font, palette, or logo) persisted in <kind>-artifact.json alongside ArtifactMeta summary and optional tiered refs, broadcasting live reload to Desktop workbenches.',
+      inputSchema: {
+        projectId: z.string().min(1),
+        artifactId: z.string().min(1),
+        kind: z
+          .enum(['icon', 'font', 'palette', 'logo'])
+          .optional()
+          .describe('Required when creating a new typed artifact; must match existing kind on updates'),
+        title: z.string().optional(),
+        description: z.string().optional(),
+        pinned: z.boolean().optional(),
+        payload: z
+          .record(z.unknown())
+          .describe('Structured JSON payload written to <kind>-artifact.json'),
+        summary: z
+          .record(z.unknown())
+          .nullable()
+          .optional()
+          .describe('Optional typed ArtifactSummary object matching kind for native Home cover cards'),
+        refs: z
+          .array(artifactRefSchema)
+          .optional()
+          .describe('Optional outbound lower-tier references validated against O(1) Tier rules'),
+        expectedUpdatedAt: z
+          .string()
+          .optional()
+          .describe('Optional optimistic concurrency timestamp; rejects with 409 on disk conflict'),
+      },
+    },
+    ({ projectId, artifactId, kind, summary, refs, ...rest }) =>
+      runTool(async () => {
+        const result = await proxy.upsertArtifactPayload(projectId, artifactId, {
+          ...rest,
+          ...(kind ? { kind: kind as ArtifactKind } : {}),
+          ...(summary !== undefined ? { summary: summary as ArtifactSummary | null } : {}),
+          ...(refs !== undefined ? { refs: refs as ArtifactRef[] } : {}),
+        });
+        return toolSuccess(
+          `Saved ${result.meta.kind} artifact "${artifactId}" ("${result.meta.title}").`,
+          { projectId, ...result },
+        );
+      }),
+  );
+
+  server.registerTool(
+    'update_artifact_refs',
+    {
+      title: 'Update Artifact Tiered References',
+      description:
+        'Bind or unbind lower-tier artifact references (palette Tier 0, font & icon Tier 1, logo Tier 2, design-system Tier 3, design Tier 4; strict sourceTier > targetTier acyclic rules and Direct Ref > Transitive DS Ref > Built-in precedence).',
+      inputSchema: {
+        projectId: z.string().min(1),
+        artifactId: z.string().min(1),
+        refs: z
+          .array(artifactRefSchema)
+          .describe('Complete replacement list of outbound lower-tier references ([] to clear all refs)'),
+      },
+    },
+    ({ projectId, artifactId, refs }) =>
+      runTool(async () => {
+        const result = await proxy.updateArtifactRefs(
+          projectId,
+          artifactId,
+          refs as ArtifactRef[],
+        );
+        return toolSuccess(
+          `Updated references on "${artifactId}" (${result.refs.length} linked artifact(s)).`,
+          { projectId, artifactId, ...result },
+        );
+      }),
+  );
+
+  server.registerTool(
+    'duplicate_artifact',
+    {
+      title: 'Duplicate Artifact Atomically',
+      description:
+        'Atomically copy an entire artifact directory (all nested assets, design-system/, fonts/, typed payloads, locks.json, and comments.json with rewritten artifactId) or .zip archive within the project, preserving outbound refs.',
+      inputSchema: {
+        projectId: z.string().min(1),
+        artifactId: z.string().min(1),
+        targetArtifactId: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Optional target artifact ID (auto-allocated as <id>-copy if omitted)'),
+        title: z.string().optional().describe('Optional title for the duplicated artifact'),
+      },
+    },
+    ({ projectId, artifactId, targetArtifactId, title }) =>
+      runTool(async () => {
+        const result = await proxy.duplicateArtifact(projectId, artifactId, {
+          ...(targetArtifactId ? { targetArtifactId } : {}),
+          ...(title ? { title } : {}),
+        });
+        return toolSuccess(
+          `Duplicated "${artifactId}" -> "${result.meta.id}" ("${result.meta.title}") in "${projectId}".`,
+          { projectId, sourceArtifactId: artifactId, ...result },
+        );
+      }),
+  );
+
+  server.registerTool(
+    'move_artifact',
+    {
+      title: 'Move Artifact Across Projects Atomically',
+      description:
+        'Atomically move an unreferenced artifact directory (all nested subdirectories, fonts, payloads, locks, comments) to another project. Rejects with 409 ARTIFACT_HAS_REFERENCES if outbound or inbound references exist.',
+      inputSchema: {
+        projectId: z.string().min(1).describe('Source project ID'),
+        artifactId: z.string().min(1).describe('Artifact ID to move'),
+        targetProjectId: z.string().min(1).describe('Destination project ID'),
+        targetArtifactId: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Optional destination artifact ID'),
+      },
+    },
+    ({ projectId, artifactId, targetProjectId, targetArtifactId }) =>
+      runTool(async () => {
+        const result = await proxy.moveArtifact(projectId, artifactId, {
+          targetProjectId,
+          ...(targetArtifactId ? { targetArtifactId } : {}),
+        });
+        return toolSuccess(
+          `Moved "${projectId}/${artifactId}" -> "${result.targetProjectId}/${result.meta.id}".`,
+          { ...result },
+        );
       }),
   );
 
