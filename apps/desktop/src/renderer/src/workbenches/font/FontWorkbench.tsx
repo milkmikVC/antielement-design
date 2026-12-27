@@ -142,54 +142,11 @@ export const FontWorkbench: React.FC<CustomWorkbenchProps> = ({
     await runGuarded(async () => {
       for (const file of validFiles) {
         const contentBase64 = await readFileAsBase64(file);
-        try {
-          await onInvokeDomainOp('font-ops', {
-            op: 'import-file',
-            fileName: file.name,
-            contentBase64,
-          });
-        } catch {
-          const stem = file.name.replace(FONT_EXT_RE, '').trim() || 'Regular';
-          const ext = (file.name.split('.').pop() || 'woff2').toLowerCase();
-          const mime =
-            ext === 'woff2'
-              ? 'font/woff2'
-              : ext === 'woff'
-                ? 'font/woff'
-                : ext === 'otf'
-                  ? 'font/otf'
-                  : 'font/ttf';
-          const nextStyles = [
-            ...payload.styles.map((s) => ({
-              id: s.id,
-              styleName: s.styleName,
-              weight: s.weight,
-              cssStyle: s.cssStyle,
-              coveredChars: s.coveredChars,
-              ...(s.woff2File ? { woff2File: s.woff2File } : {}),
-              ...(s.ttfFile ? { ttfFile: s.ttfFile } : {}),
-              ...(s.dataUri ? { dataUri: s.dataUri } : {}),
-            })),
-            {
-              id: `imported-${Date.now()}`,
-              styleName: stem,
-              weight: /bold/i.test(stem) ? 700 : 400,
-              cssStyle: /italic/i.test(stem) ? ('italic' as const) : ('normal' as const),
-              woff2File: file.name,
-              dataUri: `data:${mime};base64,${contentBase64}`,
-              coveredChars: Array.from(
-                'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!?.,:;-()',
-              ),
-            },
-          ];
-          const nextRaw: Record<string, unknown> = {
-            ...payload.raw,
-            family: payload.family,
-            styles: nextStyles,
-          };
-          const normalized = normalizeFontPayload(nextRaw, payload.family);
-          await onSavePayload(nextRaw, buildFontSummary(normalized));
-        }
+        await onInvokeDomainOp('font-ops', {
+          op: 'import-file',
+          fileName: file.name,
+          contentBase64,
+        });
         onNotify?.(wt('wb.font.importedToast', { name: file.name }));
       }
     });
@@ -205,20 +162,10 @@ export const FontWorkbench: React.FC<CustomWorkbenchProps> = ({
         lineHeight,
         letterSpacing,
       };
-      try {
-        await onInvokeDomainOp('font-ops', {
-          op: 'update-specimen',
-          ...specimenPatch,
-        });
-      } catch {
-        const nextRaw: Record<string, unknown> = {
-          ...payload.raw,
-          family: payload.family,
-          specimen: specimenPatch,
-        };
-        const normalized = normalizeFontPayload(nextRaw, payload.family);
-        await onSavePayload(nextRaw, buildFontSummary(normalized));
-      }
+      await onInvokeDomainOp('font-ops', {
+        op: 'update-specimen',
+        ...specimenPatch,
+      });
       setSpecimenDirty(false);
       onNotify?.(wt('wb.font.savedSpecimen'));
     });

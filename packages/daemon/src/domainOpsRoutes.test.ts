@@ -414,4 +414,228 @@ describe('domainOpsRouter HTTP routes (icon-ops, font-ops, palette-ops, logo-ops
     );
     expect(bundle.data.offlineFontCss).toContain('data:font/woff2;base64,');
   });
+
+  it('handles PaletteWorkbench Record swatches, custom-palette steps, dot-separated locks.items, inline icon/logo upsert round-trips, and secondary DS root isolation', async () => {
+    const { baseUrl } = await bootTestDaemon();
+
+    await jsonReq(baseUrl, '/api/projects', {
+      method: 'POST',
+      body: JSON.stringify({ id: 'audit-proj', name: 'Audit Regression' }),
+    });
+
+    // 1. PaletteWorkbench Record<string,string> swatches + semanticTokens -> export & generate-ramp succeed!
+    await jsonReq(baseUrl, '/api/projects/audit-proj/artifacts/wb-pal/payload', {
+      method: 'PUT',
+      body: JSON.stringify({
+        kind: 'palette',
+        title: 'Workbench Palette',
+        payload: {
+          ramps: [
+            {
+              id: 'primary',
+              name: 'Brand Primary',
+              role: 'primary',
+              seed: '#c86446',
+              swatches: { '50': '#fdf4f1', '500': '#c86446', '950': '#2a120b' },
+            },
+            {
+              id: 'neutral',
+              name: 'Neutral Slate',
+              role: 'neutral',
+              seed: '#646b78',
+              swatches: { '50': '#f8f9fb', '500': '#646b78', '950': '#0f1218' },
+            },
+          ],
+          semanticTokens: {
+            light: {
+              background: '#f7f7f8',
+              surface: '#ffffff',
+              foreground: '#111318',
+              muted: '#5e6470',
+              accent: '#c86446',
+              border: '#dfe2e8',
+              success: '#16804d',
+              warning: '#b86e00',
+              danger: '#c63d3d',
+            },
+            dark: {
+              background: '#0b0d11',
+              surface: '#14171f',
+              foreground: '#f3f5f8',
+              muted: '#a3acb9',
+              accent: '#f29a7e',
+              border: '#262b36',
+              success: '#5dd399',
+              warning: '#f7b738',
+              danger: '#f78e8e',
+            },
+          },
+        },
+      }),
+    });
+
+    const palExport = await jsonReq<{ tokensCss: string; zipBase64: string }>(
+      baseUrl,
+      '/api/projects/audit-proj/artifacts/wb-pal/palette-ops',
+      { method: 'POST', body: JSON.stringify({ op: 'export' }) },
+    );
+    expect(palExport.status).toBe(200);
+    expect(palExport.data.tokensCss).toContain('--color-primary-500: #c86446;');
+    expect(palExport.data.tokensCss).toContain('--color-background: #f7f7f8;');
+
+    // Lock dot-separated swatch "primary.500" -> generate-ramp MUST reject with 423 ITEM_LOCKED!
+    await jsonReq(baseUrl, '/api/projects/audit-proj/artifacts/wb-pal/locks', {
+      method: 'PUT',
+      body: JSON.stringify({ frames: [], elements: [], items: ['primary.500'] }),
+    });
+    const lockedRamp = await jsonReq(
+      baseUrl,
+      '/api/projects/audit-proj/artifacts/wb-pal/palette-ops',
+      {
+        method: 'POST',
+        body: JSON.stringify({ op: 'generate-ramp', rampId: 'primary', seed: '#2563eb' }),
+      },
+    );
+    expect(lockedRamp.status).toBe(423);
+
+    // Lock dot-separated semantic token "semantic.light.accent" -> import-tokens changing accent MUST reject with 423!
+    await jsonReq(baseUrl, '/api/projects/audit-proj/artifacts/wb-pal/locks', {
+      method: 'PUT',
+      body: JSON.stringify({ frames: [], elements: [], items: ['semantic.light.accent'] }),
+    });
+    const lockedSemanticImport = await jsonReq(
+      baseUrl,
+      '/api/projects/audit-proj/artifacts/wb-pal/palette-ops',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          op: 'import-tokens',
+          content: ':root { --color-accent: #112233; }',
+        }),
+      },
+    );
+    expect(lockedSemanticImport.status).toBe(423);
+
+    // Unlock and verify generate-ramp succeeds on Record-swatches neutral sibling without TypeError!
+    await jsonReq(baseUrl, '/api/projects/audit-proj/artifacts/wb-pal/locks', {
+      method: 'PUT',
+      body: JSON.stringify({ frames: [], elements: [], items: [] }),
+    });
+    const okRamp = await jsonReq(
+      baseUrl,
+      '/api/projects/audit-proj/artifacts/wb-pal/palette-ops',
+      {
+        method: 'POST',
+        body: JSON.stringify({ op: 'generate-ramp', rampId: 'primary', seed: '#2563eb' }),
+      },
+    );
+    expect(okRamp.status).toBe(200);
+
+    // 2. Inline upsert_typed_artifact icon & logo export round-trips
+    await jsonReq(baseUrl, '/api/projects/audit-proj/artifacts/inline-icons/payload', {
+      method: 'PUT',
+      body: JSON.stringify({
+        kind: 'icon',
+        title: 'Inline Icons',
+        payload: {
+          style: 'outline',
+          revision: 1,
+          icons: {
+            'custom:star': {
+              current: 'custom:star-v1',
+              history: ['custom:star-v1'],
+              svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 2l3 7h7l-5.5 4.5L18 21l-6-4-6 4 1.5-7.5L2 9h7z"/></svg>',
+            },
+          },
+        },
+      }),
+    });
+    const inlineIconExport = await jsonReq<{ zipBase64: string }>(
+      baseUrl,
+      '/api/projects/audit-proj/artifacts/inline-icons/icon-ops',
+      { method: 'POST', body: JSON.stringify({ op: 'export' }) },
+    );
+    expect(inlineIconExport.status).toBe(200);
+    expect(
+      Object.keys(unzipSync(new Uint8Array(Buffer.from(inlineIconExport.data.zipBase64, 'base64')))),
+    ).toContain('custom-star.svg');
+
+    await jsonReq(baseUrl, '/api/projects/audit-proj/artifacts/inline-logo/payload', {
+      method: 'PUT',
+      body: JSON.stringify({
+        kind: 'logo',
+        title: 'Inline Logo',
+        payload: {
+          brandName: 'AuditCo',
+          revision: 1,
+          clearspaceRatio: 0.25,
+          lockups: {
+            mark: {
+              full: {
+                svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect x="8" y="8" width="48" height="48" rx="12" fill="#2563eb"/></svg>',
+              },
+            },
+          },
+        },
+      }),
+    });
+    const inlineLogoExport = await jsonReq<{ zipBase64: string }>(
+      baseUrl,
+      '/api/projects/audit-proj/artifacts/inline-logo/logo-ops',
+      { method: 'POST', body: JSON.stringify({ op: 'export-brand-kit' }) },
+    );
+    expect(inlineLogoExport.status).toBe(200);
+    expect(
+      Object.keys(unzipSync(new Uint8Array(Buffer.from(inlineLogoExport.data.zipBase64, 'base64')))),
+    ).toContain('svg/mark-full.svg');
+
+    // 3. Secondary DS & unbound canvas do NOT fall back to primary/root design-system files
+    const dsPackRes = await jsonReq(baseUrl, '/api/projects/audit-proj/design-system/package', {
+      method: 'PUT',
+      body: JSON.stringify({
+        artifactId: 'ds-primary',
+        title: 'Primary DS',
+        tokens: {
+          color: { tokens: [{ name: 'ae-accent', value: '#111111', usage: 'Accent' }] },
+          type: { families: { sans: 'Inter, sans-serif' }, groups: [] },
+        },
+        readme: '# Primary Root DS\n',
+      }),
+    });
+    expect(dsPackRes.status).toBe(200);
+    await jsonReq(baseUrl, '/api/projects/audit-proj/artifacts/ds-secondary', {
+      method: 'PUT',
+      body: JSON.stringify({
+        kind: 'design-system',
+        title: 'Secondary DS',
+        html: '<!doctype html><html><body>Secondary</body></html>',
+      }),
+    });
+    await jsonReq(baseUrl, '/api/projects/audit-proj/artifacts/unbound-page', {
+      method: 'PUT',
+      body: JSON.stringify({
+        kind: 'design',
+        title: 'Unbound Page',
+        html: '<!doctype html><html><body>Unbound</body></html>',
+      }),
+    });
+
+    const primaryFile = await jsonReq(
+      baseUrl,
+      '/api/projects/audit-proj/design-system/file?path=README.md&artifactId=ds-primary',
+    );
+    expect(primaryFile.status).toBe(200);
+
+    const secondaryFile = await jsonReq(
+      baseUrl,
+      '/api/projects/audit-proj/design-system/file?path=README.md&artifactId=ds-secondary',
+    );
+    expect(secondaryFile.status).toBe(404);
+
+    const unboundFile = await jsonReq(
+      baseUrl,
+      '/api/projects/audit-proj/design-system/file?path=README.md&artifactId=unbound-page',
+    );
+    expect(unboundFile.status).toBe(404);
+  });
 });

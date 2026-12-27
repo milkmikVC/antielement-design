@@ -12,7 +12,7 @@ Before committing to a single direction on open-ended requests, place **2 to 3 g
 
 ## 1. Diverge Meaningfully (Never Just Color Swaps)
 
-Each option must differ in **information architecture and layout topology**, while honoring the project's `DESIGN.md` brand contract:
+Each option must differ in **information architecture and layout topology** (and when a Design System is explicitly opted in or already bound in `meta.refs`, honor its tokens — never auto-read or prompt for a Design System by default):
 
 - **Option A — Editorial / Focused**: Generous whitespace, clear single-column or 2-column reading hierarchy, progressive disclosure for secondary controls.
 - **Option B — Compact Power-User / Workbench**: High information density, split-pane or multi-rail navigation, visible keyboard shortcuts, inline status tables.

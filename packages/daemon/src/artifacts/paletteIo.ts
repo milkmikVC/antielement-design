@@ -13,6 +13,7 @@ import {
   generateColorRamp,
   hexToOklch,
   normalizeColorToHex,
+  normalizePaletteArtifactPayload,
 } from './paletteEngine.js';
 
 function tryNormalizeColor(raw: unknown): string | null {
@@ -178,7 +179,8 @@ export function parsePaletteTokensInput(
   };
 }
 
-export function exportPaletteTokensCss(payload: PaletteArtifactPayload): string {
+export function exportPaletteTokensCss(rawPayload: PaletteArtifactPayload): string {
+  const payload = normalizePaletteArtifactPayload(rawPayload);
   const rootLines: string[] = [':root {'];
   for (const key of SEMANTIC_TOKEN_KEYS) {
     const val = payload.semantic.light[key];
@@ -206,7 +208,8 @@ export function exportPaletteTokensCss(payload: PaletteArtifactPayload): string 
   return rootLines.join('\n');
 }
 
-export function exportPaletteTailwindV4Css(payload: PaletteArtifactPayload): string {
+export function exportPaletteTailwindV4Css(rawPayload: PaletteArtifactPayload): string {
+  const payload = normalizePaletteArtifactPayload(rawPayload);
   const lines: string[] = ['@theme {'];
   for (const key of SEMANTIC_TOKEN_KEYS) {
     lines.push(`  --color-${key}: ${payload.semantic.light[key]};`);
@@ -224,7 +227,8 @@ export function exportPaletteTailwindV4Css(payload: PaletteArtifactPayload): str
   return lines.join('\n');
 }
 
-export function exportPaletteTokensJson(payload: PaletteArtifactPayload): string {
+export function exportPaletteTokensJson(rawPayload: PaletteArtifactPayload): string {
+  const payload = normalizePaletteArtifactPayload(rawPayload);
   const rampsObj: Record<string, Record<string, { $type: 'color'; $value: string; oklch: string }>> =
     {};
   for (const ramp of payload.ramps) {

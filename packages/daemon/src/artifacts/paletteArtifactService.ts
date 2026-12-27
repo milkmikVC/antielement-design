@@ -27,6 +27,7 @@ import {
   exportPaletteTokensJson,
   generateColorRamp,
   normalizeColorToHex,
+  normalizePaletteArtifactPayload,
   parsePaletteTokensInput,
 } from './paletteEngine.js';
 
@@ -42,7 +43,8 @@ function slugifyRampId(raw: string): string {
   return cleaned || 'brand';
 }
 
-export function buildPaletteArtifactSummary(payload: PaletteArtifactPayload): ArtifactSummary {
+export function buildPaletteArtifactSummary(rawPayload: PaletteArtifactPayload): ArtifactSummary {
+  const payload = normalizePaletteArtifactPayload(rawPayload);
   const primaryColors: string[] = [];
   for (const ramp of payload.ramps) {
     const mid =
@@ -109,13 +111,24 @@ export async function handlePaletteArtifactOp(
       createIfMissing: !isReadOnly,
     });
     const artifactDir = getArtifactDir(projectId, artifactId, homeDir);
-    const payload = await readDomainPayloadOrDefault(
-      projectId,
-      artifactId,
-      'palette',
-      () => createDefaultPalettePayload(),
-      homeDir,
-    );
+    const rawFilePath = path.join(artifactDir, 'palette-artifact.json');
+    const rawDiskPayload = await import('node:fs/promises')
+      .then((m) => m.readFile(rawFilePath, 'utf8'))
+      .then((txt) => JSON.parse(txt) as unknown)
+      .catch((err) => {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        throw err;
+      });
+    const payload =
+      rawDiskPayload && typeof rawDiskPayload === 'object' && Object.keys(rawDiskPayload).length > 0
+        ? normalizePaletteArtifactPayload(rawDiskPayload)
+        : await readDomainPayloadOrDefault(
+            projectId,
+            artifactId,
+            'palette',
+            () => createDefaultPalettePayload(),
+            homeDir,
+          );
 
     switch (resolvedOp) {
       case 'generate-ramp': {
@@ -151,6 +164,7 @@ export async function handlePaletteArtifactOp(
         assertPaletteItemsUnlocked(locks.items, [
           rampId,
           `ramp:${rampId}`,
+          ...steps.map((s) => `${rampId}.${s}`),
           ...steps.map((s) => `${rampId}-${s}`),
           ...steps.map((s) => `${rampId}:${s}`),
         ]);
@@ -173,7 +187,14 @@ export async function handlePaletteArtifactOp(
         }
 
         if (body.updateSemantic !== false && (role === 'primary' || role === 'neutral')) {
-          assertPaletteItemsUnlocked(locks.items, ['semantic', 'accent']);
+          assertPaletteItemsUnlocked(locks.items, [
+            'semantic',
+            'accent',
+            'light:accent',
+            'dark:accent',
+            'semantic.light.accent',
+            'semantic.dark.accent',
+          ]);
           payload.semantic = deriveSemanticThemesFromRamps(payload.ramps);
         }
         payload.revision += 1;
@@ -209,16 +230,26 @@ export async function handlePaletteArtifactOp(
           const touchedKeys: string[] = [];
           for (const key of SEMANTIC_TOKEN_KEYS) {
             if (parsed.semantic.light[key] !== payload.semantic.light[key]) {
-              touchedKeys.push(key, `light:${key}`);
+              touchedKeys.push(key, `light:${key}`, `semantic.light.${key}`);
             }
             if (parsed.semantic.dark[key] !== payload.semantic.dark[key]) {
-              touchedKeys.push(key, `dark:${key}`);
+              touchedKeys.push(key, `dark:${key}`, `semantic.dark.${key}`);
             }
           }
           for (const r of parsed.ramps) {
             const oldR = payload.ramps.find((x) => x.id === r.id);
             if (!oldR || JSON.stringify(oldR.swatches) !== JSON.stringify(r.swatches)) {
               touchedKeys.push(r.id, `ramp:${r.id}`);
+              for (const sw of r.swatches) {
+                const oldHex = oldR?.swatches.find((o) => o.step === sw.step)?.hex;
+                if (!oldR || oldHex !== sw.hex) {
+                  touchedKeys.push(
+                    `${r.id}.${sw.step}`,
+                    `${r.id}-${sw.step}`,
+                    `${r.id}:${sw.step}`,
+                  );
+                }
+              }
             }
           }
           assertPaletteItemsUnlocked(locks.items, touchedKeys);

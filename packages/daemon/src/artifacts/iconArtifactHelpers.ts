@@ -373,7 +373,9 @@ export async function exportIconArtifactZip(
   }
   const requestedNames = Array.isArray(body.names)
     ? body.names.map((n) => normalizeIconKey(n))
-    : Object.keys(payload.icons).filter((k) => Boolean(payload.icons[k]?.current));
+    : Object.keys(payload.icons).filter((k) =>
+        Boolean(payload.icons[k]?.current || payload.icons[k]?.svg),
+      );
   iconCheck(
     requestedNames.length > 0 && requestedNames.length <= 500,
     'Select 1–500 approved icons to export.',
@@ -382,14 +384,26 @@ export async function exportIconArtifactZip(
   const files: Record<string, Uint8Array> = {};
   const index: Record<string, string> = {};
   for (const name of new Set(requestedNames)) {
-    const currentId = payload.icons[name]?.current;
-    iconCheck(currentId, `No approved version for "${name}".`);
-    const loaded = await loadIconVersion(artifactDir, name, currentId);
-    const isPng = loaded.meta.style === 'clay';
+    const entry = payload.icons[name];
+    const currentId = entry?.current;
+    let content = '';
+    let isPng = false;
+    if (currentId && ICON_UUID_RE.test(currentId)) {
+      const loaded = await loadIconVersion(artifactDir, name, currentId).catch(() => null);
+      if (loaded) {
+        content = loaded.content;
+        isPng = loaded.meta.style === 'clay' || content.startsWith('data:image/png;base64,');
+      }
+    }
+    if (!content && typeof entry?.svg === 'string' && entry.svg.trim()) {
+      content = entry.svg.trim();
+      isPng = content.startsWith('data:image/png;base64,');
+    }
+    iconCheck(content, `No approved version for "${name}".`);
     const fileName = `${name.replace(':', '-')}${isPng ? '.png' : '.svg'}`;
     files[fileName] = isPng
-      ? new Uint8Array(Buffer.from(loaded.content.split(',')[1]!, 'base64'))
-      : strToU8(loaded.content);
+      ? new Uint8Array(Buffer.from(content.split(',')[1]!, 'base64'))
+      : strToU8(content);
     index[name] = fileName;
   }
   files['icons.json'] = strToU8(JSON.stringify(index, null, 2) + '\n');

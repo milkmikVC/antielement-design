@@ -1575,6 +1575,16 @@ describe('local daemon server', () => {
       }),
     });
 
+    // Bind ws-ds explicitly to `landing` (Explicit Opt-In DS policy: unbound canvases stay isolated from DS fonts)
+    const bindDsRes = await fetch(`${baseUrl}/api/projects/ws-font-proj/artifacts/landing/refs`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        refs: [{ artifactId: 'ws-ds', kind: 'design-system', alias: 'ds' }],
+      }),
+    });
+    expect(bindDsRes.status).toBe(200);
+
     const localFontPath = path.join(homeDir, 'editorial-display.woff2');
     await fs.writeFile(localFontPath, Buffer.from('wOF2-editorial-display'));
 

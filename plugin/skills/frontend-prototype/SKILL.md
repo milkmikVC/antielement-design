@@ -24,7 +24,7 @@ Build production-craft interactive HTML Artifacts that run cleanly inside a stri
 
 ## 2. Anti-Slop Craft
 
-- **Commit to an intentional aesthetic**: Honor `DESIGN.md` tokens (`oklch()` / hex, font voice, spacing scale). Never default to generic Tailwind indigo buttons, glowing purple SaaS gradients, decorative emoji cards, or symmetric 3-column feature card walls.
+- **Commit to an intentional aesthetic**: When a Design System is explicitly opted in or already bound in `meta.refs`, honor its tokens (`oklch()` / hex, font voice, spacing scale); otherwise craft a cohesive, self-contained palette, typography, and spacing scale tailored to the brief without auto-reading project `DESIGN.md`. Never default to generic Tailwind indigo buttons, glowing purple SaaS gradients, decorative emoji cards, or symmetric 3-column feature card walls.
 - **Real content & realistic states**: Use domain-authentic copy, plausible data, and interactive states (tabs, filters, modals, hover/focus states, empty/error states where relevant).
 
 ## 3. Mandatory `EDITMODE` + `postMessage` Protocol

@@ -1972,6 +1972,39 @@ export async function getArtifactDesignSystem(
   };
 }
 
+function resolveDesignSystemDirsForArtifact(
+  projectId: string,
+  manifest: ProjectManifest,
+  artifactId?: string,
+  homeDir?: string,
+): string[] {
+  if (!artifactId) {
+    return [getProjectDesignSystemDir(projectId, homeDir)];
+  }
+  assertSafeIdOrThrow(artifactId, 'artifactId');
+  const meta = manifest.artifacts.find((a) => a.id === artifactId);
+  if (!meta) {
+    return [getArtifactDesignSystemDir(projectId, artifactId, homeDir)];
+  }
+  if (meta.kind === 'design-system') {
+    const dirs = [getArtifactDesignSystemDir(projectId, artifactId, homeDir)];
+    if (!manifest.primaryDesignSystemId || manifest.primaryDesignSystemId === artifactId) {
+      dirs.push(getProjectDesignSystemDir(projectId, homeDir));
+    }
+    return dirs;
+  }
+  const boundDsId =
+    meta.refs?.find((r) => r.kind === 'design-system')?.artifactId ?? meta.designSystemId;
+  if (!boundDsId) {
+    return [];
+  }
+  const dirs = [getArtifactDesignSystemDir(projectId, boundDsId, homeDir)];
+  if (!manifest.primaryDesignSystemId || manifest.primaryDesignSystemId === boundDsId) {
+    dirs.push(getProjectDesignSystemDir(projectId, homeDir));
+  }
+  return dirs;
+}
+
 export async function readDesignSystemFile(
   projectId: string,
   relPath: string,
@@ -1982,14 +2015,13 @@ export async function readDesignSystemFile(
   if (safeRel === DS_PACKAGE_INDEX_FILE) {
     throw new StoreError(400, 'Internal package index file cannot be read directly.');
   }
-  await readManifestOrThrow(projectId, homeDir);
-
-  const searchRoots: string[] = [];
-  if (artifactId) {
-    assertSafeIdOrThrow(artifactId, 'artifactId');
-    searchRoots.push(getArtifactDesignSystemDir(projectId, artifactId, homeDir));
-  }
-  searchRoots.push(getProjectDesignSystemDir(projectId, homeDir));
+  const manifest = await readManifestOrThrow(projectId, homeDir);
+  const searchRoots = resolveDesignSystemDirsForArtifact(
+    projectId,
+    manifest,
+    artifactId,
+    homeDir,
+  );
 
   for (const rootDir of searchRoots) {
     const resolvedRoot = path.resolve(rootDir);
@@ -3172,11 +3204,15 @@ async function listDesignSystemWorkspaceFonts(
   artifactId?: string,
   homeDir?: string,
 ): Promise<WorkspaceFontEntry[]> {
-  const dirsToCheck: string[] = [];
-  if (artifactId) {
-    dirsToCheck.push(getArtifactDesignSystemDir(projectId, artifactId, homeDir));
-  }
-  dirsToCheck.push(getProjectDesignSystemDir(projectId, homeDir));
+  const manifest = await readManifestOrThrow(projectId, homeDir).catch(() => null);
+  const dirsToCheck = manifest
+    ? resolveDesignSystemDirsForArtifact(projectId, manifest, artifactId, homeDir)
+    : artifactId
+      ? [
+          getArtifactDesignSystemDir(projectId, artifactId, homeDir),
+          getProjectDesignSystemDir(projectId, homeDir),
+        ]
+      : [getProjectDesignSystemDir(projectId, homeDir)];
 
   let pkg: DesignSystemPackage | null = null;
   let pkgDir = '';
@@ -3761,12 +3797,12 @@ export async function readWorkspaceFontBinary(
   }
 
   if (scope === 'design-system') {
-    const candidateDirs = [
-      ...(artifactId
-        ? [path.join(getArtifactDesignSystemDir(projectId, artifactId, homeDir), 'fonts')]
-        : []),
-      path.join(getProjectDesignSystemDir(projectId, homeDir), 'fonts'),
-    ];
+    const candidateDirs = resolveDesignSystemDirsForArtifact(
+      projectId,
+      manifest,
+      artifactId,
+      homeDir,
+    ).map((dir) => path.join(dir, 'fonts'));
     for (const dir of candidateDirs) {
       const abs = path.join(dir, cleanName);
       const buffer = await fs.readFile(abs).catch((err) => {

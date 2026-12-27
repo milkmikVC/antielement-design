@@ -1159,11 +1159,18 @@ export const App: React.FC = () => {
             if (nextMeta && !nextMeta.archived) {
               setArtifactDetail((prev) => (prev ? { ...prev, meta: nextMeta } : prev));
               if (nextMeta.kind === 'design-system') {
+                const isPrimaryOrLegacyDs =
+                  !event.manifest.primaryDesignSystemId ||
+                  event.manifest.primaryDesignSystemId === nextMeta.id ||
+                  Boolean(nextMeta.primaryDesignSystem);
                 setDsState((prev) =>
                   prev
                     ? {
                         ...prev,
-                        locked: Boolean(nextMeta.locked || event.manifest.designSystemLocked),
+                        locked: Boolean(
+                          nextMeta.locked ||
+                            (event.manifest.designSystemLocked && isPrimaryOrLegacyDs),
+                        ),
                       }
                     : prev,
                 );
@@ -1730,18 +1737,28 @@ export const App: React.FC = () => {
         const res = await client.updateArtifactMeta(projectId, artifact.id, {
           locked: nextLocked,
         });
+        if (
+          artifact.kind === 'design-system' &&
+          !nextLocked &&
+          currentProject?.id === projectId &&
+          currentProject.designSystemLocked &&
+          (!currentProject.primaryDesignSystemId ||
+            currentProject.primaryDesignSystemId === artifact.id ||
+            artifact.primaryDesignSystem)
+        ) {
+          await client.updateProject(projectId, { designSystemLocked: false }).catch(() => {});
+        }
         setProjects((prev) =>
           prev.map((p) =>
             p.id === projectId
               ? {
                   ...p,
-                  ...(artifact.kind === 'design-system'
-                    ? nextLocked ||
-                      p.artifacts.some(
-                        (a) => a.id !== artifact.id && a.kind === 'design-system' && a.locked,
-                      )
-                      ? { designSystemLocked: true }
-                      : { designSystemLocked: undefined }
+                  ...(artifact.kind === 'design-system' &&
+                  !nextLocked &&
+                  (!p.primaryDesignSystemId ||
+                    p.primaryDesignSystemId === artifact.id ||
+                    res.meta.primaryDesignSystem)
+                    ? { designSystemLocked: undefined }
                     : {}),
                   artifacts: p.artifacts.map((a) => (a.id === artifact.id ? res.meta : a)),
                 }
@@ -3851,8 +3868,31 @@ export const App: React.FC = () => {
     artifactDetail?.meta.locked ?? currentArtifactMeta?.locked,
   );
 
+  const isPrimaryOrLegacyDsArtifact = Boolean(
+    isDesignSystemArtifact &&
+      (!currentProject?.primaryDesignSystemId ||
+        currentProject.primaryDesignSystemId === selectedArtifactId ||
+        currentArtifactMeta?.primaryDesignSystem),
+  );
+
   const isDesignSystemLocked = Boolean(
-    isArtifactLocked || dsState?.locked || currentProject?.designSystemLocked,
+    isArtifactLocked ||
+      dsState?.locked ||
+      (isPrimaryOrLegacyDsArtifact && currentProject?.designSystemLocked),
+  );
+
+  const lockedPrimaryDsMeta = useMemo(
+    () =>
+      currentProject?.primaryDesignSystemId
+        ? currentProject.artifacts.find(
+            (a) => a.id === currentProject.primaryDesignSystemId && a.kind === 'design-system',
+          ) ?? null
+        : null,
+    [currentProject],
+  );
+
+  const isProjectRootDesignMdLocked = Boolean(
+    currentProject?.designSystemLocked || lockedPrimaryDsMeta?.locked,
   );
 
   const handleSelectDsCanvasFrame = useCallback(
@@ -3950,7 +3990,7 @@ export const App: React.FC = () => {
   const handleSaveDesignMd = useCallback(
     async (nextContent: string) => {
       if (!client || !selectedProjectId) return;
-      if (isDesignSystemLocked) {
+      if (isProjectRootDesignMdLocked) {
         showCanvasNotice(t('canvas.noticeDsLockedEditMd'));
         throw new Error('Design System is locked.');
       }
@@ -3960,7 +4000,7 @@ export const App: React.FC = () => {
         prev?.isProjectDesignMd ? { ...prev, content: nextContent } : prev,
       );
     },
-    [client, selectedProjectId, isDesignSystemLocked, showCanvasNotice, t],
+    [client, selectedProjectId, isProjectRootDesignMdLocked, showCanvasNotice, t],
   );
 
   const handleCommitDsToken = useCallback(
@@ -4422,14 +4462,36 @@ export const App: React.FC = () => {
                 {activeDsDoc && !ActiveCustomWorkbench ? (
                   <DesignSystemDocViewer
                     doc={activeDsDoc}
-                    locked={isDesignSystemLocked}
+                    locked={
+                      activeDsDoc.isProjectDesignMd
+                        ? isProjectRootDesignMdLocked
+                        : isDesignSystemLocked
+                    }
                     onUnlock={
-                      artifactDetail && currentProject
-                        ? () =>
-                            void handleToggleArtifactLock(
-                              currentProject.id,
-                              artifactDetail.meta,
-                            )
+                      currentProject
+                        ? activeDsDoc.isProjectDesignMd
+                          ? lockedPrimaryDsMeta?.locked
+                            ? () =>
+                                void handleToggleArtifactLock(
+                                  currentProject.id,
+                                  lockedPrimaryDsMeta,
+                                )
+                            : currentProject.designSystemLocked && client
+                              ? () => {
+                                  void client
+                                    .updateProject(currentProject.id, {
+                                      designSystemLocked: false,
+                                    })
+                                    .then(() => refreshProjects(client));
+                                }
+                              : undefined
+                          : artifactDetail
+                            ? () =>
+                                void handleToggleArtifactLock(
+                                  currentProject.id,
+                                  artifactDetail.meta,
+                                )
+                            : undefined
                         : undefined
                     }
                     onClose={() => setActiveDsDoc(null)}

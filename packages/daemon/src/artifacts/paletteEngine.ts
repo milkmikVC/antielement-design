@@ -1,6 +1,7 @@
 import { StoreError } from '../store.js';
 import {
   DEFAULT_COLOR_RAMP_STEPS,
+  SEMANTIC_TOKEN_KEYS,
   type ApcaContrastResult,
   type OklabColor,
   type OklchColor,
@@ -304,8 +305,192 @@ export function computeApcaContrast(fgColor: string, bgColor: string): ApcaContr
   return { lc, absLc, bodyPass: absLc >= 75, largePass: absLc >= 60, uiPass: absLc >= 45 };
 }
 
+function normalizeRampSwatchesArray(
+  rawSwatches: unknown,
+  fallbackSeed = '#2563eb',
+): PaletteSwatch[] {
+  if (Array.isArray(rawSwatches)) {
+    const parsed: PaletteSwatch[] = [];
+    for (const item of rawSwatches) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      const stepNum = Number(rec.step);
+      const rawHex = typeof rec.hex === 'string' ? rec.hex.trim() : '';
+      if (!Number.isFinite(stepNum) || !rawHex) continue;
+      try {
+        const hex = normalizeColorToHex(rawHex);
+        const oklch = hexToOklch(hex);
+        const cssOklch =
+          typeof rec.cssOklch === 'string' && rec.cssOklch.trim()
+            ? rec.cssOklch.trim()
+            : formatCssOklch(oklch);
+        parsed.push({ step: Math.round(stepNum), hex, oklch, cssOklch });
+      } catch {
+        // Skip malformed swatch entry.
+      }
+    }
+    if (parsed.length > 0) {
+      return parsed.sort((a, b) => a.step - b.step);
+    }
+  } else if (rawSwatches && typeof rawSwatches === 'object') {
+    const parsed: PaletteSwatch[] = [];
+    for (const [stepKey, val] of Object.entries(rawSwatches as Record<string, unknown>)) {
+      const stepNum = Number(stepKey);
+      const rawHex =
+        typeof val === 'string'
+          ? val.trim()
+          : val && typeof val === 'object' && typeof (val as { hex?: unknown }).hex === 'string'
+            ? ((val as { hex: string }).hex).trim()
+            : '';
+      if (!Number.isFinite(stepNum) || !rawHex) continue;
+      try {
+        const hex = normalizeColorToHex(rawHex);
+        const oklch = hexToOklch(hex);
+        parsed.push({
+          step: Math.round(stepNum),
+          hex,
+          oklch,
+          cssOklch: formatCssOklch(oklch),
+        });
+      } catch {
+        // Skip malformed swatch entry.
+      }
+    }
+    if (parsed.length > 0) {
+      return parsed.sort((a, b) => a.step - b.step);
+    }
+  }
+  return generateColorRamp(fallbackSeed);
+}
+
+export function normalizePaletteArtifactPayload(
+  rawInput: unknown,
+): PaletteArtifactPayload {
+  const raw =
+    rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput)
+      ? (rawInput as Record<string, unknown>)
+      : {};
+
+  const ramps: PaletteColorRamp[] = [];
+  const pushNormalizedRamp = (item: Record<string, unknown>, fallbackId: string) => {
+    const id =
+      (typeof item.id === 'string' && item.id.trim()) ||
+      fallbackId;
+    const name =
+      (typeof item.name === 'string' && item.name.trim()) ||
+      id.charAt(0).toUpperCase() + id.slice(1);
+    const rawSwatches = item.swatches ?? item.steps ?? item.scale;
+    let seedHex = '#2563eb';
+    if (typeof item.seed === 'string' && item.seed.trim()) {
+      try {
+        seedHex = normalizeColorToHex(item.seed);
+      } catch {
+        seedHex = '#2563eb';
+      }
+    }
+    const swatches = normalizeRampSwatchesArray(rawSwatches, seedHex);
+    const midHex = swatches.find((s) => s.step === 500)?.hex ?? swatches[0]?.hex;
+    if ((!item.seed || typeof item.seed !== 'string') && midHex) {
+      seedHex = midHex;
+    }
+    const role =
+      item.role === 'primary' ||
+      item.role === 'secondary' ||
+      item.role === 'neutral' ||
+      item.role === 'semantic' ||
+      item.role === 'custom'
+        ? item.role
+        : id === 'primary'
+          ? 'primary'
+          : id === 'neutral'
+            ? 'neutral'
+            : 'custom';
+    ramps.push({ id, name, role, seed: seedHex, swatches });
+  };
+
+  if (Array.isArray(raw.ramps)) {
+    raw.ramps.forEach((item, idx) => {
+      if (item && typeof item === 'object' && !Array.isArray(item)) {
+        pushNormalizedRamp(item as Record<string, unknown>, `ramp-${idx + 1}`);
+      }
+    });
+  } else if (raw.ramps && typeof raw.ramps === 'object') {
+    for (const [k, val] of Object.entries(raw.ramps as Record<string, unknown>)) {
+      if (val && typeof val === 'object' && !Array.isArray(val)) {
+        pushNormalizedRamp(val as Record<string, unknown>, k);
+      }
+    }
+  } else if (raw.ramps === undefined) {
+    return createDefaultPalettePayload();
+  }
+
+  const derived = deriveSemanticThemesFromRamps(
+    ramps.length > 0 ? ramps : createDefaultPalettePayload().ramps,
+  );
+  // Prefer `semanticTokens` when `semantic` was merely spread from default or absent, or merge explicit keys:
+  const explicitSemantic =
+    raw.semanticTokens && typeof raw.semanticTokens === 'object'
+      ? (raw.semanticTokens as Record<string, unknown>)
+      : raw.semantic && typeof raw.semantic === 'object'
+        ? (raw.semantic as Record<string, unknown>)
+        : null;
+  const secondarySemantic =
+    raw.semantic && typeof raw.semantic === 'object' && explicitSemantic !== raw.semantic
+      ? (raw.semantic as Record<string, unknown>)
+      : null;
+
+  const resolveThemeMap = (theme: 'light' | 'dark') => {
+    const base = { ...derived[theme] };
+    for (const src of [secondarySemantic, explicitSemantic]) {
+      const sub = src && typeof src[theme] === 'object' ? (src[theme] as Record<string, unknown>) : null;
+      if (!sub) continue;
+      for (const key of SEMANTIC_TOKEN_KEYS) {
+        if (typeof sub[key] === 'string' && (sub[key] as string).trim()) {
+          try {
+            base[key] = normalizeColorToHex(sub[key] as string);
+          } catch {
+            // Keep valid fallback hex.
+          }
+        }
+      }
+    }
+    return base;
+  };
+
+  const customTokens: Record<string, { light: string; dark?: string }> = {};
+  if (raw.customTokens && typeof raw.customTokens === 'object' && !Array.isArray(raw.customTokens)) {
+    for (const [k, v] of Object.entries(raw.customTokens as Record<string, unknown>)) {
+      if (v && typeof v === 'object' && typeof (v as { light?: unknown }).light === 'string') {
+        const rec = v as { light: string; dark?: unknown };
+        customTokens[k] = {
+          light: rec.light,
+          ...(typeof rec.dark === 'string' ? { dark: rec.dark } : {}),
+        };
+      }
+    }
+  }
+
+  return {
+    schemaVersion: 1,
+    ramps,
+    semantic: {
+      light: resolveThemeMap('light'),
+      dark: resolveThemeMap('dark'),
+    },
+    ...(Object.keys(customTokens).length > 0 ? { customTokens } : {}),
+    revision:
+      typeof raw.revision === 'number' && Number.isFinite(raw.revision)
+        ? Math.max(0, Math.floor(raw.revision))
+        : 0,
+  };
+}
+
 function pickRampHex(ramp: PaletteColorRamp | undefined, step: number, fallback: string): string {
-  return ramp?.swatches.find((s) => s.step === step)?.hex ?? fallback;
+  if (!ramp) return fallback;
+  const swatches = Array.isArray(ramp.swatches)
+    ? ramp.swatches
+    : normalizeRampSwatchesArray((ramp as unknown as { swatches?: unknown }).swatches, ramp.seed);
+  return swatches.find((s) => s.step === step)?.hex ?? fallback;
 }
 
 export function deriveSemanticThemesFromRamps(ramps: PaletteColorRamp[]): PaletteThemes {

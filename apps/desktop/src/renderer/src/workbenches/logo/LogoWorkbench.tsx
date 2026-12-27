@@ -90,13 +90,22 @@ export const LogoWorkbench: React.FC<CustomWorkbenchProps> = ({
     }
   };
 
+  const isVariantLocked = (lockup: LogoLockupKind, colorway: LogoColorwayKind): boolean => {
+    const key = makeLogoCellKey(lockup, colorway);
+    return (
+      lockedItems.has(key) ||
+      lockedItems.has(lockup) ||
+      lockedItems.has(`${lockup}/${colorway}`)
+    );
+  };
+
   const handleUploadCellSvg = async (
     lockup: LogoLockupKind,
     colorway: LogoColorwayKind,
     file: File,
   ) => {
     const key = makeLogoCellKey(lockup, colorway);
-    if (locked || lockedItems.has(key)) return;
+    if (locked || isVariantLocked(lockup, colorway)) return;
 
     await runGuarded(async () => {
       const rawSvg = await readFileAsText(file);
@@ -105,31 +114,12 @@ export const LogoWorkbench: React.FC<CustomWorkbenchProps> = ({
         throw new Error('Selected file does not contain valid <svg> markup.');
       }
 
-      try {
-        await onInvokeDomainOp('logo-ops', {
-          op: 'import-svg',
-          lockup,
-          colorway,
-          svg: cleanSvg,
-        });
-      } catch {
-        const nextPayload: NormalizedLogoPayload = {
-          ...payload,
-          revision: payload.revision + 1,
-          populatedCount: payload.populatedCount + (payload.cells[key]?.svg ? 0 : 1),
-          cells: {
-            ...payload.cells,
-            [key]: {
-              key,
-              lockup,
-              colorway,
-              svg: cleanSvg,
-              versionId: `${key}-v${payload.revision + 1}`,
-            },
-          },
-        };
-        await onSavePayload(serializeLogoPayload(nextPayload), buildLogoSummary(nextPayload));
-      }
+      await onInvokeDomainOp('logo-ops', {
+        op: 'import-svg',
+        lockup,
+        colorway,
+        svg: cleanSvg,
+      });
 
       setSelectedCellKey(key);
       setForceShowMatrix(true);
@@ -139,35 +129,16 @@ export const LogoWorkbench: React.FC<CustomWorkbenchProps> = ({
 
   const handleSelectCandidate = async (candidate: NormalizedLogoCandidate) => {
     const key = makeLogoCellKey(candidate.lockup, candidate.colorway);
-    if (locked || lockedItems.has(key)) return;
+    if (locked || isVariantLocked(candidate.lockup, candidate.colorway)) return;
 
     await runGuarded(async () => {
-      try {
-        await onInvokeDomainOp('logo-ops', {
-          op: 'select',
-          lockup: candidate.lockup,
-          colorway: candidate.colorway,
-          versionId: candidate.versionId,
-          expectedRevision: payload.revision,
-        });
-      } catch {
-        const nextPayload: NormalizedLogoPayload = {
-          ...payload,
-          revision: payload.revision + 1,
-          candidates: payload.candidates.filter((c) => c.versionId !== candidate.versionId),
-          cells: {
-            ...payload.cells,
-            [key]: {
-              key,
-              lockup: candidate.lockup,
-              colorway: candidate.colorway,
-              svg: candidate.svg,
-              versionId: candidate.versionId,
-            },
-          },
-        };
-        await onSavePayload(serializeLogoPayload(nextPayload), buildLogoSummary(nextPayload));
-      }
+      await onInvokeDomainOp('logo-ops', {
+        op: 'select',
+        lockup: candidate.lockup,
+        colorway: candidate.colorway,
+        versionId: candidate.versionId,
+        expectedRevision: payload.revision,
+      });
       setSelectedCellKey(key);
       onNotify?.(wt('wb.logo.selectedToast', { lockup: candidate.lockup }));
     });

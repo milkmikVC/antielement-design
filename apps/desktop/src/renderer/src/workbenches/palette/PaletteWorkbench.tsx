@@ -14,7 +14,7 @@ import {
   type CustomWorkbenchProps,
 } from '../sharedWorkbenchTypes';
 import { useWorkbenchText } from '../workbenchMessages';
-import { generateClientColorRamp } from './paletteColorMath';
+import { generateClientColorRamp, RAMP_STEPS } from './paletteColorMath';
 import {
   buildPaletteStarterPrompt,
   buildPaletteSummary,
@@ -110,34 +110,32 @@ export const PaletteWorkbench: React.FC<CustomWorkbenchProps> = ({
     });
   };
 
-  const handleRegenerateRamp = async (rampId: string, seedHex: string) => {
-    if (locked || lockedItems.has(`ramp:${rampId}`)) return;
-    await runGuarded(async () => {
-      let swatches: Record<string, string> | null = null;
-      try {
-        const res = await onInvokeDomainOp('palette-ops', {
-          op: 'generate-ramp',
-          rampId,
-          seed: seedHex,
-        });
-        if (isRecord(res) && isRecord(res.swatches)) {
-          const parsed: Record<string, string> = {};
-          for (const [k, v] of Object.entries(res.swatches)) {
-            if (typeof v === 'string') parsed[k] = v;
-          }
-          if (Object.keys(parsed).length > 0) {
-            swatches = parsed;
-          }
-        } else if (isRecord(res) && (Array.isArray(res.ramps) || isRecord(res.payload))) {
-          const rampObj = payload.ramps.find((r) => r.id === rampId);
-          onNotify?.(wt('wb.palette.rampGeneratedToast', { name: rampObj?.name ?? rampId }));
-          return;
-        }
-      } catch {
-        // Fall back to deterministic client OKLCH generator
-      }
+  const isRampLocked = (rampId: string): boolean =>
+    lockedItems.has(rampId) ||
+    lockedItems.has(`ramp:${rampId}`) ||
+    RAMP_STEPS.some(
+      (s) =>
+        lockedItems.has(`${rampId}.${s}`) ||
+        lockedItems.has(`${rampId}-${s}`) ||
+        lockedItems.has(`${rampId}:${s}`),
+    );
 
-      const nextSwatches = swatches ?? generateClientColorRamp(seedHex);
+  const handleRegenerateRamp = async (rampId: string, seedHex: string) => {
+    if (locked || isRampLocked(rampId)) return;
+    await runGuarded(async () => {
+      const rampObj = payload.ramps.find((r) => r.id === rampId);
+      const res = await onInvokeDomainOp('palette-ops', {
+        op: 'generate-ramp',
+        rampId,
+        name: rampObj?.name ?? rampId,
+        role: rampObj?.role,
+        seed: seedHex,
+      });
+      if (isRecord(res) && (isRecord(res.payload) || isRecord(res.ramp) || Array.isArray(res.ramps))) {
+        onNotify?.(wt('wb.palette.rampGeneratedToast', { name: rampObj?.name ?? rampId }));
+        return;
+      }
+      const nextSwatches = generateClientColorRamp(seedHex);
       const nextRamps = payload.ramps.map((r) =>
         r.id === rampId ? { ...r, seed: seedHex, swatches: nextSwatches } : r,
       );
@@ -147,7 +145,6 @@ export const PaletteWorkbench: React.FC<CustomWorkbenchProps> = ({
         hasExplicitContent: true,
       };
       await commitNormalizedPayload(nextPayload);
-      const rampObj = nextRamps.find((r) => r.id === rampId);
       onNotify?.(wt('wb.palette.rampGeneratedToast', { name: rampObj?.name ?? rampId }));
     });
   };
@@ -188,7 +185,14 @@ export const PaletteWorkbench: React.FC<CustomWorkbenchProps> = ({
     tokenKey: SemanticTokenKey,
     hex: string,
   ) => {
-    if (locked || lockedItems.has(`semantic.${theme}.${tokenKey}`)) return;
+    if (
+      locked ||
+      lockedItems.has(tokenKey) ||
+      lockedItems.has(`semantic.${theme}.${tokenKey}`) ||
+      lockedItems.has(`${theme}:${tokenKey}`)
+    ) {
+      return;
+    }
     await runGuarded(async () => {
       const nextPayload: NormalizedPalettePayload = {
         ...payload,
@@ -218,17 +222,11 @@ export const PaletteWorkbench: React.FC<CustomWorkbenchProps> = ({
 
     await runGuarded(async () => {
       const text = await readFileAsText(target);
-      try {
-        await onInvokeDomainOp('palette-ops', {
-          op: 'import-tokens',
-          fileName: target.name,
-          content: text,
-        });
-      } catch {
-        const parsedRaw = parseImportedPaletteText(text, payload);
-        const normalized = normalizePalettePayload(parsedRaw);
-        await onSavePayload(parsedRaw, buildPaletteSummary(normalized));
-      }
+      await onInvokeDomainOp('palette-ops', {
+        op: 'import-tokens',
+        fileName: target.name,
+        content: text,
+      });
       onNotify?.(wt('wb.palette.importedToast'));
     });
   };

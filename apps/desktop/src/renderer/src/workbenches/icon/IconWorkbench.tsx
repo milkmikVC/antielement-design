@@ -137,34 +137,10 @@ export const IconWorkbench: React.FC<CustomWorkbenchProps> = ({
         throw new Error('No valid <svg> vector files found.');
       }
 
-      try {
-        await onInvokeDomainOp('icon-ops', {
-          op: 'import-svgs',
-          icons: imported,
-        });
-      } catch {
-        const nextIconsMap: Record<string, unknown> = {
-          ...(typeof payload.raw.icons === 'object' && payload.raw.icons && !Array.isArray(payload.raw.icons)
-            ? (payload.raw.icons as Record<string, unknown>)
-            : {}),
-        };
-        for (const entry of imported) {
-          nextIconsMap[entry.name] = {
-            name: entry.name,
-            style: payload.style,
-            svg: entry.svg,
-            current: `${entry.name}-v${payload.revision + 1}`,
-          };
-        }
-        const nextRaw: Record<string, unknown> = {
-          ...payload.raw,
-          style: payload.style,
-          revision: payload.revision + 1,
-          icons: nextIconsMap,
-        };
-        const normalizedNext = normalizeIconPayload(nextRaw);
-        await onSavePayload(nextRaw, buildIconSummary(normalizedNext));
-      }
+      await onInvokeDomainOp('icon-ops', {
+        op: 'import-svgs',
+        icons: imported,
+      });
 
       if (imported[0]) {
         setSelectedIconName(imported[0].name);

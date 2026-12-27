@@ -114,6 +114,52 @@ function extractViewBox(svg: string): string {
   return /\bviewBox="([^"]+)"/i.exec(svg)?.[1] ?? '0 0 512 512';
 }
 
+function normalizeLogoPayloadVariants(payload: LogoArtifactPayload): LogoArtifactPayload {
+  const raw = payload as unknown as Record<string, unknown>;
+  const variants: LogoArtifactPayload['variants'] =
+    payload.variants && typeof payload.variants === 'object' && !Array.isArray(payload.variants)
+      ? { ...payload.variants }
+      : {};
+
+  const rawLockups = raw.lockups;
+  if (rawLockups && typeof rawLockups === 'object' && !Array.isArray(rawLockups)) {
+    for (const [lKey, lVal] of Object.entries(rawLockups as Record<string, unknown>)) {
+      if (!(LOGO_LOCKUPS as readonly string[]).includes(lKey.toLowerCase())) continue;
+      const lockup = lKey.toLowerCase() as LogoLockup;
+      const row = (variants[lockup] = { ...(variants[lockup] ?? {}) });
+      if (typeof lVal === 'string' && lVal.trim() && !row.full?.svg) {
+        const clean = sanitizeAndValidateSvg(lVal, `Logo (${lockup}/full)`);
+        row.full = { current: `${lockup}:full-inline`, history: [], svg: clean };
+      } else if (lVal && typeof lVal === 'object' && !Array.isArray(lVal)) {
+        for (const [cKey, cVal] of Object.entries(lVal as Record<string, unknown>)) {
+          if (!(LOGO_COLORWAYS as readonly string[]).includes(cKey.toLowerCase())) continue;
+          const cw = cKey.toLowerCase() as LogoColorway;
+          if (row[cw]?.svg) continue;
+          const svgRaw =
+            typeof cVal === 'string'
+              ? cVal
+              : cVal && typeof cVal === 'object' && typeof (cVal as { svg?: unknown }).svg === 'string'
+                ? (cVal as { svg: string }).svg
+                : '';
+          if (svgRaw.trim()) {
+            const clean = sanitizeAndValidateSvg(svgRaw, `Logo (${lockup}/${cw})`);
+            const verId =
+              cVal && typeof cVal === 'object' && typeof (cVal as { versionId?: unknown }).versionId === 'string'
+                ? (cVal as { versionId: string }).versionId
+                : `${lockup}:${cw}-inline`;
+            row[cw] = { current: verId, history: [verId], svg: clean };
+          }
+        }
+      }
+    }
+  }
+  payload.variants = variants;
+  if (!Array.isArray(payload.candidates)) {
+    payload.candidates = [];
+  }
+  return payload;
+}
+
 export async function handleLogoArtifactOp(
   projectId: string,
   artifactId: string,
@@ -135,12 +181,14 @@ export async function handleLogoArtifactOp(
       createIfMissing: !isReadOrSyncOnly,
     });
     const artifactDir = getArtifactDir(projectId, artifactId, homeDir);
-    const payload = await readDomainPayloadOrDefault(
-      projectId,
-      artifactId,
-      'logo',
-      () => createDefaultLogoPayload(manifestCtx.meta.title),
-      homeDir,
+    const payload = normalizeLogoPayloadVariants(
+      await readDomainPayloadOrDefault(
+        projectId,
+        artifactId,
+        'logo',
+        () => createDefaultLogoPayload(manifestCtx.meta.title),
+        homeDir,
+      ),
     );
 
     switch (resolvedOp) {
