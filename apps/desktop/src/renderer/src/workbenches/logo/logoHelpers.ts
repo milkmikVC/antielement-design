@@ -177,9 +177,10 @@ export function normalizeLogoPayload(
     }
   };
 
-  // Support nested `lockups[lockup][colorway]`
-  if (isRecord(raw.lockups)) {
-    for (const [lKey, lVal] of Object.entries(raw.lockups)) {
+  // Support nested `variants[lockup][colorway]` (daemon LogoArtifactPayload) and `lockups[lockup][colorway]`
+  for (const nestedMap of [raw.variants, raw.lockups]) {
+    if (!isRecord(nestedMap)) continue;
+    for (const [lKey, lVal] of Object.entries(nestedMap)) {
       const lockup = normalizeLockupName(lKey);
       if (!lockup) continue;
       if (typeof lVal === 'string') {
@@ -280,8 +281,14 @@ export function pickBestMockupSvg(
 
 export function serializeLogoPayload(payload: NormalizedLogoPayload): Record<string, unknown> {
   const lockupsObj: Record<string, Record<string, unknown>> = {};
+  const variantsObj: Record<string, Record<string, unknown>> = {};
+  const prevVariants = isRecord(payload.raw.variants) ? payload.raw.variants : {};
+
   for (const lockup of LOGO_LOCKUPS) {
     const cwMap: Record<string, unknown> = {};
+    const varCwMap: Record<string, unknown> = {};
+    const prevRow = isRecord(prevVariants[lockup]) ? prevVariants[lockup] : {};
+
     for (const colorway of LOGO_COLORWAYS) {
       const cell = payload.cells[makeLogoCellKey(lockup, colorway)];
       if (cell?.svg) {
@@ -289,10 +296,22 @@ export function serializeLogoPayload(payload: NormalizedLogoPayload): Record<str
           svg: cell.svg,
           ...(cell.versionId ? { versionId: cell.versionId } : {}),
         };
+        const prevCell = isRecord(prevRow[colorway]) ? prevRow[colorway] : {};
+        const prevHist = Array.isArray(prevCell.history)
+          ? prevCell.history.filter((h): h is string => typeof h === 'string')
+          : [];
+        const currentId = cell.versionId ?? `${lockup}:${colorway}-v${payload.revision}`;
+        varCwMap[colorway] = {
+          ...prevCell,
+          current: currentId,
+          history: prevHist.includes(currentId) ? prevHist : [...prevHist, currentId],
+          svg: cell.svg,
+        };
       }
     }
     if (Object.keys(cwMap).length > 0) {
       lockupsObj[lockup] = cwMap;
+      variantsObj[lockup] = varCwMap;
     }
   }
 
@@ -301,6 +320,7 @@ export function serializeLogoPayload(payload: NormalizedLogoPayload): Record<str
     brandName: payload.brandName,
     revision: payload.revision,
     clearspaceRatio: payload.clearspaceRatio,
+    variants: variantsObj,
     lockups: lockupsObj,
   };
 }

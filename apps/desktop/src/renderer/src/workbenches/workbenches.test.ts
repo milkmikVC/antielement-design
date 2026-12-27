@@ -63,6 +63,8 @@ import {
   serializeLogoPayload,
 } from './logo/logoHelpers';
 import { LogoWorkbench } from './logo/LogoWorkbench';
+import { getWorkbenchComponent, getWorkbenchDescriptor } from './registry';
+import { createStarterTypedPayload } from './types';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -548,5 +550,75 @@ describe('workbenches file-size and desktop-overlay guardrails', () => {
         }
       });
     }
+  });
+
+  it('registers all 4 real custom workbenches in WorkbenchRegistry and round-trips daemon payload formats', () => {
+    expect(getWorkbenchDescriptor('icon')).toMatchObject({
+      isRegistered: true,
+      Component: IconWorkbench,
+    });
+    expect(getWorkbenchDescriptor('font')).toMatchObject({
+      isRegistered: true,
+      Component: FontWorkbench,
+    });
+    expect(getWorkbenchDescriptor('palette')).toMatchObject({
+      isRegistered: true,
+      Component: PaletteWorkbench,
+    });
+    expect(getWorkbenchDescriptor('logo')).toMatchObject({
+      isRegistered: true,
+      Component: LogoWorkbench,
+    });
+    expect(getWorkbenchComponent('icon')).toBe(IconWorkbench);
+
+    // Starter palette payload has array ramps (compatible with daemon paletteArtifactService) and empty starter UI
+    const starterPal = createStarterTypedPayload('palette', 'Brand Palette');
+    expect(Array.isArray(starterPal.payload.ramps)).toBe(true);
+    expect(normalizePalettePayload(starterPal.payload).hasExplicitContent).toBe(false);
+
+    // Daemon-shaped PaletteArtifactPayload (swatches array + semantic) round-trips cleanly
+    const daemonPaletteNorm = normalizePalettePayload({
+      schemaVersion: 1,
+      ramps: [
+        {
+          id: 'primary',
+          name: 'Primary',
+          role: 'primary',
+          seed: '#2563eb',
+          swatches: [
+            { step: 50, hex: '#eff6ff' },
+            { step: 500, hex: '#2563eb' },
+            { step: 950, hex: '#172554' },
+          ],
+        },
+      ],
+      semantic: {
+        light: { ...DEFAULT_LIGHT_SEMANTIC, accent: '#2563eb' },
+        dark: { ...DEFAULT_DARK_SEMANTIC, accent: '#60a5fa' },
+      },
+    });
+    expect(daemonPaletteNorm.ramps[0]?.swatches['500']).toBe('#2563eb');
+    expect(daemonPaletteNorm.semanticTokens.light.accent).toBe('#2563eb');
+
+    // Daemon-shaped LogoArtifactPayload (nested variants[lockup][colorway]) round-trips cleanly
+    const daemonLogoNorm = normalizeLogoPayload({
+      schemaVersion: 1,
+      brandName: 'Vibit',
+      revision: 3,
+      clearspaceRatio: 0.3,
+      variants: {
+        mark: {
+          full: {
+            current: 'ver-uuid-1',
+            history: ['ver-uuid-1'],
+            svg: '<svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="24" fill="#c86446"/></svg>',
+          },
+        },
+      },
+    });
+    expect(daemonLogoNorm.populatedCount).toBe(1);
+    expect(daemonLogoNorm.cells['mark:full']?.svg).toContain('<circle');
+    const reserializedLogo = serializeLogoPayload(daemonLogoNorm);
+    expect(reserializedLogo).toHaveProperty('variants.mark.full.current', 'ver-uuid-1');
   });
 });

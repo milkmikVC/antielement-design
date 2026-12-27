@@ -148,10 +148,11 @@
   - **健康与项目**：`get_daemon_status`、`list_projects`、`create_project`、`update_project`、`get_project_state`、`get_active_artifact`
   - **多态 Artifact 读写、分层引用与原子生命周期**：`get_artifact`（返回 `meta.kind`、`meta.refs`、`meta.summary`、HTML 类的 `html`/`editModeDefaults`/`styleOverrides` 或非 HTML 类的结构化 `payload`、以及含 `items[]` 的 `locks`）、`upsert_artifact`（仅限 `design` | `design-system`）、`upsert_typed_artifact`（读写 `palette` | `font` | `icon` | `logo` 的 `<kind>-artifact.json`、`summary` 与 `refs`）、`update_artifact_refs`（O(1) Tier DAG 校验与绑定更新）、`duplicate_artifact`（整目录/压缩包原子克隆并保留出向 `refs`）、`move_artifact`（双项目排序锁原子迁移，带引用时 `409` 拦截）、`patch_artifact_frame`、`patch_artifact_element`、`patch_artifact_editmode`、`delete_artifact`（全量活跃+归档反向引用保护）、`open_artifact`（聚焦已打开标签或新开多态工作台标签，不重置当前活跃视口）、`set_canvas_activity`
   - **按需设计系统（Opt-In）**：`get_design_system`、`upsert_design_system`、`get_design_system_package`、`get_design_system_file`、`upsert_design_system_package`
-  - **基础资产工坊（色板 / 字体 / 图标 / 标志）**：
-    - 字体系统与 `font` 工坊：`list_fonts`、`inject_fonts`、`remove_font`、`prepare_font_grid`、`compile_font_from_grid` 及 `font` Artifact 标本/导入/导出操作
-    - 图标集与 `icon` 工坊：`list_project_icons`、`prepare_icon_grid`、`compile_icon_grid`、`select_project_icons`、`apply_artifact_icons`、`export_project_icons` 及 `icon` Artifact 候选选版、SVG 批量导入与 `@alias/name` 原子同步操作
-    - 色板 `palette` 与标志 `logo` 工坊：OKLCH 色阶生成、CSS/`@theme` 导入导出、WCAG/APCA 对比度计算；高分辨率标志网格准备/多色矢量化编译、Lockup × Colorway 选版、`@alias/lockup` 画布原子同步与 Brand Kit ZIP 导出
+  - **基础资产工坊（色板 / 字体 / 图标 / 标志）与关联资产解析**：
+    - 关联资产解析：`get_artifact_linked_assets`（解析 `Direct > Transitive DS > Built-in` 有效引用包、色板 CSS 变量、`@font-face` 与 `outdatedRefs`）
+    - 字体系统与 `font` 工坊：`list_fonts`、`inject_fonts`、`remove_font`、`prepare_font_grid`、`compile_font_from_grid`、`font_artifact_op`（`prepare` / `compile` / `import-file` / `update-specimen` / `export` / `get`）
+    - 图标集与 `icon` 工坊：`list_project_icons`、`prepare_icon_grid`、`compile_icon_grid`、`select_project_icons`、`apply_artifact_icons`、`export_project_icons`、`icon_artifact_op`（`prepare` / `compile` / `select` / `import-svgs` / `import-legacy` / `sync-canvas` / `export` / `list`）
+    - 色板 `palette` 与标志 `logo` 工坊：`palette_artifact_op`（`generate-ramp` / `import-tokens` / `contrast` / `export` / `get`）、`logo_artifact_op`（`prepare` / `compile` / `select` / `import-svg` / `sync-canvas` / `export-brand-kit` / `get`）
   - **现有 UI 1:1 捕获与手术式局部改造**：`capture_live_page`、`inspect_artifact_outline`、`patch_artifact_element`
   - **导入、批注与侧栏联动**：`import_claude_bundle`、`list_comments`、`resolve_comment`、`open_studio_pane`
 - **App 专用工具（2 个，`_meta.ui.visibility: ["app"]`）**：`app_get_studio_state`、`app_update_comment_status`
@@ -187,6 +188,7 @@ Daemon 默认绑定 `127.0.0.1:47821`（冲突顺延 `47822..47841`，兜底 OS 
   - `PATCH /api/projects/:projectId/artifacts/:artifactId/refs`（执行 O(1) `ARTIFACT_KIND_TIER` 无环、同项目存在性、基数上限与唯一 `alias` 校验，违规返回 `400 INVALID_ARTIFACT_REFERENCE`）
   - `GET /api/projects/:projectId/artifacts/:artifactId/linked-assets`（返回按 `Direct > Transitive DS` 合成的动态色板/字体样式包与 `outdatedRefs`）
   - `POST /api/projects/:projectId/artifacts/:artifactId/{icon-ops,font-ops,palette-ops,logo-ops}`（四类非网页产物的网格准备、编译、选版、导入、画布原子同步与 ZIP/Brand Kit 导出）
+  - `GET /api/projects/:projectId/artifacts/:artifactId/files/:fileName`（带安全文件名校验与 `Access-Control-Allow-Origin: *` 的产物内嵌字体/资产二进制服务，兼容沙箱 `Origin: null` `@font-face` 加载）
   - `POST /api/projects/:projectId/artifacts/:artifactId/duplicate`（整目录或 `.zip` 归档原子克隆，重写 `comments.json` `artifactId` 并保留出向 `refs`）
   - `POST /api/projects/:projectId/artifacts/:artifactId/move`（按排序后 `[sourceProjectId, targetProjectId]` 加双项目锁；存在出向或入向引用时返回 `409 ARTIFACT_HAS_REFERENCES`，否则完整迁移全部子目录）
   - `POST /api/projects/:projectId/artifacts/:artifactId/archive` / `unarchive`（删除原目录前对称前置校验 `256 MiB` 与 `2000` 文件上限；`delete` 与 `archive` 均全量扫描活跃及已归档产物的入向 `refs`，被引用时返回 `409 ARTIFACT_REFERENCED_BY_OTHERS`）

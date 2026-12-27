@@ -1,106 +1,27 @@
 import type {
-  ArtifactDetail,
+  ArtifactKind,
   ArtifactLocks,
+  ArtifactRef,
+  ArtifactSummary,
   CommentAnchor as BaseCommentAnchor,
+  CommentAnchorKind,
   CommentItem,
-  ProjectManifest,
 } from '@antielement/shared';
+import type { CustomWorkbenchProps } from './types';
 
-export type ExtendedArtifactKind =
-  | 'design'
-  | 'design-system'
-  | 'icon'
-  | 'font'
-  | 'palette'
-  | 'logo';
+export type { ArtifactRef, ArtifactSummary, CustomWorkbenchProps };
+
+export type ExtendedArtifactKind = ArtifactKind;
 
 export type WorkbenchDomain = 'icon-ops' | 'font-ops' | 'palette-ops' | 'logo-ops';
 
-export type WorkbenchCommentKind =
-  | 'element'
-  | 'glyph'
-  | 'icon'
-  | 'swatch'
-  | 'logo-variant';
+export type WorkbenchCommentKind = CommentAnchorKind;
 
-export interface ExtendedCommentAnchor extends BaseCommentAnchor {
-  kind?: WorkbenchCommentKind;
-  itemKey?: string;
-  variantKey?: string;
-  label?: string;
-}
+export type ExtendedCommentAnchor = BaseCommentAnchor;
 
-export interface ArtifactRef {
-  artifactId: string;
-  kind: ExtendedArtifactKind;
-  alias: string;
-  lastSyncedRevision?: number;
-}
+export type ExtendedArtifactLocks = ArtifactLocks;
 
-export type ArtifactSummary =
-  | {
-      kind: 'icon';
-      style: string;
-      count: number;
-      revision: number;
-      pendingCandidates?: number;
-      previewSvgs?: string[];
-    }
-  | {
-      kind: 'font';
-      family: string;
-      styles: string[];
-      glyphCount: number;
-      sampleText?: string;
-    }
-  | {
-      kind: 'palette';
-      primaryColors: string[];
-      tokenCount: number;
-      hasDarkTheme?: boolean;
-    }
-  | {
-      kind: 'logo';
-      lockups: string[];
-      colorways: string[];
-      primarySvg?: string;
-      revision: number;
-    };
-
-export type ExtendedArtifactLocks = ArtifactLocks & {
-  items?: string[];
-};
-
-export interface ExtendedCommentItem extends Omit<CommentItem, 'anchor'> {
-  anchor: ExtendedCommentAnchor;
-}
-
-export interface CustomWorkbenchProps {
-  project: ProjectManifest;
-  detail: ArtifactDetail & { payload?: Record<string, unknown> | null };
-  daemonBaseUrl?: string;
-  daemonSessionToken?: string;
-  locked: boolean;
-  busy?: boolean;
-  highlightedCommentId?: string | null;
-  onSavePayload: (payload: Record<string, unknown>, summary?: ArtifactSummary) => Promise<void>;
-  onInvokeDomainOp: <T = unknown>(
-    domain: 'icon-ops' | 'font-ops' | 'palette-ops' | 'logo-ops',
-    body: Record<string, unknown>,
-  ) => Promise<T>;
-  onToggleItemLock: (itemKey: string) => Promise<void>;
-  onCreateItemComment: (
-    anchor: BaseCommentAnchor & {
-      kind?: string;
-      itemKey?: string;
-      variantKey?: string;
-      label?: string;
-    },
-    body: string,
-  ) => Promise<void>;
-  onOpenCommentsDrawer?: () => void;
-  onNotify?: (message: string) => void;
-}
+export type ExtendedCommentItem = CommentItem;
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);

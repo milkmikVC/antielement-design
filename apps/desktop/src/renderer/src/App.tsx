@@ -1065,11 +1065,16 @@ export const App: React.FC = () => {
       [
         workspaceFontAssets.fontFaceCss,
         linkedAssets?.paletteCss,
-        linkedAssets?.fontFaceCss,
+        linkedAssets?.liveFontCss ?? linkedAssets?.fontFaceCss,
       ]
         .filter(Boolean)
         .join('\n'),
-    [workspaceFontAssets.fontFaceCss, linkedAssets?.paletteCss, linkedAssets?.fontFaceCss],
+    [
+      workspaceFontAssets.fontFaceCss,
+      linkedAssets?.paletteCss,
+      linkedAssets?.liveFontCss,
+      linkedAssets?.fontFaceCss,
+    ],
   );
 
   useEffect(() => {
@@ -2824,6 +2829,36 @@ export const App: React.FC = () => {
         await persistLatestHtml();
       }
       const rawHtml = latestHtmlRef.current?.html ?? artifactDetail.html;
+      const offlineLinkedCss = [
+        linkedAssets?.embeddedPaletteCss ?? linkedAssets?.paletteCss,
+        linkedAssets?.offlineFontCss ??
+          linkedAssets?.embeddedFontFaceCss ??
+          linkedAssets?.liveFontCss ??
+          linkedAssets?.fontFaceCss,
+      ]
+        .filter(Boolean)
+        .join('\n');
+      const offlineLinkedStyleHtml =
+        linkedAssets?.offlineCombinedStyleHtml ||
+        (offlineLinkedCss
+          ? `<style id="ae-linked-offline" data-ae-linked-offline="1">\n${offlineLinkedCss}\n</style>`
+          : '');
+      const injectOfflineLinkedHtml = (htmlSource: string): string => {
+        if (!offlineLinkedStyleHtml) return htmlSource;
+        const cleaned = htmlSource
+          .replace(/<style\b[^>]*\bid=["']ae-linked-palettes["'][^>]*>[\s\S]*?<\/style\s*>\s*/gi, '')
+          .replace(/<style\b[^>]*\bid=["']ae-linked-fonts["'][^>]*>[\s\S]*?<\/style\s*>\s*/gi, '')
+          .replace(/<style\b[^>]*\bid=["']ae-linked-offline["'][^>]*>[\s\S]*?<\/style\s*>\s*/gi, '');
+        const headClose = cleaned.search(/<\/head\s*>/i);
+        return headClose !== -1
+          ? `${cleaned.slice(0, headClose)}${offlineLinkedStyleHtml}\n${cleaned.slice(headClose)}`
+          : `${offlineLinkedStyleHtml}\n${cleaned}`;
+      };
+      const exportRawHtml =
+        format === 'artifact-html' || format === 'artifact-zip'
+          ? injectOfflineLinkedHtml(rawHtml)
+          : rawHtml;
+
       const baseFrames =
         frames.length > 0
           ? frames
@@ -2860,11 +2895,7 @@ export const App: React.FC = () => {
                 width: target.width,
                 height: target.height,
                 html: buildFullWindowHtml(rawHtml, target.id, builtinAssets.fontFaceCss, {
-                  workspaceFontCss: [
-                    wsAssets.fontFaceCss,
-                    linkedAssets?.embeddedPaletteCss ?? linkedAssets?.paletteCss,
-                    linkedAssets?.embeddedFontFaceCss ?? linkedAssets?.fontFaceCss,
-                  ]
+                  workspaceFontCss: [wsAssets.fontFaceCss, offlineLinkedCss]
                     .filter(Boolean)
                     .join('\n'),
                   stylesheetUrls: mergeStylesheetUrls(
@@ -2892,6 +2923,32 @@ export const App: React.FC = () => {
             ];
           }
         }
+      } else if (format === 'artifact-zip') {
+        const [wsAssets, builtinAssets] = await Promise.all([
+          buildEmbeddedWorkspaceFontAssets(workspaceFonts),
+          buildEmbeddedBuiltinFontAssetsForHtml(rawHtml),
+        ]);
+        const batchHtml = buildFullWindowHtmlBatch(
+          rawHtml,
+          baseFrames.map((f) => f.id),
+          builtinAssets.fontFaceCss,
+          {
+            workspaceFontCss: [wsAssets.fontFaceCss, offlineLinkedCss]
+              .filter(Boolean)
+              .join('\n'),
+            stylesheetUrls: mergeStylesheetUrls(
+              wsAssets.stylesheetUrls,
+              builtinAssets.stylesheetUrls,
+            ),
+          },
+        );
+        exportFrames = baseFrames.map((f) => ({
+          id: f.id,
+          title: f.title,
+          width: f.width,
+          height: f.height,
+          html: batchHtml.get(f.id) ?? '',
+        }));
       } else {
         const batchHtml = buildFullWindowHtmlBatch(
           rawHtml,
@@ -2923,7 +2980,7 @@ export const App: React.FC = () => {
           artifactId: artifactDetail.meta.id,
           artifactTitle: artifactDetail.meta.title,
           format,
-          rawHtml,
+          rawHtml: exportRawHtml,
           frames: exportFrames,
           targetFrameId: resolvedTargetId,
           locale: localeRef.current,

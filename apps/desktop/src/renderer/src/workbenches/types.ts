@@ -1,22 +1,29 @@
 import type React from 'react';
-import type {
-  ArtifactDetail,
-  ArtifactLocks,
-  ArtifactMeta,
-  CommentAnchor,
-  ProjectManifest,
+import {
+  ARTIFACT_KIND_TIER,
+  type ArtifactDetail,
+  type ArtifactKind,
+  type ArtifactLocks,
+  type ArtifactMeta,
+  type ArtifactRef,
+  type ArtifactSummary,
+  type CommentAnchor,
+  type DuplicateArtifactInput,
+  type MoveArtifactInput,
+  type ProjectManifest,
+  type TypedArtifactKind,
+  type UpsertArtifactPayloadInput,
 } from '@antielement/shared';
 
-export type ExtendedArtifactKind =
-  | 'design'
-  | 'design-system'
-  | 'icon'
-  | 'font'
-  | 'palette'
-  | 'logo';
+export { ARTIFACT_KIND_TIER, type ArtifactRef, type ArtifactSummary };
 
-export type CustomWorkbenchKind = 'icon' | 'font' | 'palette' | 'logo';
+export type IconArtifactSummary = Extract<ArtifactSummary, { kind: 'icon' }>;
+export type FontArtifactSummary = Extract<ArtifactSummary, { kind: 'font' }>;
+export type PaletteArtifactSummary = Extract<ArtifactSummary, { kind: 'palette' }>;
+export type LogoArtifactSummary = Extract<ArtifactSummary, { kind: 'logo' }>;
 
+export type ExtendedArtifactKind = ArtifactKind;
+export type CustomWorkbenchKind = TypedArtifactKind;
 export type WorkbenchDomainOp = 'icon-ops' | 'font-ops' | 'palette-ops' | 'logo-ops';
 
 export const EXTENDED_ARTIFACT_KINDS: readonly ExtendedArtifactKind[] = [
@@ -34,15 +41,6 @@ export const CUSTOM_WORKBENCH_KINDS: readonly CustomWorkbenchKind[] = [
   'palette',
   'logo',
 ] as const;
-
-export const ARTIFACT_KIND_TIER: Record<ExtendedArtifactKind, number> = {
-  palette: 0,
-  font: 1,
-  icon: 1,
-  logo: 2,
-  'design-system': 3,
-  design: 4,
-};
 
 export function normalizeArtifactKind(kind?: string | null): ExtendedArtifactKind {
   switch (kind) {
@@ -67,111 +65,44 @@ export function isHtmlCanvasKind(kind?: string | null): kind is 'design' | 'desi
   return normalized === 'design' || normalized === 'design-system';
 }
 
-export interface ArtifactRef {
-  artifactId: string;
-  kind: ExtendedArtifactKind;
-  alias: string;
-  lastSyncedRevision?: number;
-}
-
-export interface IconArtifactSummary {
-  kind: 'icon';
-  style: string;
-  count: number;
-  revision: number;
-  pendingCandidates?: number;
-  previewSvgs?: string[];
-}
-
-export interface FontArtifactSummary {
-  kind: 'font';
-  family: string;
-  styles: string[];
-  glyphCount: number;
-  sampleText?: string;
-}
-
-export interface PaletteArtifactSummary {
-  kind: 'palette';
-  primaryColors: string[];
-  tokenCount: number;
-  hasDarkTheme?: boolean;
-}
-
-export interface LogoArtifactSummary {
-  kind: 'logo';
-  lockups: string[];
-  colorways: string[];
-  primarySvg?: string;
-  revision: number;
-}
-
-export type ArtifactSummary =
-  | IconArtifactSummary
-  | FontArtifactSummary
-  | PaletteArtifactSummary
-  | LogoArtifactSummary;
-
-export type PolymorphicArtifactMeta = Omit<ArtifactMeta, 'kind'> & {
-  kind?: ExtendedArtifactKind;
-  refs?: ArtifactRef[];
-  summary?: ArtifactSummary;
-  primaryDesignSystem?: boolean;
-};
-
-export type PolymorphicArtifactLocks = ArtifactLocks & {
-  items?: string[];
-};
-
-export type PolymorphicCommentAnchor = CommentAnchor & {
-  kind?: string;
-  itemKey?: string;
-  variantKey?: string;
-  label?: string;
-};
-
-export type PolymorphicArtifactDetail = Omit<ArtifactDetail, 'meta' | 'locks'> & {
-  meta: PolymorphicArtifactMeta;
-  locks: PolymorphicArtifactLocks;
-  payload?: Record<string, unknown> | null;
-};
+export type PolymorphicArtifactMeta = ArtifactMeta;
+export type PolymorphicArtifactLocks = ArtifactLocks;
+export type PolymorphicCommentAnchor = CommentAnchor;
+export type PolymorphicArtifactDetail = ArtifactDetail;
 
 export interface OutdatedArtifactRef {
   artifactId: string;
   kind: 'icon' | 'logo';
   alias: string;
+  title?: string;
   currentRevision: number;
   lastSyncedRevision?: number;
 }
 
 export interface LinkedAssetsBundle {
+  projectId?: string;
+  artifactId?: string;
+  resolvedRefs?: ArtifactRef[];
   effectiveRefs?: ArtifactRef[];
   paletteCss?: string;
+  paletteStyleTag?: string;
+  liveFontCss?: string;
+  liveFontStyleTag?: string;
+  offlineFontCss?: string;
+  offlineCombinedStyleHtml?: string;
   fontFaceCss?: string;
   embeddedPaletteCss?: string;
   embeddedFontFaceCss?: string;
+  fonts?: Array<Record<string, unknown>>;
   outdatedRefs?: OutdatedArtifactRef[];
 }
 
-export interface DuplicateArtifactClientInput {
-  title?: string;
-  targetArtifactId?: string;
-}
+export type DuplicateArtifactClientInput = DuplicateArtifactInput;
+export type MoveArtifactClientInput = MoveArtifactInput;
 
-export interface MoveArtifactClientInput {
-  targetProjectId: string;
-  targetArtifactId?: string;
-}
-
-export interface UpsertArtifactPayloadClientInput {
-  kind?: ExtendedArtifactKind;
-  title?: string;
-  description?: string;
-  pinned?: boolean;
-  refs?: ArtifactRef[];
+export interface UpsertArtifactPayloadClientInput
+  extends Omit<UpsertArtifactPayloadInput, 'summary'> {
   summary?: ArtifactSummary;
-  payload: Record<string, unknown>;
-  expectedUpdatedAt?: string;
 }
 
 export interface CustomWorkbenchProps {
@@ -243,10 +174,10 @@ export function createStarterTypedPayload(
       return {
         payload: {
           schemaVersion: 1,
-          kind: 'icon',
           style: 'outline',
           revision: 0,
           icons: {},
+          candidates: [],
         },
         summary: {
           kind: 'icon',
@@ -259,7 +190,6 @@ export function createStarterTypedPayload(
       return {
         payload: {
           schemaVersion: 1,
-          kind: 'font',
           family: title,
           specimen: {
             sampleText: 'Aa Bb Cc 0123 永',
@@ -281,9 +211,8 @@ export function createStarterTypedPayload(
       return {
         payload: {
           schemaVersion: 1,
-          kind: 'palette',
-          ramps: {},
-          semantic: { light: {}, dark: {} },
+          ramps: [],
+          revision: 0,
         },
         summary: {
           kind: 'palette',
@@ -296,10 +225,11 @@ export function createStarterTypedPayload(
       return {
         payload: {
           schemaVersion: 1,
-          kind: 'logo',
+          brandName: title,
           revision: 0,
           clearspaceRatio: 0.25,
           variants: {},
+          candidates: [],
         },
         summary: {
           kind: 'logo',

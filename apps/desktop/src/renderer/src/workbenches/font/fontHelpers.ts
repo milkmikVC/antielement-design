@@ -200,7 +200,9 @@ export function normalizeFontPayload(
         ? { woff2File: item.woff2File.trim() }
         : typeof item.file === 'string' && item.file.trim()
           ? { woff2File: item.file.trim() }
-          : {}),
+          : typeof item.sourceFile === 'string' && item.sourceFile.trim()
+            ? { woff2File: item.sourceFile.trim() }
+            : {}),
       ...(typeof item.ttfFile === 'string' && item.ttfFile.trim()
         ? { ttfFile: item.ttfFile.trim() }
         : {}),

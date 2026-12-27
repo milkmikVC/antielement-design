@@ -1,6 +1,10 @@
 import React from 'react';
 import { Icon } from '@iconify/react';
 import { useI18n, type DesktopMessageKey } from '../i18n';
+import { FontWorkbench } from './font';
+import { IconWorkbench } from './icon';
+import { LogoWorkbench } from './logo';
+import { PaletteWorkbench } from './palette';
 import type {
   ArtifactSummary,
   CustomWorkbenchComponent,
@@ -239,7 +243,12 @@ const FALLBACK_WORKBENCHES: Record<CustomWorkbenchKind, CustomWorkbenchComponent
  * and `LogoWorkbench` can either be imported and assigned in `WORKBENCH_SLOTS`
  * or registered at startup via `registerWorkbenches(...)`.
  */
-const WORKBENCH_SLOTS: Partial<Record<CustomWorkbenchKind, CustomWorkbenchComponent>> = {};
+const WORKBENCH_SLOTS: Partial<Record<CustomWorkbenchKind, CustomWorkbenchComponent>> = {
+  icon: IconWorkbench,
+  font: FontWorkbench,
+  palette: PaletteWorkbench,
+  logo: LogoWorkbench,
+};
 
 export interface WorkbenchDescriptor {
   kind: CustomWorkbenchKind;

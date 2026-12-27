@@ -459,12 +459,15 @@ export function useWorkbenchController({
       const res = await handleInvokeWorkbenchDomainOp<{
         zipBase64?: string;
         content?: string;
+        fileName?: string;
         filename?: string;
         mimeType?: string;
       }>(visual.domainOp, { op });
       if (res && typeof res === 'object') {
         const filename =
-          res.filename || `${artifactDetail.meta.id}.${res.zipBase64 ? 'zip' : 'txt'}`;
+          res.fileName ||
+          res.filename ||
+          `${artifactDetail.meta.id}.${res.zipBase64 ? 'zip' : 'txt'}`;
         if (typeof res.zipBase64 === 'string' && res.zipBase64.length > 0) {
           const bin = atob(res.zipBase64);
           const bytes = new Uint8Array(bin.length);

@@ -87,6 +87,21 @@ function parseRole(raw: unknown, fallbackId: string): PaletteRampRole {
 
 function normalizeSwatchesRecord(rawSwatches: unknown, seed: string): Record<string, string> {
   const generated = generateClientColorRamp(seed);
+  if (Array.isArray(rawSwatches)) {
+    const result: Record<string, string> = { ...generated };
+    for (const item of rawSwatches) {
+      if (!isRecord(item)) continue;
+      const stepKey =
+        typeof item.step === 'number' || typeof item.step === 'string'
+          ? String(item.step).trim()
+          : '';
+      const clean = typeof item.hex === 'string' ? normalizeHex(item.hex) : null;
+      if (stepKey && clean) {
+        result[stepKey] = clean;
+      }
+    }
+    return result;
+  }
   if (!isRecord(rawSwatches)) {
     return generated;
   }
@@ -128,7 +143,14 @@ export function normalizePalettePayload(
       const fallbackSeedFromSwatch =
         isRecord(rawSwatches) && typeof rawSwatches['500'] === 'string'
           ? normalizeHex(rawSwatches['500'])
-          : null;
+          : Array.isArray(rawSwatches)
+            ? (() => {
+                const mid = rawSwatches.find(
+                  (sw) => isRecord(sw) && (sw.step === 500 || sw.step === '500'),
+                ) as Record<string, unknown> | undefined;
+                return typeof mid?.hex === 'string' ? normalizeHex(mid.hex) : null;
+              })()
+            : null;
       const seed =
         (typeof item.seed === 'string' && normalizeHex(item.seed)) ||
         fallbackSeedFromSwatch ||
@@ -244,6 +266,16 @@ export function createStarterPalettePayload(brandSeed = '#c86446'): Record<strin
       },
     ],
     semanticTokens: {
+      light: {
+        ...DEFAULT_LIGHT_SEMANTIC,
+        accent: primarySwatches['600'] ?? brandSeed,
+      },
+      dark: {
+        ...DEFAULT_DARK_SEMANTIC,
+        accent: primarySwatches['400'] ?? brandSeed,
+      },
+    },
+    semantic: {
       light: {
         ...DEFAULT_LIGHT_SEMANTIC,
         accent: primarySwatches['600'] ?? brandSeed,
@@ -468,6 +500,7 @@ export function serializePalettePayload(payload: NormalizedPalettePayload): Reco
       swatches: r.swatches,
     })),
     semanticTokens: payload.semanticTokens,
+    semantic: payload.semanticTokens,
   };
 }
 

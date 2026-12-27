@@ -117,9 +117,18 @@ function buildMergedPalettesCss(
   // Ordered from lowest precedence (transitive DS) to highest precedence (direct ref),
   // so direct palette variables cleanly override transitive DS variables.
   for (const { alias, payload } of orderedPalettes) {
+    const rawPayload = payload as unknown as Record<string, unknown>;
+    const semanticSrc = (
+      rawPayload.semanticTokens && typeof rawPayload.semanticTokens === 'object'
+        ? rawPayload.semanticTokens
+        : payload.semantic
+    ) as PaletteArtifactPayload['semantic'] | undefined;
+    const lightMap = semanticSrc?.light ?? payload.semantic.light;
+    const darkMap = semanticSrc?.dark ?? payload.semantic.dark;
+
     for (const key of SEMANTIC_TOKEN_KEYS) {
-      const lv = payload.semantic.light[key];
-      const dv = payload.semantic.dark[key];
+      const lv = lightMap[key] ?? payload.semantic.light[key];
+      const dv = darkMap[key] ?? payload.semantic.dark[key];
       rootDecls.set(`--color-${key}`, lv);
       rootDecls.set(`--ae-color-${key}`, lv);
       rootDecls.set(`--ae-palette-${alias}-${key}`, lv);
@@ -127,10 +136,36 @@ function buildMergedPalettesCss(
       darkDecls.set(`--ae-color-${key}`, dv);
       darkDecls.set(`--ae-palette-${alias}-${key}`, dv);
     }
-    for (const ramp of payload.ramps) {
-      for (const sw of ramp.swatches) {
-        rootDecls.set(`--color-${ramp.id}-${sw.step}`, sw.hex);
-        rootDecls.set(`--ae-palette-${alias}-${ramp.id}-${sw.step}`, sw.hex);
+    const rampsList = Array.isArray(payload.ramps) ? payload.ramps : [];
+    for (const ramp of rampsList) {
+      const rawRamp = ramp as unknown as {
+        id: string;
+        swatches?: unknown;
+        steps?: unknown;
+      };
+      const rawSwatches = rawRamp.swatches ?? rawRamp.steps;
+      if (Array.isArray(rawSwatches)) {
+        for (const sw of rawSwatches) {
+          if (sw && typeof sw === 'object' && 'step' in sw && 'hex' in sw) {
+            const step = String((sw as { step: unknown }).step);
+            const hex = String((sw as { hex: unknown }).hex);
+            rootDecls.set(`--color-${ramp.id}-${step}`, hex);
+            rootDecls.set(`--ae-palette-${alias}-${ramp.id}-${step}`, hex);
+          }
+        }
+      } else if (rawSwatches && typeof rawSwatches === 'object') {
+        for (const [step, val] of Object.entries(rawSwatches as Record<string, unknown>)) {
+          const hex =
+            typeof val === 'string'
+              ? val
+              : val && typeof val === 'object' && 'hex' in val
+                ? String((val as { hex: unknown }).hex)
+                : '';
+          if (hex) {
+            rootDecls.set(`--color-${ramp.id}-${step}`, hex);
+            rootDecls.set(`--ae-palette-${alias}-${ramp.id}-${step}`, hex);
+          }
+        }
       }
     }
     for (const [customKey, val] of Object.entries(payload.customTokens ?? {})) {
