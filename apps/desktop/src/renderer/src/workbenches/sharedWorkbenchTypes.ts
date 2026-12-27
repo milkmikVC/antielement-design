@@ -24,7 +24,7 @@ export type WorkbenchCommentKind =
   | 'logo-variant';
 
 export interface ExtendedCommentAnchor extends BaseCommentAnchor {
-  kind?: WorkbenchCommentKind | string;
+  kind?: WorkbenchCommentKind;
   itemKey?: string;
   variantKey?: string;
   label?: string;
