@@ -1,32 +1,46 @@
 ---
 name: custom-icons
 description: >-
-  Create or extend icon sets in vibit, edit one icon, propose variants,
-  apply an approved choice to an artifact, undo individual icons and export SVG or
-  transparent PNG files. Use for 图标定制、替换、统一风格、扩充和回退 in Codex and Antigravity.
+  Create, curate, and evolve first-class `kind: "icon"` (Tier 1) Artifacts and
+  project icon sets in vibit: forge multi-style icon grids, review candidates
+  with stroke-weight diagnostics, respect per-icon `locks.items`, link `@alias/name`
+  slots via `update_artifact_refs` with atomic `423`-guarded canvas sync, and
+  export SVG/PNG packs across Antigravity and Codex.
 ---
 
-# Custom icons
+# Custom Icons (`kind: "icon"` · Tier 1 Artifact & Forge)
 
-Use the connected host for image generation and the shared Studio tools for local files. Keep the user in the conversation. Resolve the project and active artifact with the design-orchestrator preflight. Read the design system and existing artifact before editing. Do not create a new project for an iteration.
+Create and maintain dedicated **`kind: "icon"` Artifacts** (opened in Desktop's native **`IconWorkbench`**) as well as backwards-compatible project icon libraries (`projects/<projectId>/icons/`), using the connected AI host for reference-grid image editing and local Studio tools for deterministic slicing, vectorization, candidate comparison, and atomic canvas sync.
 
-## Inspect and scope
+## 1. Artifact Model & Tiered References (`Tier 1`)
 
-Call `list_project_icons` with `projectId` and, when editing a canvas, `artifactId`. Keep `revision` and `updatedAt`. Inspect existing HTML and locks. Name icons consistently, e.g. `lucide:calendar`, `heroicons:bell-solid` or `custom:assistant`. An empty `<span data-ae-icon="lucide:calendar"></span>` or `i` with that attribute resolves offline on `upsert_artifact`. Set font size and color on the wrapper, and `--icon-accent` for a second color. Keep accessible names on buttons. Use separate keys when only one use of a repeated icon should change.
+- **Dedicated `kind: "icon"` Artifact**:
+  - Persists structured `icon-artifact.json` (`style`: `outline | solid | chunky | duotone | clay`, `revision`, icons map with `current`, `previous`, `history`, and pending candidate versions) plus `ArtifactSummary` (`{ kind: "icon", style, count, revision, pendingCandidates?, previewSvgs? }`) via `upsert_typed_artifact` and domain icon tools. Never call HTML-only `upsert_artifact` on an `icon` artifact (`400 UNSUPPORTED_ARTIFACT_KIND`).
+  - Non-destructive legacy compatibility: existing `projects/<projectId>/icons/` sets remain intact and can be imported into a first-class `icon` artifact without deleting legacy files.
+  - **Outbound `refs` (Tier 1 → Tier 0)**: An `icon` artifact may optionally reference **at most 1** `kind: "palette"` artifact via `update_artifact_refs` (e.g. for duotone `--icon-accent` and primary stroke tokens).
+  - **Inbound `refs` (Tier 1 → Tier 3 `design-system` / Tier 4 `design`)**: Link one or more `icon` artifacts (each with a unique `alias`, e.g. `alias: "nav"` or `"brand"`) to a `design-system` or `design` canvas via `update_artifact_refs` (`Direct Ref > Transitive DS Ref > Built-in` Lucide/Heroicons).
 
-For existing unrelated SVGs or icon libraries, identify the intended occurrences first. Convert only the requested occurrences into slots, preserving labels, sizing, controls and locked regions. Use `upsert_artifact` with its expected timestamp and the latest HTML. Never replace the entire set because one icon changed. For a color-only request on a two-layer icon, adjust the scoped CSS variable directly.
+## 2. Inspect, Scope & Respect Locks
 
-## Prepare and generate
+1. Resolve `projectId` and inspect `get_project_state` / `get_artifact` (when updating an existing `kind: "icon"` artifact) or `list_project_icons`.
+2. **Per-icon Lock Guard (`locks.items` & `meta.locked`)**:
+   - Check `meta.locked` and `locks.items` on the `icon` artifact. Never regenerate, overwrite, or re-select an icon whose `name` is listed in `locks.items` (`423 Locked`); ask the user to unlock that icon in **vibit** `IconWorkbench` first.
+3. Name icons consistently (`custom:assistant`, `lucide:calendar`, `heroicons:bell-solid`). In HTML canvases, author managed slots as empty `<span data-ae-icon="@alias/name"></span>` (or `<span data-ae-icon="lucide:calendar"></span>` for unprefixed/built-in icons), sizing via wrapper `font-size` / `color` and `--icon-accent` for duotone secondary layers. Keep accessible labels on interactive buttons.
 
-1. Call `prepare_icon_grid` with `projectId`, `style`, optional `brief` and row-major `cells`. Choose `outline`, `chunky`, `solid`, `duotone` or `clay`. Up to 16 cells, or 9 for clay. Use one style per sheet. Each cell has `name`, optional `brief` and optionally `source` for a built-in skeleton or `versionId` for a prior candidate. A new custom concept needs a brief or a source. Unused cells stay blank.
-2. Reuse the current version by default. When extending a set, include four approved examples with `reference: true`, then up to 12 editable cells. Reference cells are excluded from the returned candidates. For a single edit include a few related references and only the requested editable icon. For three calendar alternatives, repeat the calendar key with three different briefs. To refine a draft without promoting it, use its version ID.
-3. Edit the returned `gridPath` as a reference image with the returned `prompt`. Use Codex's built-in image tool or Antigravity's image generation tool in the current host. Retain square dimensions and guide lines. If the host lacks image editing, give the user the grid and prompt for a handoff and resume with the same job ID. Do not invent an image result or pass the unchanged template off as generated work.
-4. Call `compile_icon_grid` with `projectId`, `jobId` and the absolute local `imagePath` for the result. If a host returns image bytes, save them in a new local file first. Each compilation preserves prior candidates.
+## 3. Prepare & Forge Candidate Grids
 
-## Show and apply
+1. Call `set_canvas_activity` (`{ projectId, artifactId, phase: "working", message }`) when actively updating an open workbench or canvas.
+2. Call `prepare_icon_grid` (or icon artifact `prepare` op) with `projectId`, `style` (`outline`, `chunky`, `solid`, `duotone`, or `clay`), optional `brief`, and row-major `cells` (up to `16` cells, or `9` for `clay`, one style per sheet):
+   - **Extending or single-icon `/design-comments` regeneration**: Include `3–4` approved sibling icons with `reference: true` to anchor stroke weight, corner radius, and optical density, followed by only the unlocked target editable icon(s) (or `2–3` repeated cells with contrasting briefs to propose options). Reference cells are excluded from returned candidates.
+3. Edit the returned `gridPath` using the current host's reference-image generation tool (Antigravity `image-generator` or Codex image tool) with the returned `prompt`, preserving square dimensions and cell guide lines. If the active CLI session has no image-editing tool, hand `gridPath` and `prompt` cleanly to the user to resume with the same `jobId`—never fabricate or pass back an unedited template.
+4. Compile the generated image via `compile_icon_grid` (or icon artifact `compile` op) with `jobId` and local `imagePath`. Compilation stores candidate versions (plus optional `adjusted` `+addedWidth` stroke-matched variant when median stroke weight drifts `> 10%`) **without** auto-overwriting approved icons.
 
-- Show the compiled preview in chat and describe options by row from top to bottom. The generation sheet can contain extra references and has a different layout. Explain any line weight warning in the user's language before they choose. For a large mismatch, offer to regenerate just that icon against the same references. Keep an intentionally thinner or heavier design available.
-- Inspect the returned PNG and share the HTML preview. Show the relevant before and after views in chat. A row compares the input, candidate and optional heavier version on light and dark backgrounds. Check the glyph, cutouts, straight edges, accent location and actual 16/20/24 px appearance. If weight drifts, compare alternatives. Never silently promote an adjusted variant. Match the user’s choice to the one-based `option` shown in the preview. The original `cell` includes reference positions. A heavier variant shares the same option and has `addedWidth`.
-- For a preview request stop at candidates. Once the choice is clear, call `select_project_icons` with `expectedRevision` and only the requested `changes`, each containing `name` and `versionId`. For undo, use the previous field or an earlier version ID from history, or null for the built-in default. Do not edit stored files directly.
-- To update an existing canvas, call `apply_artifact_icons` with the new revision as `expectedRevision`, the reviewed artifact's `expectedUpdatedAt`, `artifactId`, `projectId` and explicit `names`. All matching managed slots in that artifact change together. Re-read the artifact and verify unrelated icons, then open it. Report selection separately if applying is blocked. Never retry a stale write without comparing the newer versions. Respect locks.
-- When asked for files, call `export_project_icons` with `projectId`, `expectedRevision` and optionally `names`. Return the local ZIP path. For an external codebase, use the project's asset conventions and modify only requested mappings, then test its actual UI. The Studio tools update vibit artifacts and the local icon library. They do not automatically edit a linked codebase.
+## 4. Candidate Review, Selection & Atomic `423`-Guarded Canvas Sync
+
+- **Present candidates clearly**: Show compiled preview comparisons (`Current` vs `Candidate Option` vs optional `Heavier +addedWidth` across `16 / 20 / 24 / 48px` on light & dark surfaces) and surface any stroke-weight warnings in the user's language before promoting a choice. Users can also review and approve candidates interactively inside Desktop **`IconWorkbench`**.
+- **Approve / Rollback (`select`)**: Once approved (or when creating a fresh greenfield set requested directly), select the chosen `versionId`s with `expectedRevision` optimistic concurrency (`409` on stale revision; `null` restores built-in default; prior `versionId` rolls back from `history`), update `icon-artifact.json` + `summary` (`previewSvgs` up to 8 icons), and call `open_artifact` (`{ projectId, artifactId }`).
+- **Inline SVG Snapshot & Atomic `423`-Guarded Canvas Sync**:
+  - Linked `design` canvases embed self-contained inline SVG snapshots inside `<span data-ae-icon="@alias/name">` at `lastSyncedRevision` so HTML canvases work 100% offline.
+  - When an upstream `icon` artifact's `revision` advances, Desktop displays an outdated-ref sync prompt (and you can apply updates via `apply_artifact_icons` / `sync-canvas` with `expectedRevision` and `expectedUpdatedAt`).
+  - **Zero partial sync on locks**: If **any** targeted `[data-ae-icon]` slot on the target `design` canvas resides inside a locked frame (`locks.frames`) or locked element (`locks.elements`), sync aborts **atomically with `423 Locked`** rather than partially mutating the canvas. Report which frame/element is locked and keep the approved icon revision safely stored in the `icon` artifact.
+- **Export**: Export approved `.svg`/`.png` packs (`icons.json` + `licenses/`) to ZIP when requested; do not mutate a linked codebase's source files unless explicitly asked.
