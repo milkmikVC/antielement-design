@@ -584,6 +584,59 @@ export function createDaemonProxy(homeDirOrOptions?: string | DaemonProxyOptions
       return data;
     },
 
+    async invokeArtifactDomainOp(
+      projectId: string,
+      artifactId: string,
+      domain: 'icon-ops' | 'font-ops' | 'palette-ops' | 'logo-ops',
+      body: Record<string, unknown>,
+    ): Promise<Record<string, unknown>> {
+      const { data } = await requestJson<Record<string, unknown>>(
+        `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/${domain}`,
+        {
+          method: 'POST',
+          body: JSON.stringify(body),
+        },
+        60000,
+      );
+      return data;
+    },
+
+    async getArtifactLinkedAssets(
+      projectId: string,
+      artifactId: string,
+      opts?: { inlineBase64?: boolean },
+    ): Promise<{
+      projectId: string;
+      artifactId: string;
+      resolvedRefs: ArtifactRef[];
+      paletteCss: string;
+      paletteStyleTag: string;
+      liveFontCss: string;
+      liveFontStyleTag: string;
+      offlineFontCss: string;
+      offlineCombinedStyleHtml: string;
+      fonts: Array<Record<string, unknown>>;
+      outdatedRefs: Array<Record<string, unknown>>;
+    }> {
+      const qs = opts?.inlineBase64 === false ? '?inlineBase64=false' : '';
+      const { data } = await requestJson<{
+        projectId: string;
+        artifactId: string;
+        resolvedRefs: ArtifactRef[];
+        paletteCss: string;
+        paletteStyleTag: string;
+        liveFontCss: string;
+        liveFontStyleTag: string;
+        offlineFontCss: string;
+        offlineCombinedStyleHtml: string;
+        fonts: Array<Record<string, unknown>>;
+        outdatedRefs: Array<Record<string, unknown>>;
+      }>(
+        `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/linked-assets${qs}`,
+      );
+      return data;
+    },
+
     async importArtifact(
       projectId: string,
       input: ImportArtifactInput,

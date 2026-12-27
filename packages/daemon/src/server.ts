@@ -61,6 +61,12 @@ import {
 } from './fontForgeService.js';
 import { importClaudeArtifact } from './importer.js';
 import {
+  executeArtifactDomainOp,
+  getArtifactLinkedAssetsBundle,
+  isDomainOpsSegment,
+  readDomainArtifactFileBinary,
+} from './store/domainOpsRouter.js';
+import {
   StoreError,
   archiveArtifact,
   captureLivePageIntoArtifact,
@@ -636,7 +642,7 @@ function isPublicCrossOriginCaptureEndpoint(method: string, pathname: string): b
       pathname === '/capture-client.js' ||
       pathname === '/capture-picker.js' ||
       pathname === '/api/projects' ||
-      /^\/api\/projects\/[^/]+\/(?:fonts|artifacts\/[^/]+\/fonts|design-system\/fonts)\/files\/[^/]+$/.test(
+      /^\/api\/projects\/[^/]+\/(?:fonts\/files|artifacts\/[^/]+\/(?:fonts\/)?files|design-system\/fonts\/files)\/[^/]+$/.test(
         pathname,
       )
     ) {
@@ -2584,6 +2590,61 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
           });
         }
         sendJson(res, 200, result);
+        return;
+      }
+
+      // /api/projects/:projectId/artifacts/:artifactId/{icon-ops,font-ops,palette-ops,logo-ops}
+      if (parts.length === 6 && parts[5] && isDomainOpsSegment(parts[5]) && method === 'POST') {
+        const domain = parts[5];
+        const body = await readJsonBody(req);
+        const result = await executeArtifactDomainOp({
+          projectId,
+          artifactId,
+          domain,
+          body,
+          mutationId,
+          homeDir,
+        });
+        for (const ev of result.broadcasts) {
+          broadcast(ev);
+        }
+        if (isMcpRequest && result.broadcasts.length > 0) {
+          setAgentActivity({
+            projectId,
+            artifactId: result.touchedArtifactId,
+            host: mcpHost,
+            phase: 'done',
+            operation: domain,
+          });
+        }
+        sendJson(res, 200, result.response);
+        return;
+      }
+
+      // /api/projects/:projectId/artifacts/:artifactId/linked-assets
+      if (parts.length === 6 && parts[5] === 'linked-assets' && method === 'GET') {
+        const inlineBase64 = url.searchParams.get('inlineBase64') !== 'false';
+        const bundle = await getArtifactLinkedAssetsBundle({
+          projectId,
+          artifactId,
+          baseUrl,
+          inlineBase64,
+          homeDir,
+        });
+        sendJson(res, 200, bundle);
+        return;
+      }
+
+      // /api/projects/:projectId/artifacts/:artifactId/files/:fileName
+      if (parts.length === 7 && parts[5] === 'files' && parts[6] && method === 'GET') {
+        const fileName = decodeSegment(parts[6]);
+        const { buffer, mimeType } = await readDomainArtifactFileBinary(
+          projectId,
+          artifactId,
+          fileName,
+          homeDir,
+        );
+        sendBinary(res, 200, buffer, mimeType);
         return;
       }
 

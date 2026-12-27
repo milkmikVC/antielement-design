@@ -14,6 +14,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import STUDIO_ICON_SVG from '../../assets/logo.svg?raw';
 import { createDaemonProxy, DaemonUnavailableError } from './daemonProxy.js';
+import { registerPolymorphicDomainTools } from './polymorphicDomainTools.js';
 
 export const STUDIO_PANE_URI = 'ui://antielement/studio-pane.html';
 export const STUDIO_PANE_MIME = 'text/html;profile=mcp-app';
@@ -1018,6 +1019,8 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
         );
       }),
   );
+
+  registerPolymorphicDomainTools(server, proxy, { runTool, toolSuccess });
 
   server.registerTool(
     'delete_artifact',

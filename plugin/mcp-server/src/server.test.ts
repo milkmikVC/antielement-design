@@ -1443,4 +1443,158 @@ describe('studio MCP server end-to-end', () => {
       refs: [],
     });
   });
+
+  it('executes icon_artifact_op, font_artifact_op, palette_artifact_op, logo_artifact_op, and get_artifact_linked_assets end-to-end', async () => {
+    const { client } = await setupMcpAndDaemon();
+
+    const toolsRes = await client.listTools();
+    const toolNames = new Set(toolsRes.tools.map((t) => t.name));
+    expect(toolNames.has('icon_artifact_op')).toBe(true);
+    expect(toolNames.has('font_artifact_op')).toBe(true);
+    expect(toolNames.has('palette_artifact_op')).toBe(true);
+    expect(toolNames.has('logo_artifact_op')).toBe(true);
+    expect(toolNames.has('get_artifact_linked_assets')).toBe(true);
+
+    await client.callTool({
+      name: 'create_project',
+      arguments: { id: 'mcp-domain-ops', name: 'MCP Domain Ops' },
+    });
+
+    // 1. Palette ramp + WCAG/APCA contrast check
+    const palRamp = await client.callTool({
+      name: 'palette_artifact_op',
+      arguments: {
+        projectId: 'mcp-domain-ops',
+        artifactId: 'brand-palette',
+        op: 'generate-ramp',
+        id: 'primary',
+        name: 'Primary',
+        seed: '#c86446',
+      },
+    });
+    expect(palRamp.isError).toBeFalsy();
+    expect(palRamp.structuredContent).toMatchObject({
+      revision: 1,
+      summary: { kind: 'palette' },
+    });
+
+    const palContrast = await client.callTool({
+      name: 'palette_artifact_op',
+      arguments: {
+        projectId: 'mcp-domain-ops',
+        artifactId: 'brand-palette',
+        op: 'contrast',
+        fg: '#111111',
+        bg: '#ffffff',
+      },
+    });
+    expect(palContrast.isError).toBeFalsy();
+    expect((palContrast.structuredContent as { wcag: { aaNormal: boolean } }).wcag.aaNormal).toBe(
+      true,
+    );
+
+    // 2. Icon SVG import & Logo SVG import
+    const iconImp = await client.callTool({
+      name: 'icon_artifact_op',
+      arguments: {
+        projectId: 'mcp-domain-ops',
+        artifactId: 'nav-icons',
+        op: 'import-svgs',
+        icons: [
+          {
+            name: 'custom:bolt',
+            svg: '<svg viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg>',
+          },
+        ],
+      },
+    });
+    expect(iconImp.isError).toBeFalsy();
+
+    const logoImp = await client.callTool({
+      name: 'logo_artifact_op',
+      arguments: {
+        projectId: 'mcp-domain-ops',
+        artifactId: 'acme-logo',
+        op: 'import-svg',
+        lockup: 'mark',
+        colorway: 'full',
+        svg: '<svg viewBox="0 0 128 128"><rect x="16" y="16" width="96" height="96" rx="24" fill="#c86446"/></svg>',
+      },
+    });
+    expect(logoImp.isError).toBeFalsy();
+
+    // 3. Font specimen update (initializes font artifact cleanly)
+    const fontSpec = await client.callTool({
+      name: 'font_artifact_op',
+      arguments: {
+        projectId: 'mcp-domain-ops',
+        artifactId: 'acme-sans',
+        op: 'update-specimen',
+        sampleText: 'ACME STUDIO 2026',
+      },
+    });
+    expect(fontSpec.isError).toBeFalsy();
+
+    // 4. Create canvas, bind refs, inspect linked-assets, and sync icon + logo slots
+    await client.callTool({
+      name: 'upsert_artifact',
+      arguments: {
+        projectId: 'mcp-domain-ops',
+        artifactId: 'dashboard',
+        title: 'Dashboard',
+        html: '<!doctype html><html><body><div data-frame-id="main"><span data-ae-logo="@brand/mark"></span><span data-ae-icon="@nav/custom:bolt"></span></div></body></html>',
+      },
+    });
+    await client.callTool({
+      name: 'update_artifact_refs',
+      arguments: {
+        projectId: 'mcp-domain-ops',
+        artifactId: 'dashboard',
+        refs: [
+          { artifactId: 'brand-palette', kind: 'palette', alias: 'theme' },
+          { artifactId: 'nav-icons', kind: 'icon', alias: 'nav' },
+          { artifactId: 'acme-logo', kind: 'logo', alias: 'brand' },
+        ],
+      },
+    });
+
+    const linkedBefore = await client.callTool({
+      name: 'get_artifact_linked_assets',
+      arguments: { projectId: 'mcp-domain-ops', artifactId: 'dashboard' },
+    });
+    expect(linkedBefore.isError).toBeFalsy();
+    expect(
+      (linkedBefore.structuredContent as { outdatedRefs: unknown[] }).outdatedRefs,
+    ).toHaveLength(2);
+
+    const syncIcons = await client.callTool({
+      name: 'icon_artifact_op',
+      arguments: {
+        projectId: 'mcp-domain-ops',
+        artifactId: 'nav-icons',
+        op: 'sync-canvas',
+        targetArtifactId: 'dashboard',
+      },
+    });
+    expect(syncIcons.isError).toBeFalsy();
+
+    const syncLogo = await client.callTool({
+      name: 'logo_artifact_op',
+      arguments: {
+        projectId: 'mcp-domain-ops',
+        artifactId: 'acme-logo',
+        op: 'sync-canvas',
+        targetArtifactId: 'dashboard',
+      },
+    });
+    expect(syncLogo.isError).toBeFalsy();
+
+    const linkedAfter = await client.callTool({
+      name: 'get_artifact_linked_assets',
+      arguments: { projectId: 'mcp-domain-ops', artifactId: 'dashboard' },
+    });
+    expect(
+      (linkedAfter.structuredContent as { outdatedRefs: unknown[] }).outdatedRefs,
+    ).toHaveLength(0);
+  });
 });
