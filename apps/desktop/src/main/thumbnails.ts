@@ -10,6 +10,7 @@ import {
   type ThumbnailRenderRequest,
   type ThumbnailResult,
 } from '@antielement/shared';
+import { DEFAULT_STATIC_READY_TIMEOUT_MS, settleForStaticCapture } from './staticMotionSettle';
 
 const MAX_CACHE_FILES = 120;
 const WORKER_IDLE_MS = 15_000;
@@ -187,49 +188,10 @@ function ensureWorkerWindow(): BrowserWindow {
 }
 
 async function waitForThumbnailReady(win: BrowserWindow): Promise<void> {
-  await withTimeout(
-    win.webContents.executeJavaScript(`
-      (async function () {
-        try {
-          if (document.fonts && document.fonts.ready) {
-            await Promise.race([
-              document.fonts.ready,
-              new Promise(function (r) { setTimeout(r, 600); })
-            ]);
-          }
-        } catch (e) {}
-
-        var hasDc = Boolean(document.querySelector('x-dc'));
-        if (hasDc && !document.getElementById('dc-root')) {
-          var deadline = Date.now() + 1000;
-          while (Date.now() < deadline && !document.getElementById('dc-root')) {
-            await new Promise(function (r) { setTimeout(r, 40); });
-          }
-        }
-
-        var imgs = Array.prototype.slice.call(document.images || []);
-        await Promise.all(imgs.map(function (img) {
-          if (img.complete) return Promise.resolve();
-          return new Promise(function (resolve) {
-            var timer = setTimeout(resolve, 700);
-            img.addEventListener('load', function () { clearTimeout(timer); resolve(); }, { once: true });
-            img.addEventListener('error', function () { clearTimeout(timer); resolve(); }, { once: true });
-          });
-        }));
-
-        await Promise.race([
-          new Promise(function (r) {
-            requestAnimationFrame(function () {
-              requestAnimationFrame(function () { setTimeout(r, 30); });
-            });
-          }),
-          new Promise(function (r) { setTimeout(r, 180); })
-        ]);
-      })();
-    `),
-    5000,
-    'thumbnail ready',
-  );
+  await settleForStaticCapture(win, {
+    readyTimeoutMs: DEFAULT_STATIC_READY_TIMEOUT_MS,
+    outerTimeoutMs: 6000,
+  });
 }
 
 async function pruneOldAndExcessCache(

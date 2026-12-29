@@ -17,6 +17,11 @@ import {
   type ExportProgressEvent,
   type SupportedLocale,
 } from '@antielement/shared';
+import {
+  DEFAULT_STATIC_READY_TIMEOUT_MS,
+  collectArtifactMotionZipEntries,
+  settleAndMeasureForStaticExport,
+} from './staticMotionSettle';
 
 function slugifyFilename(input: string): string {
   return (
@@ -182,60 +187,10 @@ async function waitForPageReadyAndMeasure(
   win: BrowserWindow,
   fallbackHeight: number,
 ): Promise<number> {
-  const measured = (await withTimeout(
-    win.webContents.executeJavaScript(`
-    (async function () {
-      try {
-        if (document.fonts && document.fonts.ready) {
-          await Promise.race([
-            document.fonts.ready,
-            new Promise(function (r) { setTimeout(r, 1000); })
-          ]);
-        }
-      } catch (e) {}
-
-      // Wait for React/dc-runtime to replace <x-dc> with #dc-root if applicable.
-      var hasDc = Boolean(document.querySelector('x-dc'));
-      if (hasDc && !document.getElementById('dc-root')) {
-        var deadline = Date.now() + 1800;
-        while (Date.now() < deadline && !document.getElementById('dc-root')) {
-          await new Promise(function (r) { setTimeout(r, 40); });
-        }
-      }
-
-      // Wait for all <img> elements to decode or settle briefly.
-      var imgs = Array.prototype.slice.call(document.images || []);
-      await Promise.all(imgs.map(function (img) {
-        if (img.complete) return Promise.resolve();
-        return new Promise(function (resolve) {
-          var timer = setTimeout(resolve, 1000);
-          img.addEventListener('load', function () { clearTimeout(timer); resolve(); }, { once: true });
-          img.addEventListener('error', function () { clearTimeout(timer); resolve(); }, { once: true });
-        });
-      }));
-
-      // Bound rAF settle against a short timer in case offscreen ticks throttle.
-      await Promise.race([
-        new Promise(function (r) {
-          requestAnimationFrame(function () {
-            requestAnimationFrame(function () { setTimeout(r, 40); });
-          });
-        }),
-        new Promise(function (r) { setTimeout(r, 180); })
-      ]);
-
-      var h = Math.max(
-        ${Math.max(100, Math.round(fallbackHeight))},
-        document.documentElement ? document.documentElement.scrollHeight : 0,
-        document.body ? document.body.scrollHeight : 0
-      );
-      return Math.min(12000, Math.max(100, Math.ceil(h)));
-    })();
-  `),
-    15_000,
-    'page layout measure',
-  )) as number;
-  return Number.isFinite(measured) ? measured : fallbackHeight;
+  return settleAndMeasureForStaticExport(win, fallbackHeight, {
+    readyTimeoutMs: DEFAULT_STATIC_READY_TIMEOUT_MS,
+    outerTimeoutMs: 15_000,
+  });
 }
 
 async function waitForPaint(win: BrowserWindow, timeoutMs = 450): Promise<void> {
@@ -522,6 +477,11 @@ export async function exportArtifactNative(
             if (comments) {
               entries['comments.json'] = strToU8(comments);
             }
+            const motionEntries = await collectArtifactMotionZipEntries(
+              request.projectId,
+              request.artifactId,
+            );
+            Object.assign(entries, motionEntries);
           }
         } catch {
           // Ignore non-standard IDs or missing optional metadata.
