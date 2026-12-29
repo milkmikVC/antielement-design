@@ -3,6 +3,12 @@ import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
+  createRenderInProgressError,
+  createRuntimeNotInstalledError,
+  MotionServiceError,
+} from './errors.js';
+import { parseMotionProjectOutline } from './outlineParser.js';
+import {
   getArtifactDir,
   getGlobalHomeDir,
   type DaemonWsEvent,
@@ -10,6 +16,7 @@ import {
   type MotionRenderJob,
   type MotionRenderJobStatus,
   type MotionRenderQuality,
+  type MotionVibitMeta,
 } from '@antielement/shared';
 import {
   assertArtifactNotArchived,
@@ -19,7 +26,6 @@ import {
   withProjectLock,
 } from '../store/shared.js';
 import type { MotionEngineDriver } from './engineDriver.js';
-import { createRenderInProgressError, createRuntimeNotInstalledError } from './errors.js';
 import { sealMotionDeliveryRelease } from './releaseOps.js';
 import {
   freezeMotionRenderSnapshot,
@@ -47,12 +53,7 @@ interface ActiveRenderTaskRecord {
   settledPromise: Promise<void>;
 }
 
-const ACTIVE_STATUSES = new Set<MotionRenderJobStatus>([
-  'queued',
-  'preparing-snapshot',
-  'rendering',
-  'muxing',
-]);
+const ACTIVE_STATUSES = new Set<MotionRenderJobStatus>(['queued', 'preparing-snapshot', 'rendering', 'muxing']);
 const activeRendersByJobId = new Map<string, ActiveRenderTaskRecord>();
 
 const buildHomeKey = (homeDir?: string): string => getGlobalHomeDir(homeDir);
@@ -62,11 +63,7 @@ const buildArtifactRenderKey = (pid: string, aid: string, homeDir?: string): str
 export const isActiveMotionRenderStatus = (status: MotionRenderJobStatus): boolean =>
   ACTIVE_STATUSES.has(status);
 
-export function getActiveMotionRenderJob(
-  projectId: string,
-  artifactId: string,
-  homeDir?: string,
-): MotionRenderJob | null {
+export function getActiveMotionRenderJob(projectId: string, artifactId: string, homeDir?: string): MotionRenderJob | null {
   const targetKey = buildArtifactRenderKey(projectId, artifactId, homeDir);
   for (const record of activeRendersByJobId.values()) {
     if (record.key === targetKey && isActiveMotionRenderStatus(record.job.status)) {
@@ -76,11 +73,7 @@ export function getActiveMotionRenderJob(
   return null;
 }
 
-export function hasActiveMotionRender(
-  projectId: string,
-  artifactId: string,
-  homeDir?: string,
-): boolean {
+export function hasActiveMotionRender(projectId: string, artifactId: string, homeDir?: string): boolean {
   return getActiveMotionRenderJob(projectId, artifactId, homeDir) !== null;
 }
 
@@ -101,12 +94,7 @@ export async function cancelAndAwaitMotionRenderCleanup(
   homeDir?: string,
 ): Promise<number> {
   const targetKey = buildArtifactRenderKey(projectId, artifactId, homeDir);
-  const matching: ActiveRenderTaskRecord[] = [];
-  for (const record of activeRendersByJobId.values()) {
-    if (record.key === targetKey) {
-      matching.push(record);
-    }
-  }
+  const matching = Array.from(activeRendersByJobId.values()).filter((r) => r.key === targetKey);
   for (const rec of matching) {
     rec.skipPersistOnCancel = true;
     rec.abortController.abort(new Error('Motion artifact deleted'));
@@ -117,12 +105,7 @@ export async function cancelAndAwaitMotionRenderCleanup(
 
 export async function cancelAllMotionRendersForHome(homeDir?: string): Promise<void> {
   const homeKey = buildHomeKey(homeDir);
-  const matching: ActiveRenderTaskRecord[] = [];
-  for (const record of activeRendersByJobId.values()) {
-    if (record.homeKey === homeKey) {
-      matching.push(record);
-    }
-  }
+  const matching = Array.from(activeRendersByJobId.values()).filter((r) => r.homeKey === homeKey);
   for (const rec of matching) {
     rec.skipPersistOnCancel = true;
     rec.abortController.abort(new Error('Daemon shutting down'));
@@ -148,14 +131,82 @@ export interface StartMotionRenderRequest {
   onSnapshotFrozen?: (snapshotDir: string) => Promise<void> | void;
 }
 
-const VALID_FORMATS = new Set<MotionRenderFormat>([
-  'mp4',
-  'webm-alpha',
-  'mov-prores4444',
-  'gif',
-  'png-sequence',
-]);
+const VALID_FORMATS = new Set<MotionRenderFormat>(['mp4', 'webm-alpha', 'mov-prores4444', 'gif', 'png-sequence']);
 const VALID_QUALITIES = new Set<MotionRenderQuality>(['draft', 'standard', 'high']);
+const MIN_RENDER_DIM = 64;
+const MAX_RENDER_DIM = 7680;
+const MAX_ASPECT_REL_DIFF = 0.02;
+
+async function resolveTargetCompositionSize(
+  artifactDir: string,
+  compositionId: string | undefined,
+  motionMeta: Pick<MotionVibitMeta, 'width' | 'height' | 'fps' | 'durationSec'>,
+): Promise<{ authoredWidth: number; authoredHeight: number }> {
+  const parsed = await parseMotionProjectOutline({
+    artifactDir,
+    motionMeta,
+    motionLocks: { compositions: [], elements: [], tracks: [] },
+  });
+  const targetId = compositionId?.trim();
+  const comp = targetId
+    ? parsed.outline.find(
+        (c) =>
+          c.compositionId === targetId ||
+          c.filePath === targetId ||
+          path.posix.basename(c.filePath, '.html') === targetId,
+      )
+    : (parsed.outline.find((c) => c.isRoot) ?? parsed.outline[0]);
+  return {
+    authoredWidth: comp?.width ?? parsed.width ?? (motionMeta.width || 1920),
+    authoredHeight: comp?.height ?? parsed.height ?? (motionMeta.height || 1080),
+  };
+}
+
+function assertValidRenderDimensions(params: {
+  width: number;
+  height: number;
+  format: MotionRenderFormat;
+  authoredWidth: number;
+  authoredHeight: number;
+}): void {
+  const { width, height, format, authoredWidth, authoredHeight } = params;
+  const inBounds =
+    Number.isFinite(width) &&
+    Number.isFinite(height) &&
+    Number.isInteger(width) &&
+    Number.isInteger(height) &&
+    width >= MIN_RENDER_DIM &&
+    width <= MAX_RENDER_DIM &&
+    height >= MIN_RENDER_DIM &&
+    height <= MAX_RENDER_DIM;
+  if (!inBounds) {
+    throw new MotionServiceError(
+      400,
+      `Invalid render dimensions ${String(width)}×${String(height)}: width and height must be finite integers within [${MIN_RENDER_DIM}, ${MAX_RENDER_DIM}].`,
+      'INVALID_RENDER_DIMENSIONS',
+      { width, height, format },
+    );
+  }
+  if ((format === 'mp4' || format === 'webm-alpha') && (width % 2 !== 0 || height % 2 !== 0)) {
+    throw new MotionServiceError(
+      400,
+      `Invalid render dimensions ${width}×${height} for format "${format}": H.264 (yuv420p) and VP9+Alpha (yuva420p) 4:2:0 encoding require even width and height.`,
+      'INVALID_RENDER_DIMENSIONS',
+      { width, height, format },
+    );
+  }
+  if (authoredWidth > 0 && authoredHeight > 0) {
+    const authoredAspect = authoredWidth / authoredHeight;
+    if (Math.abs(width / height - authoredAspect) / authoredAspect > MAX_ASPECT_REL_DIFF) {
+      throw new MotionServiceError(
+        400,
+        `Output aspect ratio (${width}×${height}) does not match authored composition dimensions (${authoredWidth}×${authoredHeight}). Update the composition layout dimensions first or request an output size matching the ${authoredWidth}×${authoredHeight} aspect ratio.`,
+        'RENDER_ASPECT_RATIO_MISMATCH',
+        { width, height, authoredWidth, authoredHeight },
+      );
+    }
+  }
+}
 
 export async function startMotionRenderJob(
   req: StartMotionRenderRequest,
@@ -204,10 +255,16 @@ export async function startMotionRenderJob(
 
     const motionMeta =
       (await readMotionVibitMeta(artifactDir)) ?? createDefaultMotionVibitMeta();
+    const { authoredWidth, authoredHeight } = await resolveTargetCompositionSize(
+      artifactDir,
+      req.compositionId,
+      motionMeta,
+    );
     const now = new Date().toISOString();
     const fps = req.fps ?? motionMeta.fps ?? 30;
-    const width = req.width ?? motionMeta.width ?? 1920;
-    const height = req.height ?? motionMeta.height ?? 1080;
+    const width = req.width ?? authoredWidth;
+    const height = req.height ?? authoredHeight;
+    assertValidRenderDimensions({ width, height, format, authoredWidth, authoredHeight });
     const totalFrames = Math.max(1, Math.round((motionMeta.durationSec || 1) * fps));
 
     const initialJob: MotionRenderJob = {
@@ -299,6 +356,21 @@ export async function startMotionRenderJob(
         throw new Error('Render cancelled');
       }
 
+      const richResult = result as typeof result & {
+        width?: number;
+        height?: number;
+        fps?: number;
+        durationSec?: number;
+      };
+      if (
+        (typeof richResult.width === 'number' && richResult.width !== job.width) ||
+        (typeof richResult.height === 'number' && richResult.height !== job.height)
+      ) {
+        throw new Error(
+          `RENDER_DIMENSION_MISMATCH: Worker reported ${String(richResult.width)}×${String(richResult.height)}, expected ${job.width}×${job.height}.`,
+        );
+      }
+
       const finalOutAbs = path.join(artifactDir, 'renders', outFileName);
       if (fsSync.existsSync(artifactDir)) {
         await fs.mkdir(path.dirname(finalOutAbs), { recursive: true });
@@ -307,6 +379,25 @@ export async function startMotionRenderJob(
         } else {
           await fs.writeFile(finalOutAbs, Buffer.alloc(0));
         }
+      }
+
+      if (
+        job.format !== 'png-sequence' &&
+        typeof req.driver.probeMediaWithFfprobe === 'function' &&
+        fsSync.existsSync(finalOutAbs)
+      ) {
+        const finalProbe = await req.driver.probeMediaWithFfprobe(finalOutAbs);
+        if (finalProbe.width !== job.width || finalProbe.height !== job.height) {
+          await fs.rm(finalOutAbs, { force: true }).catch(() => {});
+          throw new Error(
+            `RENDER_DIMENSION_MISMATCH: Final output ffprobe dimensions (${String(finalProbe.width)}×${String(finalProbe.height)}) do not match requested job dimensions (${job.width}×${job.height}).`,
+          );
+        }
+        job.width = finalProbe.width;
+        job.height = finalProbe.height;
+      } else if (typeof richResult.width === 'number' && typeof richResult.height === 'number') {
+        job.width = richResult.width;
+        job.height = richResult.height;
       }
 
       const stat = await fs.stat(finalOutAbs).catch(() => null);
@@ -406,6 +497,15 @@ export async function handleMotionRenderAction(params: {
   const artifactDir = getArtifactDir(params.projectId, params.artifactId, params.homeDir);
 
   if (action === 'start') {
+    for (const dimKey of ['width', 'height'] as const) {
+      if (params.body[dimKey] !== undefined && typeof params.body[dimKey] !== 'number') {
+        throw new MotionServiceError(
+          400,
+          `Invalid render ${dimKey} "${String(params.body[dimKey])}": width and height must be finite integers within [${MIN_RENDER_DIM}, ${MAX_RENDER_DIM}].`,
+          'INVALID_RENDER_DIMENSIONS',
+        );
+      }
+    }
     const job = await startMotionRenderJob({
       projectId: params.projectId,
       artifactId: params.artifactId,

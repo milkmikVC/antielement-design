@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { MotionRenderFormat, MotionRenderQuality } from '@antielement/shared';
 import { closeBrowserPool, killTrackedProcesses } from '@hyperframes/engine';
-import { outputResolutionForSize, renderedCompositionSize } from '@hyperframes/parsers';
+import { outputResolutionForSize } from '@hyperframes/parsers';
 import {
   createConsoleLogger,
   createRenderJob,
@@ -17,10 +17,18 @@ import {
   mapRenderFormat,
   maybeRemuxAudioTrack,
   packDirectoryToStoreZip,
+  resolveAuthoredCompositionSize,
   resolveCompositionEntryFile,
   toEngineConfigFps,
   unwrapTemplateSubCompositionHtml,
 } from './motionWorkerHelpers.js';
+import {
+  rescalePngSequenceDirectoryIfNeeded,
+  rescaleRenderedMediaIfNeeded,
+  type VerifiedRenderedOutputDimensions,
+  validateRenderDimensions,
+  verifyRenderedOutputTruthGate,
+} from './outputScaler.js';
 import { verifyProducerCompanionFilesSync } from './runtimeAssets.js';
 import { validateMacOsBrowserBundle } from './toolchainProbe.js';
 
@@ -62,6 +70,10 @@ export type MotionWorkerIpcEvent =
       outputBytes: number;
       durationMs: number;
       renderedFrames: number;
+      width: number;
+      height: number;
+      fps?: number;
+      durationSec?: number;
     }
   | {
       type: 'error';
@@ -167,14 +179,24 @@ async function runMotionWorker(): Promise<void> {
     req.entryFile,
   );
   const entryHtml = await fs.readFile(path.join(realProjectDir, resolvedEntryFile), 'utf8');
-  const authoredSize = renderedCompositionSize(entryHtml);
 
   // If rendering a standalone `<template>`-wrapped sub-composition directly (e.g. `compositions/scene.html`
   // exported as `webm-alpha`, `mov-prores4444`, or `mp4`), unwrap `<template>` into a transparent-body
   // sibling HTML wrapper so Chromium renders live DOM with transparent backdrop instead of an inert `<template>`.
+  const unwrappedHtml = unwrapTemplateSubCompositionHtml(entryHtml);
+  const authoredSize = resolveAuthoredCompositionSize(entryHtml, unwrappedHtml);
+
+  // Upfront dimension, 4:2:0 evenness, and aspect ratio compatibility guard before launching Chromium
+  validateRenderDimensions({
+    width: req.width,
+    height: req.height,
+    format: req.format,
+    authoredWidth: authoredSize.width,
+    authoredHeight: authoredSize.height,
+  });
+
   let entryFile = resolvedEntryFile;
   let tempUnwrappedEntryAbs: string | null = null;
-  const unwrappedHtml = unwrapTemplateSubCompositionHtml(entryHtml);
   if (unwrappedHtml) {
     const entryDirRel = path.posix.dirname(resolvedEntryFile);
     const tempFileName = `__vibit_subcomp_entry_${process.pid}_${Date.now()}.html`;
@@ -238,6 +260,7 @@ async function runMotionWorker(): Promise<void> {
 
   let lastProgressPct = -1;
   let lastStage = '';
+  let verifiedOutput: VerifiedRenderedOutputDimensions;
   try {
     await executeRenderJob(
       job,
@@ -268,9 +291,39 @@ async function runMotionWorker(): Promise<void> {
       abortController.signal,
     );
 
-    if (isZipPngSequence && tempPngSeqStagingDir) {
-      await packDirectoryToStoreZip(tempPngSeqStagingDir, outputFilePath);
+    if (req.format === 'png-sequence') {
+      const pngDir = tempPngSeqStagingDir ?? outputFilePath;
+      await rescalePngSequenceDirectoryIfNeeded({
+        directoryPath: pngDir,
+        targetWidth: req.width,
+        targetHeight: req.height,
+        ffmpegPath: req.ffmpegPath,
+        signal: abortController.signal,
+      });
+      verifiedOutput = await verifyRenderedOutputTruthGate({
+        outputFilePath,
+        pngSequenceDir: pngDir,
+        format: req.format,
+        expectedWidth: req.width,
+        expectedHeight: req.height,
+        expectedFps: req.fps,
+        ffprobePath: req.ffprobePath,
+      });
+      if (isZipPngSequence && tempPngSeqStagingDir) {
+        await packDirectoryToStoreZip(tempPngSeqStagingDir, outputFilePath);
+      }
     } else {
+      await rescaleRenderedMediaIfNeeded({
+        outputFilePath,
+        format: req.format,
+        quality: req.quality,
+        targetWidth: req.width,
+        targetHeight: req.height,
+        audioCodec: req.audioCodec,
+        ffmpegPath: req.ffmpegPath,
+        ffprobePath: req.ffprobePath,
+        signal: abortController.signal,
+      });
       await maybeRemuxAudioTrack({
         outputFilePath,
         format: req.format,
@@ -278,6 +331,14 @@ async function runMotionWorker(): Promise<void> {
         ffmpegPath: req.ffmpegPath,
         ffprobePath: req.ffprobePath,
         signal: abortController.signal,
+      });
+      verifiedOutput = await verifyRenderedOutputTruthGate({
+        outputFilePath,
+        format: req.format,
+        expectedWidth: req.width,
+        expectedHeight: req.height,
+        expectedFps: req.fps,
+        ffprobePath: req.ffprobePath,
       });
     }
   } finally {
@@ -302,6 +363,10 @@ async function runMotionWorker(): Promise<void> {
     outputBytes,
     durationMs: Math.max(1, Date.now() - startedAtMs),
     renderedFrames,
+    width: verifiedOutput.width,
+    height: verifiedOutput.height,
+    ...(verifiedOutput.fps !== undefined ? { fps: verifiedOutput.fps } : {}),
+    ...(verifiedOutput.durationSec !== undefined ? { durationSec: verifiedOutput.durationSec } : {}),
   });
 }
 
