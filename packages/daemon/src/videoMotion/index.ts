@@ -7,6 +7,20 @@ import {
 } from '@antielement/shared';
 
 export { VIDEO_MOTION_GLOBAL_API_PREFIX, getVideoMotionArtifactApiPrefix };
+export * from './errors.js';
+export * from './engineDriver.js';
+export * from './starterTemplate.js';
+export * from './storageAndLocks.js';
+export * from './editabilityAndAst.js';
+export * from './outlineParser.js';
+export * from './brandMaterializer.js';
+export * from './inspectAndPatch.js';
+export * from './mediaAndReleases.js';
+export * from './previewStreaming.js';
+export * from './renderQueueManager.js';
+export * from './streamArchiveService.js';
+export * from './videoMotionService.js';
+export * from './routes.js';
 
 export const VIDEO_MOTION_RUNTIME_SCRIPT_ROUTE =
   `${VIDEO_MOTION_GLOBAL_API_PREFIX}/runtime/hyperframe.runtime.iife.js` as const;

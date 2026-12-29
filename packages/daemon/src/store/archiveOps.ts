@@ -22,6 +22,12 @@ import {
   writeBufferAtomic,
   writeManifest,
 } from './shared.js';
+import {
+  assertNoActiveMotionRender,
+  cancelAndAwaitMotionRenderCleanup,
+  MotionStreamArchiveService,
+  readMotionLocksForArtifact,
+} from '../videoMotion/index.js';
 
 export const ARCHIVE_ALREADY_COMPRESSED_EXTS = new Set([
   '.png',
@@ -155,6 +161,22 @@ export async function archiveArtifact(
         `Artifact "${artifactId}" is locked. Unlock it before archiving.`,
       );
     }
+    if (existing.kind === 'motion') {
+      const { motionLocks } = await readMotionLocksForArtifact(
+        projectId,
+        artifactId,
+        manifest,
+        existing,
+        homeDir,
+      );
+      if (motionLocks.artifact) {
+        throw new StoreError(
+          423,
+          `Artifact "${artifactId}" is locked. Unlock it before archiving.`,
+        );
+      }
+      assertNoActiveMotionRender(projectId, artifactId, 'archive', homeDir);
+    }
 
     const archivePath = getArtifactArchivePath(projectId, artifactId, homeDir);
     if (existing.archived) {
@@ -184,14 +206,25 @@ export async function archiveArtifact(
       throw new StoreError(404, `Artifact directory for "${artifactId}" is missing.`);
     }
 
-    // Enforce symmetric MAX_ARCHIVE_FILES & MAX_ARCHIVE_BYTES BEFORE modifying manifest or deleting artifactDir!
-    const { entries, originalBytes } = await collectArtifactFilesForArchive(artifactDir);
-    const zipped = zipSync(entries);
-    const zipBuffer = Buffer.from(zipped.buffer, zipped.byteOffset, zipped.byteLength);
-    const compressedBytes = zipBuffer.byteLength;
-
     await fs.mkdir(getProjectArchivesDir(projectId, homeDir), { recursive: true });
-    await writeBufferAtomic(archivePath, zipBuffer);
+    let originalBytes = 0;
+    let compressedBytes = 0;
+    if (existing.kind === 'motion') {
+      const streamed = await MotionStreamArchiveService.archiveDirectoryToZip(
+        artifactDir,
+        archivePath,
+      );
+      originalBytes = streamed.originalBytes;
+      compressedBytes = streamed.compressedBytes;
+    } else {
+      // Enforce symmetric MAX_ARCHIVE_FILES & MAX_ARCHIVE_BYTES BEFORE modifying manifest or deleting artifactDir!
+      const collected = await collectArtifactFilesForArchive(artifactDir);
+      const zipped = zipSync(collected.entries);
+      const zipBuffer = Buffer.from(zipped.buffer, zipped.byteOffset, zipped.byteLength);
+      originalBytes = collected.originalBytes;
+      compressedBytes = zipBuffer.byteLength;
+      await writeBufferAtomic(archivePath, zipBuffer);
+    }
 
     const now = new Date().toISOString();
     const updated: ArtifactMeta = {
@@ -238,73 +271,82 @@ export async function unarchiveArtifact(
     }
 
     const archivePath = getArtifactArchivePath(projectId, artifactId, homeDir);
-    let zipBuf: Buffer;
-    try {
-      zipBuf = await fs.readFile(archivePath);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        throw new StoreError(
-          404,
-          `Archive file for artifact "${artifactId}" is missing on disk.`,
-        );
-      }
-      throw error;
-    }
-
-    let extracted: Record<string, Uint8Array>;
-    try {
-      extracted = unzipSync(new Uint8Array(zipBuf.buffer, zipBuf.byteOffset, zipBuf.byteLength));
-    } catch (error) {
-      throw new StoreError(
-        400,
-        `Failed to decompress archive for "${artifactId}": ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
-
-    const fileEntries: Array<{ relPath: string; data: Uint8Array }> = [];
-    let totalBytes = 0;
-    for (const [rawName, data] of Object.entries(extracted)) {
-      if (!rawName || rawName.endsWith('/')) {
-        continue;
-      }
-      const safeRel = normalizeSafeRelPath(rawName, 'Archive entry path');
-      totalBytes += data.byteLength;
-      if (fileEntries.length + 1 > MAX_ARCHIVE_FILES) {
-        throw new StoreError(
-          400,
-          `Archive exceeds ${MAX_ARCHIVE_FILES} file limit.`,
-          'ARCHIVE_QUOTA_EXCEEDED',
-        );
-      }
-      if (totalBytes > MAX_ARCHIVE_BYTES) {
-        throw new StoreError(
-          400,
-          `Archive exceeds ${MAX_ARCHIVE_BYTES} bytes (256 MiB) maximum uncompressed size limit.`,
-          'ARCHIVE_QUOTA_EXCEEDED',
-        );
-      }
-      fileEntries.push({ relPath: safeRel, data });
-    }
-
     const artifactsRoot = getProjectArtifactsDir(projectId, homeDir);
     const artifactDir = getArtifactDir(projectId, artifactId, homeDir);
-    const tempRestoreDir = path.join(
-      artifactsRoot,
-      `.restore-${artifactId}-${process.pid}-${crypto.randomUUID().slice(0, 8)}`,
-    );
 
-    await fs.mkdir(tempRestoreDir, { recursive: true });
-    try {
-      for (const item of fileEntries) {
-        const destPath = path.join(tempRestoreDir, ...item.relPath.split('/'));
-        await fs.mkdir(path.dirname(destPath), { recursive: true });
-        await fs.writeFile(destPath, item.data);
+    if (existing.kind === 'motion') {
+      await MotionStreamArchiveService.restoreZipToDirectory(
+        archivePath,
+        artifactDir,
+        artifactsRoot,
+      );
+    } else {
+      let zipBuf: Buffer;
+      try {
+        zipBuf = await fs.readFile(archivePath);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+          throw new StoreError(
+            404,
+            `Archive file for artifact "${artifactId}" is missing on disk.`,
+          );
+        }
+        throw error;
       }
-      await fs.rm(artifactDir, { recursive: true, force: true });
-      await fs.rename(tempRestoreDir, artifactDir);
-    } catch (error) {
-      await fs.rm(tempRestoreDir, { recursive: true, force: true }).catch(() => {});
-      throw error;
+
+      let extracted: Record<string, Uint8Array>;
+      try {
+        extracted = unzipSync(new Uint8Array(zipBuf.buffer, zipBuf.byteOffset, zipBuf.byteLength));
+      } catch (error) {
+        throw new StoreError(
+          400,
+          `Failed to decompress archive for "${artifactId}": ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+
+      const fileEntries: Array<{ relPath: string; data: Uint8Array }> = [];
+      let totalBytes = 0;
+      for (const [rawName, data] of Object.entries(extracted)) {
+        if (!rawName || rawName.endsWith('/')) {
+          continue;
+        }
+        const safeRel = normalizeSafeRelPath(rawName, 'Archive entry path');
+        totalBytes += data.byteLength;
+        if (fileEntries.length + 1 > MAX_ARCHIVE_FILES) {
+          throw new StoreError(
+            400,
+            `Archive exceeds ${MAX_ARCHIVE_FILES} file limit.`,
+            'ARCHIVE_QUOTA_EXCEEDED',
+          );
+        }
+        if (totalBytes > MAX_ARCHIVE_BYTES) {
+          throw new StoreError(
+            400,
+            `Archive exceeds ${MAX_ARCHIVE_BYTES} bytes (256 MiB) maximum uncompressed size limit.`,
+            'ARCHIVE_QUOTA_EXCEEDED',
+          );
+        }
+        fileEntries.push({ relPath: safeRel, data });
+      }
+
+      const tempRestoreDir = path.join(
+        artifactsRoot,
+        `.restore-${artifactId}-${process.pid}-${crypto.randomUUID().slice(0, 8)}`,
+      );
+
+      await fs.mkdir(tempRestoreDir, { recursive: true });
+      try {
+        for (const item of fileEntries) {
+          const destPath = path.join(tempRestoreDir, ...item.relPath.split('/'));
+          await fs.mkdir(path.dirname(destPath), { recursive: true });
+          await fs.writeFile(destPath, item.data);
+        }
+        await fs.rm(artifactDir, { recursive: true, force: true });
+        await fs.rename(tempRestoreDir, artifactDir);
+      } catch (error) {
+        await fs.rm(tempRestoreDir, { recursive: true, force: true }).catch(() => {});
+        throw error;
+      }
     }
 
     const now = new Date().toISOString();
@@ -342,8 +384,27 @@ export async function deleteArtifact(
         `Artifact "${artifactId}" is locked. Unlock it before deleting.`,
       );
     }
+    if (target.kind === 'motion') {
+      const { motionLocks } = await readMotionLocksForArtifact(
+        projectId,
+        artifactId,
+        manifest,
+        target,
+        homeDir,
+      );
+      if (motionLocks.artifact) {
+        throw new StoreError(
+          423,
+          `Artifact "${artifactId}" is locked. Unlock it before deleting.`,
+        );
+      }
+    }
 
     assertNoInboundReferences(manifest, artifactId, 'delete');
+
+    if (target.kind === 'motion') {
+      await cancelAndAwaitMotionRenderCleanup(projectId, artifactId, homeDir);
+    }
 
     manifest.artifacts = manifest.artifacts.filter((a) => a.id !== artifactId);
     if (manifest.primaryDesignSystemId === artifactId) {
