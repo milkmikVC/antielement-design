@@ -7,7 +7,12 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it } from 'vitest';
-import { APP_VERSION, getDaemonInfoPath } from '@antielement/shared';
+import {
+  APP_VERSION,
+  buildAeCanvasBridgeScript,
+  getDaemonInfoPath,
+  type WorkspaceMotionProfile,
+} from '@antielement/shared';
 import { readDaemonControlSecret, startDaemon, type DaemonInstance } from '@antielement/daemon';
 import {
   createDaemonProxy,
@@ -1634,5 +1639,491 @@ describe('typed workbench skill routing', () => {
     expect(instructions).toContain(tool);
     expect(instructions).toContain('artifactId');
     expect(instructions).not.toMatch(legacy);
+  });
+});
+
+describe('Design Artifact motion metadata, 3-layer tweaks, and zero-script-leak MCP contract', () => {
+  async function setupMcpWithStubDaemon(
+    handler: (
+      method: string,
+      url: string,
+      body: Record<string, unknown> | null,
+    ) => { status?: number; json: unknown },
+  ): Promise<{ client: Client }> {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'antielement-mcp-motion-stub-'));
+    tempDirs.push(homeDir);
+
+    const httpServer = http.createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      }
+      const rawBody = Buffer.concat(chunks).toString('utf8');
+      const parsedBody = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : null;
+      const out = handler(req.method ?? 'GET', req.url ?? '/', parsedBody);
+      res.statusCode = out.status ?? 200;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end(JSON.stringify(out.json));
+    });
+
+    await new Promise<void>((resolve) => {
+      httpServer.listen(0, '127.0.0.1', () => resolve());
+    });
+    cleanups.push(
+      () =>
+        new Promise<void>((resolve) => {
+          httpServer.close(() => resolve());
+        }),
+    );
+
+    const port = (httpServer.address() as net.AddressInfo).port;
+    const infoPath = getDaemonInfoPath(homeDir);
+    await fs.mkdir(path.dirname(infoPath), { recursive: true });
+    await fs.writeFile(
+      infoPath,
+      JSON.stringify({
+        pid: process.pid,
+        port,
+        host: '127.0.0.1',
+        startedAt: new Date().toISOString(),
+        version: APP_VERSION,
+        protocolVersion: 5,
+      }),
+      'utf8',
+    );
+
+    const mcpServer = createStudioMcpServer({
+      homeDir,
+      uiHtmlPath: BUILT_UI_HTML_PATH,
+    });
+    const client = new Client({ name: 'motion-contract-test', version: APP_VERSION }, {});
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await mcpServer.connect(serverTransport);
+    await client.connect(clientTransport);
+    cleanups.push(async () => {
+      await client.close();
+      await mcpServer.close();
+    });
+
+    return { client };
+  }
+
+  it('surfaces workspaceMotionProfile in get_project_state for css-only and native-motion workspaces', async () => {
+    let activeProfile: WorkspaceMotionProfile = {
+      workspacePath: '/Users/dev/acme-web',
+      packageJsonFound: true,
+      installedPackages: { 'tailwindcss-animate': '^1.0.7' },
+      hasMotion: false,
+      hasFramerMotion: false,
+      hasGsap: false,
+      hasPaperShaders: false,
+      hasThree: false,
+      hasCssAnimationPlugin: true,
+      recommendedHandoffMode: 'css-only',
+    };
+
+    const { client } = await setupMcpWithStubDaemon((method, url) => {
+      if (method === 'GET' && url === '/api/projects/acme') {
+        return {
+          json: {
+            project: {
+              id: 'acme',
+              name: 'Acme Web',
+              workspacePath: activeProfile.workspacePath,
+              createdAt: '2026-12-29T00:00:00.000Z',
+              updatedAt: '2026-12-29T00:00:00.000Z',
+              artifacts: [],
+            },
+            designSystem: '',
+            workspaceMotionProfile: activeProfile,
+          },
+        };
+      }
+      return { status: 404, json: { error: 'Not found' } };
+    });
+
+    const cssOnlyRes = await client.callTool({
+      name: 'get_project_state',
+      arguments: { projectId: 'acme' },
+    });
+    expect(cssOnlyRes.isError).toBeFalsy();
+    const cssOnlyText = (cssOnlyRes.content[0] as { text: string }).text;
+    expect(cssOnlyText).toContain('[WORKSPACE MOTION PROFILE — /Users/dev/acme-web]');
+    expect(cssOnlyText).toContain('tailwindcss-animate@^1.0.7');
+    expect(cssOnlyText).toContain('recommendedHandoffMode: css-only');
+    expect(cssOnlyText).toContain('0 new dependencies');
+    expect(cssOnlyRes.structuredContent).toMatchObject({
+      workspaceMotionProfile: {
+        workspacePath: '/Users/dev/acme-web',
+        hasMotion: false,
+        hasCssAnimationPlugin: true,
+        recommendedHandoffMode: 'css-only',
+      },
+    });
+
+    activeProfile = {
+      workspacePath: '/Users/dev/acme-motion-app',
+      packageJsonFound: true,
+      installedPackages: { motion: '^12.4.0' },
+      hasMotion: true,
+      hasFramerMotion: false,
+      hasGsap: false,
+      hasPaperShaders: false,
+      hasThree: false,
+      hasCssAnimationPlugin: false,
+      recommendedHandoffMode: 'native-motion',
+    };
+
+    const motionRes = await client.callTool({
+      name: 'get_project_state',
+      arguments: { projectId: 'acme' },
+    });
+    const motionText = (motionRes.content[0] as { text: string }).text;
+    expect(motionText).toContain('motion@^12.4.0');
+    expect(motionText).toContain('recommendedHandoffMode: native-motion');
+    expect(motionRes.structuredContent).toMatchObject({
+      workspaceMotionProfile: {
+        hasMotion: true,
+        recommendedHandoffMode: 'native-motion',
+      },
+    });
+  });
+
+  it('surfaces 3-layer tweakState & vendorLibs metadata in get_artifact while guaranteeing ZERO vendor script code leakage', async () => {
+    const rawBridgeScript = buildAeCanvasBridgeScript();
+    const fakeMotionUmd =
+      '/*! MOTION_15_0_3_RAW_UMD_SECRET */ (function(g){g.Motion={animate:function(){},spring:function(){}};})(window);';
+    const fakePaperShadersUmd =
+      '/*! PAPER_SHADERS_0_0_84_RAW_GLSL_SECRET */ window.PaperShaders={mountMeshGradient:function(){}};';
+    const fakeThreeUmd = '/*! THREE_0_160_0_RAW_WEBGL_SECRET */ window.THREE={Scene:function(){}};';
+
+    const { client } = await setupMcpWithStubDaemon((method, url) => {
+      if (method === 'GET' && url === '/api/projects/acme/artifacts/asset-library') {
+        return {
+          json: {
+            meta: {
+              id: 'asset-library',
+              title: 'Asset Library Filter Prototype',
+              kind: 'design',
+              createdAt: '2026-12-29T00:00:00.000Z',
+              updatedAt: '2026-12-29T02:00:00.000Z',
+            },
+            html: [
+              '<!doctype html><html><head>',
+              `<script data-ae-canvas-bridge="1">${rawBridgeScript}</script>`,
+              `<script data-ae-lib="motion">${fakeMotionUmd}</script>`,
+              '<script data-ae-lib="paper-shaders" src="./_vendor/paper-shaders.js"></script>',
+              '<script data-ae-lib="three"></script>',
+              '</head><body>',
+              '<section data-ae-frame="library" data-title="Asset Library" data-width="1440">',
+              '  <div data-dc-id="filter-bar" data-ae-enter>9 to 3 Filter</div>',
+              '</section>',
+              '<script>',
+              '  const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{"duration":240,"radius":12}/*EDITMODE-END*/;',
+              '  window.aeCanvas?.onReplay("library", () => window.aeCanvas.replayCss("#library"));',
+              '</script>',
+              '</body></html>',
+            ].join('\n'),
+            editModeDefaults: { duration: 240, radius: 12 },
+            tweakState: {
+              schemaVersion: 1,
+              designDefaults: { duration: 200, radius: 12 },
+              userOverrides: { duration: 240 },
+              effectiveValues: { duration: 240, radius: 12 },
+              updatedAt: '2026-12-29T02:00:00.000Z',
+            },
+            vendorLibs: [
+              {
+                id: 'motion',
+                tier: 'bundled',
+                version: '15.0.3',
+                installed: true,
+                approxBytes: 118_000,
+                license: 'MIT',
+                script: fakeMotionUmd,
+              },
+              {
+                id: 'paper-shaders',
+                tier: 'bundled',
+                version: '0.0.84',
+                installed: true,
+                approxBytes: 145_000,
+                license: 'Apache-2.0',
+                source: fakePaperShadersUmd,
+              },
+              {
+                id: 'three',
+                tier: 'downloadable',
+                version: '0.160.0',
+                installed: false,
+                approxBytes: 669_884,
+                license: 'MIT',
+                sha256: '170c6789f43217c96b3170f4b42fafe135de7f7cd48497a4218f9757ee1d49fa',
+                code: fakeThreeUmd,
+              },
+            ],
+            // Rogue top-level script fields that must never survive MCP sanitization:
+            resolvedVendorScripts: {
+              motion: fakeMotionUmd,
+              'paper-shaders': fakePaperShadersUmd,
+              three: fakeThreeUmd,
+            },
+            aeCanvasScript: rawBridgeScript,
+            comments: [],
+            locks: { frames: [], elements: [] },
+          },
+        };
+      }
+      return { status: 404, json: { error: 'Not found' } };
+    });
+
+    const res = await client.callTool({
+      name: 'get_artifact',
+      arguments: { projectId: 'acme', artifactId: 'asset-library' },
+    });
+    expect(res.isError).toBeFalsy();
+
+    const text = (res.content[0] as { text: string }).text;
+    const structuredJson = JSON.stringify(res.structuredContent);
+
+    // 1. Surfaces 3-layer tweakState & preservation instructions
+    expect(text).toContain('[3-LAYER EDITMODE TWEAKS — 2 param(s), 1 user override(s)]');
+    expect(text).toContain('duration: userOverride=240 (designDefault=200)');
+    expect(text).toContain('preserveEditModeTweaks defaults to true');
+
+    // 2. Surfaces accurate vendorLibs status metadata (including Apache-2.0 & Tier 2 pending download)
+    expect(text).toContain('motion@15.0.3 [tier=bundled, license=MIT');
+    expect(text).toContain('paper-shaders@0.0.84 [tier=bundled, license=Apache-2.0');
+    expect(text).toContain(
+      'three@0.160.0 [tier=downloadable, license=MIT, ~654 KB]: NOT INSTALLED — awaiting user one-click download',
+    );
+    expect(res.structuredContent).toMatchObject({
+      tweakState: {
+        designDefaults: { duration: 200, radius: 12 },
+        userOverrides: { duration: 240 },
+        effectiveValues: { duration: 240, radius: 12 },
+      },
+      vendorLibs: [
+        { id: 'motion', tier: 'bundled', installed: true, license: 'MIT' },
+        { id: 'paper-shaders', tier: 'bundled', installed: true, license: 'Apache-2.0' },
+        { id: 'three', tier: 'downloadable', installed: false, license: 'MIT' },
+      ],
+    });
+
+    // 3. Preserves authored prototype script & empty declaration tags
+    expect((res.structuredContent as { html: string }).html).toContain(
+      'window.aeCanvas?.onReplay("library"',
+    );
+
+    // 4. Hard guarantee: ZERO vendor or bridge script strings leak into text or structuredContent
+    for (const forbidden of [
+      'MOTION_15_0_3_RAW_UMD_SECRET',
+      'PAPER_SHADERS_0_0_84_RAW_GLSL_SECRET',
+      'THREE_0_160_0_RAW_WEBGL_SECRET',
+      '__aeBridgeVersion',
+      '__aeWaitStaticReady',
+      'mountMeshGradient:function',
+      'resolvedVendorScripts',
+      'aeCanvasScript',
+    ]) {
+      expect(text).not.toContain(forbidden);
+      expect(structuredJson).not.toContain(forbidden);
+    }
+  });
+
+  it('forwards preserveEditModeTweaks & explicitDesignDefaults on upsert_artifact and set/reset/reset-all on patch_artifact_editmode', async () => {
+    const capturedRequests: Array<{
+      method: string;
+      url: string;
+      body: Record<string, unknown> | null;
+    }> = [];
+
+    const { client } = await setupMcpWithStubDaemon((method, url, body) => {
+      capturedRequests.push({ method, url, body });
+      if (method === 'PUT' && url === '/api/projects/acme/artifacts/gallery') {
+        return {
+          json: {
+            meta: {
+              id: 'gallery',
+              title: 'Gallery',
+              kind: 'design',
+              createdAt: '2026-12-29T00:00:00.000Z',
+              updatedAt: '2026-12-29T03:00:00.000Z',
+            },
+            editModeDefaults: { duration: 240, radius: 12 },
+            tweakState: {
+              schemaVersion: 1,
+              designDefaults: { duration: 200, radius: 12 },
+              userOverrides: { duration: 240 },
+              effectiveValues: { duration: 240, radius: 12 },
+              updatedAt: '2026-12-29T03:00:00.000Z',
+            },
+          },
+        };
+      }
+      if (method === 'PATCH' && url === '/api/projects/acme/artifacts/gallery/editmode') {
+        const isReset = body?.op === 'reset';
+        return {
+          json: {
+            merged: isReset ? { duration: 200, radius: 12 } : { duration: 240, radius: 12 },
+            tweakState: {
+              schemaVersion: 1,
+              designDefaults: { duration: 200, radius: 12 },
+              userOverrides: isReset ? {} : { duration: 240 },
+              effectiveValues: isReset
+                ? { duration: 200, radius: 12 }
+                : { duration: 240, radius: 12 },
+              updatedAt: '2026-12-29T03:05:00.000Z',
+            },
+            updatedAt: '2026-12-29T03:05:00.000Z',
+          },
+        };
+      }
+      return { status: 404, json: { error: 'Not found' } };
+    });
+
+    const upsertRes = await client.callTool({
+      name: 'upsert_artifact',
+      arguments: {
+        projectId: 'acme',
+        artifactId: 'gallery',
+        title: 'Gallery',
+        html: '<section data-ae-frame="main">Gallery</section>',
+        preserveEditModeTweaks: true,
+        explicitDesignDefaults: { duration: 200, radius: 12 },
+      },
+    });
+    expect(upsertRes.isError).toBeFalsy();
+    expect((upsertRes.content[0] as { text: string }).text).toContain(
+      'preserved 1 user tweak override(s)',
+    );
+    expect(capturedRequests[0]?.body).toMatchObject({
+      preserveEditModeTweaks: true,
+      explicitDesignDefaults: { duration: 200, radius: 12 },
+    });
+
+    // 1. Legacy backward-compatible edits-only call
+    const legacySet = await client.callTool({
+      name: 'patch_artifact_editmode',
+      arguments: {
+        projectId: 'acme',
+        artifactId: 'gallery',
+        edits: { duration: 240 },
+      },
+    });
+    expect(legacySet.isError).toBeFalsy();
+    expect(capturedRequests[1]?.body).toEqual({ edits: { duration: 240 } });
+
+    // 2. Explicit op: "set"
+    const explicitSet = await client.callTool({
+      name: 'patch_artifact_editmode',
+      arguments: {
+        projectId: 'acme',
+        artifactId: 'gallery',
+        op: 'set',
+        edits: { duration: 240 },
+      },
+    });
+    expect(explicitSet.isError).toBeFalsy();
+    expect(capturedRequests[2]?.body).toEqual({ op: 'set', edits: { duration: 240 } });
+
+    // 3. Per-key reset -> op: "reset", keys: ["duration"]
+    const keyReset = await client.callTool({
+      name: 'patch_artifact_editmode',
+      arguments: {
+        projectId: 'acme',
+        artifactId: 'gallery',
+        op: 'reset',
+        keys: ['duration'],
+      },
+    });
+    expect(keyReset.isError).toBeFalsy();
+    expect((keyReset.content[0] as { text: string }).text).toContain(
+      'Reset EDITMODE user override(s) [duration] to designDefaults',
+    );
+    expect(capturedRequests[3]?.body).toEqual({ op: 'reset', keys: ['duration'] });
+
+    // 4. Global reset -> op: "reset-all" normalizes to { op: "reset" }
+    const resetAll = await client.callTool({
+      name: 'patch_artifact_editmode',
+      arguments: {
+        projectId: 'acme',
+        artifactId: 'gallery',
+        op: 'reset-all',
+      },
+    });
+    expect(resetAll.isError).toBeFalsy();
+    expect((resetAll.content[0] as { text: string }).text).toContain(
+      'Reset all EDITMODE user overrides to designDefaults',
+    );
+    expect(capturedRequests[4]?.body).toEqual({ op: 'reset' });
+
+    // 5. Validation error when op is "set" without edits
+    const missingEdits = await client.callTool({
+      name: 'patch_artifact_editmode',
+      arguments: {
+        projectId: 'acme',
+        artifactId: 'gallery',
+        op: 'set',
+      },
+    });
+    expect(missingEdits.isError).toBe(true);
+    expect((missingEdits.content[0] as { text: string }).text).toContain('requires an "edits" object');
+  });
+
+  it('teaches cause-and-effect craft, aeCanvas, 3-layer tweaks, and honest non-Motion handoff across all 5 skills and plugin rules without video scope creep', async () => {
+    const skillExpectations: ReadonlyArray<readonly [string, readonly RegExp[]]> = [
+      [
+        'frontend-prototype',
+        [
+          /aeCanvas/,
+          /isStaticOutput/,
+          /onReplay/,
+          /data-ae-enter/,
+          /data-ae-lib/,
+          /Apache-2\.0/,
+          /workspaceMotionProfile/,
+          /0` new dependencies/,
+        ],
+      ],
+      [
+        'design-options',
+        [/aeCanvas/, /onReplay/, /tweakState/, /workspaceMotionProfile/, /0` new dependencies/],
+      ],
+      [
+        'design-orchestrator',
+        [/workspaceMotionProfile/, /aeCanvas/, /tweakState/, /0` new packages|0` new dependencies/],
+      ],
+      [
+        'design-system-extract',
+        [/tokens\.motion|DesignSystemTokens\.motion/, /workspaceMotionProfile/, /aeCanvas/],
+      ],
+      [
+        'design-comments',
+        [/tweakState/, /aeCanvas/, /workspaceMotionProfile/, /0` new dependencies/],
+      ],
+    ];
+
+    for (const [skill, patterns] of skillExpectations) {
+      const content = await fs.readFile(
+        path.resolve(__dirname, '../../skills', skill, 'SKILL.md'),
+        'utf8',
+      );
+      for (const pattern of patterns) {
+        expect(content, `${skill}/SKILL.md should match ${pattern}`).toMatch(pattern);
+      }
+      expect(content, `${skill}/SKILL.md must stay scoped to Design Artifact`).not.toMatch(
+        /hyperframes|ffprobe|ffmpeg/i,
+      );
+    }
+
+    const rulesContent = await fs.readFile(
+      path.resolve(__dirname, '../../rules/AGENTS.md'),
+      'utf8',
+    );
+    expect(rulesContent).toContain('window.aeCanvas');
+    expect(rulesContent).toContain('workspaceMotionProfile');
+    expect(rulesContent).toContain('tweakState.userOverrides');
+    expect(rulesContent).not.toMatch(/hyperframes|ffprobe|ffmpeg/i);
   });
 });

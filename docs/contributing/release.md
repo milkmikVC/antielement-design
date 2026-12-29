@@ -1,8 +1,8 @@
 # 发布与部署指南（Release & Deployment）
 
 > Status: Current
-> Last reviewed: 2026-12-24
-> Applies to: Dual-platform CI/CD (`ci.yml` + `release.yml`), macOS & Windows packaging, GitHub Release publishing, and in-app update artifact requirements.
+> Last reviewed: 2026-12-29
+> Applies to: Dual-platform CI/CD (`ci.yml` + `release.yml`), pre-release third-party motion library licensing gates (GSAP Standard License & Apache-2.0 / MIT notices), macOS & Windows packaging, GitHub Release publishing, and in-app update artifact requirements.
 
 ## 1. 日常开发 CI 与发版流程
 
@@ -35,6 +35,20 @@
    pnpm typecheck
    pnpm test
    ```
+
+### 1.1 发版前第三方动效与材质库许可证合规门禁（Pre-Release Motion Library Licensing Gate）
+
+每次向公众正式发布包含离线动效与材质库的安装包或 Release Tag 前，**必须**逐项核查并确认以下第三方许可证合规要求（定义于 `packages/shared/src/motionBridge.ts` 的 `VENDOR_LIB_CATALOG`）：
+
+> [!WARNING]
+> **GSAP Standard "No-Charge" License 公开发版前竞争性工具授权确认门禁**
+> 开发阶段 Tier 1 随包内置了 `gsap`（GSAP Core `window.gsap`，受官方 [GSAP Standard "No-Charge" License](https://gsap.com/standard-license/) 约束）。由于该许可证对“与 Webflow 可视化动画构建能力形成竞争的工具（competing visual animation building tools）”设有专门限制条款，**在向公众正式分发含内置 `gsap.js` 的桌面安装包之前，必须完成官方授权范围确认与法务签核**。代码层已将 `VENDOR_LIB_CATALOG` 中每个库的 `tier`（`'bundled' | 'downloadable'`）解耦为纯声明式配置，如发版前法务核查需调整分发形态，直接切换配置项即可，无需重构业务或画布代码。
+
+- **第三方开源许可证与版权声明随包核查清单（`Apache-2.0` & `MIT`）**：
+  - **`@paper-design/shaders`（`paper-shaders`，`window.PaperShaders`，Tier 1 `bundled`）**：许可证为 **`Apache-2.0`**（**严禁误标为 MIT**）。发版前确认桌面安装包内置资源及作品导出生成的 `_vendor/THIRD_PARTY_NOTICES.txt` 均完整附带 Apache License 2.0 正文与上游版权/NOTICE 声明。
+  - **`motion`（`window.Motion`，Tier 1 `bundled`，`MIT`）**：确认随包及导出 `_vendor/THIRD_PARTY_NOTICES.txt` 保留完整 `MIT` 版权与许可声明。
+  - **`three`（`window.THREE`，Tier 2 `downloadable`，`three@0.160.0`，`MIT`）**：确认默认**不打入**桌面安装包体积，保持用户点击触发下载、强制校验锁定 `SHA-256`（`170c6789f43217c96b3170f4b42fafe135de7f7cd48497a4218f9757ee1d49fa`）并在落盘 `_vendor/three.js` 时同步写入 `MIT` 版权声明。
+  - **`ae-canvas.js`（`window.aeCanvas` 独立画布适配桥）**：属本仓库自有画布桥接脚本，与第三方库完全解耦，纯 CSS + 原生 JS 作品无需附带第三方动效库即可独立运行与导出。
 
 ## 2. 打包 macOS 发布产物
 

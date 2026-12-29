@@ -15,6 +15,7 @@ import {
   type ArtifactMeta,
   type ArtifactOutlineResponse,
   type ArtifactRef,
+  type ArtifactTweakState,
   type CaptureLivePageInput,
   type CaptureLivePageResult,
   type CommentItem,
@@ -24,6 +25,7 @@ import {
   type DaemonInfo,
   type DesignSystemFilePayload,
   type DuplicateArtifactInput,
+  type EffectiveTweaks,
   type ElementPatchMode,
   type ImportArtifactInput,
   type ImportArtifactResult,
@@ -34,6 +36,7 @@ import {
   type OpenArtifactResult,
   type PatchArtifactElementInput,
   type PatchArtifactFrameInput,
+  type PatchEditModeInput,
   type PrepareFontGridRequest,
   type PrepareFontGridResult,
   type ProjectManifest,
@@ -42,15 +45,24 @@ import {
   type StudioSettings,
   type StyleOverrideRule,
   type SupportedLocale,
+  type TweakPatchOp,
   type UpdateArtifactMetaInput,
   type UpdateProjectInput,
   type UpsertArtifactInput,
   type UpsertArtifactPayloadInput,
   type UpsertDesignSystemPackageInput,
   type UpsertDesignSystemPackageResult,
+  type VendorLibStatus,
   type WorkspaceFontsResponse,
   type WorkspaceMatchResult,
 } from '@antielement/shared';
+import { sanitizeArtifactDetailForMcp, sanitizeTweakState, sanitizeVendorLibStatusList } from './motionMetadataFormatter.js';
+
+export type McpTweakPatchOp = TweakPatchOp | 'reset-all';
+
+export interface PatchEditModeProxyInput extends Omit<PatchEditModeInput, 'op'> {
+  op?: McpTweakPatchOp;
+}
 
 export class DaemonUnavailableError extends Error {
   readonly daemonInfo?: DaemonInfo;
@@ -118,6 +130,7 @@ export interface ActiveArtifactResolution {
   artifact?: ArtifactMeta;
   openComments: CommentItem[];
   styleOverrides?: StyleOverrideRule[];
+  tweakState?: ArtifactTweakState | null;
   otherArtifactsWithOpenComments: Array<{
     projectId: string;
     projectName: string;
@@ -453,7 +466,7 @@ export function createDaemonProxy(homeDirOrOptions?: string | DaemonProxyOptions
       const { data } = await requestJson<ArtifactDetail>(
         `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}`,
       );
-      return data;
+      return sanitizeArtifactDetailForMcp(data);
     },
 
     async upsertArtifact(
@@ -463,11 +476,15 @@ export function createDaemonProxy(homeDirOrOptions?: string | DaemonProxyOptions
     ): Promise<{
       meta: ArtifactMeta;
       editModeDefaults: Record<string, unknown> | null;
+      tweakState?: ArtifactTweakState | null;
+      vendorLibs?: VendorLibStatus[];
       preservedStyleOverridesCount?: number;
     }> {
       const { data } = await requestJson<{
         meta: ArtifactMeta;
         editModeDefaults: Record<string, unknown> | null;
+        tweakState?: ArtifactTweakState | null;
+        vendorLibs?: VendorLibStatus[];
         preservedStyleOverridesCount?: number;
       }>(
         `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}`,
@@ -476,7 +493,17 @@ export function createDaemonProxy(homeDirOrOptions?: string | DaemonProxyOptions
           body: JSON.stringify(input),
         },
       );
-      return data;
+      const sanitizedTweakState = sanitizeTweakState(data.tweakState);
+      const sanitizedVendorLibs = sanitizeVendorLibStatusList(data.vendorLibs);
+      return {
+        meta: data.meta,
+        editModeDefaults: data.editModeDefaults ?? null,
+        ...(sanitizedTweakState !== undefined ? { tweakState: sanitizedTweakState } : {}),
+        ...(sanitizedVendorLibs !== undefined ? { vendorLibs: sanitizedVendorLibs } : {}),
+        ...(data.preservedStyleOverridesCount !== undefined
+          ? { preservedStyleOverridesCount: data.preservedStyleOverridesCount }
+          : {}),
+      };
     },
 
     async updateArtifactMeta(
@@ -655,19 +682,60 @@ export function createDaemonProxy(homeDirOrOptions?: string | DaemonProxyOptions
     async patchArtifactEditMode(
       projectId: string,
       artifactId: string,
-      edits: Record<string, unknown>,
-    ): Promise<{ merged: Record<string, unknown>; updatedAt: string }> {
+      input: PatchEditModeProxyInput,
+    ): Promise<{
+      merged: EffectiveTweaks;
+      tweakState?: ArtifactTweakState;
+      updatedAt: string;
+    }> {
+      const rawOp = input.op;
+      const baseFields = {
+        ...(input.baseUpdatedAt !== undefined ? { baseUpdatedAt: input.baseUpdatedAt } : {}),
+        ...(input.baseDesignDefaults !== undefined
+          ? { baseDesignDefaults: input.baseDesignDefaults }
+          : {}),
+        ...(input.baseUserOverrides !== undefined
+          ? { baseUserOverrides: input.baseUserOverrides }
+          : {}),
+      };
+      let payload: Record<string, unknown>;
+      if (rawOp === 'reset-all') {
+        payload = { op: 'reset', ...baseFields };
+      } else if (rawOp === 'reset') {
+        payload = {
+          op: 'reset',
+          ...(input.keys && input.keys.length > 0 ? { keys: input.keys } : {}),
+          ...baseFields,
+        };
+      } else {
+        if (!input.edits || typeof input.edits !== 'object' || Array.isArray(input.edits)) {
+          throw new Error(
+            'patch_artifact_editmode requires an "edits" object when op is "set" (or pass op: "reset" / "reset-all").',
+          );
+        }
+        payload = {
+          ...(rawOp === 'set' ? { op: 'set' } : {}),
+          edits: input.edits,
+          ...baseFields,
+        };
+      }
       const { data } = await requestJson<{
-        merged: Record<string, unknown>;
+        merged: EffectiveTweaks;
+        tweakState?: ArtifactTweakState;
         updatedAt: string;
       }>(
         `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/editmode`,
         {
           method: 'PATCH',
-          body: JSON.stringify({ edits }),
+          body: JSON.stringify(payload),
         },
       );
-      return data;
+      const sanitizedTweakState = sanitizeTweakState(data.tweakState);
+      return {
+        merged: data.merged,
+        ...(sanitizedTweakState ? { tweakState: sanitizedTweakState } : {}),
+        updatedAt: data.updatedAt,
+      };
     },
 
     async patchArtifactFrame(
@@ -954,6 +1022,9 @@ export function createDaemonProxy(homeDirOrOptions?: string | DaemonProxyOptions
             openComments,
             ...(detail?.styleOverrides && detail.styleOverrides.length > 0
               ? { styleOverrides: detail.styleOverrides }
+              : {}),
+            ...(detail?.tweakState && Object.keys(detail.tweakState.userOverrides).length > 0
+              ? { tweakState: detail.tweakState }
               : {}),
             otherArtifactsWithOpenComments: [],
           };
