@@ -29,6 +29,25 @@ describe('fontArtifactService', () => {
     await fs.rm(homeDir, { recursive: true, force: true });
   });
 
+  it('resolves styleId before checking scoped locks and keeps the existing metrics', async () => {
+    const run = (op: string, body: Record<string, unknown>) =>
+      handleFontArtifactOp(projectId, artifactId, op, body, homeDir);
+    const prep = await run('prepare', {
+      skeletonPreset: 'inter-bold', customText: 'ABCD', styleBrief: 'display sans',
+    }) as { jobId: string; gridImageBase64: string };
+    const input = { jobId: prep.jobId, gridImageBase64: prep.gridImageBase64 };
+    const first = await run('compile', { ...input, styleName: 'Bold' }) as { style: FontStyleEntry };
+    const byId = { ...input, styleId: first.style.id };
+    await writeFileAtomic(getArtifactLocksPath(projectId, artifactId, homeDir),
+      JSON.stringify({ frames: [], elements: [], items: ['Bold:A'] }));
+    await expect(run('compile', { ...byId, mergeMode: 'replace' })).rejects.toMatchObject({ statusCode: 423 });
+    await expect(run('compile', { ...byId, styleName: 'Regular' })).rejects.toMatchObject({ statusCode: 409 });
+    await expect(run('compile', { ...byId, styleId: 'missing' })).rejects.toMatchObject({ statusCode: 404 });
+    await expect(run('compile', byId)).resolves.toMatchObject({
+      style: { id: first.style.id, styleName: 'Bold', weight: 700 }, preservedLockedChars: ['A'],
+    });
+  });
+
   it('compiles multi-batch grids, blocks replace on locked glyphs (423), preserves locked base glyphs on merge/auto, and exports ZIP', async () => {
     const prep = (await handleFontArtifactOp(
       projectId,

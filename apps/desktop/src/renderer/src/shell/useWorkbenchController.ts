@@ -8,6 +8,7 @@ import type {
   SupportedLocale,
 } from '@antielement/shared';
 import type { DaemonClient } from '../api/daemonClient';
+import type { HistoryStep, SnapshotSync } from '../lib/artifactHistory';
 import { useI18n } from '../i18n';
 import { sanitizeErrorForUser, type UserFacingError } from '../lib/errorSanitizer';
 import { ARTIFACT_KIND_VISUALS } from '../workbenches/registry';
@@ -24,9 +25,9 @@ import {
 
 export interface HtmlMutationOptions {
   clearSelection?: boolean;
-  recordHistory?: boolean;
+  historyStep?: HistoryStep;
   beforeHtml?: string;
-  syncedRefs?: ArtifactRef[];
+  sync?: SnapshotSync;
   expectedUpdatedAt?: string;
 }
 
@@ -157,7 +158,7 @@ export function useWorkbenchController({
       try {
         let workingHtml = initialHtml;
         let totalUpdatedSlots = 0;
-        const syncedRefs: ArtifactRef[] = [];
+        const sync: SnapshotSync = { before: [], after: [] };
 
         for (const item of outdatedList) {
           const domain: WorkbenchDomainOp = item.kind === 'icon' ? 'icon-ops' : 'logo-ops';
@@ -175,8 +176,9 @@ export function useWorkbenchController({
           workingHtml = res.html;
           totalUpdatedSlots += res.updatedCount;
           if (res.updatedCount > 0) {
-            syncedRefs.push({ artifactId: item.artifactId, kind: item.kind,
-              alias: item.alias, lastSyncedRevision: res.syncedRevision });
+            const ref = { artifactId: item.artifactId, kind: item.kind, alias: item.alias };
+            sync.before.push({ ...ref, lastSyncedRevision: item.lastSyncedRevision ?? 0 });
+            sync.after.push({ ...ref, lastSyncedRevision: res.syncedRevision });
           }
         }
 
@@ -187,15 +189,13 @@ export function useWorkbenchController({
           rev: firstItem.currentRevision,
         });
 
-        if (!syncedRefs.length) {
+        if (!sync.after.length) {
           showCanvasNotice(syncedNotice);
           return;
         }
-        const savedOk = await persistMutatedHtml(workingHtml, syncedNotice, {
-          beforeHtml: initialHtml, syncedRefs, expectedUpdatedAt: artifactDetail.meta.updatedAt,
+        await persistMutatedHtml(workingHtml, syncedNotice, {
+          beforeHtml: initialHtml, sync, expectedUpdatedAt: artifactDetail.meta.updatedAt,
         });
-        if (!savedOk) return;
-        await refreshLinkedAssets(currentProject.id, artifactDetail.meta.id);
       } catch (err) {
         console.error('Failed to sync upstream icon/logo refs:', err);
         setDialogError(sanitizeErrorForUser(err, 'save', localeRef.current));
@@ -213,7 +213,6 @@ export function useWorkbenchController({
       showCanvasNotice,
       t,
       persistMutatedHtml,
-      refreshLinkedAssets,
       setDialogError,
       localeRef,
     ],

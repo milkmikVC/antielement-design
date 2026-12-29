@@ -302,6 +302,13 @@ function normalizeRampSwatchesArray(
   rawSwatches: unknown,
   fallbackSeed = '#2563eb',
 ): PaletteSwatch[] {
+  if (rawSwatches && typeof rawSwatches === 'object' && !Array.isArray(rawSwatches)) {
+    rawSwatches = Object.entries(rawSwatches).map(([step, value]) => {
+      if (!value || typeof value !== 'object') return { step, hex: value };
+      const token = value as Record<string, unknown>;
+      return { step, hex: token.hex ?? token.$value, cssOklch: token.oklch };
+    });
+  }
   if (Array.isArray(rawSwatches)) {
     const parsed: PaletteSwatch[] = [];
     for (const item of rawSwatches) {
@@ -318,33 +325,6 @@ function normalizeRampSwatchesArray(
             ? rec.cssOklch.trim()
             : formatCssOklch(oklch);
         parsed.push({ step: Math.round(stepNum), hex, oklch, cssOklch });
-      } catch {
-        // Skip malformed swatch entry.
-      }
-    }
-    if (parsed.length > 0) {
-      return parsed.sort((a, b) => a.step - b.step);
-    }
-  } else if (rawSwatches && typeof rawSwatches === 'object') {
-    const parsed: PaletteSwatch[] = [];
-    for (const [stepKey, val] of Object.entries(rawSwatches as Record<string, unknown>)) {
-      const stepNum = Number(stepKey);
-      const rawHex =
-        typeof val === 'string'
-          ? val.trim()
-          : val && typeof val === 'object' && typeof (val as { hex?: unknown }).hex === 'string'
-            ? ((val as { hex: string }).hex).trim()
-            : '';
-      if (!Number.isFinite(stepNum) || !rawHex) continue;
-      try {
-        const hex = normalizeColorToHex(rawHex);
-        const oklch = hexToOklch(hex);
-        parsed.push({
-          step: Math.round(stepNum),
-          hex,
-          oklch,
-          cssOklch: formatCssOklch(oklch),
-        });
       } catch {
         // Skip malformed swatch entry.
       }

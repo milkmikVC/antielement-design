@@ -67,6 +67,7 @@ import { useI18n } from './i18n';
 import { StudioTabBar } from './shell/StudioTabBar';
 import { WorkbenchHeader } from './shell/WorkbenchHeader';
 import {
+  applyBackgroundHtmlSave,
   buildStudioContextForTabState,
   HOME_TAB_KEY,
   makeTabKey,
@@ -3195,7 +3196,14 @@ export const App: React.FC = () => {
       if (!activeClient || !currentProject || !artifactDetail) return false;
       const key = makeTabKey(currentProject.id, artifactDetail.meta.id);
       if (tabStateRef.current.activeTab !== key || loadedArtifactKeyRef.current !== key) return false;
-      if (opts?.syncedRefs && getWorkingArtifactHtml() !== opts.beforeHtml) return false;
+      const syncedRefs = opts?.historyStep?.syncedRefs ?? opts?.sync?.after;
+      if (syncedRefs && getWorkingArtifactHtml() !== opts?.beforeHtml) return false;
+      // Compute the history for this tab before yielding. The active tab can change during the PUT.
+      const nextHistory = opts?.historyStep?.nextState ?? (
+        opts?.beforeHtml !== undefined && (opts.beforeHtml !== nextHtml || opts.sync)
+          ? pushHistory(historyRef.current, opts.beforeHtml, opts.sync)
+          : undefined
+      );
       const editVersion = styleEditSeqRef.current;
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
@@ -3211,19 +3219,13 @@ export const App: React.FC = () => {
           artifactDetail.meta.id,
           {
             html: nextHtml,
-            syncedRefs: opts?.syncedRefs,
+            syncedRefs,
             expectedUpdatedAt: opts?.expectedUpdatedAt,
           },
           { mutationId },
         );
         if (tabStateRef.current.activeTab !== key || loadedArtifactKeyRef.current !== key) {
-          patchSession(key, s => ({
-            ...s,
-            detail: s.detail ? { ...s.detail, html: nextHtml, meta: saved.meta } : null,
-            workingHtml: nextHtml, lastSyncedHtml: nextHtml, lastSyncedUpdatedAt: saved.meta.updatedAt,
-            history: opts?.beforeHtml && opts.beforeHtml !== nextHtml
-              ? pushHistory(s.history, opts.beforeHtml) : s.history,
-          }));
+          patchSession(key, s => applyBackgroundHtmlSave(s, saved.meta, nextHtml, nextHistory));
           return true;
         }
         if (editVersion !== styleEditSeqRef.current) return true;
@@ -3237,17 +3239,11 @@ export const App: React.FC = () => {
           updatedAt: saved.meta.updatedAt,
           html: nextHtml,
         };
-        if (
-          opts?.recordHistory !== false &&
-          typeof opts?.beforeHtml === 'string' &&
-          opts.beforeHtml !== nextHtml
-        ) {
-          historyRef.current = pushHistory(historyRef.current, opts.beforeHtml);
-          setHistoryCounts({
-            undo: historyRef.current.past.length,
-            redo: historyRef.current.future.length,
-          });
+        if (nextHistory) {
+          historyRef.current = nextHistory;
+          setHistoryCounts({ undo: nextHistory.past.length, redo: nextHistory.future.length });
         }
+        if (syncedRefs) void refreshLinkedAssets(currentProject.id, artifactDetail.meta.id);
         latestHtmlRef.current = {
           projectId: currentProject.id,
           artifactId: artifactDetail.meta.id,
@@ -3283,7 +3279,7 @@ export const App: React.FC = () => {
       }
     },
     [client, currentProject, artifactDetail, showCanvasNotice, beginSelfMutation, getWorkingArtifactHtml,
-      tabStateRef, patchSession, setArtifactDetail],
+      tabStateRef, patchSession, setArtifactDetail, refreshLinkedAssets],
   );
 
   const canPasteForTarget = useCallback(
@@ -3752,18 +3748,15 @@ export const App: React.FC = () => {
 
       historyBusyRef.current = true;
       try {
-        const ok = await persistMutatedHtml(
+        await persistMutatedHtml(
           step.targetHtml,
           action === 'undo' ? t('canvas.undone') : t('canvas.redone'),
-          { recordHistory: false },
+          {
+            beforeHtml: currentHtml,
+            historyStep: step,
+            expectedUpdatedAt: step.syncedRefs ? artifactDetail.meta.updatedAt : undefined,
+          },
         );
-        if (ok) {
-          historyRef.current = step.nextState;
-          setHistoryCounts({
-            undo: step.nextState.past.length,
-            redo: step.nextState.future.length,
-          });
-        }
       } finally {
         historyBusyRef.current = false;
       }

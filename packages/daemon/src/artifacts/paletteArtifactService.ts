@@ -132,13 +132,15 @@ export async function handlePaletteArtifactOp(
           throw new StoreError(400, 'source (CSS variables string or JSON tokens) is required.');
         }
         const merge = body.merge !== false;
-        const base = merge ? payload : createDefaultPalettePayload();
+        const base = merge ? payload : { ...createDefaultPalettePayload(), ramps: [] };
         const parsed = parsePaletteTokensInput(body.source, base);
 
         payload.ramps = parsed.ramps;
         payload.semantic = parsed.semantic;
         if (Object.keys(parsed.customTokens).length > 0) {
           payload.customTokens = parsed.customTokens;
+        } else {
+          delete payload.customTokens;
         }
         payload.revision += 1;
 

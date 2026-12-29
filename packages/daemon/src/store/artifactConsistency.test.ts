@@ -4,7 +4,7 @@ import os from 'node:os';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getArtifactDir, getArtifactArchivePath, type ArtifactRef } from '@antielement/shared';
 import {
-  archiveArtifact, createProject, duplicateArtifact, getArtifact, getProjectManifest,
+  archiveArtifact, createProject, duplicateArtifact, getArtifact, getDesignSystem, getProjectManifest,
   moveArtifact, updateArtifactMeta, updateArtifactRefs, upsertArtifact,
   upsertArtifactPayload, upsertDesignSystemPackage, writeArtifactLocks,
 } from '../store.js';
@@ -78,6 +78,26 @@ describe('artifact file lifecycle', () => {
 });
 
 describe('all artifact writers', () => {
+  it('refuses a design-system package that collides with an existing canvas before any writes', async () => {
+    const tokens = { color: { tokens: [{ name: 'accent', value: '#abcdef', usage: 'Accent' }] } };
+    await upsertDesignSystemPackage('a', { artifactId: 'ds', title: 'Original', tokens }, homeDir);
+    const id = 'product-system';
+    await upsertArtifact('a', id, {
+      html: '<section data-ae-frame="keep">My draft</section>', designSystemId: 'ds',
+    }, homeDir);
+    await writeArtifactLocks('a', id, { frames: ['keep'], elements: [] }, homeDir);
+    const before = await read(id);
+    const root = await getDesignSystem('a', homeDir);
+    for (const artifactId of [undefined, id]) {
+      await expect(upsertDesignSystemPackage('a', {
+        title: 'Product', artifactId, tokens, syncToProject: true,
+      }, homeDir)).rejects.toMatchObject({ statusCode: 409 });
+    }
+    expect(await read(id)).toEqual(before);
+    expect(await getDesignSystem('a', homeDir)).toBe(root);
+    expect((await getProjectManifest('a', homeDir)).primaryDesignSystemId).toBe('ds');
+  });
+
   it('protects the kind and validates old designSystemId writes as strictly as refs', async () => {
     await upsertArtifactPayload('a', 'brand', { kind: 'palette', payload: { seed: 'keep' } }, homeDir);
     const badKind = { code: 'UNSUPPORTED_ARTIFACT_KIND' };
@@ -157,6 +177,47 @@ describe('all artifact writers', () => {
 });
 
 describe('consumer snapshot progress and icon versions', () => {
+  it('rejects a stale source or mismatched alias even on partial canvas sync', async () => {
+    await icons(2);
+    await op('replacement', 'icon-ops', {
+      op: 'import-svgs', icons: [{ name: 'one', svg: svg(8) }, { name: 'two', svg: svg(9) }],
+    });
+    await upsertArtifact('a', 'page', { html }, homeDir);
+    await link('page', [iconRef]);
+    await sync('page');
+    await link('page', [{ ...iconRef, artifactId: 'replacement' }]);
+    const request = { op: 'sync-canvas', targetArtifactId: 'page', alias: 'ui' };
+    await op('replacement', 'icon-ops', request);
+    const before = await read('page');
+    expect(before.html).toContain('r="8"');
+    for (const names of [undefined, ['one']]) {
+      await expect(op('icons', 'icon-ops', { ...request, names })).rejects.toMatchObject({ statusCode: 409 });
+    }
+    await expect(op('replacement', 'icon-ops', { ...request, alias: 'old' }))
+      .rejects.toMatchObject({ statusCode: 409 });
+    expect(await read('page')).toEqual(before);
+    expect((await bundle('page')).outdatedRefs).toEqual([]);
+  });
+
+  it('restores the sync prompt on undo and clears it on redo for direct and inherited icons', async () => {
+    await icons(2);
+    await upsertArtifact('a', 'system', { html, kind: 'design-system' }, homeDir);
+    await link('system', [iconRef]);
+    await upsertArtifact('a', 'page', { html, designSystemId: 'system' }, homeDir);
+    for (const id of ['system', 'page']) {
+      await sync(id);
+      const synced = await read(id);
+      const save = (source: string, revision: number) => upsertArtifact('a', id, {
+        html: source, syncedRefs: [{ ...iconRef, lastSyncedRevision: revision }],
+      }, homeDir);
+      await save(html, 0);
+      expect((await bundle(id)).outdatedRefs).toMatchObject([{ ...iconRef, currentRevision: 1 }]);
+      if (id === 'page') expect((await bundle('system')).outdatedRefs).toEqual([]);
+      await save(synced.html, 1);
+      expect((await bundle(id)).outdatedRefs).toEqual([]);
+    }
+  });
+
   it('keeps full, partial and inherited progress separate across consumers', async () => {
     await icons(2);
     await upsertArtifact('a', 'system', { html, kind: 'design-system' }, homeDir);

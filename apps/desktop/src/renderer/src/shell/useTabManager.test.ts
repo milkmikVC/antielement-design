@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { ProjectManifest } from '@antielement/shared';
-import { pushHistory } from '../lib/artifactHistory.js';
+import { popRedo, popUndo, pushHistory } from '../lib/artifactHistory.js';
 import type { PolymorphicArtifactDetail } from '../workbenches/types.js';
 import { toggleArtifactReference } from './LinkedArtifactsPopover.js';
 import {
+  applyBackgroundHtmlSave,
   applyExternalUpdateToTabSession,
   buildStudioContextForTabState,
   closeArtifactTab,
@@ -94,7 +95,7 @@ describe('useTabManager state engine & 3 Core Tab Guarantees', () => {
 
     const restoredA = state.sessions['proj-1/art-a']!;
     expect(state.activeTab).toBe('proj-1/art-a');
-    expect(restoredA.history.past).toEqual([
+    expect(restoredA.history.past.map(entry => entry.html)).toEqual([
       '<main data-ae-frame="hero">v0</main>',
       '<main data-ae-frame="hero">v1</main>',
     ]);
@@ -102,6 +103,31 @@ describe('useTabManager state engine & 3 Core Tab Guarantees', () => {
     expect(restoredA.viewport).toMatchObject({ x: 205, y: -14, zoom: 1.35, singleFitMode: 'fit' });
     expect(restoredA.focusedFrameId).toBe('hero');
     expect(restoredA.canvasViewMode).toBe('single');
+  });
+
+  it('keeps a delayed undo and its redo on the originating canvas after a tab switch', () => {
+    let state = createInitialTabManagerState();
+    for (const id of ['b', 'a']) {
+      state = openOrFocusArtifactTab(state, {
+        projectId: 'project', artifactId: id, title: id, kind: 'design',
+      }).state;
+      state = updateTabSession(state, makeTabKey('project', id), () =>
+        createDefaultTabSession('project', id, makeMockDetail(id, id)));
+    }
+    const key = makeTabKey('project', 'a');
+    const history = pushHistory(state.sessions[key]!.history, 'before a');
+    const undo = popUndo(history, 'a')!;
+    state = switchToTab(state, 'project/b', { history });
+    const other = state.sessions['project/b']!;
+    const saved = makeMockDetail('a', undo.targetHtml);
+    state = updateTabSession(state, key, session =>
+      applyBackgroundHtmlSave(session, saved.meta, saved.html, undo.nextState));
+    expect(state.activeTab).toBe('project/b');
+    expect(state.sessions['project/b']).toBe(other);
+    expect(popRedo(other.history, 'b')).toBeNull();
+    const original = state.sessions[key]!;
+    expect(original.workingHtml).toBe('before a');
+    expect(popRedo(original.history, original.workingHtml!)?.targetHtml).toBe('a');
   });
 
   it('routes late writes by project and artifact, including matching IDs and a closed tab', () => {
@@ -164,7 +190,7 @@ describe('useTabManager state engine & 3 Core Tab Guarantees', () => {
     expect(rebased.workingHtml).toContain('New AI Copy');
     expect(rebased.workingHtml).toContain('color: #c86446 !important;');
     // Stale pre-AI history is replaced with a single undo step back to remoteUpdatedHtml
-    expect(rebased.history.past).toEqual([remoteUpdatedHtml]);
+    expect(rebased.history.past).toEqual([{ html: remoteUpdatedHtml }]);
     expect(rebased.history.future).toEqual([]);
     expect(rebased.hasUnsavedEdits).toBe(true);
     expect(rebased.zoom).toBe(0.85);

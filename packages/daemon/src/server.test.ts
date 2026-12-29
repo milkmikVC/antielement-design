@@ -4842,7 +4842,7 @@ describe('local daemon server', () => {
       method: 'DELETE',
     });
     expect(cleanDel.status).toBe(200);
-  });
+  }, 30_000); // Creating and archiving 2,000 real files exceeds 5s on Windows CI.
 
   it('atomically duplicates and cross-project moves full artifact directories (preserving nested subdirs, payloads, locks, comments) while blocking move on refs', async () => {
     const { baseUrl, homeDir } = await setupTestDaemon();

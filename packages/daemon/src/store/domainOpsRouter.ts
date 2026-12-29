@@ -3,7 +3,9 @@ import path from 'node:path';
 import {
   getArtifactDir,
   getArtifactFontsDir,
+  type ArtifactMeta,
   type DaemonWsEvent,
+  type ProjectManifest,
 } from '@antielement/shared';
 import {
   handleFontArtifactOp,
@@ -164,17 +166,16 @@ async function executePersistedCanvasSync(params: {
     throw new StoreError(423, `Target canvas "${targetCanvasId}" is locked.`, 'ARTIFACT_LOCKED');
   }
 
-  const effectiveRefs = resolveEffectiveArtifactRefs(manifest, targetDetail.meta);
-  const matchingRef = effectiveRefs.refs.find(
-    (r) => r.artifactId === sourceArtifactId && r.kind === upstreamKind,
-  );
-  const resolvedAlias = pickStr(body.alias)?.replace(/^@/, '') ?? matchingRef?.alias ?? '';
-  if (!resolvedAlias) {
-    throw new StoreError(
-      400,
-      `alias is required for ${upstreamKind} sync-canvas (or link "${sourceArtifactId}" in "${targetCanvasId}" refs first).`,
+  const resolveAlias = (project: ProjectManifest, target: ArtifactMeta | undefined, alias?: string) => {
+    const ref = target && resolveEffectiveArtifactRefs(project, target).refs.find(
+      r => r.artifactId === sourceArtifactId && r.kind === upstreamKind,
     );
-  }
+    if (!ref || (alias !== undefined && alias !== ref.alias)) {
+      throw new StoreError(409, 'The linked assets changed during sync.', 'VERSION_CONFLICT');
+    }
+    return ref.alias;
+  };
+  const resolvedAlias = resolveAlias(manifest, targetDetail.meta, pickStr(body.alias)?.replace(/^@/, ''));
 
   const opInput: Record<string, unknown> = {
     ...body,
@@ -188,7 +189,7 @@ async function executePersistedCanvasSync(params: {
       : await handleLogoArtifactOp(projectId, sourceArtifactId, 'sync-canvas', opInput, homeDir)
   ) as { html: string; updatedCount: number; syncedRevision: number };
 
-  const complete = matchingRef?.alias === resolvedAlias && syncResult.updatedCount > 0 &&
+  const complete = syncResult.updatedCount > 0 &&
     (upstreamKind === 'icon' ? body.names === undefined : body.lockups === undefined);
   const { manifest: latestManifest, meta: latestMeta } = await upsertArtifact(
     projectId,
@@ -202,6 +203,12 @@ async function executePersistedCanvasSync(params: {
       }] } : {}),
     },
     homeDir,
+    // Full sync validates syncedRefs under the write lock. Partial sync must also
+    // recheck inherited links, which can change without updating the canvas itself.
+    complete ? undefined : async (html, existing, project) => {
+      resolveAlias(project, existing, resolvedAlias);
+      return html;
+    },
   );
 
   return {

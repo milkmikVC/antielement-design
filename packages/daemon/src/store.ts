@@ -559,7 +559,7 @@ export async function upsertArtifact(
   artifactId: string,
   input: UpsertArtifactInput,
   homeDir?: string,
-  transformHtml?: (html: string, existing?: ArtifactMeta) => Promise<string>,
+  transformHtml?: (html: string, existing: ArtifactMeta | undefined, manifest: ProjectManifest) => Promise<string>,
 ): Promise<{
   meta: ArtifactMeta;
   editModeDefaults: Record<string, unknown> | null;
@@ -591,7 +591,7 @@ export async function upsertArtifact(
     if (existing) assertArtifactWritable(manifest, existing, input.expectedUpdatedAt);
 
     // Resolve icon slots against one project revision before checking frame/element locks.
-    let finalHtml = transformHtml ? await transformHtml(input.html, existing) : input.html;
+    let finalHtml = transformHtml ? await transformHtml(input.html, existing, manifest) : input.html;
     let preservedStyleOverridesCount = 0;
     let existingLockedFrameIds: string[] = [];
     let existingLockedElements: LockedElementEntry[] = [];
@@ -2190,8 +2190,8 @@ export async function upsertDesignSystemPackage(
     if (generateArtifact) {
       assertSafeIdOrThrow(targetArtifactId, 'artifactId');
       const targetExisting = manifest.artifacts.find((a) => a.id === targetArtifactId);
-      if (!targetExisting) assertArtifactIdAvailable(manifest, targetArtifactId);
       if (targetExisting) assertHtmlArtifactKind(targetExisting.kind, targetArtifactId, 'update design system');
+      if (targetExisting?.kind !== 'design-system') assertArtifactIdAvailable(manifest, targetArtifactId);
       if (targetExisting?.archived) {
         assertArtifactNotArchived(targetExisting, 'update design system');
       }

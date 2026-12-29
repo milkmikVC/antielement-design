@@ -68,6 +68,7 @@ export function parsePaletteTokensInput(
   const customTokens: Record<string, { light: string; dark?: string }> = {
     ...(base.customTokens ?? {}),
   };
+  const nextRamps = [...base.ramps];
   const rampBuckets = new Map<string, Map<number, string>>();
 
   const assignToken = (rawKey: string, hex: string, mode: 'light' | 'dark') => {
@@ -147,10 +148,28 @@ export function parsePaletteTokensInput(
         }
       }
     };
-    visitJson(parsedObj as Record<string, unknown>, '', 'light');
+    const data = parsedObj as Record<string, unknown>;
+    const themes = data.semantic as Record<string, unknown> | undefined;
+    if (data.ramps && typeof data.ramps === 'object' && themes?.light && themes.dark) {
+      // Desktop downloads (arrays) and tokens.json (step maps) both describe complete
+      // ramps. Only flat imports should fill missing steps from a seed.
+      const imported = normalizePaletteArtifactPayload({ ramps: data.ramps, customTokens: data.customTokens });
+      for (const ramp of imported.ramps) {
+        const index = nextRamps.findIndex(r => r.id === ramp.id);
+        if (index < 0) nextRamps.push(ramp);
+        else nextRamps[index] = ramp;
+      }
+      visitJson(themes, '', 'light');
+      for (const [key, token] of Object.entries(imported.customTokens ?? {})) {
+        const light = tryNormalizeColor(token.light);
+        const dark = tryNormalizeColor(token.dark);
+        if (light) customTokens[key] = dark ? { light, dark } : { light };
+      }
+    } else {
+      visitJson(data, '', 'light');
+    }
   }
 
-  const nextRamps = [...base.ramps];
   for (const [rampId, stepMap] of rampBuckets.entries()) {
     const seedHex = stepMap.get(500) ?? stepMap.get(600) ?? Array.from(stepMap.values())[0]!;
     const generated = generateColorRamp(seedHex);
@@ -246,5 +265,7 @@ export function exportPaletteTokensJson(rawPayload: PaletteArtifactPayload): str
       SEMANTIC_TOKEN_KEYS.map((k) => [k, { $type: 'color', $value: payload.semantic.dark[k] }]),
     ),
   };
-  return JSON.stringify({ ramps: rampsObj, semantic: semanticObj }, null, 2) + '\n';
+  return JSON.stringify({
+    ramps: rampsObj, semantic: semanticObj, customTokens: payload.customTokens,
+  }, null, 2) + '\n';
 }

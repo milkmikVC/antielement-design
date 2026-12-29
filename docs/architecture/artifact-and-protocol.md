@@ -73,8 +73,9 @@
 ### 1.3 跨端规则与回归验证
 
 - `packages/shared/src/types.ts` 和 `artifactRules.ts` 定义类型、引用数量、旧版 `designSystemId` 映射及锁键。`artifactDefaults.ts`、`artifactSummaries.ts`、`paletteEngine.ts` 和 `paletteIo.ts` 供工作台与 Daemon 共用。色板摘要的 `rampCount` 取自实际色阶数，`primaryColors` 仅供预览。旧摘要未记录数量时省略显示。界面只适配显示格式，最终校验在 Daemon 执行。
-- `store/payloadStore.ts` 的 `commitTypedPayload` 负责整份替换和领域操作的写入。持有项目锁时，对比保存前后的 `locks.items`，删除和间接改动同样返回 `423`。字体编译先在字形层保留锁定轮廓。整份编辑应传入加载时的 `expectedUpdatedAt`，版本冲突返回 `409`。类型变更不能把已有素材转换为另一种素材或画布。
-- `store/refsValidator.ts` 的 `resolveEffectiveArtifactRefs` 同时供引用查询、画布注入、导出和同步使用。绑定或局部同步不会确认整个库。完整同步将 HTML 与 `syncedRefs` 在同一次画布写入中处理。直接引用记录 `refs[].lastSyncedRevision`，继承引用记录在消费画布的 `inheritedSync` 下，按类型、目标 ID 与别名匹配。切换设计系统时清除旧记录。旧画布缺少记录时会提示重新同步。
+- `store/payloadStore.ts` 的 `commitTypedPayload` 负责整份替换和领域操作的写入。持有项目锁时，对比保存前后的 `locks.items`，删除和间接改动同样返回 `423`。字体编译按 `styleId` 定位已有字款并沿用其名称和字重，再按该字款的锁保留字形轮廓。指定的字款不存在时返回 `404`，与传入的名称或字重不符时返回 `409`。整份编辑应传入加载时的 `expectedUpdatedAt`，版本冲突返回 `409`。类型变更不能把已有素材转换为另一种素材或画布。生成设计系统时，显式或自动生成的 ID 如已被普通画布占用，写入前返回 `409`。
+- `store/refsValidator.ts` 的 `resolveEffectiveArtifactRefs` 同时供引用查询、画布注入、导出和同步使用。绑定或局部同步不会确认整个库。完整同步将 HTML 与 `syncedRefs` 在同一次画布写入中处理。直接引用记录 `refs[].lastSyncedRevision`，继承引用记录在消费画布的 `inheritedSync` 下，按类型、目标 ID 与别名匹配。切换设计系统时清除旧记录。持久化同步时，来源或别名与有效引用不符会返回 `409`。撤销与重做同时恢复 HTML 和相关库的同步版本。版本为 `0` 或缺少记录均表示尚未同步。
+- 色板导出的 `tokens.json` 包含 `ramps`、`semantic.light`、`semantic.dark` 和可选的 `customTokens`。导入同时支持桌面下载文件中的色阶数组和服务导出文件中的色阶映射。重新导入保留原始色阶与主题颜色，`merge: false` 会替换原有色阶和自定义颜色。
 - 移动和复制按忽略大小写的 ID 及磁盘实际占用检查冲突。显式冲突返回 `409`，自动命名使用后缀。跨项目移动先发布目标副本，随后更新来源清单。清理失败可能留下旧文件，不会删除已发布的副本。
 - 标签内容按项目和产物 ID 存入 `TabSessionState`。切换标签时保留缩放、平移与焦点。异步结果写回发起操作的会话，已关闭的会话不再接收结果。
 - 在仓库根目录运行 `pnpm exec vitest run artifactConsistency useTabManager workbenches.test plugin/mcp-server/src/server.test.ts`，对照验证整份写入、领域操作、MCP 工具和桌面端使用的规则。

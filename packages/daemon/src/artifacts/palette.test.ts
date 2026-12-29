@@ -75,6 +75,33 @@ describe('paletteEngine & paletteArtifactService', () => {
     expect(lowApca.bodyPass).toBe(false);
   });
 
+  it('imports its own tokens.json with exact ramps, theme colors and custom tokens', async () => {
+    const run = (id: string, op: string, body: Record<string, unknown>) =>
+      handlePaletteArtifactOp(projectId, id, op, body, homeDir);
+    await run('original', 'generate-ramp', { id: 'brand', seed: '#456789', steps: [75, 500, 925] });
+    await run('original', 'import-tokens', {
+      source: ':root { --color-accent: #13579b; --color-focus: #ad45c2; } ' +
+        '[data-theme="dark"] { --color-accent: #abcdef; --color-focus: #bbccdd; }',
+    });
+    const { tokensJson, tokensCss } = await run('original', 'export', { format: 'zip' }) as {
+      tokensJson: string; tokensCss: string;
+    };
+    for (const source of [tokensJson, JSON.parse(tokensJson)]) {
+      const result = await run('copy', 'import-tokens', { source, merge: false });
+      expect(result).toMatchObject({ payload: {
+        semantic: { light: { accent: '#13579b' }, dark: { accent: '#abcdef' } },
+        customTokens: { focus: { light: '#ad45c2', dark: '#bbccdd' } },
+      } });
+      await expect(run('copy', 'export', {})).resolves.toMatchObject({ tokensCss, tokensJson });
+    }
+    const legacy = JSON.parse(tokensJson);
+    delete legacy.customTokens;
+    await run('copy', 'import-tokens', { source: legacy, merge: false });
+    await expect(run('copy', 'export', {})).resolves.toMatchObject({
+      tokensJson: JSON.stringify(legacy, null, 2) + '\n',
+    });
+  });
+
   it('handles generate-ramp, CSS/JSON import-tokens, 423 item locks, and multi-format export', async () => {
     const genRes = (await handlePaletteArtifactOp(
       projectId,

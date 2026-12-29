@@ -57,6 +57,7 @@ import {
   exportPaletteAsTailwindV4Theme,
   normalizePalettePayload,
   parseImportedPaletteText,
+  serializePalettePayload,
 } from './palette/paletteHelpers';
 import { PaletteWorkbench } from './palette/PaletteWorkbench';
 import {
@@ -636,6 +637,18 @@ describe('workbench and daemon rule parity', () => {
     });
     expect(icons[0]?.history.map(v => v.versionId)).toEqual(['a', 'b', 'c']);
     expect(candidates).toHaveLength(0);
+  });
+
+  it('reads the desktop JSON download back without changing steps, themes or token names', () => {
+    const original = normalizePalettePayload({
+      ramps: [{ id: 'ink', seed: '#223344', swatches: { 95: '#ddeeff', 735: '#112233' } }],
+      semantic: { light: { accent: '#bf6622' }, dark: { accent: '#fea968' } },
+      customTokens: { borderFocus: { light: '#ffffff', dark: '#bbbbbb' } },
+    });
+    const download = JSON.stringify(serializePalettePayload(original));
+    const restored = normalizePalettePayload(parseImportedPaletteText(download, normalizePalettePayload(null)));
+    expect(restored.ramps).toEqual(original.ramps);
+    expect(exportPaletteAsCssVariables(restored)).toEqual(exportPaletteAsCssVariables(original));
   });
 
   it('uses the same swatches, custom tokens, summary and accessibility results on both sides', () => {

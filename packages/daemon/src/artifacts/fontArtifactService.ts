@@ -164,26 +164,30 @@ export async function handleFontArtifactOp(
         }
 
         const explicitStyleId = typeof body.styleId === 'string' ? body.styleId.trim() : undefined;
+        const byId = explicitStyleId ? payload.styles.find(s => s.id === explicitStyleId) : undefined;
+        if (explicitStyleId && !byId) {
+          throw new StoreError(404, `Font style "${explicitStyleId}" does not exist.`);
+        }
+        const requestedName = typeof body.styleName === 'string' ? body.styleName.trim() : '';
         const styleMetrics = inferStyleMetrics(
-          typeof body.styleName === 'string' ? body.styleName : undefined,
+          requestedName || byId?.styleName,
           typeof body.weightClass === 'number'
             ? body.weightClass
             : typeof body.weight === 'number'
               ? body.weight
-              : undefined,
+              : byId?.weight,
         );
-        const styleName = styleMetrics.resolvedStyleName;
+        const matchesStyle = (s: FontStyleEntry) =>
+          s.styleName.toLowerCase() === styleMetrics.resolvedStyleName.toLowerCase() &&
+          s.weight === styleMetrics.weightClass &&
+          s.cssStyle === styleMetrics.cssStyle;
+        if (byId && !matchesStyle(byId)) {
+          throw new StoreError(409, 'The requested metrics do not match the selected font style.', 'VERSION_CONFLICT');
+        }
+        const existingStyle = byId ?? payload.styles.find(matchesStyle);
+        const styleName = existingStyle?.styleName ?? styleMetrics.resolvedStyleName;
         const mergeMode =
           body.mergeMode === 'replace' || body.mergeMode === 'merge' ? body.mergeMode : 'auto';
-
-        const existingIndex = payload.styles.findIndex((s) =>
-          explicitStyleId
-            ? s.id === explicitStyleId
-            : s.styleName.toLowerCase() === styleName.toLowerCase() &&
-              s.weight === styleMetrics.weightClass &&
-              s.cssStyle === styleMetrics.cssStyle,
-        );
-        const existingStyle = existingIndex >= 0 ? payload.styles[existingIndex] : undefined;
 
         const locks = await readExtendedArtifactLocks(projectId, artifactId, homeDir);
         const { isStyleLocked, isCharLocked } = buildLockedGlyphChecker(locks.items, styleName);
@@ -372,8 +376,8 @@ export async function handleFontArtifactOp(
         };
 
         payload.family = compiled.familyName;
-        if (existingIndex >= 0) {
-          payload.styles[existingIndex] = nextEntry;
+        if (existingStyle) {
+          payload.styles[payload.styles.indexOf(existingStyle)] = nextEntry;
         } else {
           payload.styles.push(nextEntry);
         }

@@ -331,6 +331,22 @@ export function updateSessionDetail(
   return { ...session, detail };
 }
 
+export function applyBackgroundHtmlSave(
+  session: TabSessionState,
+  meta: PolymorphicArtifactMeta,
+  html: string,
+  history = session.history,
+): TabSessionState {
+  return {
+    ...session,
+    detail: session.detail ? { ...session.detail, html, meta } : null,
+    workingHtml: html,
+    lastSyncedHtml: html,
+    lastSyncedUpdatedAt: meta.updatedAt,
+    history,
+  };
+}
+
 export function applyExternalUpdateToTabSession(
   existing: TabSessionState | undefined,
   projectId: string,
