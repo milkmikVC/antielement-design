@@ -7,6 +7,11 @@ import {
   formatCommentAnchor, normalizePaneArtifactKind,
   type PaneMessageKey, type PolymorphicCommentAnchor,
 } from './i18n';
+import {
+  getHostCommandToken,
+  isMotionCommentAnchor,
+  type CommentWithMotionResolution,
+} from './motionAnchor';
 
 type PolymorphicArtifactMeta = Omit<ArtifactMeta, 'kind'> & {
   kind?: string;
@@ -151,9 +156,9 @@ function renderQuickCommandsCard(
       ? project.artifacts.find((a) => a.id === artifactId)?.title ?? artifactId
       : undefined;
 
-  const isCodex = state?.clientHost === 'codex';
-  const commentsCmdPrefix = isCodex ? '$design-comments' : '/design-comments';
-  const dsCmdPrefix = isCodex ? '$design-system' : '/design-system';
+  const commentsCmdPrefix = getHostCommandToken(state?.clientHost, 'design-comments');
+  const dsCmdPrefix = getHostCommandToken(state?.clientHost, 'design-system');
+  const motionCmdPrefix = getHostCommandToken(state?.clientHost, 'motion-video');
 
   const commands: QuickCommandSpec[] = [
     {
@@ -211,6 +216,20 @@ function renderQuickCommandsCard(
               projectName: project.name,
             })
           : curT('pane.cmdPrototypePromptGeneric'),
+    },
+    {
+      id: 'motion',
+      tag: motionCmdPrefix,
+      labelKey: 'pane.cmdMotionLabel',
+      hintKey: 'pane.cmdMotionHint',
+      buildPrompt: (curT) =>
+        project
+          ? curT('pane.cmdMotionPromptProject', {
+              cmd: motionCmdPrefix,
+              projectId: project.id,
+              projectName: project.name,
+            })
+          : curT('pane.cmdMotionPromptGeneric', { cmd: motionCmdPrefix }),
     },
   ];
 
@@ -578,6 +597,7 @@ function clearAndRender(): void {
           activeArtifactMeta?.kind,
           comments,
           currentT,
+          state?.clientHost,
         );
         void app
           .sendMessage({
@@ -616,6 +636,7 @@ function clearAndRender(): void {
           activeArtifactMeta?.kind,
           comments,
           currentT,
+          state?.clientHost,
         );
         void app
           .updateModelContext({
@@ -661,14 +682,28 @@ function clearAndRender(): void {
 
       const head = document.createElement('div');
       head.className = 'row';
+      const motionComment = c as CommentWithMotionResolution;
       const anchorEl = document.createElement('span');
       anchorEl.className = 'anchor-code';
-      anchorEl.textContent = formatCommentAnchor(c.anchor as PolymorphicCommentAnchor);
+      anchorEl.textContent = formatCommentAnchor(
+        c.anchor as PolymorphicCommentAnchor,
+        motionComment.resolvedMotionAnchor,
+      );
+      const badgesWrap = document.createElement('div');
+      badgesWrap.className = 'btn-group';
+      if (isMotionCommentAnchor(c.anchor)) {
+        const resStatus = motionComment.resolvedMotionAnchor?.status ?? 'resolved-live';
+        const resBadge = document.createElement('span');
+        resBadge.className = `badge motion-status-${resStatus}`;
+        resBadge.textContent = t(`pane.motionStatus.${resStatus}`);
+        badgesWrap.appendChild(resBadge);
+      }
       const statusBadge = document.createElement('span');
       statusBadge.className = 'badge';
       statusBadge.textContent =
         c.status === 'resolved' ? t('pane.statusResolved') : t('pane.statusOpen');
-      head.append(anchorEl, statusBadge);
+      badgesWrap.appendChild(statusBadge);
+      head.append(anchorEl, badgesWrap);
 
       const body = document.createElement('p');
       body.className = 'comment-body';

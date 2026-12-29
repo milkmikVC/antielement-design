@@ -106,6 +106,13 @@ describe('studio MCP server end-to-end', () => {
     expect(byName.has('resolve_comment')).toBe(true);
     expect(byName.has('prepare_font_grid')).toBe(true);
     expect(byName.has('compile_font_from_grid')).toBe(true);
+    expect(byName.has('get_motion_artifact')).toBe(true);
+    expect(byName.has('upsert_motion_artifact')).toBe(true);
+    expect(byName.has('patch_motion_composition')).toBe(true);
+    expect(byName.has('inspect_motion_artifact')).toBe(true);
+    expect(byName.has('manage_motion_media')).toBe(true);
+    expect(byName.has('render_motion_artifact')).toBe(true);
+    expect(byName.has('motion_doctor')).toBe(true);
 
     const openPane = byName.get('open_studio_pane');
     expect(openPane?._meta).toMatchObject({
