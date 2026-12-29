@@ -40,6 +40,7 @@ const FILTER_LABEL_KEYS: Record<HomeTypeFilter, DesktopMessageKey> = {
   font: 'home.typeFont',
   palette: 'home.typePalette',
   logo: 'home.typeLogo',
+  motion: 'home.typeMotion',
 };
 
 export const TypeFilterBar: React.FC<TypeFilterBarProps> = ({

@@ -81,6 +81,8 @@ import { getWorkbenchComponent } from './workbenches/registry';
 import {
   createStarterTypedPayload,
   isCustomWorkbenchKind,
+  isMotionArtifactKind,
+  isTypedArtifactKind,
   normalizeArtifactKind,
   type ExtendedArtifactKind,
   type LinkedAssetsBundle,
@@ -1670,7 +1672,7 @@ export const App: React.FC = () => {
         artId = `${slugifyId(cleanTitle)}-${suffix}`;
         suffix += 1;
       }
-      if (isCustomWorkbenchKind(kind)) {
+      if (isTypedArtifactKind(kind)) {
         const starter = createStarterTypedPayload(kind, cleanTitle);
         await client.upsertArtifactPayload(projectId, artId, {
           kind,
@@ -1678,6 +1680,11 @@ export const App: React.FC = () => {
           payload: starter.payload,
           summary: starter.summary,
         });
+      } else if (isMotionArtifactKind(kind)) {
+        const prompt = `/motion-video Create a new motion video artifact "${cleanTitle}" (projectId="${projectId}", artifactId="${artId}").`;
+        await navigator.clipboard?.writeText(prompt).catch(() => {});
+        showCanvasNotice(t('tabs.copiedPromptNotice'));
+        return;
       } else {
         await client.upsertArtifact(projectId, artId, {
           title: cleanTitle,

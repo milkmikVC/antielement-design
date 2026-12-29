@@ -1680,6 +1680,7 @@ const VALID_COMMENT_ANCHOR_KINDS = new Set<CommentAnchorKind>([
   'icon',
   'swatch',
   'logo-variant',
+  'motion',
 ]);
 
 export async function listComments(
@@ -1802,6 +1803,9 @@ export async function createComment(
           : {}),
         ...(typeof input.anchor.label === 'string' && input.anchor.label.trim()
           ? { label: input.anchor.label.trim() }
+          : {}),
+        ...(input.anchor.motion && typeof input.anchor.motion === 'object'
+          ? { motion: input.anchor.motion }
           : {}),
         xRatio: rawX,
         yRatio: rawY,

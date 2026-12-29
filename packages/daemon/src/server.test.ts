@@ -4133,15 +4133,15 @@ describe('local daemon server', () => {
     }
   }, 25_000);
 
-  it('supports Protocol v5 typed payloads, non-HTML write guards, polymorphic comment anchors, and locks.items', async () => {
+  it('supports Protocol v5+ typed payloads, non-HTML write guards, polymorphic comment anchors, and locks.items', async () => {
     const { daemon, baseUrl } = await setupTestDaemon();
-    expect(DAEMON_PROTOCOL_VERSION).toBe(5);
-    expect(daemon.info.protocolVersion).toBe(5);
+    expect(DAEMON_PROTOCOL_VERSION).toBe(6);
+    expect(daemon.info.protocolVersion).toBe(6);
 
     const health = (await (await fetch(`${baseUrl}/healthz`)).json()) as {
       protocolVersion: number;
     };
-    expect(health.protocolVersion).toBe(5);
+    expect(health.protocolVersion).toBe(6);
 
     await fetch(`${baseUrl}/api/projects`, {
       method: 'POST',

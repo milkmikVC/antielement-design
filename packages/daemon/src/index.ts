@@ -23,6 +23,7 @@ export * from './fontForgeService.js';
 export * from './importer.js';
 export * from './server.js';
 export * from './store.js';
+export * from './videoMotion/index.js';
 
 function isMainModule(): boolean {
   const entryArg = process.argv[1];

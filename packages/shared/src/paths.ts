@@ -25,7 +25,7 @@ export const DEFAULT_DAEMON_PORT_FALLBACK_COUNT = 20;
  * Bump whenever new Daemon endpoints/payload fields (e.g. mcpHosts, graceful shutdown)
  * require a newer Daemon process to supersede an older running one.
  */
-export const DAEMON_PROTOCOL_VERSION = 5;
+export const DAEMON_PROTOCOL_VERSION = 6;
 
 const SAFE_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 
@@ -237,6 +237,46 @@ export function getArtifactLocksPath(
   homeDir?: string,
 ): string {
   return path.join(getArtifactDir(projectId, artifactId, homeDir), 'locks.json');
+}
+
+export function getMotionVibitMetaPath(
+  projectId: string,
+  artifactId: string,
+  homeDir?: string,
+): string {
+  return path.join(getArtifactDir(projectId, artifactId, homeDir), 'motion.vibit.json');
+}
+
+export function getMotionHyperframesConfigPath(
+  projectId: string,
+  artifactId: string,
+  homeDir?: string,
+): string {
+  return path.join(getArtifactDir(projectId, artifactId, homeDir), 'hyperframes.json');
+}
+
+export function getMotionRendersDir(
+  projectId: string,
+  artifactId: string,
+  homeDir?: string,
+): string {
+  return path.join(getArtifactDir(projectId, artifactId, homeDir), 'renders');
+}
+
+export function getMotionReleasesDir(
+  projectId: string,
+  artifactId: string,
+  homeDir?: string,
+): string {
+  return path.join(getArtifactDir(projectId, artifactId, homeDir), 'releases');
+}
+
+export function getMotionRenderSnapshotsDir(
+  projectId: string,
+  artifactId: string,
+  homeDir?: string,
+): string {
+  return path.join(getArtifactDir(projectId, artifactId, homeDir), '.render-snapshots');
 }
 
 export function getArtifactDesignSystemDir(

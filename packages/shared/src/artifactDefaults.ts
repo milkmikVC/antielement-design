@@ -1,8 +1,12 @@
 import { DEFAULT_WATERFALL_SIZES } from './artifactRules.js';
 import {
-  buildFontArtifactSummary, buildIconArtifactSummary, buildLogoArtifactSummary,
+  buildFontArtifactSummary,
+  buildIconArtifactSummary,
+  buildLogoArtifactSummary,
+  buildMotionArtifactSummary,
 } from './artifactSummaries.js';
 import type { TypedArtifactKind, ArtifactSummary } from './types.js';
+import type { MotionArtifactSummary, MotionVibitMeta } from './videoMotionTypes.js';
 
 export function createDefaultIconPayload() {
   return {
@@ -51,4 +55,46 @@ export function createStarterTypedPayload(
         summary: { kind, primaryColors: [], rampCount: 0, tokenCount: 0, hasDarkTheme: true },
       };
   }
+}
+
+export function createDefaultMotionVibitMeta(options?: {
+  width?: number;
+  height?: number;
+  fps?: number;
+  durationSec?: number;
+  aspectPreset?: string;
+  now?: string;
+}): { meta: MotionVibitMeta; summary: MotionArtifactSummary } {
+  const now = options?.now ?? new Date().toISOString();
+  const width = options?.width ?? 1920;
+  const height = options?.height ?? 1080;
+  const fps = options?.fps ?? 30;
+  const durationSec = options?.durationSec ?? 6;
+  const aspectPreset = options?.aspectPreset ?? '16:9';
+  const meta: MotionVibitMeta = {
+    schemaVersion: 1,
+    revision: 0,
+    rootCompositionId: 'root',
+    width,
+    height,
+    fps,
+    durationSec,
+    aspectPreset,
+    renders: [],
+    releases: [],
+    createdAt: now,
+    updatedAt: now,
+  };
+  return {
+    meta,
+    summary: buildMotionArtifactSummary({
+      width,
+      height,
+      fps,
+      durationSec,
+      sceneCount: 1,
+      revision: 0,
+      aspectPreset,
+    }),
+  };
 }

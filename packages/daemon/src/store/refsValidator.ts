@@ -90,6 +90,7 @@ export function validateArtifactRefs(
     logo: 0,
     'design-system': 0,
     design: 0,
+    motion: 0,
   };
   const seenAliases = new Set<string>();
   const seenTargetIds = new Set<string>();

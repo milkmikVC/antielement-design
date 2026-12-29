@@ -2,6 +2,7 @@ import { LOGO_LOCKUPS, LOGO_COLORWAYS, type LogoLockup, type LogoColorway } from
 import type { ArtifactSummary } from './types.js';
 import { SEMANTIC_TOKEN_KEYS, type PaletteArtifactPayload } from './paletteTypes.js';
 import { normalizePaletteArtifactPayload } from './paletteEngine.js';
+import type { MotionArtifactSummary } from './videoMotionTypes.js';
 
 type IconSummarySource = {
   icons: Record<string, { current: string | null; svg?: string }>;
@@ -122,5 +123,54 @@ export function buildPaletteArtifactSummary(rawPayload: PaletteArtifactPayload):
     rampCount: payload.ramps.length,
     tokenCount: rampSwatchCount + SEMANTIC_TOKEN_KEYS.length * 2 + customCount,
     hasDarkTheme,
+  };
+}
+
+export interface MotionSummarySource {
+  width?: number;
+  height?: number;
+  fps?: number;
+  durationSec?: number;
+  sceneCount?: number;
+  trackCount?: number;
+  revision?: number;
+  aspectPreset?: string;
+  hasAudio?: boolean;
+  hasCaptions?: boolean;
+  latestRenderPath?: string;
+  releaseCount?: number;
+}
+
+export function buildMotionArtifactSummary(source: MotionSummarySource = {}): MotionArtifactSummary {
+  const width = Number.isFinite(source.width) && (source.width ?? 0) > 0 ? Math.round(source.width!) : 1920;
+  const height = Number.isFinite(source.height) && (source.height ?? 0) > 0 ? Math.round(source.height!) : 1080;
+  const fps = Number.isFinite(source.fps) && (source.fps ?? 0) > 0 ? Math.round(source.fps!) : 30;
+  const durationSec =
+    Number.isFinite(source.durationSec) && (source.durationSec ?? 0) >= 0
+      ? Number(source.durationSec!.toFixed(3))
+      : 5;
+  const sceneCount =
+    Number.isFinite(source.sceneCount) && (source.sceneCount ?? 0) >= 0
+      ? Math.round(source.sceneCount!)
+      : 1;
+  const revision =
+    Number.isFinite(source.revision) && (source.revision ?? 0) >= 0
+      ? Math.round(source.revision!)
+      : 0;
+
+  return {
+    kind: 'motion',
+    width,
+    height,
+    fps,
+    durationSec,
+    sceneCount,
+    revision,
+    ...(source.trackCount !== undefined ? { trackCount: source.trackCount } : {}),
+    ...(source.aspectPreset ? { aspectPreset: source.aspectPreset } : {}),
+    ...(source.hasAudio !== undefined ? { hasAudio: source.hasAudio } : {}),
+    ...(source.hasCaptions !== undefined ? { hasCaptions: source.hasCaptions } : {}),
+    ...(source.latestRenderPath ? { latestRenderPath: source.latestRenderPath } : {}),
+    ...(source.releaseCount !== undefined ? { releaseCount: source.releaseCount } : {}),
   };
 }
