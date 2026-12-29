@@ -1,4 +1,8 @@
-import { isDesignSystemArtifactLocked, isProjectDesignSystemLocked } from '@antielement/shared';
+import {
+  isDesignSystemArtifactLocked,
+  isProjectDesignSystemLocked,
+  replaceEditModeDefaults,
+} from '@antielement/shared';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '@iconify/react';
 import type {
@@ -20,10 +24,12 @@ import type {
   DesignSystemFileEntry,
   DesignSystemTokenPatch,
   DesktopStatusSnapshot,
+  DownloadableVendorLibId,
   ExportFormat,
   ExportProgressEvent,
   ImportArtifactInput,
   ProjectManifest,
+  TweakSchemaMap,
   WorkspaceFontEntry,
 } from '@antielement/shared';
 import { connectDaemonWs, createDaemonClient, type DaemonClient } from './api/daemonClient';
@@ -58,10 +64,15 @@ import { FullWindowView, type FullWindowFitMode } from './components/FullWindowV
 import { HomeView } from './components/HomeView';
 import { ImportDialog } from './components/ImportDialog';
 import { NotesDrawer } from './components/NotesDrawer';
-import { PropertiesDrawer, type SaveState } from './components/PropertiesDrawer';
+import {
+  PropertiesDrawer,
+  type PropertiesDrawerTab,
+  type SaveState,
+} from './components/PropertiesDrawer';
 import { Button } from './components/ui/button';
 import { HomeSkeleton } from './components/ui/skeleton';
 import { TooltipProvider } from './components/ui/tooltip';
+import { clearHomeThumbnailMemoryCaches } from './home/HtmlCanvasThumbnail';
 import { getDefaultStarterTitle } from './home/homeGrouping';
 import { useI18n } from './i18n';
 import { StudioTabBar } from './shell/StudioTabBar';
@@ -81,6 +92,7 @@ import { getWorkbenchComponent } from './workbenches/registry';
 import {
   createStarterTypedPayload,
   isCustomWorkbenchKind,
+  isHtmlCanvasKind,
   normalizeArtifactKind,
   type ExtendedArtifactKind,
   type LinkedAssetsBundle,
@@ -119,7 +131,17 @@ import {
   type PendingStyleOp,
 } from './lib/daemonReconnect';
 import { sanitizeErrorForUser, type UserFacingError } from './lib/errorSanitizer';
-import { buildFullWindowHtml, buildFullWindowHtmlBatch } from './lib/singleCanvasRuntime';
+import { buildArtifactExportPayload } from './lib/artifactExportBuilder';
+import { buildFullWindowHtml } from './lib/singleCanvasRuntime';
+import {
+  useArtifactTweaksController,
+  useResolvedVendorScripts,
+} from './lib/useArtifactTweaksController';
+import {
+  inlineVendorScriptsForStandaloneHtml,
+  invalidateVendorScriptCache,
+  resolveVendorScriptsForHtml,
+} from './lib/vendorScriptCache';
 import {
   STARTER_ARTIFACT_HTML,
   STARTER_DESIGN_MD,
@@ -138,6 +160,17 @@ import {
   buildWorkspaceFontAssets,
   syncDocumentWorkspaceFonts,
 } from './lib/workspaceFonts';
+
+function safeReplaceHtmlEditMode(
+  html: string,
+  values: Record<string, unknown>,
+): string {
+  try {
+    return replaceEditModeDefaults(html, values).html;
+  } catch {
+    return html;
+  }
+}
 
 type CopiedCanvasItem =
   | { kind: 'frame'; payload: CopiedFramePayload }
@@ -304,6 +337,14 @@ export const App: React.FC = () => {
   }, []);
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const fullWindowIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const [vendorRefreshNonce, setVendorRefreshNonce] = useState(0);
+  const [preferredDrawerTab, setPreferredDrawerTab] = useState<{
+    tab: PropertiesDrawerTab;
+    seq: number;
+  }>({ tab: 'element', seq: 0 });
+  const flushPendingTweaksRef = useRef<(() => Promise<void>) | null>(null);
+  const hasPendingTweaksRef = useRef<() => boolean>(() => false);
   const latestHtmlRef = useRef<{ projectId: string; artifactId: string; html: string } | null>(null);
   const viewModeRef = useRef<StudioViewMode>(viewMode);
   const selectedProjectIdRef = useRef<string | null>(selectedProjectId);
@@ -404,6 +445,107 @@ export const App: React.FC = () => {
   const sendCanvasCommand = useCallback((cmd: Record<string, unknown>) => {
     iframeRef.current?.contentWindow?.postMessage({ type: '__studio_canvas_cmd', ...cmd }, '*');
   }, []);
+
+  const applyLiveTweaksToFrames = useCallback((edits: Record<string, unknown>) => {
+    iframeRef.current?.contentWindow?.postMessage({ type: '__studio_apply_tweaks', edits }, '*');
+    fullWindowIframeRef.current?.contentWindow?.postMessage(
+      { type: '__studio_apply_tweaks', edits },
+      '*',
+    );
+  }, []);
+
+  const { vendorScripts: activeVendorScripts, vendorScriptsReady } = useResolvedVendorScripts({
+    daemonBaseUrl: client?.baseUrl,
+    daemonSessionToken: client?.sessionToken,
+    html: artifactDetail?.html ?? '',
+    enabled: Boolean(artifactDetail && isHtmlCanvasKind(artifactDetail.meta.kind)),
+    refreshNonce: vendorRefreshNonce,
+  });
+
+  const tweaksController = useArtifactTweaksController({
+    client,
+    projectId: selectedProjectId,
+    artifactId: selectedArtifactId,
+    artifactDetail,
+    artifactLocked: Boolean(artifactDetail?.meta.locked),
+    beginSelfMutation,
+    onApplyLiveTweaks: applyLiveTweaksToFrames,
+    formatSaveError: (err) => sanitizeErrorForUser(err, 'save', localeRef.current).message,
+    onPersistedTweakResult: ({ projectId, artifactId }, res) => {
+      lastSelfSavedRef.current = { projectId, artifactId, updatedAt: res.updatedAt };
+      if (
+        latestHtmlRef.current?.projectId === projectId &&
+        latestHtmlRef.current?.artifactId === artifactId
+      ) {
+        latestHtmlRef.current = {
+          projectId,
+          artifactId,
+          html: safeReplaceHtmlEditMode(latestHtmlRef.current.html, res.merged),
+        };
+      }
+      if (
+        lastSyncedDiskRef.current?.projectId === projectId &&
+        lastSyncedDiskRef.current?.artifactId === artifactId
+      ) {
+        lastSyncedDiskRef.current = {
+          projectId,
+          artifactId,
+          updatedAt: res.updatedAt,
+          html: safeReplaceHtmlEditMode(lastSyncedDiskRef.current.html, res.merged),
+        };
+      }
+      const key = makeTabKey(projectId, artifactId);
+      patchSession(key, (s) => {
+        if (!s.detail) return s;
+        const nextWorking = safeReplaceHtmlEditMode(
+          s.workingHtml ?? s.detail.html,
+          res.merged,
+        );
+        const isCurrentlyActive = tabStateRef.current.activeTab === key;
+        return {
+          ...s,
+          workingHtml: nextWorking,
+          lastSyncedHtml: nextWorking,
+          lastSyncedUpdatedAt: res.updatedAt,
+          detail: {
+            ...s.detail,
+            meta: { ...s.detail.meta, updatedAt: res.updatedAt },
+            editModeDefaults: res.merged,
+            tweakState: res.tweakState,
+            ...(isCurrentlyActive ? {} : { html: nextWorking }),
+          },
+        };
+      });
+    },
+  });
+  flushPendingTweaksRef.current = tweaksController.flushPendingTweaks;
+  hasPendingTweaksRef.current = tweaksController.hasPendingTweakChanges;
+
+  const handleInstallVendorLib = useCallback(
+    async (libId: DownloadableVendorLibId) => {
+      if (!client || !selectedProjectId || !artifactDetail) return;
+      const { lib } = await client.installVendorLib(libId, {
+        projectId: selectedProjectId,
+        artifactId: artifactDetail.meta.id,
+      });
+      invalidateVendorScriptCache(libId);
+      clearHomeThumbnailMemoryCaches();
+      const key = makeTabKey(selectedProjectId, artifactDetail.meta.id);
+      patchSession(key, (s) =>
+        s.detail?.vendorLibs
+          ? {
+              ...s,
+              detail: {
+                ...s.detail,
+                vendorLibs: s.detail.vendorLibs.map((v) => (v.id === lib.id ? lib : v)),
+              },
+            }
+          : s,
+      );
+      setVendorRefreshNonce((n) => n + 1);
+    },
+    [client, selectedProjectId, artifactDetail, patchSession],
+  );
 
   const refreshProjects = useCallback(
     async (c: DaemonClient) => {
@@ -1220,6 +1362,10 @@ export const App: React.FC = () => {
             event.projectId === selectedProjectId &&
             event.artifactId === selectedArtifactId
           ) {
+            if (hasPendingTweaksRef.current()) {
+              void flushPendingTweaksRef.current?.();
+              return;
+            }
             if (
               hasUnsavedStyleEditsRef.current ||
               pendingStyleOpsRef.current.size > 0 ||
@@ -1271,6 +1417,25 @@ export const App: React.FC = () => {
         } else if (event.type === 'artifact.deleted') {
           closeTab(makeTabKey(event.projectId, event.artifactId));
           void refreshProjects(client);
+        } else if (event.type === 'vendorLibs.updated') {
+          invalidateVendorScriptCache(event.libId);
+          clearHomeThumbnailMemoryCaches();
+          for (const tab of tabStateRef.current.tabs) {
+            patchSession(tab.key, (s) =>
+              s.detail?.vendorLibs
+                ? {
+                    ...s,
+                    detail: {
+                      ...s.detail,
+                      vendorLibs: s.detail.vendorLibs.map((v) =>
+                        v.id === event.libId ? { ...v, installed: event.installed } : v,
+                      ),
+                    },
+                  }
+                : s,
+            );
+          }
+          setVendorRefreshNonce((n) => n + 1);
         } else if (event.type === 'comments.updated') {
           const targetKey = makeTabKey(event.projectId, event.artifactId);
           if (tabStateRef.current.tabs.some((tab) => tab.key === targetKey)) {
@@ -2802,6 +2967,9 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     const flushPendingOnLeave = () => {
+      if (hasPendingTweaksRef.current()) {
+        void flushPendingTweaksRef.current?.();
+      }
       if (
         hasUnsavedStyleEditsRef.current ||
         saveTimerRef.current !== null ||
@@ -2834,6 +3002,9 @@ export const App: React.FC = () => {
         );
         return;
       }
+      if (hasPendingTweaksRef.current()) {
+        await flushPendingTweaksRef.current?.();
+      }
       if (
         hasUnsavedStyleEditsRef.current ||
         saveTimerRef.current !== null ||
@@ -2842,144 +3013,23 @@ export const App: React.FC = () => {
         await persistLatestHtml();
       }
       const rawHtml = latestHtmlRef.current?.html ?? artifactDetail.html;
-      const offlineLinkedCss = [
-        linkedAssets?.paletteCss,
-        linkedAssets?.offlineFontCss,
-      ]
-        .filter(Boolean)
-        .join('\n');
-      const offlineLinkedStyleHtml =
-        linkedAssets?.offlineCombinedStyleHtml ||
-        (offlineLinkedCss
-          ? `<style id="ae-linked-offline" data-ae-linked-offline="1">\n${offlineLinkedCss}\n</style>`
-          : '');
-      const injectOfflineLinkedHtml = (htmlSource: string): string => {
-        if (!offlineLinkedStyleHtml) return htmlSource;
-        const cleaned = htmlSource
-          .replace(/<style\b[^>]*\bid=["']ae-linked-palettes["'][^>]*>[\s\S]*?<\/style\s*>\s*/gi, '')
-          .replace(/<style\b[^>]*\bid=["']ae-linked-fonts["'][^>]*>[\s\S]*?<\/style\s*>\s*/gi, '')
-          .replace(/<style\b[^>]*\bid=["']ae-linked-offline["'][^>]*>[\s\S]*?<\/style\s*>\s*/gi, '');
-        const headClose = cleaned.search(/<\/head\s*>/i);
-        return headClose !== -1
-          ? `${cleaned.slice(0, headClose)}${offlineLinkedStyleHtml}\n${cleaned.slice(headClose)}`
-          : `${offlineLinkedStyleHtml}\n${cleaned}`;
-      };
-      const exportRawHtml =
-        format === 'artifact-html' || format === 'artifact-zip'
-          ? injectOfflineLinkedHtml(rawHtml)
-          : rawHtml;
-
-      const baseFrames =
-        frames.length > 0
-          ? frames
-          : [{ id: 'main', title: artifactDetail.meta.title, width: 1440, height: 900 }];
-      const resolvedTargetId = targetFrameId ?? focusedFrameId ?? baseFrames[0]?.id ?? null;
-
-      let exportFrames: Array<{
-        id: string;
-        title: string;
-        width: number;
-        height: number;
-        html: string;
-      }> = [];
-
-      if (format === 'artifact-html') {
-        exportFrames = [];
-      } else if (
-        format === 'frame-png-1x' ||
-        format === 'frame-png-2x' ||
-        format === 'frame-pdf' ||
-        format === 'frame-html'
-      ) {
-        const target = baseFrames.find((f) => f.id === resolvedTargetId) ?? baseFrames[0];
-        if (target) {
-          if (format === 'frame-html') {
-            const [wsAssets, builtinAssets] = await Promise.all([
-              buildEmbeddedWorkspaceFontAssets(workspaceFonts),
-              buildEmbeddedBuiltinFontAssetsForHtml(rawHtml),
-            ]);
-            exportFrames = [
-              {
-                id: target.id,
-                title: target.title,
-                width: target.width,
-                height: target.height,
-                html: buildFullWindowHtml(rawHtml, target.id, builtinAssets.fontFaceCss, {
-                  workspaceFontCss: [wsAssets.fontFaceCss, offlineLinkedCss]
-                    .filter(Boolean)
-                    .join('\n'),
-                  stylesheetUrls: mergeStylesheetUrls(
-                    wsAssets.stylesheetUrls,
-                    builtinAssets.stylesheetUrls,
-                  ),
-                }),
-              },
-            ];
-          } else {
-            exportFrames = [
-              {
-                id: target.id,
-                title: target.title,
-                width: target.width,
-                height: target.height,
-                html: buildFullWindowHtml(rawHtml, target.id, exportFontCss, {
-                  workspaceFontCss: combinedCanvasFontCss,
-                  stylesheetUrls: mergeStylesheetUrls(
-                    workspaceFontAssets.stylesheetUrls,
-                    getBuiltinCdnStylesheetUrlsForSources([rawHtml]),
-                  ),
-                }),
-              },
-            ];
-          }
-        }
-      } else if (format === 'artifact-zip') {
-        const [wsAssets, builtinAssets] = await Promise.all([
-          buildEmbeddedWorkspaceFontAssets(workspaceFonts),
-          buildEmbeddedBuiltinFontAssetsForHtml(rawHtml),
-        ]);
-        const batchHtml = buildFullWindowHtmlBatch(
-          rawHtml,
-          baseFrames.map((f) => f.id),
-          builtinAssets.fontFaceCss,
-          {
-            workspaceFontCss: [wsAssets.fontFaceCss, offlineLinkedCss]
-              .filter(Boolean)
-              .join('\n'),
-            stylesheetUrls: mergeStylesheetUrls(
-              wsAssets.stylesheetUrls,
-              builtinAssets.stylesheetUrls,
-            ),
-          },
-        );
-        exportFrames = baseFrames.map((f) => ({
-          id: f.id,
-          title: f.title,
-          width: f.width,
-          height: f.height,
-          html: batchHtml.get(f.id) ?? '',
-        }));
-      } else {
-        const batchHtml = buildFullWindowHtmlBatch(
-          rawHtml,
-          baseFrames.map((f) => f.id),
-          exportFontCss,
-          {
-            workspaceFontCss: combinedCanvasFontCss,
-            stylesheetUrls: mergeStylesheetUrls(
-              workspaceFontAssets.stylesheetUrls,
-              getBuiltinCdnStylesheetUrlsForSources([rawHtml]),
-            ),
-          },
-        );
-        exportFrames = baseFrames.map((f) => ({
-          id: f.id,
-          title: f.title,
-          width: f.width,
-          height: f.height,
-          html: batchHtml.get(f.id) ?? '',
-        }));
-      }
+      const exportVendorScripts = client
+        ? await resolveVendorScriptsForHtml(client.baseUrl, rawHtml, client.sessionToken)
+        : activeVendorScripts;
+      const { exportRawHtml, resolvedTargetId, exportFrames } = await buildArtifactExportPayload({
+        format,
+        rawHtml,
+        artifactTitle: artifactDetail.meta.title,
+        frames,
+        targetFrameId,
+        focusedFrameId,
+        exportFontCss,
+        combinedCanvasFontCss,
+        workspaceFonts,
+        workspaceStylesheetUrls: workspaceFontAssets.stylesheetUrls,
+        linkedAssets,
+        vendorScripts: exportVendorScripts,
+      });
 
       setExporting(true);
       setExportProgress(null);
@@ -3040,6 +3090,8 @@ export const App: React.FC = () => {
       combinedCanvasFontCss,
       linkedAssets,
       focusedFrameId,
+      client,
+      activeVendorScripts,
     ],
   );
 
@@ -3147,6 +3199,7 @@ export const App: React.FC = () => {
   );
 
   const handleToggleProperties = useCallback(() => {
+    setPreferredDrawerTab((prev) => ({ tab: 'element', seq: prev.seq + 1 }));
     setPropertiesOpen((prev) => {
       const next = !prev;
       if (next) setNotesOpen(false);
@@ -3154,9 +3207,26 @@ export const App: React.FC = () => {
     });
   }, []);
 
-  const handleEditModeAvailable = useCallback(() => {
-    // Keep canvas clean on load.
-  }, []);
+  const handleToggleTweaksDrawer = useCallback(() => {
+    setPreferredDrawerTab((prev) => ({
+      tab: tweaksController.hasTweaks ? 'tweaks' : 'element',
+      seq: prev.seq + 1,
+    }));
+    setPropertiesOpen((prev) => {
+      const next = !prev;
+      if (next) setNotesOpen(false);
+      return next;
+    });
+  }, [tweaksController.hasTweaks]);
+
+  const handleEditModeAvailable = useCallback(
+    (schema?: TweakSchemaMap | null) => {
+      if (schema) {
+        tweaksController.setTweakSchema(schema);
+      }
+    },
+    [tweaksController],
+  );
 
   const handleOpenFullWindow = useCallback((frame: CanvasFrameInfo) => {
     setFullWindowFrame({
@@ -3357,12 +3427,17 @@ export const App: React.FC = () => {
           width: 1440,
           height: 900,
         };
+        const copyVendorScripts = client
+          ? await resolveVendorScriptsForHtml(client.baseUrl, rawHtml, client.sessionToken)
+          : activeVendorScripts;
         const fullHtml = buildFullWindowHtml(rawHtml, frameId, exportFontCss, {
           workspaceFontCss: workspaceFontAssets.fontFaceCss,
           stylesheetUrls: mergeStylesheetUrls(
             workspaceFontAssets.stylesheetUrls,
             getBuiltinCdnStylesheetUrlsForSources([rawHtml]),
           ),
+          vendorScripts: copyVendorScripts,
+          motionContext: 'static-output',
         });
         copyingPngRef.current = true;
         setCopyingPng(true);
@@ -3404,17 +3479,25 @@ export const App: React.FC = () => {
           htmlText =
             extractElementOuterHtml(rawHtml, frameId, menu.selector) ?? menu.outerHtml ?? '';
         } else {
-          const [wsAssets, builtinAssets] = await Promise.all([
+          const [wsAssets, builtinAssets, copyVendorScripts] = await Promise.all([
             buildEmbeddedWorkspaceFontAssets(workspaceFonts),
             buildEmbeddedBuiltinFontAssetsForHtml(rawHtml),
+            client
+              ? resolveVendorScriptsForHtml(client.baseUrl, rawHtml, client.sessionToken)
+              : Promise.resolve(activeVendorScripts),
           ]);
-          htmlText = buildFullWindowHtml(rawHtml, frameId, builtinAssets.fontFaceCss, {
-            workspaceFontCss: wsAssets.fontFaceCss,
-            stylesheetUrls: mergeStylesheetUrls(
-              wsAssets.stylesheetUrls,
-              builtinAssets.stylesheetUrls,
-            ),
-          });
+          htmlText = inlineVendorScriptsForStandaloneHtml(
+            buildFullWindowHtml(rawHtml, frameId, builtinAssets.fontFaceCss, {
+              workspaceFontCss: wsAssets.fontFaceCss,
+              stylesheetUrls: mergeStylesheetUrls(
+                wsAssets.stylesheetUrls,
+                builtinAssets.stylesheetUrls,
+              ),
+              vendorScripts: copyVendorScripts,
+              motionContext: 'standalone',
+            }),
+            copyVendorScripts,
+          );
         }
         if (!htmlText) {
           showCanvasNotice(t('contextMenu.dynamicElementUnavailable'));
@@ -4166,6 +4249,12 @@ export const App: React.FC = () => {
           html={artifactDetail.html}
           workspaceFontCss={combinedCanvasFontCss}
           workspaceStylesheetUrls={workspaceFontAssets.stylesheetUrls}
+          vendorScripts={activeVendorScripts}
+          vendorScriptsReady={vendorScriptsReady}
+          liveTweakEdits={tweaksController.tweakState?.effectiveValues ?? null}
+          registerIframe={(el) => {
+            fullWindowIframeRef.current = el;
+          }}
           fitMode={fullWindowFit}
           onFitModeChange={setFullWindowFit}
           onExit={() => setIsFullWindow(false)}
@@ -4298,6 +4387,11 @@ export const App: React.FC = () => {
               onExportCustomWorkbench={
                 ActiveCustomWorkbench ? handleExportCustomWorkbench : undefined
               }
+              propertiesOpen={propertiesOpen}
+              hasTweaks={tweaksController.hasTweaks}
+              overriddenTweaksCount={tweaksController.overriddenCount}
+              hasTweakConflicts={tweaksController.tweakConflicts.length > 0}
+              onToggleTweaks={handleToggleTweaksDrawer}
               notesOpen={notesOpen}
               openCommentsCount={openCommentsCount}
               showOpenComments={showOpenComments}
@@ -4416,6 +4510,11 @@ export const App: React.FC = () => {
                     pageFonts={pageFonts}
                     systemFonts={systemFonts}
                     fontsLoading={fontsLoading}
+                    vendorScripts={activeVendorScripts}
+                    vendorScriptsReady={vendorScriptsReady}
+                    vendorLibs={artifactDetail.vendorLibs}
+                    liveTweakEdits={tweaksController.tweakState?.effectiveValues ?? null}
+                    onInstallVendorLib={handleInstallVendorLib}
                     onExportWorkspaceFont={handleExportWorkspaceFont}
                     onRemoveWorkspaceFont={handleRemoveWorkspaceFont}
                     totalFrames={Math.max(1, frames.length)}
@@ -4456,6 +4555,7 @@ export const App: React.FC = () => {
                     onToggleElementLock={(entry) => void handleToggleElementLock(entry)}
                     onLockBlockedNotice={showCanvasNotice}
                     onEditModeAvailable={handleEditModeAvailable}
+                    onEditModeSetKeys={tweaksController.setTweaks}
                     onPageFontsChange={setPageFonts}
                     onOpenFullWindow={handleOpenFullWindow}
                     onExportArtboard={handleExportArtboard}
@@ -4526,6 +4626,26 @@ export const App: React.FC = () => {
                     pageFonts={pageFonts}
                     systemFonts={systemFonts}
                     fontsLoading={fontsLoading}
+                    preferredTab={preferredDrawerTab.tab}
+                    preferredTabSeq={preferredDrawerTab.seq}
+                    tweaks={{
+                      tweakState: tweaksController.tweakState,
+                      schema: tweaksController.tweakSchema,
+                      locked: isArtifactLocked,
+                      saveState: tweaksController.tweakSaveState,
+                      saveError: tweaksController.tweakSaveError,
+                      conflicts: tweaksController.tweakConflicts,
+                      onSetTweaks: tweaksController.setTweaks,
+                      onResetTweaks: tweaksController.resetTweaks,
+                      onResolveConflict: tweaksController.resolveConflict,
+                      onDismissDeletedConflict: tweaksController.dismissDeletedConflict,
+                      onReplay: () =>
+                        sendCanvasCommand({
+                          cmd: 'replay-frame',
+                          frameId: playingFrameId ?? focusedFrameId,
+                        }),
+                      onRetrySave: tweaksController.retrySaveTweaks,
+                    }}
                     onApplyStyle={handleApplyElementStyle}
                     onPreviewStyle={handlePreviewElementStyle}
                     onExportWorkspaceFont={handleExportWorkspaceFont}

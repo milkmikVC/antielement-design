@@ -6,8 +6,11 @@ import type {
   CommentAnchor,
   CommentItem,
   DesignSystemTokenPatch,
+  DownloadableVendorLibId,
   ExportFormat,
   ExportProgressEvent,
+  TweakSchemaMap,
+  VendorLibStatus,
   WorkspaceFontEntry,
 } from '@antielement/shared';
 import { useI18n } from '../i18n';
@@ -42,6 +45,7 @@ import {
   type DsTypeLiveView,
 } from './DesignSystemTokenEditorPopover';
 import { ElementSelectionToolbar } from './ElementSelectionToolbar';
+import { MissingVendorLibBanner } from './MissingVendorLibBanner';
 import { Button } from './ui/button';
 import { Textarea } from './ui/textarea';
 
@@ -92,6 +96,11 @@ interface ArtifactViewportProps {
   pageFonts?: string[];
   systemFonts?: string[];
   fontsLoading?: boolean;
+  vendorScripts?: Record<string, string>;
+  vendorScriptsReady?: boolean;
+  vendorLibs?: VendorLibStatus[];
+  liveTweakEdits?: Record<string, unknown> | null;
+  onInstallVendorLib?: (libId: DownloadableVendorLibId) => Promise<unknown>;
   onExportWorkspaceFont?: (font: WorkspaceFontEntry) => Promise<void> | void;
   onRemoveWorkspaceFont?: (font: WorkspaceFontEntry) => Promise<void> | void;
   totalFrames: number;
@@ -145,7 +154,8 @@ interface ArtifactViewportProps {
     label?: string;
   }) => void;
   onLockBlockedNotice: (message: string) => void;
-  onEditModeAvailable: () => void;
+  onEditModeAvailable: (schema?: TweakSchemaMap | null) => void;
+  onEditModeSetKeys?: (edits: Record<string, unknown>) => void;
   onPageFontsChange?: (families: string[]) => void;
   onOpenFullWindow: (frame: CanvasFrameInfo) => void;
   onExportArtboard: (format: ExportFormat, frameId: string) => Promise<void>;
@@ -172,6 +182,11 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
   pageFonts = [],
   systemFonts = [],
   fontsLoading = false,
+  vendorScripts,
+  vendorScriptsReady = true,
+  vendorLibs = [],
+  liveTweakEdits = null,
+  onInstallVendorLib,
   onExportWorkspaceFont,
   onRemoveWorkspaceFont,
   totalFrames,
@@ -202,6 +217,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
   onToggleElementLock,
   onLockBlockedNotice,
   onEditModeAvailable,
+  onEditModeSetKeys,
   onPageFontsChange,
   onOpenFullWindow,
   onExportArtboard,
@@ -241,6 +257,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
     onToggleFrameLock,
     onLockBlockedNotice,
     onEditModeAvailable,
+    onEditModeSetKeys,
     onPageFontsChange,
     onOpenFullWindow,
   });
@@ -257,6 +274,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
     onToggleFrameLock,
     onLockBlockedNotice,
     onEditModeAvailable,
+    onEditModeSetKeys,
     onPageFontsChange,
     onOpenFullWindow,
   };
@@ -288,6 +306,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
     () => ({
       play: t('runtime.play'),
       exitPlay: t('runtime.exitPlay'),
+      replay: t('canvas.replay'),
       openFullWindow: t('runtime.openFullWindow'),
       exportArtboard: t('runtime.exportArtboard'),
       backToOverview: t('runtime.backToOverview'),
@@ -303,9 +322,11 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
   );
   const runtimeI18nRef = useRef(runtimeI18n);
   runtimeI18nRef.current = runtimeI18n;
+  const liveTweakEditsRef = useRef(liveTweakEdits);
+  liveTweakEditsRef.current = liveTweakEdits;
 
   const injectedHtml = useMemo(() => {
-    if (!html) {
+    if (!html || !vendorScriptsReady) {
       return '';
     }
     return injectSingleCanvasRuntime(html, {
@@ -315,8 +336,9 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
       isDesignSystem,
       i18n: runtimeI18nRef.current,
       initialViewport: latestViewportRef.current,
+      vendorScripts,
     });
-  }, [artifactId, html, fontFaceCss, isDesignSystem]);
+  }, [artifactId, html, fontFaceCss, isDesignSystem, vendorScripts, vendorScriptsReady]);
 
   const syncIframeState = () => {
     const win = iframeRef.current?.contentWindow;
@@ -365,6 +387,10 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
       },
       '*',
     );
+    const activeTweaks = liveTweakEditsRef.current;
+    if (activeTweaks && Object.keys(activeTweaks).length > 0) {
+      win.postMessage({ type: '__studio_apply_tweaks', edits: activeTweaks }, '*');
+    }
   };
 
   useEffect(() => {
@@ -529,7 +555,22 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
       } else if (data.type === '__studio_pin_click' && typeof data.commentId === 'string') {
         cbs.onPinSelect(data.commentId);
       } else if (data.type === '__edit_mode_available') {
-        cbs.onEditModeAvailable();
+        const schema =
+          data.schema && typeof data.schema === 'object'
+            ? (data.schema as TweakSchemaMap)
+            : null;
+        cbs.onEditModeAvailable(schema);
+      } else if (data.type === '__edit_mode_set_keys') {
+        const edits = (
+          data.edits && typeof data.edits === 'object'
+            ? data.edits
+            : data.keys && typeof data.keys === 'object'
+              ? data.keys
+              : null
+        ) as Record<string, unknown> | null;
+        if (edits && Object.keys(edits).length > 0) {
+          cbs.onEditModeSetKeys?.(edits);
+        }
       } else if (data.type === '__studio_page_fonts' && Array.isArray(data.families)) {
         const list = data.families.filter((f): f is string => typeof f === 'string' && f.trim().length > 0);
         cbs.onPageFontsChange?.(list);
@@ -793,6 +834,16 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
         srcDoc={injectedHtml}
         onLoad={syncIframeState}
       />
+
+      {onInstallVendorLib && vendorLibs.some((lib) => !lib.installed && lib.tier === 'downloadable') ? (
+        <div className="pointer-events-none absolute inset-x-0 top-3.5 z-30 flex justify-center px-4">
+          <MissingVendorLibBanner
+            missingLibs={vendorLibs}
+            onInstallLib={onInstallVendorLib}
+            className="pointer-events-auto w-full max-w-[460px]"
+          />
+        </div>
+      ) : null}
 
       {agentActivity ? (
         <div className="pointer-events-none absolute inset-x-0 bottom-4 z-30">
