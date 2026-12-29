@@ -14,3 +14,5 @@ export * from './paletteEngine.js';
 export * from './paletteIo.js';
 export * from './artifactSummaries.js';
 export * from './artifactDefaults.js';
+export * from './tweaksState.js';
+export * from './motionBridge.js';
