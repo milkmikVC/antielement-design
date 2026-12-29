@@ -5,17 +5,26 @@ import { describe, expect, it } from 'vitest';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const componentsDir = path.resolve(__dirname, '..');
+const rendererSrcDir = path.resolve(componentsDir, '..');
+const workbenchesDir = path.resolve(rendererSrcDir, 'workbenches');
 
-function collectComponentFiles(dir: string, acc: string[] = []): string[] {
+function collectTsxFiles(dir: string, acc: string[] = []): string[] {
+  if (!fs.existsSync(dir)) {
+    return acc;
+  }
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      collectComponentFiles(full, acc);
-    } else if (/\.tsx$/.test(entry.name)) {
+      collectTsxFiles(full, acc);
+    } else if (/\.tsx$/.test(entry.name) && !entry.name.includes('.test.')) {
       acc.push(full);
     }
   }
   return acc;
+}
+
+function collectOverlayGuardedFiles(): string[] {
+  return [...collectTsxFiles(componentsDir), ...collectTsxFiles(workbenchesDir)];
 }
 
 describe('desktop overlay click-outside & Electron drag-region guardrails', () => {
@@ -44,20 +53,21 @@ describe('desktop overlay click-outside & Electron drag-region guardrails', () =
     }
   });
 
-  it('forbids raw window/document pointerdown/mousedown/click outside-dismiss listeners in components', () => {
+  it('forbids raw window/document pointerdown/mousedown/click outside-dismiss listeners in components and workbenches', () => {
     // Only FloatingDismissLayer (the shared primitive) and ArtifactViewport (the iframe
     // CanvasContextMenu bridge) may attach global pointer listeners for dismissal.
-    const allowlist = new Set(['ui/floating-layer.tsx', 'ArtifactViewport.tsx']);
+    const allowlist = new Set(['components/ui/floating-layer.tsx', 'components/ArtifactViewport.tsx']);
     const globalPointerListenerPattern =
       /(?:window|document)\.addEventListener\(\s*['"](?:pointerdown|mousedown|click)['"]/g;
 
     const violations: string[] = [];
-    for (const file of collectComponentFiles(componentsDir)) {
-      const rel = path.relative(componentsDir, file).split(path.sep).join('/');
+    for (const file of collectOverlayGuardedFiles()) {
+      const rel = path.relative(rendererSrcDir, file).split(path.sep).join('/');
       if (allowlist.has(rel)) {
         continue;
       }
       const src = fs.readFileSync(file, 'utf8');
+      globalPointerListenerPattern.lastIndex = 0;
       if (globalPointerListenerPattern.test(src)) {
         violations.push(rel);
       }
@@ -69,10 +79,10 @@ describe('desktop overlay click-outside & Electron drag-region guardrails', () =
     ).toEqual([]);
   });
 
-  it('ensures every fixed inset-0 backdrop includes ae-no-drag so titlebar clicks dismiss overlays', () => {
+  it('ensures every fixed inset-0 backdrop in components and workbenches includes ae-no-drag so titlebar clicks dismiss overlays', () => {
     const missingNoDrag: string[] = [];
-    for (const file of collectComponentFiles(componentsDir)) {
-      const rel = path.relative(componentsDir, file).split(path.sep).join('/');
+    for (const file of collectOverlayGuardedFiles()) {
+      const rel = path.relative(rendererSrcDir, file).split(path.sep).join('/');
       const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/);
       lines.forEach((line, index) => {
         if (line.includes('fixed inset-0') && !line.includes('ae-no-drag')) {
