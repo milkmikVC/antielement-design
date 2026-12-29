@@ -77,7 +77,10 @@ export async function verifyExecutableFile(
 
 /**
  * Validates macOS headless browser placement (Stage 0.5 Finding #6):
- * Rejects bare Mach-O symlinks outside `.app/Contents/MacOS/` that crash under Seatbelt.
+ * - Rejects bare Mach-O symlinks outside `.app/Contents/MacOS/` that crash under Seatbelt.
+ * - Allows full `.app/Contents/MacOS/<Browser>` bundles (with valid `Contents/Info.plist`).
+ * - Allows standalone Google Chrome for Testing `chrome-headless-shell` binaries (verified
+ *   empirically on darwin-arm64 with `@hyperframes/producer` without Seatbelt `.app` traps).
  */
 export async function validateMacOsBrowserBundle(
   executablePath: string,
@@ -101,7 +104,13 @@ export async function validateMacOsBrowserBundle(
           };
         }
       }
-      if (path.basename(normalized).toLowerCase() === 'chrome-headless-shell') {
+      const realResolved = lstat.isSymbolicLink()
+        ? await fs.realpath(normalized).catch(() => normalized)
+        : normalized;
+      if (
+        path.basename(normalized).toLowerCase() === 'chrome-headless-shell' &&
+        path.basename(realResolved).toLowerCase() === 'chrome-headless-shell'
+      ) {
         return { ok: true };
       }
       return {
