@@ -4,6 +4,7 @@ import {
   VIDEO_MOTION_GLOBAL_API_PREFIX,
   type AiHostId,
   type DaemonWsEvent,
+  type ProjectManifest,
 } from '@antielement/shared';
 import {
   readArtifactComments,
@@ -13,12 +14,12 @@ import {
 import type { MotionEngineDriver } from './engineDriver.js';
 import { MotionServiceError } from './errors.js';
 import { resolveMotionCommentAnchor } from './index.js';
+import { handleMotionMediaStreamUpload } from './mediaStreamUpload.js';
 import { enrichCommentsWithMotionAnchors } from './motionCommentsEnricher.js';
 import {
   assertMotionPreviewArtifactKindAllowed,
   authorizeMotionPreviewRequest,
   getDefaultMotionPreviewTokenSigner,
-  isMotionArtifactPreviewPathname,
   sendMotionPreviewRejection,
   type MotionPreviewTokenSigner,
 } from './previewAuth.js';
@@ -93,10 +94,7 @@ function decodeUriPart(segment: string): string {
   }
 }
 
-function sendMotionError(
-  ctx: VideoMotionRouteContext,
-  err: unknown,
-): boolean {
+function sendMotionError(ctx: VideoMotionRouteContext, err: unknown): boolean {
   if (err instanceof MotionServiceError) {
     ctx.sendJson(ctx.res, err.httpStatusCode, {
       error: err.message,
@@ -108,31 +106,33 @@ function sendMotionError(
   return false;
 }
 
-async function broadcastReanchoredMotionCommentsIfAny(params: {
+async function broadcastMotionProjectMutation(params: {
+  ctx: VideoMotionRouteContext;
   projectId: string;
   artifactId: string;
-  homeDir?: string;
-  broadcast: (event: DaemonWsEvent) => void;
+  revision: number;
+  updatedAt: string;
+  manifest: ProjectManifest;
 }): Promise<void> {
-  const rawComments = await readArtifactComments(
-    params.projectId,
-    params.artifactId,
-    params.homeDir,
-  ).catch(() => []);
-  if (rawComments.length === 0) {
-    return;
-  }
+  const { ctx, projectId, artifactId, revision, updatedAt, manifest } = params;
+  const mutPatch = ctx.mutationId ? { mutationId: ctx.mutationId } : {};
+  ctx.broadcast({ type: 'motion.updated', projectId, artifactId, revision, updatedAt, ...mutPatch });
+  ctx.broadcast({ type: 'artifact.updated', projectId, artifactId, updatedAt, ...mutPatch });
+  ctx.broadcast({ type: 'project.updated', projectId, manifest });
+
+  const rawComments = await readArtifactComments(projectId, artifactId, ctx.homeDir).catch(() => []);
+  if (rawComments.length === 0) return;
   const enriched = await enrichCommentsWithMotionAnchors({
-    projectId: params.projectId,
-    artifactId: params.artifactId,
+    projectId,
+    artifactId,
     comments: rawComments,
-    homeDir: params.homeDir,
+    homeDir: ctx.homeDir,
     resolveAnchorFn: resolveMotionCommentAnchor,
   });
-  params.broadcast({
+  ctx.broadcast({
     type: 'comments.updated',
-    projectId: params.projectId,
-    artifactId: params.artifactId,
+    projectId,
+    artifactId,
     comments: enriched.comments,
   });
 }
@@ -318,27 +318,13 @@ export async function tryHandleVideoMotionRoute(
           driver: ctx.driver,
           homeDir: ctx.homeDir,
         });
-        ctx.broadcast({
-          type: 'motion.updated',
+        await broadcastMotionProjectMutation({
+          ctx,
           projectId,
           artifactId,
           revision: result.revision,
           updatedAt: result.meta.updatedAt,
-          ...(ctx.mutationId ? { mutationId: ctx.mutationId } : {}),
-        });
-        ctx.broadcast({
-          type: 'artifact.updated',
-          projectId,
-          artifactId,
-          updatedAt: result.meta.updatedAt,
-          ...(ctx.mutationId ? { mutationId: ctx.mutationId } : {}),
-        });
-        ctx.broadcast({ type: 'project.updated', projectId, manifest: result.manifest });
-        await broadcastReanchoredMotionCommentsIfAny({
-          projectId,
-          artifactId,
-          homeDir: ctx.homeDir,
-          broadcast: ctx.broadcast,
+          manifest: result.manifest,
         });
         if (ctx.isMcpRequest) {
           ctx.onMcpOperationDone?.({
@@ -382,27 +368,13 @@ export async function tryHandleVideoMotionRoute(
           defaultAuthor,
           homeDir: ctx.homeDir,
         });
-        ctx.broadcast({
-          type: 'motion.updated',
+        await broadcastMotionProjectMutation({
+          ctx,
           projectId,
           artifactId,
           revision: result.revision,
           updatedAt: result.meta.updatedAt,
-          ...(ctx.mutationId ? { mutationId: ctx.mutationId } : {}),
-        });
-        ctx.broadcast({
-          type: 'artifact.updated',
-          projectId,
-          artifactId,
-          updatedAt: result.meta.updatedAt,
-          ...(ctx.mutationId ? { mutationId: ctx.mutationId } : {}),
-        });
-        ctx.broadcast({ type: 'project.updated', projectId, manifest: result.manifest });
-        await broadcastReanchoredMotionCommentsIfAny({
-          projectId,
-          artifactId,
-          homeDir: ctx.homeDir,
-          broadcast: ctx.broadcast,
+          manifest: result.manifest,
         });
         if (ctx.isMcpRequest) {
           ctx.onMcpOperationDone?.({
@@ -498,6 +470,38 @@ export async function tryHandleVideoMotionRoute(
       return true;
     }
 
+    // POST .../video-motion/media/upload
+    if (parts.length === 8 && parts[6] === 'media' && parts[7] === 'upload' && method === 'POST') {
+      const outcome = await handleMotionMediaStreamUpload({
+        req: ctx.req,
+        projectId,
+        artifactId,
+        url: ctx.url,
+        isMcpRequest: ctx.isMcpRequest,
+        driver: ctx.driver,
+        homeDir: ctx.homeDir,
+      });
+      if (outcome.mutatedProject) {
+        await broadcastMotionProjectMutation({
+          ctx,
+          projectId,
+          artifactId,
+          revision: outcome.revision,
+          updatedAt: outcome.meta.updatedAt,
+          manifest: outcome.manifest,
+        });
+      }
+      if (ctx.isMcpRequest) {
+        ctx.onMcpOperationDone?.({
+          projectId,
+          artifactId,
+          operation: 'manage_motion_media',
+        });
+      }
+      ctx.sendJson(ctx.res, 200, outcome.response);
+      return true;
+    }
+
     // POST .../video-motion/media
     if (parts.length === 7 && parts[6] === 'media' && method === 'POST') {
       const body = await ctx.readJsonBody(ctx.req, 64 * 1024 * 1024);
@@ -512,27 +516,13 @@ export async function tryHandleVideoMotionRoute(
         homeDir: ctx.homeDir,
       });
       if (outcome.mutatedProject && outcome.meta && outcome.manifest && outcome.revision) {
-        ctx.broadcast({
-          type: 'motion.updated',
+        await broadcastMotionProjectMutation({
+          ctx,
           projectId,
           artifactId,
           revision: outcome.revision,
           updatedAt: outcome.meta.updatedAt,
-          ...(ctx.mutationId ? { mutationId: ctx.mutationId } : {}),
-        });
-        ctx.broadcast({
-          type: 'artifact.updated',
-          projectId,
-          artifactId,
-          updatedAt: outcome.meta.updatedAt,
-          ...(ctx.mutationId ? { mutationId: ctx.mutationId } : {}),
-        });
-        ctx.broadcast({ type: 'project.updated', projectId, manifest: outcome.manifest });
-        await broadcastReanchoredMotionCommentsIfAny({
-          projectId,
-          artifactId,
-          homeDir: ctx.homeDir,
-          broadcast: ctx.broadcast,
+          manifest: outcome.manifest,
         });
       }
       if (ctx.isMcpRequest) {

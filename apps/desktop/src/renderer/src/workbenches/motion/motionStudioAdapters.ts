@@ -29,6 +29,21 @@ function inferClipLaneKind(clip: MotionClipOutline): MotionTimelineLaneKind {
   return 'overlays';
 }
 
+function isManagedCaptionsMountClip(clip: {
+  hfId?: string;
+  clipId?: string;
+  subCompositionSrc?: string;
+}): boolean {
+  const src = (clip.subCompositionSrc ?? '').replace(/\\/g, '/').replace(/^\.\//, '');
+  return (
+    src === 'compositions/vibit-captions.html' ||
+    clip.hfId === 'vibit-captions' ||
+    clip.hfId === 'vibit-captions-mount' ||
+    clip.clipId === 'vibit-captions' ||
+    clip.clipId === 'vibit-captions-mount'
+  );
+}
+
 /**
  * Combines Daemon's authoritative `MotionCompositionOutline` with `@hyperframes/studio/timeline-model`
  * (`parseTimelineFromDOM`) when composition HTML & DOMParser are available in the renderer.
@@ -42,6 +57,7 @@ export function buildMotionTimelineLanes(params: {
   const clipsByKey = new Map<string, MotionClipOutline>();
 
   for (const clip of composition?.clips ?? []) {
+    if (isManagedCaptionsMountClip(clip)) continue;
     clipsByKey.set(clip.hfId || clip.clipId, clip);
   }
 
@@ -51,7 +67,17 @@ export function buildMotionTimelineLanes(params: {
       const domTimeline = parseTimelineFromDOM(doc, composition?.durationSec ?? 6);
       for (const item of domTimeline) {
         const key = item.hfId || item.domId || item.id;
-        if (!key || clipsByKey.has(key)) continue;
+        if (
+          !key ||
+          clipsByKey.has(key) ||
+          isManagedCaptionsMountClip({
+            hfId: key,
+            clipId: item.id,
+            subCompositionSrc: item.compositionSrc,
+          })
+        ) {
+          continue;
+        }
         const startSec = Number.isFinite(item.start) ? item.start : 0;
         const durationSec = Number.isFinite(item.duration) && item.duration > 0 ? item.duration : 1;
         clipsByKey.set(key, {

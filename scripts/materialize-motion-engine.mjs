@@ -59,11 +59,33 @@ export function pruneNonRuntimeArtifacts(deployedDir) {
   let removedFiles = 0;
   let removedBytes = 0;
 
+  const deployedRootReal = fs.realpathSync(deployedDir);
+
   const walk = (dir) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, entry.name);
       const lstat = fs.lstatSync(full);
       if (lstat.isSymbolicLink()) {
+        // Remove self-referential cycle symlinks (e.g. `.pnpm/node_modules/@antielement/motion-engine -> ../../../../..`)
+        // that cause `@electron/osx-sign` / `fs.cp({ dereference: true })` infinite recursion (`ENAMETOOLONG`).
+        let realTarget = null;
+        try {
+          realTarget = fs.realpathSync(full);
+        } catch {
+          // Broken symlink — remove cleanly.
+          fs.unlinkSync(full);
+          removedFiles += 1;
+          continue;
+        }
+        const fullParentReal = fs.realpathSync(path.dirname(full));
+        if (
+          realTarget === deployedRootReal ||
+          fullParentReal === realTarget ||
+          fullParentReal.startsWith(realTarget + path.sep)
+        ) {
+          fs.unlinkSync(full);
+          removedFiles += 1;
+        }
         continue;
       }
       if (lstat.isDirectory()) {

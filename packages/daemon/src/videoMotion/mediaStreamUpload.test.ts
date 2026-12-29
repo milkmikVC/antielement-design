@@ -14,6 +14,7 @@ import {
 } from '@antielement/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { StoreError, writeManifest } from '../store/shared.js';
+import { startDaemon } from '../server.js';
 import type { MotionEngineDriver } from './engineDriver.js';
 import { MotionServiceError } from './errors.js';
 import { handleMotionMediaStreamUpload } from './mediaStreamUpload.js';
@@ -728,15 +729,43 @@ describe('P1-4 Daemon Streaming Binary Media Upload (>50 MiB WAV & >55 MiB MP4 w
     // 6. Streaming upload exceeding maxUploadBytes -> 413 MEDIA_UPLOAD_TOO_LARGE & zero .tmp leftover
     maxUploadBytesOverride = 512 * 1024; // 512 KiB test ceiling
     const oversizedBuf = Buffer.alloc(1024 * 1024, 0x33); // 1 MiB > 512 KiB
-    const res413Header = await fetch(
-      `${baseUrl}${prefix}/media/upload?fileName=huge.mp4&mediaKind=video`,
-      { method: 'POST', body: oversizedBuf },
+    const res413Header = await new Promise<{ status: number; body: { code?: string } }>(
+      (resolve, reject) => {
+        let gotResponse = false;
+        const req = http.request(
+          `${baseUrl}${prefix}/media/upload?fileName=huge.mp4&mediaKind=video`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'video/mp4',
+              'Content-Length': String(oversizedBuf.byteLength),
+            },
+          },
+          (res) => {
+            gotResponse = true;
+            const chunks: Buffer[] = [];
+            res.on('data', (c: Buffer) => chunks.push(c));
+            res.on('end', () => {
+              const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+                code?: string;
+              };
+              resolve({ status: res.statusCode ?? 0, body: parsed });
+            });
+          },
+        );
+        req.on('error', (err: NodeJS.ErrnoException) => {
+          if (gotResponse && (err.code === 'ECONNRESET' || err.code === 'EPIPE')) return;
+          reject(err);
+        });
+        req.end(oversizedBuf);
+      },
     );
     expect(res413Header.status).toBe(413);
-    expect(((await res413Header.json()) as { code?: string }).code).toBe('MEDIA_UPLOAD_TOO_LARGE');
+    expect(res413Header.body.code).toBe('MEDIA_UPLOAD_TOO_LARGE');
 
     // Also test chunked stream (no Content-Length) exceeding maxUploadBytes mid-stream
     const chunked413Status = await new Promise<number>((resolve, reject) => {
+      let gotResponse = false;
       const req = http.request(
         `${baseUrl}${prefix}/media/upload?fileName=huge-chunked.mp4&mediaKind=video`,
         {
@@ -744,11 +773,15 @@ describe('P1-4 Daemon Streaming Binary Media Upload (>50 MiB WAV & >55 MiB MP4 w
           headers: { 'Content-Type': 'video/mp4', 'Transfer-Encoding': 'chunked' },
         },
         (res) => {
+          gotResponse = true;
           res.resume();
           res.on('end', () => resolve(res.statusCode ?? 0));
         },
       );
-      req.on('error', reject);
+      req.on('error', (err: NodeJS.ErrnoException) => {
+        if (gotResponse && (err.code === 'ECONNRESET' || err.code === 'EPIPE')) return;
+        reject(err);
+      });
       req.write(Buffer.alloc(384 * 1024, 0x44));
       req.write(Buffer.alloc(384 * 1024, 0x55));
       req.end();
@@ -791,4 +824,43 @@ describe('P1-4 Daemon Streaming Binary Media Upload (>50 MiB WAV & >55 MiB MP4 w
   },
   20_000,
   );
+
+  it('wires POST /api/projects/:projectId/artifacts/:artifactId/video-motion/media/upload through full startDaemon router', async () => {
+    const daemon = await startDaemon({
+      port: 0,
+      homeDir: tmpHome,
+      motionEngineDriver: driver,
+    });
+    try {
+      const daemonBaseUrl = `http://${daemon.info.host}:${daemon.info.port}`;
+      const wavPayload = Buffer.concat([buildValidWavHeader(4096), Buffer.alloc(4096 - 44, 0x2a)]);
+      const res = await fetch(
+        `${daemonBaseUrl}${prefix}/media/upload?fileName=live-route.wav&mediaKind=audio&insertTrack=true`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'audio/wav',
+            ...(daemon.info.sessionToken ? { 'X-Antielement-Token': daemon.info.sessionToken } : {}),
+            'X-Antielement-Mutation-Id': 'mut-live-upload-1',
+          },
+          body: wavPayload,
+        },
+      );
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as {
+        ok: boolean;
+        assetRelPath: string;
+        sizeBytes: number;
+        insertedHfIds: string[];
+        revision: number;
+      };
+      expect(body.ok).toBe(true);
+      expect(body.sizeBytes).toBe(4096);
+      expect(body.assetRelPath).toMatch(/^assets\/media\/live-route-[0-9a-f]{8}\.wav$/);
+      expect(body.insertedHfIds.length).toBeGreaterThan(0);
+      expect(body.revision).toBe(2);
+    } finally {
+      await daemon.close();
+    }
+  });
 });

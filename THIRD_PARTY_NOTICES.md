@@ -22,12 +22,12 @@ This file documents the third-party open-source packages, adapted skill referenc
 
 ### Externalized `Resources/motion-engine` Packaging Notice
 
-In packaged desktop distributions, `@antielement/motion-engine` and `@hyperframes/{producer,engine,core,lint,parsers,shader-transitions}@0.10.81` are materialized outside `app.asar` under `Resources/motion-engine/` (preserving `@hyperframes/producer/dist/` companion assets `hyperframe.manifest.json`, `hyperframe.runtime.iife.js`, `compileWorker.js`, `hyperframeLintWorker.js`, `healthWorkerThread.js`, and `shaderTransitionWorker.js` alongside upstream `LICENSE` files and a copy of this `THIRD_PARTY_NOTICES.md`).
+In packaged desktop distributions, `@antielement/motion-engine` and `@hyperframes/{producer,engine,core,lint,parsers,shader-transitions}@0.10.81` are materialized outside `app.asar` via `scripts/materialize-motion-engine.mjs` (pruning non-runtime `.d.ts` / `.map` / `__test_utils__` and cyclic pnpm self-symlinks) and staged prior to code signing by `apps/desktop/scripts/after-pack.mjs` under `Contents/Resources/motion-engine/` (macOS) or `resources/motion-engine/` (Windows/Linux), preserving and build-time-verifying all 6 `@hyperframes/producer/dist/` companion assets (`hyperframe.manifest.json`, `hyperframe.runtime.iife.js`, `compileWorker.js`, `hyperframeLintWorker.js`, `healthWorkerThread.js`, and `shaderTransitionWorker.js`) alongside upstream `LICENSE` files and a copy of this `THIRD_PARTY_NOTICES.md`.
 
-Empirical Stage 0.5 Gate 4 build footprint measurements (`@hyperframes/*@0.10.81`, `darwin-arm64`):
+Empirical `darwin-arm64` packaged build footprint measurements (`@hyperframes/*@0.10.81`):
 - **Tier A Renderer Imports** (`@hyperframes/player` + `createSealedIframePreviewAdapter` + `timeline-model` + `captions-model`, tree-shaken ESM): `1.54 MiB` minified (`524.0 KiB` gzipped, `401.9 KiB` brotli; `0 B` `@phosphor-icons/react`).
 - **Daemon-Hosted Preview Runtime** (`hyperframe.runtime.iife.js`): `882.9 KiB` raw (`293.9 KiB` gzipped).
-- **Externalized `Resources/motion-engine/`** (pruned runtime-only): `4,625` files, `86.72 MiB` logical (`28.21 MiB` `.tar.gz`, `33.36 MiB` `.zip`).
+- **Externalized `Resources/motion-engine/`** (pruned runtime-only): `4,841` files, `91.33 MiB` logical (`34.81 MiB` / `4,060` non-runtime files pruned; `~28.2 MiB` `.tar.gz`, `~33.4 MiB` `.zip`).
 
 ---
 
@@ -71,30 +71,40 @@ limitations under the License.
 
 ## 3. FFmpeg / FFprobe Managed Tier B Toolchain Legal Compliance Checklist
 
-**vibit**'s Tier A desktop installer does **not** silently embed hidden FFmpeg binaries. When a user invokes Tier B video export (`mp4`, `webm-alpha`, `mov-prores4444`, `gif`, `png-sequence`) or FFmpeg media transcoding, `ManagedToolchainManager` resolves or downloads platform-matched `ffmpeg` and `ffprobe` binaries on demand into `~/.vibit/toolchains/motion/<version>/` with mandatory SHA-256 verification.
+**vibit**'s Tier A desktop installer does **not** silently embed hidden FFmpeg binaries (`0 B` bundled in installer). When a user invokes Tier B video export (`mp4`, `webm-alpha`, `mov-prores4444`, `gif`, `png-sequence`) or FFmpeg media transcoding, `ManagedToolchainManager` resolves or downloads pinned upstream platform-matched `ffmpeg` and `ffprobe` archives (`DEFAULT_MOTION_TOOLCHAIN_MANIFEST` `version: "2026.12.1"`, overrideable via `VIBIT_MOTION_TOOLCHAIN_MANIFEST_URL` for enterprise/offline mirrors) on demand into `~/.vibit/toolchains/motion/2026.12.1/` via atomic staging with mandatory 64-character SHA-256 verification:
+
+- **`darwin-arm64`**: `@ffmpeg-installer/darwin-arm64@4.1.5` (`FFmpeg 4.4`, `15,712,439 B`, SHA-256 `8a4306e64ed3ba3cb5e51093266c8c72f65314bec146c899a50426f21aaa0f44`) + `@ffprobe-installer/darwin-arm64@5.0.1` (`FFprobe 4.4.1`, `8,398,999 B`, SHA-256 `27069fc32879761968823c3ce5353d3c6573f5df7d83d40b60bc2d878e886d39`)
+- **`darwin-x64`**: `@ffmpeg-installer/darwin-x64@4.1.0` (`22,361,696 B`, SHA-256 `4f22b9ce0c0507e3f4cd6e822fb23214abc5fb70d48eb046ff94a1484299cdbf`) + `@ffprobe-installer/darwin-x64@5.1.0` (`24,997,148 B`, SHA-256 `efe50b1fc86deb59a0263013a3f2c08ad5771ad1258a436e117e44b75ec8bd47`)
+- **`win32-x64`**: `@ffmpeg-installer/win32-x64@4.1.0` (`22,202,240 B`, SHA-256 `2aa313be3585994d710197bc4196f5fcbb6a1469be1013b24d200e45d773592f`) + `@ffprobe-installer/win32-x64@5.1.0` (`28,822,426 B`, SHA-256 `97992b5e3b651c7df625831fd369eecc5ec0e9532ac98921138b1c4fbc8de96e`)
+- **`linux-x64`**: `@ffmpeg-installer/linux-x64@4.1.0` (`23,070,854 B`, SHA-256 `b836abe532912ae6c3388dbe713952af293a3d005fc9e4d34d52f14da99dda71`) + `@ffprobe-installer/linux-x64@5.2.0` (`28,996,468 B`, SHA-256 `8b6b2e34bad5ea7cfbe1914185145f514f620f24203a1a421e8d00a698bf8e61`)
 
 In compliance with the [FFmpeg Legal Checklist](https://www.ffmpeg.org/legal.html):
 
 1. **Clear License Identification & GPL Compatibility**:
    - **vibit** itself is licensed under **`GPL-3.0-only`**, which is compatible with both `LGPL-2.1-or-later` and `GPL-3.0-or-later` FFmpeg builds (including builds configured with `--enable-gpl` and `libx264`).
    - Required codecs verified by `ManagedToolchainManager`: `libx264`, `libvpx-vp9` (encoder & RGBA alpha decoder), `prores_ks`, `aac`, and `pcm_s24le`.
-2. **On-Disk License & Build Configuration Persistence (`LICENSES/`)**:
-   - Every managed toolchain installation persists the following files in both `~/.vibit/toolchains/motion/<version>/LICENSES/` and `~/.vibit/toolchains/motion/LICENSES/`:
-     - `FFMPEG-LICENSE.txt` — exact license notice and GNU GPL / LGPL reference for the installed FFmpeg build;
+2. **On-Disk License, Receipt & Build Configuration Persistence (`LICENSES/` & `receipt.json`)**:
+   - Every managed toolchain installation persists `receipt.json` plus the following files in both `~/.vibit/toolchains/motion/<version>/LICENSES/` and `~/.vibit/toolchains/motion/LICENSES/`:
+     - `FFMPEG-LICENSE.txt` — exact `GPL-3.0-or-later` license notice and attribution for the installed FFmpeg/FFprobe binaries;
      - `ffmpeg-buildconf.txt` — exact `ffmpeg -version` and `ffmpeg -buildconf` configure flags of the installed binary;
-     - `SOURCES.json` — exact corresponding FFmpeg source code archive URL, manifest version, and SHA-256 digests of the `ffmpeg` and `ffprobe` binaries.
+     - `CHROMIUM-LICENSE.txt` — exact upstream `LICENSE.headless_shell` / `BSD-3-Clause` Chromium notice extracted from the Chrome Headless Shell archive;
+     - `SOURCES.json` — exact upstream source archive URLs (`https://ffmpeg.org/releases/ffmpeg-4.4.1.tar.xz` and `https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.112`), manifest version (`2026.12.1`), download URLs, and verified SHA-256 digests of all installed components.
 3. **Corresponding Source Availability**:
-   - Any official **vibit** Tier B toolchain release hosting precompiled `ffmpeg` / `ffprobe` binaries MUST publish and retain the exact matching FFmpeg source tarball (and build script) at the `ffmpegSourceArchiveUrl` recorded in the toolchain manifest and `SOURCES.json` for at least three (3) years in accordance with GPLv3 Section 6.
+   - Official upstream FFmpeg source tarballs are referenced directly at `https://ffmpeg.org/releases/ffmpeg-4.4.1.tar.xz` in `DEFAULT_MOTION_TOOLCHAIN_MANIFEST` and `SOURCES.json`. Any custom mirror configured via `VIBIT_MOTION_TOOLCHAIN_MANIFEST_URL` hosting precompiled `ffmpeg` / `ffprobe` binaries MUST publish and retain the exact matching FFmpeg source tarball for at least three (3) years in accordance with GPLv3 Section 6.
 4. **Trademark Attribution**:
    - FFmpeg is a trademark of Fabrice Bellard, originator of the FFmpeg project (`https://www.ffmpeg.org/`).
 
 ---
 
-## 4. Headless Browser (Chromium / Chrome for Testing) Notice
+## 4. Headless Browser (Google Chrome for Testing `chrome-headless-shell`) Notice
 
-Tier B headless frame capture and `visualSweep` layout inspection use **Chrome for Testing** / **Chromium Headless Shell** (invoked as a separate OS child process via `puppeteer-core`, preserving full `.app/Contents/MacOS/` bundle hierarchy on macOS for CFBundle and Seatbelt integrity):
+Tier B headless frame capture and `visualSweep` layout inspection use pinned **Google Chrome for Testing (`159.0.8154.112`) `chrome-headless-shell`** archives (`https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/<platform>/chrome-headless-shell-<platform>.zip`, invoked as a separate OS child process via `puppeteer-core`; system `.app/Contents/MacOS/` browser fallback when enabled preserves full macOS CFBundle / Seatbelt bundle hierarchy):
 
-- Copyright The Chromium Authors. Licensed under the **BSD-3-Clause** license and component open-source licenses (`https://chromium.googlesource.com/chromium/src/+/main/LICENSE`), persisted in `~/.vibit/toolchains/motion/LICENSES/CHROMIUM-LICENSE.txt`.
+- **`darwin-arm64` (`mac-arm64`)**: `105,866,992 B`, SHA-256 `8f64b835cbc04ab0a6f6cf014fcf5b1acd97bc386045e96d5e3d8fddc9714a54`
+- **`darwin-x64` (`mac-x64`)**: `112,225,692 B`, SHA-256 `07deeee4d25bd2e561f7c5c215dd777e0d691f2088956f73d473323a8d3075a8`
+- **`win32-x64` (`win64`)**: `130,120,919 B`, SHA-256 `7ad3b156ffc0c19e6cb6ecb2767c00b4d97496425d1792688e1a98bed58e8ccd`
+- **`linux-x64` (`linux64`)**: `131,970_436 B` (`131,970,436 B`), SHA-256 `698e182d4e1144476a76e1453057a7cd8b4a5532270ff8813942df620b02a802`
+- Copyright The Chromium Authors. Licensed under the **BSD-3-Clause** license (`LICENSE.headless_shell` / `https://chromium.googlesource.com/chromium/src/+/main/LICENSE`, source tag `https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.112`), extracted and persisted in `~/.vibit/toolchains/motion/<version>/LICENSES/CHROMIUM-LICENSE.txt` and `~/.vibit/toolchains/motion/LICENSES/CHROMIUM-LICENSE.txt`.
 
 ---
 

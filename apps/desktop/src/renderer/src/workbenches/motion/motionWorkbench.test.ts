@@ -723,18 +723,20 @@ describe('Zero-FFmpeg Native Media Probe & 3-Version Render Model', () => {
       new Array(12).fill(0),
     );
 
+    const uploadCalls: Array<{ url: string; method?: string; body: unknown }> = [];
     const mediaCalls: unknown[] = [];
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
+      if (url.includes('/media/upload?')) {
+        uploadCalls.push({ url, method: init?.method, body: init?.body });
+        return new Response(
+          JSON.stringify({ ok: true, assetRelPath: 'assets/media/demo-7f3a9c.mp4' }),
+          { status: 200 },
+        );
+      }
       if (url.endsWith('/media')) {
         const body = JSON.parse(String(init?.body ?? '{}')) as { action: string };
         mediaCalls.push(body);
-        if (body.action === 'import') {
-          return new Response(
-            JSON.stringify({ ok: true, assetRelPath: 'assets/media/demo-7f3a9c.mp4' }),
-            { status: 200 },
-          );
-        }
         return new Response(JSON.stringify({ ok: true }), { status: 200 });
       }
       return new Response(JSON.stringify({}), { status: 200 });
@@ -768,9 +770,14 @@ describe('Zero-FFmpeg Native Media Probe & 3-Version Render Model', () => {
 
     expect(outcome.savedClientProbe).toBe(true);
     expect(outcome.assetRelPath).toBe('assets/media/demo-7f3a9c.mp4');
-    expect(mediaCalls).toHaveLength(2);
-    expect(mediaCalls[0]).toMatchObject({ action: 'import', fileName: 'demo.mp4' });
-    expect(mediaCalls[1]).toMatchObject({
+    expect(uploadCalls).toHaveLength(1);
+    expect(uploadCalls[0]?.method).toBe('POST');
+    expect(uploadCalls[0]?.url).toContain(
+      '/api/projects/p1/artifacts/a1/video-motion/media/upload?fileName=demo.mp4&mediaKind=video&insertTrack=false',
+    );
+    expect(uploadCalls[0]?.body).toBe(fakeFile);
+    expect(mediaCalls).toHaveLength(1);
+    expect(mediaCalls[0]).toMatchObject({
       action: 'save_client_probe',
       assetRelPath: 'assets/media/demo-7f3a9c.mp4',
       durationSec: 7.5,

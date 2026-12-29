@@ -1,8 +1,8 @@
 # ADR 0008: 原生 HyperFrames 动画视频工作台（`kind: "motion"`）、`~/.vibit` 崩溃自愈主目录与外部化渲染引擎架构
 
 > Status: Current
-> Last reviewed: 2026-12-29
-> Applies to: Global `~/.vibit` home migration, Tier 4 `kind: "motion"` HyperFrames artifact contract, Opaque Sealed Preview `MessagePort` bridge, 3-tier GSAP editability, spatiotemporal comment anchors, CoW frozen render snapshots & delivery releases, and externalized `Resources/motion-engine` packaging.
+> Last reviewed: 2026-12-30
+> Applies to: Global `~/.vibit` home migration, Tier 4 `kind: "motion"` HyperFrames artifact contract, signed `/preview-s/:token/` Opaque Sealed Preview `MessagePort` bridge, 3-tier GSAP editability & mandatory Agent `expectedRevision`, streaming large-media upload & auto-rendered captions, spatiotemporal comment anchors, CoW frozen render snapshots & Lanczos/`ffprobe`-gated delivery exports, and externalized `Resources/motion-engine` packaging.
 
 ## Status
 
@@ -37,18 +37,19 @@ Accepted（扩展 [ADR-0004](./0004-file-based-artifact-and-editmode-protocol.md
 - **双线零冲突物理隔离**：所有视频工作台代码严格收口于 `packages/shared/src/videoMotionTypes.ts`、`packages/motion-engine/`、`packages/daemon/src/videoMotion/`（路由前缀 `/api/video-motion/*` 与 `/api/projects/:pid/artifacts/:aid/video-motion/*`）、`apps/desktop/src/renderer/src/workbenches/motion/` 与 `plugin/skills/motion-video/`。
 - **标准 HyperFrames 目录即事实源**：`artifacts/<id>/` 直接存放 `index.html`、`hyperframes.json`、`compositions/*.html` 与 `assets/`，原生兼容 `npx hyperframes lint | preview | render`，并支持外部 HyperFrames 工程目录与 ZIP 一键导入自动打标 `data-hf-id`。
 
-### 3. Opaque 隔离沙箱预览（`SealedIframePreviewAdapter`）与免 FFmpeg 原生媒体探测
+### 3. Opaque 隔离沙箱预览（`SealedIframePreviewAdapter`）、签名能力令牌（`/preview-s/:token/`）与流式免 FFmpeg 媒体导入
 
-- **单一主控隔离舞台**：挂载 `<hyperframes-player sandbox-origin="opaque">`（内部 `iframe` 强制 `sandbox="allow-scripts"`，无 `allow-same-origin`，且不传 `src` 属性），由 `createSealedIframePreviewAdapter` 唯一接管加载；Daemon 编译注入 `<base href>` 并通过专用 `MessagePort` + 一次性 `documentSecret` 完成暂停态 `pickAt(x, y)` 点选、`applyDraft` 拖拽平移与 `ready` + `painted` 后的 `player.seek(savedTime)` 保帧热重载。
-- **206 Range 流式服务与运行时同源托管**：Daemon 公开托管与 Producer 版本严格一致的 `/api/video-motion/runtime/hyperframe.runtime.iife.js` 及完整支持 RFC 9110 `206 Partial Content` 的 `/preview/*` 端点（附 `Access-Control-Allow-Origin: *` 适配 `Origin: null` 沙箱帧）。
-- **Tier A 开箱即用**：未安装 Tier B FFmpeg 时导入本地音视频，渲染进程直接通过 Chromium `<video>` / `<audio>` 与 `OfflineAudioContext` 秒级提取时长、分辨率与归一化波形峰值（`save_client_probe`），自动拆分为静音 `<video muted playsinline>` + 独立 `<audio>` 双轨。
+- **单一主控隔离舞台与总画面跨合成点选**：挂载 `<hyperframes-player sandbox-origin="opaque">`（内部 `iframe` 强制 `sandbox="allow-scripts"`，无 `allow-same-origin`，且不传 `src` 属性），由 `createSealedIframePreviewAdapter` 唯一接管加载；Daemon 编译注入带签名能力令牌的 `<base href=".../preview-s/:token/">`，通过专用 `MessagePort` + 一次性 `documentSecret` 完成暂停态 `pickAt(x, y)` 点选、`applyDraft` 拖拽平移与 `ready` + `painted` 后的 `player.seek(savedTime)` 保帧热重载，并由 `resolveStageTargetAcrossOutline` 将总画面（`root`）命中直接解析至真实归属子合成，支持总画面直接双击改字、拖拽、加锁与撤销。
+- **短效签名能力鉴权、默认拒绝白名单与 `206 Range` 流式服务**：仅 `/api/video-motion/runtime/hyperframe.runtime.iife.js` 为公开只读脚本；作品预览必须凭桌面会话令牌或绑定 `{ projectId, artifactId, exp }` 的 HMAC-SHA256 `previewToken`（`/preview-s/:token/`）访问，强制校验 `kind === "motion"` 且仅放行预览白名单目录（严格拦截 `comments.json`、`locks.json`、`motion.vibit.json`、`releases/**`、`*.md`、非 `motion` 设计稿与软链，`401/403` 拒绝不附带任何 CORS 响应头），已授权请求支持 `Origin: null` 下的 RFC 9110 `206 Partial Content`。
+- **Tier A 大文件流式直传与字幕即导即显**：渲染进程通过零拷贝 `URL.createObjectURL(file)` 探测时长与宽高（`> 32 MiB` 自动跳过 `file.arrayBuffer()` WebAudio 内存解码），经 `POST .../video-motion/media/upload` 64 KiB 恒定缓冲流式落盘（支持 `> 50 MiB` WAV 与 `> 100 MiB` MP4 零 `413` 导入）；导入 `.srt / .vtt / json` 字幕除保存 `transcript.json` 外，自动生成并挂载 `compositions/vibit-captions.html` 叠层子合成（保留自定义字幕合成不覆盖），实现预览与成片即刻上屏。
 
-### 4. 动画可编辑性三档预检（Level A / B / C）、多层锁（`423`）与时空双锚定批注
+### 4. 动画可编辑性三档预检（Level A / B / C）、多层锁（`423`）、强制 Agent 版本核对（`409 REVISION_REQUIRED`）与时空双锚定批注
 
 - **诚实三档分级**：基于 `@hyperframes/sdk` `comp.can({ type: 'setTiming' })` 与 `@hyperframes/core/gsap-parser-acorn` AST 预检：
   - **Level A（`direct`）**：独立 Tween 或纯 HTML 时间片段，支持时间轴直拖与文案直改，HTML `data-*` 与 GSAP 时间原子同步；
   - **Level B（`splittable`）**：多选择器共享 Tween（非空 `animationsLeftBehind`），未拆分直改返回 `409 SHARED_TWEEN_SPLIT_REQUIRED`，通过 Acorn AST `locateTween` 拆分为独立单选择器 Tween 后再移动（规避上游 `splitAnimations` 仅面向剃刀切分、不拆逗号选择器的限制）；
   - **Level C（`script-bound`）**：动态循环或 Canvas/Shader 脚本，UI 置灰时间拖拽手柄并提供一键发送改时批注给 Agent。
+- **强制 Agent 乐观并发控制**：服务端对 MCP 请求强制 `author = 'agent'`，凡修改既有作品（`PUT` `rev >= 1`、`PATCH`、变更型 `POST .../media`）漏传整数 `expectedRevision` 一律返回 `409 REVISION_REQUIRED`，过期版本返回 `409 VERSION_CONFLICT`（附 `currentRevision` 与 `recentUserPatches`），保护用户手改内容不被静默覆盖。
 - **时空双锚定三态解析**：`CommentAnchor` 新增 `kind: 'motion'` 与 `MotionCommentTarget`，按实时合成大纲动态解析为 `resolved-live`（`sceneBaseSec + clip.startSec + localOffsetSec`，前插片头自动跟随漂移）、`element-missing`（保留 `targetLabelSnapshot`）与 `scene-orphaned`（回退 `createdGlobalTimeSec`），并在合成变更时实时重算广播至 `NotesDrawer` 与 MCP `list_comments`。
 
 ### 5. 不可变素材、CoW 冻结快照、`releases/` 交付封存与流式大工程 ZIP 归档
@@ -56,9 +57,9 @@ Accepted（扩展 [ADR-0004](./0004-file-based-artifact-and-editmode-protocol.md
 - **不可变素材 + 写时复制物理隔离**：所有导入或转码媒体统一写入 `<stem>-<sha256_8>.<ext>` 不可变路径；渲染启动前将源码与素材通过 `COPYFILE_FICLONE`（APFS 零拷贝写时复制，回退物理字节拷贝，严禁硬链接）冻结至 `.render-snapshots/<jobId>/`，彻底免疫原地写入篡改，任务结束自动清理；支持将任意导出版本一键封存至 `releases/<release-id>/` 并随时恢复。
 - **流式低内存 ZIP 归档与渲染期互斥**：`MotionStreamArchiveService` 使用 Node Streams + `fflate.Zip`（媒体 `ZipPassThrough` Store 直通 + 文本 `ZipDeflate`，配额提升至 `20 GiB / 20,000 文件`），排除 `.render-snapshots/`、`*.tmp` 与可重算波形缓存；在途渲染期间拦截 `archive` / `move`（`409 RENDER_IN_PROGRESS`），`delete_artifact` 先取消并等待整个渲染子进程树干净退出。
 
-### 6. 外部化 `Resources/motion-engine` 打包、Tier B 受管工具链与许可证边界
+### 6. 外部化 `Resources/motion-engine` 打包、Lanczos 缩放真值校验、Tier B 上游受管工具链与许可证边界
 
-- **外部化不拍扁部署**：通过 `scripts/materialize-motion-engine.mjs`（`pnpm --filter @antielement/motion-engine deploy --prod --legacy` + 裁剪非运行期 `.d.ts`/`.map`/`__test_utils__`）输出至安装包 `extraResources`（`Resources/motion-engine/`，实测 `4,838` 个文件、`91.21 MiB` 逻辑体积、压缩后约 `33.4 MiB`），完整保留 `@hyperframes/producer/dist/` 全部 6 个伴生文件与 Worker 线程脚本；由 Electron 二进制以 `ELECTRON_RUN_AS_NODE=1`（`enableBrowserPool: false`）+ 受管 `~/.vibit/toolchains/motion`（SHA-256 强校验、macOS `.app` 包级目录保留满足 Seatbelt 签名要求）拉起独立子进程导出 `mp4`、`webm-alpha`（含独立 `<template>` 子合成透明背景自动解包与 `libvpx-vp9` 原始 `rgba` 像素级 Alpha 校验）、`mov-prores4444`（可选 `pcm_s24le` 无损音轨重封装）、`gif` 与 `png-sequence`（`.zip`）。
+- **外部化不拍扁部署与 `after-pack.mjs` 强校验**：通过 `scripts/materialize-motion-engine.mjs`（`pnpm --filter @antielement/motion-engine deploy --prod --legacy` + 裁剪非运行期文件及 pnpm 自引用环路软链）配合 `apps/desktop/scripts/after-pack.mjs` 在签名前暂存至 `Resources/motion-engine/`（`darwin-arm64` 实测 `4,841` 个文件、`91.33 MiB` 逻辑体积、压缩后约 `33.4 MiB`），当场强校验 `@hyperframes/producer/dist/` 全部 6 个伴生文件完整；由 Electron 二进制以 `ELECTRON_RUN_AS_NODE=1`（`enableBrowserPool: false`）+ 受管 `~/.vibit/toolchains/motion/2026.12.1/`（绑定 `@ffmpeg-installer/*`、`@ffprobe-installer/*` 与 Google Chrome for Testing `159.0.8154.112` `chrome-headless-shell` 真实 64 位 SHA-256 摘要，支持 `VIBIT_MOTION_TOOLCHAIN_MANIFEST_URL` 镜像覆盖）拉起独立子进程导出 `mp4`、`webm-alpha`、`mov-prores4444`、`gif` 与 `png-sequence`，对缩放分辨率请求执行确定性 FFmpeg Lanczos 缩放（保留 VP9/ProRes Alpha）并在落盘后通过 `ffprobe` 真值门禁校验真实输出宽高。
 - **合规边界**：完整随附 `@hyperframes/*@0.10.81` 与官方 Skills `0.1.2` 的 `Apache-2.0` 归属声明（`THIRD_PARTY_NOTICES.md`）及受管 FFmpeg 许可证清单；工作台仅对标准 HyperFrames HTML 时间轴属性与已有 Tween 参数做剪辑协同，并在 `motion-video` Skill 中同时提供 100% MIT/Apache-2.0 的纯 WAAPI `FrameAdapter` 动画规范，严守 GSAP Standard License 边界。
 
 ## Consequences

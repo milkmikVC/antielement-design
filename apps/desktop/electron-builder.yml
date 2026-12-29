@@ -39,8 +39,9 @@ extraResources:
     to: font-forge/skeletons
     filter:
       - "*.woff2"
-  - from: ../../packages/motion-engine/.deploy-runtime
-    to: motion-engine
+# Note: `Resources/motion-engine` (including `node_modules/.pnpm` & all 6 `@hyperframes/producer`
+# companion worker files) is staged and verified in `scripts/after-pack.mjs` before code signing,
+# because electron-builder's FileMatcher strips `node_modules` and dot-directories (`.pnpm`).
 afterPack: scripts/after-pack.mjs
 mac:
   icon: build/icon.icns

@@ -409,7 +409,7 @@ describe('Stage 2 Mandatory 6-Gate End-to-End Acceptance Suite (Live Engine + Da
       expect(palRes.status).toBe(200);
 
       // 1. Create initial 3-scene Motion artifact bound to palette ref via MCP upsert_motion_artifact
-      const createRes = await stack.callMcpTool('upsert_motion_artifact', {
+      const createRes = await stack.callMcpTool<{ revision: number }>('upsert_motion_artifact', {
         projectId: 'proj-roundtrip',
         artifactId: 'launch-3scene',
         title: 'Three-Scene Product Launch',
@@ -426,53 +426,63 @@ describe('Stage 2 Mandatory 6-Gate End-to-End Acceptance Suite (Live Engine + Da
       tempDirs.push(mediaScratch);
       let videoRelPath = 'assets/media/synth-video.mp4';
       let audioRelPath = 'assets/media/synth-vo.wav';
+      let curRev = createRes.structured.revision;
 
       if (localFfmpeg) {
         const synth = await synthesizeShortAvFixtures(mediaScratch, localFfmpeg);
-        const vidImp = await stack.callMcpTool<{ assetRelPath: string }>('manage_motion_media', {
+        const vidImp = await stack.callMcpTool<{ assetRelPath: string; revision: number }>('manage_motion_media', {
           projectId: 'proj-roundtrip',
           artifactId: 'launch-3scene',
           action: 'import',
+          expectedRevision: curRev,
           sourcePath: synth.mp4Path,
           mediaKind: 'video',
         });
         expect(vidImp.isError).toBe(false);
         videoRelPath = vidImp.structured.assetRelPath;
+        curRev = vidImp.structured.revision;
 
-        const audImp = await stack.callMcpTool<{ assetRelPath: string }>('manage_motion_media', {
+        const audImp = await stack.callMcpTool<{ assetRelPath: string; revision: number }>('manage_motion_media', {
           projectId: 'proj-roundtrip',
           artifactId: 'launch-3scene',
           action: 'import',
+          expectedRevision: curRev,
           sourcePath: synth.wavPath,
           mediaKind: 'audio',
         });
         expect(audImp.isError).toBe(false);
         audioRelPath = audImp.structured.assetRelPath;
+        curRev = audImp.structured.revision;
       } else {
-        const vidImp = await stack.callMcpTool<{ assetRelPath: string }>('manage_motion_media', {
+        const vidImp = await stack.callMcpTool<{ assetRelPath: string; revision: number }>('manage_motion_media', {
           projectId: 'proj-roundtrip',
           artifactId: 'launch-3scene',
           action: 'import',
+          expectedRevision: curRev,
           fileName: 'fallback.mp4',
           contentBase64: crypto.randomBytes(4096).toString('base64'),
           mediaKind: 'video',
         });
         videoRelPath = vidImp.structured.assetRelPath;
-        const audImp = await stack.callMcpTool<{ assetRelPath: string }>('manage_motion_media', {
+        curRev = vidImp.structured.revision;
+        const audImp = await stack.callMcpTool<{ assetRelPath: string; revision: number }>('manage_motion_media', {
           projectId: 'proj-roundtrip',
           artifactId: 'launch-3scene',
           action: 'import',
+          expectedRevision: curRev,
           fileName: 'fallback.wav',
           contentBase64: crypto.randomBytes(4096).toString('base64'),
           mediaKind: 'audio',
         });
         audioRelPath = audImp.structured.assetRelPath;
+        curRev = audImp.structured.revision;
       }
 
       const capImp = await stack.callMcpTool<{ revision: number }>('manage_motion_media', {
         projectId: 'proj-roundtrip',
         artifactId: 'launch-3scene',
         action: 'import_captions',
+        expectedRevision: curRev,
         format: 'srt',
         content: `1\n00:00:00,100 --> 00:00:01,400\nLaunch Faster with vibit\n\n2\n00:00:01,500 --> 00:00:02,900\nDeterministic Frame-Accurate Video\n`,
       });
@@ -1106,13 +1116,13 @@ describe('Stage 2 Mandatory 6-Gate End-to-End Acceptance Suite (Live Engine + Da
       expect(updOrange.status).toBe(200);
 
       // Verify main project flags `brandOutdated === true` WITHOUT silently mutating `assets/brand/brand-tokens.css`!
-      const stateAfterBrandMut = await stack.callMcpTool<{ brandOutdated: boolean }>(
-        'get_motion_artifact',
-        {
-          projectId: 'proj-render-rel',
-          artifactId: 'delivery-film',
-        },
-      );
+      const stateAfterBrandMut = await stack.callMcpTool<{
+        brandOutdated: boolean;
+        revision: number;
+      }>('get_motion_artifact', {
+        projectId: 'proj-render-rel',
+        artifactId: 'delivery-film',
+      });
       expect(stateAfterBrandMut.structured.brandOutdated).toBe(true);
       const brandCssBeforeSync = await fs.readFile(
         path.join(artifactDir, 'assets/brand/brand-tokens.css'),
@@ -1138,10 +1148,11 @@ describe('Stage 2 Mandatory 6-Gate End-to-End Acceptance Suite (Live Engine + Da
       ).toContain('#2563eb');
 
       // Explicit `sync_brand_assets` updates working project to ORANGE (#f97316)
-      const applySync = await stack.callMcpTool('manage_motion_media', {
+      const applySync = await stack.callMcpTool<{ revision: number }>('manage_motion_media', {
         projectId: 'proj-render-rel',
         artifactId: 'delivery-film',
         action: 'sync_brand_assets',
+        expectedRevision: stateAfterBrandMut.structured.revision,
       });
       expect(applySync.isError).toBe(false);
       expect(
@@ -1161,6 +1172,7 @@ describe('Stage 2 Mandatory 6-Gate End-to-End Acceptance Suite (Live Engine + Da
         projectId: 'proj-render-rel',
         artifactId: 'delivery-film',
         action: 'restore_release',
+        expectedRevision: applySync.structured.revision,
         releaseId: 'v1-blue-brand',
       });
       expect(restoreBlue.isError).toBe(false);
