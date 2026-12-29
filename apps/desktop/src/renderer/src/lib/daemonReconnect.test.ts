@@ -207,7 +207,7 @@ describe('persistStyleEditsSafely', () => {
     // P1 (Round 3): Reconciling undo history after rebase ensures pressing Undo reverts ONLY the
     // local color edit while preserving Codex's new copy ("New from Codex"), never restoring "Original".
     const staleHistory = pushHistory(createEmptyHistory(), originalHtml);
-    expect(staleHistory.past).toEqual([originalHtml]);
+    expect(staleHistory.past).toEqual([{ html: originalHtml }]);
     const rebasedHistory = rebaseHistoryAfterExternalUpdate(
       res.remoteDetail!.html,
       res.finalHtml,

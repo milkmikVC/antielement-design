@@ -1,5 +1,6 @@
 export * from './paths.js';
 export * from './types.js';
+export * from './artifactRules.js';
 export * from './editmode.js';
 export * from './styleOverrides.js';
 export * from './semver.js';
@@ -7,3 +8,9 @@ export * from './version.js';
 export * from './i18n.js';
 export * from './builtinFonts.js';
 export * from './fontCss.js';
+export * from './storeError.js';
+export * from './paletteTypes.js';
+export * from './paletteEngine.js';
+export * from './paletteIo.js';
+export * from './artifactSummaries.js';
+export * from './artifactDefaults.js';

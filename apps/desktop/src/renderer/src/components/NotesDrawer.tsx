@@ -24,11 +24,37 @@ interface NotesDrawerProps {
 
 function formatCommentAnchorForPrompt(c: CommentItem): string {
   const parts: string[] = [];
+  if (c.anchor.kind && c.anchor.kind !== 'element') {
+    parts.push(`anchorKind="${c.anchor.kind}"`);
+  }
+  if (c.anchor.itemKey) {
+    parts.push(`itemKey=${JSON.stringify(c.anchor.itemKey)}`);
+  }
+  if (c.anchor.variantKey) {
+    parts.push(`variantKey=${JSON.stringify(c.anchor.variantKey)}`);
+  }
+  if (c.anchor.label && c.anchor.label !== c.anchor.itemKey) {
+    parts.push(`label=${JSON.stringify(c.anchor.label)}`);
+  }
   if (c.anchor.frameId) parts.push(`frame="${c.anchor.frameId}"`);
   if (c.anchor.dcId) parts.push(`data-dc-id="${c.anchor.dcId}"`);
   else if (c.anchor.selector) parts.push(c.anchor.selector);
-  else parts.push(`${Math.round(c.anchor.xRatio * 100)}%,${Math.round(c.anchor.yRatio * 100)}%`);
+  else if (!c.anchor.itemKey) {
+    parts.push(`${Math.round(c.anchor.xRatio * 100)}%,${Math.round(c.anchor.yRatio * 100)}%`);
+  }
   return parts.join(' ');
+}
+
+function formatCommentAnchorBadge(c: CommentItem): string {
+  const { kind, itemKey, variantKey, label, frameId, dcId } = c.anchor;
+  if ((kind && kind !== 'element') || itemKey) {
+    const kindPrefix = kind === 'logo-variant' ? 'logo' : (kind ?? 'item');
+    const targetName = label || itemKey || 'item';
+    const variantSuffix =
+      variantKey && !targetName.includes(variantKey) ? ` (${variantKey})` : '';
+    return `${kindPrefix} · ${targetName}${variantSuffix}`;
+  }
+  return `${frameId || 'canvas'}${dcId ? ` · #${dcId}` : ''}`;
 }
 
 export const NotesDrawer: React.FC<NotesDrawerProps> = ({
@@ -317,9 +343,7 @@ export const NotesDrawer: React.FC<NotesDrawerProps> = ({
             {visibleComments.map(({ comment, displayIndex }) => {
               const isActive = comment.id === highlightedCommentId;
               const isResolved = comment.status === 'resolved';
-              const anchorTag = `${comment.anchor.frameId || 'canvas'}${
-                comment.anchor.dcId ? ` · #${comment.anchor.dcId}` : ''
-              }`;
+              const anchorTag = formatCommentAnchorBadge(comment);
 
               return (
                 <div

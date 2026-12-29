@@ -29,8 +29,10 @@ import {
   type DaemonRunMode,
   type DaemonWsEvent,
   type DesignSystemTokenPatch,
+  type DuplicateArtifactInput,
   type InjectFontsRequest,
   type ImportArtifactInput,
+  type MoveArtifactInput,
   type OpenArtifactResult,
   type PatchArtifactElementInput,
   type PatchArtifactFrameInput,
@@ -42,6 +44,7 @@ import {
   type UpdateCommentInput,
   type UpdateProjectInput,
   type UpsertArtifactInput,
+  type UpsertArtifactPayloadInput,
   type UpsertDesignSystemPackageInput,
   type WorkspaceFontEntry,
   type WorkspaceFontScope,
@@ -58,6 +61,12 @@ import {
 } from './fontForgeService.js';
 import { importClaudeArtifact } from './importer.js';
 import {
+  executeArtifactDomainOp,
+  getArtifactLinkedAssetsBundle,
+  isDomainOpsSegment,
+  readDomainArtifactFileBinary,
+} from './store/domainOpsRouter.js';
+import {
   StoreError,
   archiveArtifact,
   captureLivePageIntoArtifact,
@@ -67,6 +76,7 @@ import {
   deleteArtifact,
   deleteComment,
   deleteProject,
+  duplicateArtifact,
   ensureGlobalDirs,
   getArtifact,
   getArtifactDesignSystem,
@@ -83,6 +93,7 @@ import {
   listComments,
   listProjects,
   listWorkspaceFonts,
+  moveArtifact,
   patchArtifactEditMode,
   patchArtifactElement,
   patchArtifactFrame,
@@ -97,10 +108,12 @@ import {
   setWorkspaceTrust,
   unarchiveArtifact,
   updateArtifactMeta,
+  updateArtifactRefs,
   updateComment,
   updateProject,
   upsertArtifact,
   upsertArtifactLocks,
+  upsertArtifactPayload,
   upsertDesignSystem,
   upsertDesignSystemPackage,
   waitForPendingProjectLocks,
@@ -629,7 +642,7 @@ function isPublicCrossOriginCaptureEndpoint(method: string, pathname: string): b
       pathname === '/capture-client.js' ||
       pathname === '/capture-picker.js' ||
       pathname === '/api/projects' ||
-      /^\/api\/projects\/[^/]+\/(?:fonts|artifacts\/[^/]+\/fonts|design-system\/fonts)\/files\/[^/]+$/.test(
+      /^\/api\/projects\/[^/]+\/(?:fonts\/files|artifacts\/[^/]+\/(?:fonts\/)?files|design-system\/fonts\/files)\/[^/]+$/.test(
         pathname,
       )
     ) {
@@ -801,6 +814,44 @@ async function readJsonBody(
   }
 
   return parsed as Record<string, unknown>;
+}
+
+async function readJsonObjectOrArray(
+  req: http.IncomingMessage,
+  maxBytes = MAX_JSON_BODY_BYTES,
+): Promise<Record<string, unknown> | unknown[]> {
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    totalBytes += buf.length;
+    if (totalBytes > maxBytes) {
+      throw new HttpRequestError(413, `Request body exceeds ${maxBytes} bytes limit.`);
+    }
+    chunks.push(buf);
+  }
+
+  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  if (raw.length === 0) {
+    return {};
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new HttpRequestError(
+      400,
+      `Invalid JSON request body: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+
+  if (typeof parsed !== 'object' || parsed === null) {
+    throw new HttpRequestError(400, 'Request body must be a JSON object or array.');
+  }
+
+  return Array.isArray(parsed) ? parsed : (parsed as Record<string, unknown>);
 }
 
 function decodeSegment(segment: string): string {
@@ -2097,6 +2148,124 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
         }
       }
 
+      if (parts.length === 6 && parts[5] === 'payload' && method === 'PUT') {
+        const body = await readJsonBody(req);
+        const result = await upsertArtifactPayload(
+          projectId,
+          artifactId,
+          body as unknown as UpsertArtifactPayloadInput,
+          homeDir,
+        );
+        broadcast({
+          type: 'artifact.updated',
+          projectId,
+          artifactId,
+          updatedAt: result.manifest.updatedAt,
+          ...(mutationId ? { mutationId } : {}),
+        });
+        broadcast({ type: 'project.updated', projectId, manifest: result.manifest });
+        if (isMcpRequest) {
+          setAgentActivity({
+            projectId,
+            artifactId,
+            host: mcpHost,
+            phase: 'done',
+            operation: 'upsert_typed_artifact',
+          });
+        }
+        sendJson(res, 200, {
+          meta: result.meta,
+          payload: result.payload,
+          manifest: result.manifest,
+        });
+        return;
+      }
+
+      if (parts.length === 6 && parts[5] === 'refs' && method === 'PATCH') {
+        const body = await readJsonObjectOrArray(req);
+        const rawRefs = Array.isArray(body) ? body : body.refs;
+        const result = await updateArtifactRefs(projectId, artifactId, rawRefs, homeDir);
+        broadcast({
+          type: 'artifact.updated',
+          projectId,
+          artifactId,
+          updatedAt: result.manifest.updatedAt,
+          ...(mutationId ? { mutationId } : {}),
+        });
+        broadcast({ type: 'project.updated', projectId, manifest: result.manifest });
+        sendJson(res, 200, {
+          meta: result.meta,
+          refs: result.refs,
+          effectiveRefs: result.effectiveRefs,
+          manifest: result.manifest,
+        });
+        return;
+      }
+
+      if (parts.length === 6 && parts[5] === 'duplicate' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const result = await duplicateArtifact(
+          projectId,
+          artifactId,
+          body as unknown as DuplicateArtifactInput,
+          homeDir,
+        );
+        if (!result.meta.archived) {
+          broadcast({
+            type: 'artifact.updated',
+            projectId,
+            artifactId: result.meta.id,
+            updatedAt: result.meta.updatedAt,
+            ...(mutationId ? { mutationId } : {}),
+          });
+        }
+        broadcast({ type: 'project.updated', projectId, manifest: result.manifest });
+        sendJson(res, 200, { meta: result.meta, manifest: result.manifest });
+        return;
+      }
+
+      if (parts.length === 6 && parts[5] === 'move' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const result = await moveArtifact(
+          projectId,
+          artifactId,
+          body as unknown as MoveArtifactInput,
+          homeDir,
+        );
+        if (
+          activeContext &&
+          activeContext.projectId === projectId &&
+          activeContext.artifactId === artifactId
+        ) {
+          activeContext = {
+            ...activeContext,
+            projectId: result.targetProjectId,
+            artifactId: result.meta.id,
+            updatedAt: new Date().toISOString(),
+          };
+        }
+        broadcast({ type: 'artifact.deleted', projectId, artifactId });
+        broadcast({ type: 'project.updated', projectId, manifest: result.sourceManifest });
+        if (!result.meta.archived) {
+          broadcast({
+            type: 'artifact.updated',
+            projectId: result.targetProjectId,
+            artifactId: result.meta.id,
+            updatedAt: result.meta.updatedAt,
+            ...(mutationId ? { mutationId } : {}),
+          });
+        }
+        broadcast({
+          type: 'project.updated',
+          projectId: result.targetProjectId,
+          manifest: result.targetManifest,
+        });
+        const projects = await listProjects(homeDir);
+        broadcast({ type: 'projects.updated', projects });
+        sendJson(res, 200, result);
+        return;
+      }
+
       if (parts.length === 6 && parts[5] === 'archive' && method === 'POST') {
         const result = await archiveArtifact(projectId, artifactId, homeDir);
         if (
@@ -2421,6 +2590,61 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
           });
         }
         sendJson(res, 200, result);
+        return;
+      }
+
+      // /api/projects/:projectId/artifacts/:artifactId/{icon-ops,font-ops,palette-ops,logo-ops}
+      if (parts.length === 6 && parts[5] && isDomainOpsSegment(parts[5]) && method === 'POST') {
+        const domain = parts[5];
+        const body = await readJsonBody(req);
+        const result = await executeArtifactDomainOp({
+          projectId,
+          artifactId,
+          domain,
+          body,
+          mutationId,
+          homeDir,
+        });
+        for (const ev of result.broadcasts) {
+          broadcast(ev);
+        }
+        if (isMcpRequest && result.broadcasts.length > 0) {
+          setAgentActivity({
+            projectId,
+            artifactId: result.touchedArtifactId,
+            host: mcpHost,
+            phase: 'done',
+            operation: domain,
+          });
+        }
+        sendJson(res, 200, result.response);
+        return;
+      }
+
+      // /api/projects/:projectId/artifacts/:artifactId/linked-assets
+      if (parts.length === 6 && parts[5] === 'linked-assets' && method === 'GET') {
+        const inlineBase64 = url.searchParams.get('inlineBase64') !== 'false';
+        const bundle = await getArtifactLinkedAssetsBundle({
+          projectId,
+          artifactId,
+          baseUrl,
+          inlineBase64,
+          homeDir,
+        });
+        sendJson(res, 200, bundle);
+        return;
+      }
+
+      // /api/projects/:projectId/artifacts/:artifactId/files/:fileName
+      if (parts.length === 7 && parts[5] === 'files' && parts[6] && method === 'GET') {
+        const fileName = decodeSegment(parts[6]);
+        const { buffer, mimeType } = await readDomainArtifactFileBinary(
+          projectId,
+          artifactId,
+          fileName,
+          homeDir,
+        );
+        sendBinary(res, 200, buffer, mimeType);
         return;
       }
 

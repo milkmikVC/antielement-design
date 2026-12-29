@@ -1,15 +1,17 @@
-import {
-  App,
-  applyDocumentTheme,
-  applyHostStyleVariables,
-} from '@modelcontextprotocol/ext-apps';
-import type { AiHostId, CommentItem, ProjectManifest, ProjectSnapshot } from '@antielement/shared';
-import {
-  resolveLocale,
-  type SupportedLocale,
-} from '@antielement/shared/i18n';
+import { App, applyDocumentTheme, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps';
+import type { AiHostId, ArtifactMeta, CommentItem, ProjectManifest, ProjectSnapshot } from '@antielement/shared';
+import { resolveLocale, type SupportedLocale } from '@antielement/shared/i18n';
 import { APP_VERSION } from '@antielement/shared/version';
-import { createPaneTranslator, type PaneMessageKey } from './i18n';
+import {
+  buildCommentsPrompt, createPaneTranslator, formatArtifactKindLabel,
+  formatCommentAnchor, normalizePaneArtifactKind,
+  type PaneMessageKey, type PolymorphicCommentAnchor,
+} from './i18n';
+
+type PolymorphicArtifactMeta = Omit<ArtifactMeta, 'kind'> & {
+  kind?: string;
+  refs?: Array<{ artifactId: string; kind: string; alias: string }>;
+};
 
 interface StudioStatePayload {
   daemonOnline: boolean;
@@ -48,20 +50,12 @@ let activeQuickCmdId: string | null = null;
 let hostLocale: string | undefined;
 
 function getActiveLocale(): SupportedLocale {
-  if (state?.appLocale) {
-    return state.appLocale;
-  }
+  if (state?.appLocale) return state.appLocale;
   const candidates: string[] = [];
-  if (hostLocale) {
-    candidates.push(hostLocale);
-  }
+  if (hostLocale) candidates.push(hostLocale);
   if (typeof navigator !== 'undefined') {
-    if (Array.isArray(navigator.languages)) {
-      candidates.push(...navigator.languages);
-    }
-    if (navigator.language) {
-      candidates.push(navigator.language);
-    }
+    if (Array.isArray(navigator.languages)) candidates.push(...navigator.languages);
+    if (navigator.language) candidates.push(navigator.language);
   }
   return resolveLocale('system', candidates);
 }
@@ -69,35 +63,6 @@ function getActiveLocale(): SupportedLocale {
 const mainEl = document.getElementById('pane-main') as HTMLElement;
 const badgeEl = document.getElementById('daemon-badge') as HTMLElement;
 const refreshBtn = document.getElementById('refresh-btn') as HTMLButtonElement;
-
-function formatCommentAnchor(c: CommentItem): string {
-  const parts: string[] = [];
-  if (c.anchor.frameId) parts.push(`frame="${c.anchor.frameId}"`);
-  if (c.anchor.dcId) parts.push(`data-dc-id="${c.anchor.dcId}"`);
-  else if (c.anchor.selector) parts.push(c.anchor.selector);
-  else parts.push(`${Math.round(c.anchor.xRatio * 100)}%,${Math.round(c.anchor.yRatio * 100)}%`);
-  return parts.join(' ');
-}
-
-function buildCommentsPrompt(
-  project: ProjectManifest,
-  artifactId: string,
-  comments: CommentItem[],
-  t: ReturnType<typeof createPaneTranslator>,
-): string {
-  const open = comments.filter((c) => c.status === 'open');
-  const lines = open.map(
-    (c, idx) =>
-      `${idx + 1}. [project="${project.id}" artifact="${artifactId}" ${formatCommentAnchor(c)} commentId="${c.id}"]: ${c.body}`,
-  );
-  return (
-    t('pane.promptHeader', {
-      projectName: project.name,
-      projectId: project.id,
-      artifactId,
-    }) + `\n\n${lines.join('\n')}`
-  );
-}
 
 async function copyTextFallback(text: string): Promise<boolean> {
   try {
@@ -110,9 +75,8 @@ async function copyTextFallback(text: string): Promise<boolean> {
   }
   try {
     const area = document.createElement('textarea');
+    Object.assign(area.style, { position: 'fixed', opacity: '0' });
     area.value = text;
-    area.style.position = 'fixed';
-    area.style.opacity = '0';
     document.body.appendChild(area);
     area.focus();
     area.select();
@@ -187,7 +151,9 @@ function renderQuickCommandsCard(
       ? project.artifacts.find((a) => a.id === artifactId)?.title ?? artifactId
       : undefined;
 
-  const commentsCmdPrefix = state?.clientHost === 'codex' ? '$design-comments' : '/design-comments';
+  const isCodex = state?.clientHost === 'codex';
+  const commentsCmdPrefix = isCodex ? '$design-comments' : '/design-comments';
+  const dsCmdPrefix = isCodex ? '$design-system' : '/design-system';
 
   const commands: QuickCommandSpec[] = [
     {
@@ -221,16 +187,17 @@ function renderQuickCommandsCard(
     },
     {
       id: 'extract',
-      tag: 'design-system-extract',
+      tag: dsCmdPrefix,
       labelKey: 'pane.cmdExtractLabel',
       hintKey: 'pane.cmdExtractHint',
       buildPrompt: (curT) =>
         project
           ? curT('pane.cmdExtractPromptProject', {
+              cmd: dsCmdPrefix,
               projectId: project.id,
               projectName: project.name,
             })
-          : curT('pane.cmdExtractPromptGeneric'),
+          : curT('pane.cmdExtractPromptGeneric', { cmd: dsCmdPrefix }),
     },
     {
       id: 'prototype',
@@ -503,8 +470,9 @@ function clearAndRender(): void {
   projCard.append(projHead, projSelect);
 
   const activeSnapshotArtifacts = snapshot
-    ? snapshot.project.artifacts.filter((a) => !a.archived)
+    ? (snapshot.project.artifacts.filter((a) => !a.archived) as PolymorphicArtifactMeta[])
     : [];
+  const activeArtifactMeta = activeSnapshotArtifacts.find((a) => a.id === activeArtifactId);
   if (snapshot && activeSnapshotArtifacts.length > 0) {
     const artSelect = document.createElement('select');
     artSelect.className = 'select';
@@ -512,7 +480,10 @@ function clearAndRender(): void {
     for (const art of activeSnapshotArtifacts) {
       const opt = document.createElement('option');
       opt.value = art.id;
-      opt.textContent = art.title;
+      opt.textContent = t('pane.artifactOptionWithKind', {
+        kind: formatArtifactKindLabel(t, art.kind),
+        title: art.title,
+      });
       opt.selected = art.id === activeArtifactId;
       artSelect.appendChild(opt);
     }
@@ -521,6 +492,31 @@ function clearAndRender(): void {
       void refreshState();
     });
     projCard.appendChild(artSelect);
+
+    if (activeArtifactMeta) {
+      const metaRow = document.createElement('div');
+      metaRow.className = 'artifact-meta-row';
+      const normKind = normalizePaneArtifactKind(activeArtifactMeta.kind);
+      const kindBadge = document.createElement('span');
+      kindBadge.className = `kind-badge kind-${normKind}`;
+      kindBadge.textContent = formatArtifactKindLabel(t, normKind);
+      metaRow.appendChild(kindBadge);
+
+      const refsCount = activeArtifactMeta.refs?.length ?? (activeArtifactMeta.designSystemId ? 1 : 0);
+      if (refsCount > 0) {
+        const refsBadge = document.createElement('span');
+        refsBadge.className = 'badge';
+        refsBadge.textContent = t('pane.artifactRefsBadge', { count: refsCount });
+        metaRow.appendChild(refsBadge);
+      }
+      if (activeArtifactMeta.locked) {
+        const lockBadge = document.createElement('span');
+        lockBadge.className = 'badge badge-warn';
+        lockBadge.textContent = t('pane.artifactLockedBadge');
+        metaRow.appendChild(lockBadge);
+      }
+      projCard.appendChild(metaRow);
+    }
   }
 
   mainEl.appendChild(projCard);
@@ -579,6 +575,7 @@ function clearAndRender(): void {
         const prompt = buildCommentsPrompt(
           snapshot.project,
           activeArtifactId,
+          activeArtifactMeta?.kind,
           comments,
           currentT,
         );
@@ -616,6 +613,7 @@ function clearAndRender(): void {
         const prompt = buildCommentsPrompt(
           snapshot.project,
           activeArtifactId,
+          activeArtifactMeta?.kind,
           comments,
           currentT,
         );
@@ -665,7 +663,7 @@ function clearAndRender(): void {
       head.className = 'row';
       const anchorEl = document.createElement('span');
       anchorEl.className = 'anchor-code';
-      anchorEl.textContent = formatCommentAnchor(c);
+      anchorEl.textContent = formatCommentAnchor(c.anchor as PolymorphicCommentAnchor);
       const statusBadge = document.createElement('span');
       statusBadge.className = 'badge';
       statusBadge.textContent =
