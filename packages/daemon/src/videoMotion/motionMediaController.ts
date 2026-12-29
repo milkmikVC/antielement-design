@@ -16,8 +16,9 @@ import {
   writeManifest,
 } from '../store/shared.js';
 import { materializeMotionBrandAssets } from './brandMaterializer.js';
+import { applyCaptionsToMotionProject } from './captionsRenderer.js';
 import type { MotionEngineDriver } from './engineDriver.js';
-import { createVersionConflictError } from './errors.js';
+import { createVersionConflictError, MotionServiceError } from './errors.js';
 import {
   importMotionMediaAsset,
   parseCaptionsToTranscript,
@@ -110,6 +111,32 @@ export async function executeMotionMediaOperation(params: {
       meta,
       params.homeDir,
     );
+
+    const isAgentCaller = params.body.author === 'agent';
+    const isMutatingMediaAction =
+      action === 'import' ||
+      action === 'import_captions' ||
+      action === 'trim_or_transcode' ||
+      action === 'restore_release' ||
+      (action === 'sync_brand_assets' && params.body.previewOnly !== true) ||
+      (action === 'save_client_probe' && params.body.insertToComposition === true);
+
+    if (
+      isAgentCaller &&
+      isMutatingMediaAction &&
+      (typeof params.body.expectedRevision !== 'number' ||
+        !Number.isInteger(params.body.expectedRevision))
+    ) {
+      throw new MotionServiceError(
+        409,
+        `Agent media mutation "${action}" on Motion artifact "${params.artifactId}" requires integer "expectedRevision" (currentRevision=${motionMeta.revision}).`,
+        'REVISION_REQUIRED',
+        {
+          currentRevision: motionMeta.revision,
+          recentUserPatches: motionMeta.recentUserPatches ?? [],
+        },
+      );
+    }
 
     if (
       typeof params.body.expectedRevision === 'number' &&
@@ -247,6 +274,13 @@ export async function executeMotionMediaOperation(params: {
         path.join(artifactDir, ...transcriptRelPath.split('/')),
         JSON.stringify(transcript, null, 2) + '\n',
       );
+      const captionOutcome = await applyCaptionsToMotionProject({
+        artifactDir,
+        cues: transcript.cues,
+        motionMeta,
+        motionLocks,
+        forceManagedOverlay: params.body.forceManagedOverlay === true,
+      });
       await commitMutation();
       return {
         response: {
@@ -254,6 +288,13 @@ export async function executeMotionMediaOperation(params: {
           transcriptRelPath,
           cueCount: transcript.cues.length,
           captionCount: transcript.cues.length,
+          captionRenderMode: captionOutcome.captionRenderMode,
+          ...(captionOutcome.captionCompositionPath
+            ? { captionCompositionPath: captionOutcome.captionCompositionPath }
+            : {}),
+          ...(captionOutcome.mountedClipId
+            ? { mountedClipId: captionOutcome.mountedClipId }
+            : {}),
           transcript,
           revision: motionMeta.revision,
         },

@@ -15,6 +15,11 @@ import type {
   MotionVibitMeta,
 } from '@antielement/shared';
 import {
+  isManagedCaptionsComposition,
+  MANAGED_CAPTION_INNER_ATTR,
+  syncManagedCaptionsWithRootIfNeeded,
+} from './captionsRenderer.js';
+import {
   classifyElementEditability,
   extractPrimaryGsapScript,
 } from './editabilityAndAst.js';
@@ -103,6 +108,11 @@ export async function parseMotionProjectOutline(params: {
   motionLocks: MotionLocks;
 }): Promise<ParsedMotionProjectOutline> {
   const { artifactDir, motionMeta, motionLocks } = params;
+  await syncManagedCaptionsWithRootIfNeeded({
+    artifactDir,
+    motionMeta,
+    motionLocks,
+  });
   const compFiles = await discoverCompositionFiles(artifactDir);
   const outline: MotionCompositionOutline[] = [];
   const subCompMountsByPath = new Map<string, number>();
@@ -134,6 +144,9 @@ export async function parseMotionProjectOutline(params: {
       const trackIndices = new Set<number>();
 
       for (const el of comp.getElements()) {
+        if (el.attributes[MANAGED_CAPTION_INNER_ATTR] === '1') {
+          continue;
+        }
         if (
           el.attributes['data-composition-id'] === compositionId &&
           !el.attributes['data-composition-src']
@@ -282,7 +295,12 @@ export async function parseMotionProjectOutline(params: {
         c.filePath.includes('caption'),
     );
 
-  const subScenes = outline.filter((c) => !c.isRoot && activeCompositionIds.has(c.compositionId));
+  const subScenes = outline.filter(
+    (c) =>
+      !c.isRoot &&
+      activeCompositionIds.has(c.compositionId) &&
+      !isManagedCaptionsComposition(c.compositionId, c.filePath),
+  );
   const sceneCount = subScenes.length > 0 ? subScenes.length : outline.length > 0 ? 1 : 0;
   const maxTrackCount = outline.reduce((acc, c) => Math.max(acc, c.trackCount), 0);
 
