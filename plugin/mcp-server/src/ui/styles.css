@@ -75,6 +75,61 @@ body {
   border-color: var(--color-border-warning, rgba(245, 158, 11, 0.4));
 }
 
+.artifact-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.kind-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.kind-design {
+  color: #60a5fa;
+  border-color: rgba(96, 165, 250, 0.38);
+  background: rgba(96, 165, 250, 0.1);
+}
+
+.kind-design-system {
+  color: #a78bfa;
+  border-color: rgba(167, 139, 250, 0.38);
+  background: rgba(167, 139, 250, 0.1);
+}
+
+.kind-icon {
+  color: #34d399;
+  border-color: rgba(52, 211, 153, 0.38);
+  background: rgba(52, 211, 153, 0.1);
+}
+
+.kind-font {
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.38);
+  background: rgba(251, 191, 36, 0.1);
+}
+
+.kind-palette {
+  color: #f472b6;
+  border-color: rgba(244, 114, 182, 0.38);
+  background: rgba(244, 114, 182, 0.1);
+}
+
+.kind-logo {
+  color: #fb923c;
+  border-color: rgba(251, 146, 60, 0.38);
+  background: rgba(251, 146, 60, 0.1);
+}
+
 .pane-main {
   padding: 12px;
   display: flex;

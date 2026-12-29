@@ -1,3 +1,4 @@
+import type { TypedArtifactKind } from './types.js';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -8,7 +9,7 @@ export const DEFAULT_DAEMON_PORT_FALLBACK_COUNT = 20;
  * Bump whenever new Daemon endpoints/payload fields (e.g. mcpHosts, graceful shutdown)
  * require a newer Daemon process to supersede an older running one.
  */
-export const DAEMON_PROTOCOL_VERSION = 4;
+export const DAEMON_PROTOCOL_VERSION = 5;
 
 const SAFE_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 
@@ -161,6 +162,19 @@ export function getArtifactHtmlPath(
   homeDir?: string,
 ): string {
   return path.join(getArtifactDir(projectId, artifactId, homeDir), 'index.html');
+}
+
+export function payloadFileName(kind: TypedArtifactKind): string {
+  return kind + '-artifact.json';
+}
+
+export function getArtifactPayloadPath(
+  projectId: string,
+  artifactId: string,
+  kind: TypedArtifactKind,
+  homeDir?: string,
+): string {
+  return path.join(getArtifactDir(projectId, artifactId, homeDir), payloadFileName(kind));
 }
 
 export function getArtifactCommentsPath(

@@ -1,50 +1,67 @@
 ---
 name: design-comments
 description: >-
-  Inspect and resolve open pinned comments on the currently active vibit
-  Artifact (or the specified projectId/artifactId), apply surgical
-  visual/HTML updates while preserving EDITMODE tweaks and manual style
-  overrides, hot-reload Electron, and mark addressed comments resolved. Trigger
-  on `/design-comments`, `$design-comments`, or requests to apply canvas
-  comments.
+  Inspect and resolve open comments across all 6 polymorphic vibit Artifact
+  kinds (`design`, `design-system`, `icon`, `font`, `palette`, `logo`) —
+  handling `element`, `glyph`, `icon`, `swatch`, and `logo-variant` comment
+  anchors surgically while preserving locks (`frames`, `elements`, `items`),
+  EDITMODE tweaks, and style overrides. Trigger on `/design-comments`,
+  `$design-comments`, or requests to apply artifact comments.
 ---
 
-# Design Comments (`/design-comments` · `$design-comments`)
+# Polymorphic Design Comments (`/design-comments` · `$design-comments`)
 
-Use this workflow whenever the user invokes `/design-comments`, `$design-comments`, pastes copied comments from vibit, or asks to inspect and handle comments on the currently open Artifact in vibit.
+Use this workflow whenever the user invokes `/design-comments`, `$design-comments`, pastes copied comments from **vibit**, or asks to inspect and resolve open comments on an active HTML canvas or custom workbench (`icon`, `font`, `palette`, `logo`).
 
 ## Procedure
 
 1. **Resolve the target Artifact & open comments**
-   - First check `get_daemon_status` (or handle Daemon unavailability cleanly if `get_active_artifact` reports the Daemon is offline — tell the user to open **vibit** and stop).
-   - If the user explicitly passed a `projectId`/`artifactId` (for example `/design-comments nora onboarding`), call `list_comments` with `{ projectId, artifactId, status: "open" }`.
-   - Otherwise (default `/design-comments` with no target specified), call `get_active_artifact`:
-     - Prefer `source: "electron-active"` (whatever Artifact the user currently has open in Electron).
-     - If `source: "latest-open-comments"` **and** `otherArtifactsWithOpenComments` is non-empty (meaning Electron is currently on Home or closed, and multiple Artifacts have pending comments), briefly list those Artifacts with counts and ask the user which one to process before editing — unless the prompt already makes the choice unambiguous.
+   - Check `get_daemon_status` (if offline, ask the user to open **vibit** and stop).
+   - If the user passed a specific `projectId` / `artifactId`, call `list_comments` with `{ projectId, artifactId, status: "open" }`.
+   - Otherwise call `get_active_artifact`:
+     - Prefer `source: "electron-active"` (the currently active Artifact tab in Electron).
+     - If `source: "latest-open-comments"` **and** `otherArtifactsWithOpenComments` is non-empty (Electron is on the Home tab or closed and multiple Artifacts have pending comments), list those Artifacts with counts and ask which one to process — unless the prompt already disambiguates.
+   - If `source === "none"` or `openComments.length === 0`, report clearly which Artifact was checked (or that no open comments exist) and stop without modifying files.
 
-2. **Handle empty / nothing-to-do state**
-   - If `source === "none"` or `openComments.length === 0`, tell the user clearly which Artifact was inspected (or that no open comments exist across projects) and stop without modifying files.
+2. **Read latest Artifact state, polymorphic payload, `refs`, & locks**
+   - Call `get_artifact` with `{ projectId, artifactId }` to read `meta` (`kind`, `locked`, `refs`, `summary`), `html` (for HTML kinds), `payload` (for `icon | font | palette | logo`), `locks` (`frames`, `elements`, `items`), and `styleOverrides`.
+   - **Lock enforcement**: If `meta.locked: true`, or if a comment targets a locked frame (`locks.frames`), locked element (`locks.elements`), or locked item (`locks.items` containing `anchor.itemKey`), do **not** modify that locked target (Daemon rejects locked writes with `423 Locked`). Leave locked comments `open` and tell the user clearly which item/frame/artifact needs to be unlocked in **vibit**.
+   - **Explicit Opt-In Design System check**: Only inspect a Design System (`get_design_system_package` / `get_artifact`) if the target artifact's `meta.refs` **already** contains a `kind: "design-system"` reference (or if the target artifact itself has `kind: "design-system"`). Never read or apply an unbound Design System or ask whether to bind one during `/design-comments`.
 
-3. **Read latest Artifact source & locks on disk**
-   - Call `get_artifact` with `{ projectId, artifactId }`.
-   - Check `meta.locked`, `locks.frames`, and `locks.elements`. If the Artifact is locked, or if an open comment targets a locked frame or locked element, do not attempt to modify that locked target (the Daemon blocks locked writes)—report clearly to the user which locked Artifact/page/element needs to be unlocked in **vibit** and leave its comment open.
-   - Respect any user-tuned `/*EDITMODE-BEGIN*/{...}/*EDITMODE-END*/` values and manual element `styleOverrides` (`<style id="ae-style-overrides" data-ae-overrides="1">`) already saved in `html`; never reset or drop them unless a comment explicitly requests changing that exact property (and if it does, update/remove that rule in `<style data-ae-overrides="1">` so it takes effect cleanly).
-   - Call `get_design_system` (`{ projectId }`) if style changes should stay aligned with `DESIGN.md` (and note whether the Design System is `locked`).
+3. **Dispatch surgical edits by Artifact `kind` & `CommentAnchor.kind`**
+   Call `set_canvas_activity` (`{ projectId, artifactId, frameId?, phase: "working", message }`) in the user's language before editing, then handle each unlocked comment according to its polymorphic anchor:
 
-4. **Signal live progress & apply surgical edits per open comment**
-   - Call `set_canvas_activity` (`{ projectId, artifactId, frameId?, phase: "working", message }`) with a short user-language note before generating edits so the user sees live progress on the canvas.
-   - Use each comment's `anchor.frameId`, `anchor.dcId`, `anchor.selector`, `anchor.xRatio`/`anchor.yRatio`, and `body` to locate the exact section/element.
-   - Update only what the comments ask for inside unlocked targets, keeping layout responsive (`100%` fluid containers) and all `data-ae-frame` / `data-dc-id` / `EDITMODE` markers intact.
-   - **Single-frame changes or Artifacts with locked sibling frames**: prefer `patch_artifact_frame` (`{ projectId, artifactId, frameId, html }`) so untouched/locked frames and `/*EDITMODE-BEGIN*/` defaults stay byte-for-byte intact.
-   - **Imported multi-artboard bundles** (`<script type="application/json" class="ae-iframe-frame">`): `patch_artifact_frame` automatically updates only the target frame JSON and escapes `<` as `\u003c`; if using `upsert_artifact`, keep `<script id="ae-bundle-assets">` and untouched frames verbatim.
+   - **`element` (or omitted `anchor.kind` on `kind: "design" | "design-system"` HTML canvases)**:
+     - Locate the exact region via `anchor.frameId`, `anchor.dcId`, `anchor.selector`, `anchor.xRatio`/`anchor.yRatio`, and `body`.
+     - Preserve `/*EDITMODE-BEGIN*/{...}/*EDITMODE-END*/` defaults, `meta.refs`, `data-dc-id` anchors, and `<style id="ae-style-overrides" data-ae-overrides="1">` (updating/removing an override rule only when a comment explicitly asks to change that manually-overridden property).
+     - Persist single-frame updates with `patch_artifact_frame` (or `patch_artifact_element` for captured Tailwind pages) and multi-frame updates with `upsert_artifact`.
 
-5. **Persist, hot-reload, open canvas, and mark resolved**
-   - Call `patch_artifact_frame` (for single-frame edits) or `upsert_artifact` with `{ projectId, artifactId, html }` so the Daemon writes atomically and hot-reloads the open Electron canvas at once.
-   - Call `resolve_comment` with `{ projectId, artifactId, commentId, status: "resolved" }` for every comment that was addressed (do not mark a comment resolved if a lock or blocker prevented applying it).
-   - Call `open_artifact` with `{ projectId, artifactId }` (plus `frameId` if a single frame was targeted) so the Electron desktop app navigates directly to the updated Artifact if the user isn't currently viewing it (if the user is already viewing it, navigation is skipped automatically without resetting canvas state).
+   - **`glyph` (on `kind: "font"` artifacts)**:
+     - `anchor.itemKey` identifies the target character (e.g. `"Q"` or `"界"`), and `anchor.variantKey` identifies the style (e.g. `"Regular"` / `"Bold"`).
+     - Verify `anchor.itemKey` is **not** in `locks.items`.
+     - Follow **`custom-font`** single-character / subset regeneration: prepare a focused skeleton/refinement grid for the unlocked target glyph(s), redesign according to `body`, and compile/merge (`mergeMode: "auto"` / `"merge"`) back into the `font` artifact (`font_artifact_op` with the original `projectId` and `artifactId`) so every untouched glyph and every locked character in `locks.items` stays byte-for-byte preserved.
 
-6. **Report concisely in user-friendly language**
-   - Reply in the user's language, summarizing each addressed piece of feedback by its human-readable page/area name and the concrete visual adjustments made.
-   - **Avoid internal implementation details**: never mention internal comment IDs (e.g., `cmt_...`), internal element anchors/slugs (`data-dc-id`, `opt-a-topbar`), MCP tool names (`upsert_artifact`, `patch_artifact_frame`, `resolve_comment`), `EDITMODE`, or technical phrasing like "热重载桌面端" / "hot-reloaded Electron".
-   - If the project Design System is unlocked (`locked: false`) and the changes introduced meaningful new visual tokens or reusable patterns, briefly ask if the user would like to sync those into the Design System as well.
-   - End by telling the user they can view the updated result directly in the canvas (e.g. in Chinese: `你现在可以在 vibit 画布中查看更新后的效果。`).
+   - **`icon` (on `kind: "icon"` artifacts)**:
+     - `anchor.itemKey` identifies the icon name (e.g. `"lucide:calendar"` or `"custom:assistant"`).
+     - Verify `anchor.itemKey` is **not** in `locks.items`.
+     - Follow **`custom-icons`** single-icon regeneration: include 3–4 approved sibling icons from the artifact as `reference: true` cells so stroke weight and visual language match, regenerate/compile only the targeted `anchor.itemKey` icon, and update the `icon` artifact (`icon_artifact_op` with the original `projectId` and `artifactId`) without altering sibling icons or `locks.items`.
+
+   - **`swatch` (on `kind: "palette"` artifacts)**:
+     - `anchor.itemKey` identifies the ramp, step, or semantic token (e.g. `"primary"`, `"primary.500"`, `"accent"`), with optional `anchor.variantKey` (`"light"` / `"dark"`).
+     - Verify `anchor.itemKey` (and its parent ramp key) is **not** in `locks.items`.
+     - Follow **`custom-palette`**: adjust the targeted OKLCH seed/ramp/semantic mapping per `body`, re-verify WCAG AA/AAA & APCA `Lc` contrast against paired foreground/background tokens, and persist the updated `palette-artifact.json` payload + `summary` via `upsert_typed_artifact` (never call HTML-only `upsert_artifact` on non-HTML artifacts).
+
+   - **`logo-variant` (on `kind: "logo"` artifacts)**:
+     - `anchor.itemKey` identifies the lockup (`mark | wordmark | horizontal | stacked | favicon`) and optional `anchor.variantKey` identifies the colorway (`full | mono-dark | mono-light`).
+     - Verify `anchor.itemKey` (and `${itemKey}:${variantKey}`) is **not** in `locks.items`.
+     - Follow **`custom-logo`**: refine only the targeted lockup/colorway vector `<svg>` or candidate sheet while preserving clearspace rules, sibling lockups, and `locks.items`, then persist via `logo_artifact_op` with the original `projectId` and `artifactId`.
+
+4. **Mark resolved & focus Desktop tab**
+   - Call `resolve_comment` (`{ projectId, artifactId, commentId, status: "resolved" }`) for every comment that was successfully applied (keep locked/blocked comments `open`).
+   - Call `open_artifact` (`{ projectId, artifactId }`, plus `frameId` if a single HTML frame was targeted) so Desktop focuses or opens the updated workbench tab without resetting an already-active view.
+
+5. **Report concisely in user-friendly language**
+   - Summarize each addressed comment by its human-readable page, glyph, icon, color ramp, or logo lockup name and the concrete visual change made.
+   - **Never leak internal details**: omit internal comment IDs (`cmt_...`), `data-dc-id` slugs, MCP tool names (`upsert_artifact`, `upsert_typed_artifact`, `resolve_comment`), `EDITMODE`, or technical jargon.
+   - Only if the artifact is explicitly bound to an unlocked `design-system` ref (`locked: false`) and the changes introduced reusable new tokens/components, briefly ask whether to sync them to that bound Design System.
+   - End by letting the user know they can inspect the updated result in **vibit**.

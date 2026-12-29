@@ -1,62 +1,54 @@
 ---
 name: custom-font
 description: >-
-  Design, compile, and inject copyright-clean on-demand custom AI display fonts
-  (.ttf + .woff2) for vibit across Antigravity and Codex hosts:
-  English display alphabets (A-Z & !, optional a-z/0-9) and 8-16 character
-  Chinese Hero title subsets.
+  Design, compile, import, and manage copyright-clean first-class `kind: "font"`
+  (Tier 1) Artifacts (.ttf + .woff2) for vibit across Antigravity and Codex:
+  SIL OFL display alphabets (A-Z & !, optional a-z/0-9), 8-16 char Chinese Hero
+  subsets, per-glyph `locks.items` protection, and live `@font-face` linking via
+  `update_artifact_refs`.
 ---
 
-# Custom AI Display Font Forge (`custom-font`)
+# Custom AI Display Font Forge (`kind: "font"` · Tier 1 Artifact)
 
-Create original, scalable, installable **`.ttf` + `.woff2` display fonts** directly inside vibit without commercial font licensing risk—usable live in HTML/CSS canvases, `FontPicker`, full-window preview, and downloadable as a self-contained font pack.
+Create original, scalable, installable **`.ttf` + `.woff2` display typefaces** and manage them as first-class **`kind: "font"` Artifacts** (opened in Desktop's native **`FontWorkbench`** with live editable waterfall specimens, glyph coverage matrices, per-glyph locking, and pinpoint glyph comments) — usable across `logo` (Tier 2), `design-system` (Tier 3), and `design` (Tier 4) artifacts without commercial licensing risk.
 
-## Scope & When to Use
+## 1. Scope & Artifact Model (`Tier 1`)
 
-- **Great fit**: Hero headlines, brand wordmarks, editorial display titles, poster lockups—either an **English display cut** (`A–Z & !` in 1 batch, optionally adding `a–z` / `0–9`) or an **on-demand Chinese Hero subset** (`8–16` unique characters per `1:1 4×4` batch).
-- **Not for**: Full 3,500–6,763 character CJK body fonts or 12–14px UI body copy (keep using vibit's 12 built-in free curated EN/ZH fonts for body text).
+- **Great fit**: Hero headlines, brand wordmarks, editorial display titles, poster lockups — either an **English display cut** (`A–Z & !` in 1 batch, optionally adding `a–z` / `0–9`) or an **on-demand Chinese Hero subset** (`8–16` unique characters per `1:1 4×4` batch), as well as curating imported open-source `.ttf`/`.otf`/`.woff2` brand font families in a dedicated specimen workbench.
+- **Not for**: Full 3,500–6,763 character CJK body fonts or 12–14px UI body copy (keep using vibit's 12 built-in curated EN/ZH fonts for body text).
+- **First-class `kind: "font"` Artifact & Tiered `refs[]`**:
+  - Stores `font-artifact.json` (`family`, specimen waterfall config `{ sampleText, waterfallSizes, letterSpacing, lineHeight }`, and `styles[]` referencing `.woff2`, `.ttf`, `glyphs.json`, `LICENSE-OFL-DERIVED.txt`, `coveredChars`, `forgeJobId`, `revision`) + `files/` + `jobs/` under `artifacts/<artifactId>/`, with `summary: { kind: "font", family, styles, glyphCount, sampleText? }` persisted via `upsert_typed_artifact` / font forge tools. Never call HTML-only `upsert_artifact` on a `font` artifact (`400 UNSUPPORTED_ARTIFACT_KIND`).
+  - **Zero outbound `refs`** (Tier 1 `font` is self-contained).
+  - **Live Dynamic Injection via `update_artifact_refs`**: Linking a `font` artifact into a `logo` (at most 1 `font`), `design-system` (N `font`s), or `design` canvas (N `font`s, `Direct Ref > Transitive DS Ref > Built-in`) automatically injects live `@font-face` rules on canvas load and embeds base64 data-URI `@font-face` CSS on static HTML/ZIP offline export.
 
-## Mandatory Copyright & Originality Guardrails
+## 2. Mandatory Copyright & Originality Guardrails
 
-1. **Always start from open-source SIL OFL skeletons by default**: Use `prepare_font_grid` with built-in presets (`inter-bold`, `space-grotesk-bold`, `plus-jakarta-sans-bold`, `playfair-display-bold`, `instrument-serif`)—or for Chinese subsets, a verified open-source CJK `.ttf`/`.otf` (`Noto Sans SC`, `MiSans`, `LXGW WenKai`).
-2. **Never feed commercial font files or commercial website screenshots**: Never extract `.woff2`/`.ttf` files from commercial sites, and never pass screenshots of commercial typefaces as 1:1 cloning references. If a user supplies a custom local `fontPath`, let `prepare_font_grid` audit its `name` table first; if blocked as `commercial-risk`, explain the risk clearly and recommend switching to an open-source skeleton.
-3. **Style-abstraction translation (no trademark cloning)**: When a user references a well-known brand aesthetic (e.g. "warm editorial serif like Brand X"), **never name the trademarked brand or commercial typeface in the image prompt**. Translate the aesthetic into abstract typographic language (genre, stroke contrast, serif/terminal geometry, counter openness, optical rhythm) and deliberately introduce 1–2 original signature details (e.g. distinctive `Q` tail, `R` leg, flared chisel terminals, or bespoke Songti finials) with a completely original `familyName`.
+1. **Always start from open-source SIL OFL skeletons by default**: Use `font_artifact_op` with `op: "prepare"` and built-in presets (`inter-bold`, `space-grotesk-bold`, `plus-jakarta-sans-bold`, `playfair-display-bold`, `instrument-serif`) — or for Chinese subsets, a verified open-source CJK `.ttf`/`.otf` (`Noto Sans SC`, `MiSans`, `LXGW WenKai`).
+2. **Never feed commercial font files or commercial screenshots**: Never extract `.woff2`/`.ttf` from commercial websites or pass commercial typeface screenshots as 1:1 cloning references. If a user supplies a custom local `fontPath`, let `font_artifact_op` audit its `name` table first; if flagged `commercial-risk`, explain the risk and recommend an open-source skeleton.
+3. **Style-abstraction translation (zero trademark cloning)**: Never name trademarked brands or commercial typefaces in image prompts. Translate desired aesthetics into abstract typographic parameters (genre, stroke contrast, terminal geometry, counter openness, optical rhythm) with 1–2 original signature details (e.g. distinctive `Q` tail, `R` leg, chiselled finials) and an original `familyName`.
 
-## Multi-Host Execution Protocol (Host-Neutral)
+## 3. Multi-Host Forge & Glyph-Lock Protocol
 
-Because vibit runs symmetrically across **Antigravity** and **ChatGPT / Codex** (ADR-0005), dispatch the image-generation step according to the active host's available capabilities:
+### Step 1 — Inspect Locks & Prepare Aligned Skeleton Grid (`font_artifact_op`)
 
-### Step 1 — Prepare Aligned Skeleton Grid (`prepare_font_grid`)
-
-1. Ensure `projectId` exists (`get_daemon_status` / `list_projects`).
-2. Call `prepare_font_grid` with:
-   - English uppercase display: `{ projectId, skeletonPreset: "inter-bold", charsetPreset: "latin-upper", styleBrief }` (`3:2`, `7×4`, 28 chars `A–Z & !`).
-   - Chinese Hero subset: `{ projectId, fontPath: "<open-source CJK font>", customText: "<exact Hero headline chars>", mode: "cjk", styleBrief }` (`1:1`, `4×4`, max 16 deduplicated chars per batch; split longer headlines into sequential 16-char batches).
-3. Inspect the returned `gridInputPath`, `aspectRatio` (`3:2` or `1:1`), `promptTemplate`, and `licenseAudit`.
+1. Ensure `projectId` exists (`get_daemon_status` / `list_projects`). If updating an existing `kind: "font"` artifact, call `get_artifact` first to inspect `meta.locked` and **`locks.items`** (locked characters, e.g. `["A", "Q", "界"]`).
+   - Never overwrite locked characters (`423 Locked` if `mergeMode: "replace"` targets an artifact with locked glyphs; in `auto`/`merge` mode or `/design-comments` single-glyph edits, exclude locked characters from regeneration and preserve their base glyphs intact).
+2. Choose the font's `artifactId` once and keep it for all batches. Call `font_artifact_op` with `op: "prepare"`. Save its `jobId`, `gridInputPath` and `promptTemplate`. Use the same project and artifact for compilation.
+   - English uppercase display: `{ projectId, artifactId, op: "prepare", skeletonPreset: "inter-bold", charsetPreset: "latin-upper", styleBrief }` (`3:2`, `7×4`, 28 chars `A–Z & !`).
+   - Focused single-glyph / subset refinement (e.g. `/design-comments` `CommentAnchor` `kind: "glyph"`, `itemKey: "Q"`): pass `customText` containing only the unlocked target character(s) (optionally alongside unlocked context letters for proportion visual reference).
+   - Chinese Hero subset: `{ projectId, artifactId, op: "prepare", fontPath: "<open-source CJK font>", customText: "<exact Hero chars>", mode: "cjk", styleBrief }` (`1:1`, `4×4`, max 16 deduplicated chars per batch).
 
 ### Step 2 — Redesign the Grid Image (3-Tier Host Dispatch)
 
 - **Tier 1 — Host with built-in reference-image editor (e.g. Antigravity `image-generator` / Nano Banana 3)**:
-  - Invoke the image editor **serially (1 request at a time)** to avoid capacity 503 spikes, passing `gridInputPath`, the exact `aspectRatio` (`3:2` or `1:1`), and the copyright-safe `promptTemplate` (emphasizing flat solid `#000000` fills on `#FFFFFF`, zero gradients/shadows/textures, open counters, and untouched pale-cyan/pale-pink guide lines).
-  - Visually inspect the generated grid image before compiling: verify every cell has the right character, no broken/merged strokes, and no glyph crossing cyan cell borders. If 1–2 glyphs have defects, run one focused follow-up refinement on the generated grid image before compiling.
+  - Invoke **serially (1 request at a time)** passing `gridInputPath`, exact `aspectRatio` (`3:2` or `1:1`), and `promptTemplate` (flat solid `#000000` ink on `#FFFFFF`, zero gradients/shadows/textures, open counters, untouched cyan/pink guide lines). Visually verify all cells before compiling.
 - **Tier 2 — Codex host with a mounted image-editing tool / MCP**:
-  - Call the available reference-image editing tool with `gridInputPath`, matching aspect ratio, and `promptTemplate`. `compile_font_from_grid` automatically falls back to whitespace-projection slicing if a non-Nano-Banana model omits cyan guide lines, and reports `alignmentMethod` + `warnings`.
-- **Tier 3 — Pure-coding host without any image-editing tool (e.g. Codex CLI without image tools)**:
-  - First call `list_fonts`—if a custom font was already forged for this project in Antigravity, reuse it immediately (both hosts share `~/.antielement-design/projects/<projectId>/`).
-  - Otherwise, present `gridInputPath` and `promptTemplate` cleanly so the user can generate the redesigned grid externally (e.g. Nano Banana / ChatGPT web) and hand back the saved image path for Step 3.
+  - Call the reference-image editor with `gridInputPath`, matching aspect ratio, and `promptTemplate` (`font_artifact_op` falls back to whitespace-projection slicing automatically if guide lines are omitted).
+- **Tier 3 — Pure-coding host without image tools**:
+  - Check `get_project_state` / `get_artifact` first to reuse any `font` artifact already forged in Antigravity; otherwise present `gridInputPath` and `promptTemplate` for external generation and resume at Step 3.
 
-### Step 3 — Compile & Hot-Inject (`compile_font_from_grid`)
+### Step 3 — Compile and verify the font artifact
 
-1. Call `set_canvas_activity` (`phase: "working"`) before compiling when actively updating an open canvas.
-2. Call `compile_font_from_grid` with `{ projectId, jobId, familyName, styleName?, gridImagePath, scope: "project" | "artifact", artifactId?, mergeMode?: "auto" | "merge" | "replace", styleSummary, autoInject: true }`.
-   - Prefer `scope: "project"` by default so both Antigravity and Codex can reuse the font across all canvases in the project.
-   - **Multi-batch merging (`mergeMode: "auto"`, default)**: When compiling an additional batch for the same `familyName` + `styleName` (e.g., `latin-lower` after `latin-upper`, or Chinese characters 17–32 after 1–16) — or retrying/refining one batch of an already-merged font — `compile_font_from_grid` automatically preserves all glyphs outside the current batch so both batches stay together in one unified `.ttf` + `.woff2`. Pass `mergeMode: "replace"` only when intentionally clearing and replacing the entire font from scratch.
-   - Check `warnings`, `missingChars`, and `alignmentMethod` in the response.
-3. Apply the new font immediately in CSS (`font-family: "<familyName>", serif`) inside the target Artifact (`patch_artifact_frame` / `upsert_artifact`) and call `open_artifact`.
-   - **Direct workflow**: When designing a page, compile, inject, and apply directly to the Hero/display typography.
-   - **Exploration workflow**: When the user asks to explore multiple bespoke brand font directions, forge 2–3 distinct candidate families and present them side by side as live editable specimen frames (`design-options` style) before syncing the winner into `DESIGN.md`.
-4. Remind the user they can click the download icon next to the font in vibit's **FontPicker** to export the self-contained `.ttf` + `.woff2` + `LICENSE-OFL-DERIVED.txt` zip package for Figma or production code.
-
-## Iterative Refinement
-
-Every forged job persists `grid_input.png`, revisioned `grid_output-<revision>.<ext>`, `glyphs-<slug>-<revision>.json`, and `grid_spec.json` under `~/.antielement-design/projects/<projectId>/fonts/_forge/<jobId>/`. To refine specific glyphs later (e.g. tweak `Q` tail or adjust weight), edit the latest `grid_output-<revision>.<ext>` and re-run `compile_font_from_grid` with the same `jobId` (and optional `fontId`) to hot-update that batch in place while preserving any other merged batches.
+1. Call `set_canvas_activity` while working.
+2. Run `font_artifact_op` with `{ projectId, artifactId, op: "compile", jobId, familyName, styleName, gridImagePath, mergeMode: "auto" }`. Pass the edited image in `gridImagePath`. Keep `styleName` stable across batches. For an existing font file, run `op: "import-file"` with `filePath` instead. Each operation persists files, payload and summary in the font artifact. Use `op: "get"` to verify `payload.styles`, glyph coverage and filenames before opening the workbench. A separate payload replacement would discard this state.
+3. If applying the font to a target `logo`, `design-system`, or `design` artifact, bind the `font` artifact in `update_artifact_refs` (`{ artifactId: fontArtifactId, kind: "font", alias }`), reference `font-family: "<familyName>", serif` in CSS, and call `open_artifact` (`{ projectId, artifactId }` — opening `FontWorkbench` when forging a standalone typeface, or the target canvas when designing a screen).

@@ -28,10 +28,13 @@ import {
   isAntielementDaemonHealthPayload,
   isPortConflictError,
   isStandaloneDaemonCommandLine,
+  MAX_ARCHIVE_BYTES,
+  MAX_ARCHIVE_FILES,
   readDaemonControlSecret,
   readDaemonInfo,
   removeDaemonInfo,
   requestDaemonShutdown,
+  resolveEffectiveArtifactRefs,
   shouldTakeOverDaemon,
   startDaemon,
   type DaemonInstance,
@@ -1571,6 +1574,16 @@ describe('local daemon server', () => {
         readme: '# DS\n',
       }),
     });
+
+    // Bind ws-ds explicitly to `landing` (Explicit Opt-In DS policy: unbound canvases stay isolated from DS fonts)
+    const bindDsRes = await fetch(`${baseUrl}/api/projects/ws-font-proj/artifacts/landing/refs`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        refs: [{ artifactId: 'ws-ds', kind: 'design-system', alias: 'ds' }],
+      }),
+    });
+    expect(bindDsRes.status).toBe(200);
 
     const localFontPath = path.join(homeDir, 'editorial-display.woff2');
     await fs.writeFile(localFontPath, Buffer.from('wOF2-editorial-display'));
@@ -4119,4 +4132,871 @@ describe('local daemon server', () => {
       expect(intactTtf.hasGlyphForCodePoint(ch.codePointAt(0)!)).toBe(true);
     }
   }, 25_000);
+
+  it('supports Protocol v5 typed payloads, non-HTML write guards, polymorphic comment anchors, and locks.items', async () => {
+    const { daemon, baseUrl } = await setupTestDaemon();
+    expect(DAEMON_PROTOCOL_VERSION).toBe(5);
+    expect(daemon.info.protocolVersion).toBe(5);
+
+    const health = (await (await fetch(`${baseUrl}/healthz`)).json()) as {
+      protocolVersion: number;
+    };
+    expect(health.protocolVersion).toBe(5);
+
+    await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'poly-proj', name: 'Polymorphic Project' }),
+    });
+
+    // Create a typed palette artifact via PUT /payload
+    const putPalRes = await fetch(
+      `${baseUrl}/api/projects/poly-proj/artifacts/brand-palette/payload`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'palette',
+          title: 'Brand Palette',
+          payload: {
+            seedHex: '#D97757',
+            ramps: { primary: { '500': '#D97757' } },
+          },
+          summary: {
+            kind: 'palette',
+            primaryColors: ['#D97757', '#111827'],
+            tokenCount: 12,
+            hasDarkTheme: true,
+          },
+        }),
+      },
+    );
+    expect(putPalRes.status).toBe(200);
+    const palSaved = (await putPalRes.json()) as {
+      meta: { id: string; kind: string; updatedAt: string; summary: { kind: string } };
+      payload: Record<string, unknown>;
+    };
+    expect(palSaved.meta.kind).toBe('palette');
+    expect(palSaved.meta.summary).toMatchObject({ kind: 'palette', tokenCount: 12 });
+
+    // GET /artifacts/:id returns html: '' and parsed payload from palette-artifact.json
+    const getPal = (await (
+      await fetch(`${baseUrl}/api/projects/poly-proj/artifacts/brand-palette`)
+    ).json()) as ArtifactDetail;
+    expect(getPal.html).toBe('');
+    expect(getPal.payload).toEqual({
+      seedHex: '#D97757',
+      ramps: { primary: { '500': '#D97757' } },
+    });
+
+    // Optimistic concurrency expectedUpdatedAt mismatch returns 409 VERSION_CONFLICT
+    const staleRes = await fetch(
+      `${baseUrl}/api/projects/poly-proj/artifacts/brand-palette/payload`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          payload: { seedHex: '#000000' },
+          expectedUpdatedAt: '1999-01-01T00:00:00.000Z',
+        }),
+      },
+    );
+    expect(staleRes.status).toBe(409);
+    expect(await staleRes.json()).toMatchObject({ code: 'VERSION_CONFLICT' });
+
+    // HTML-only write endpoints reject non-HTML artifacts with 400 UNSUPPORTED_ARTIFACT_KIND
+    for (const reqSpec of [
+      {
+        url: `${baseUrl}/api/projects/poly-proj/artifacts/brand-palette`,
+        method: 'PUT',
+        body: { html: '<section data-ae-frame="a">bad</section>' },
+      },
+      {
+        url: `${baseUrl}/api/projects/poly-proj/artifacts/brand-palette/frames/a`,
+        method: 'PATCH',
+        body: { html: '<div>bad</div>', createIfMissing: true },
+      },
+      {
+        url: `${baseUrl}/api/projects/poly-proj/artifacts/brand-palette/frames/a/elements/el`,
+        method: 'PATCH',
+        body: { mode: 'replace_inner', html: 'bad' },
+      },
+      {
+        url: `${baseUrl}/api/projects/poly-proj/artifacts/brand-palette/editmode`,
+        method: 'PATCH',
+        body: { edits: { radius: 8 } },
+      },
+    ]) {
+      const resp = await fetch(reqSpec.url, {
+        method: reqSpec.method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(reqSpec.body),
+      });
+      expect(resp.status).toBe(400);
+      expect(await resp.json()).toMatchObject({ code: 'UNSUPPORTED_ARTIFACT_KIND' });
+    }
+
+    // Conversely, PUT /payload rejects an existing HTML design artifact with 400 UNSUPPORTED_ARTIFACT_KIND
+    await fetch(`${baseUrl}/api/projects/poly-proj/artifacts/web-screen`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Web Screen', html: SAMPLE_ARTIFACT_HTML }),
+    });
+    const wrongPayloadRes = await fetch(
+      `${baseUrl}/api/projects/poly-proj/artifacts/web-screen/payload`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ payload: { nope: true } }),
+      },
+    );
+    expect(wrongPayloadRes.status).toBe(400);
+    expect(await wrongPayloadRes.json()).toMatchObject({ code: 'UNSUPPORTED_ARTIFACT_KIND' });
+
+    // Create font artifact, lock glyph 'A' in locks.items, test polymorphic glyph comments
+    await fetch(`${baseUrl}/api/projects/poly-proj/artifacts/hero-font/payload`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        kind: 'font',
+        title: 'Hero Font',
+        payload: { family: 'Hero Sans', styles: [] },
+      }),
+    });
+    const putLocksRes = await fetch(
+      `${baseUrl}/api/projects/poly-proj/artifacts/hero-font/locks`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ frames: [], elements: [], items: ['A', 'Q'] }),
+      },
+    );
+    expect(putLocksRes.status).toBe(200);
+    expect(await putLocksRes.json()).toMatchObject({
+      locks: { frames: [], elements: [], items: ['A', 'Q'] },
+    });
+
+    // Commenting on locked glyph 'A' returns 423
+    const lockedGlyphComment = await fetch(
+      `${baseUrl}/api/projects/poly-proj/artifacts/hero-font/comments`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          anchor: { kind: 'glyph', itemKey: 'A', variantKey: 'Bold', label: 'A' },
+          body: 'Make crossbar higher',
+        }),
+      },
+    );
+    expect(lockedGlyphComment.status).toBe(423);
+
+    // Commenting on unlocked glyph 'B' succeeds and defaults xRatio/yRatio to 0.5
+    const openGlyphComment = await fetch(
+      `${baseUrl}/api/projects/poly-proj/artifacts/hero-font/comments`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          anchor: { kind: 'glyph', itemKey: 'B', variantKey: 'Bold', label: 'Glyph B' },
+          body: 'Open lower counter slightly',
+        }),
+      },
+    );
+    expect(openGlyphComment.status).toBe(201);
+    const createdCmt = (await openGlyphComment.json()) as { comment: CommentItem };
+    expect(createdCmt.comment.anchor).toEqual({
+      kind: 'glyph',
+      itemKey: 'B',
+      variantKey: 'Bold',
+      label: 'Glyph B',
+      xRatio: 0.5,
+      yRatio: 0.5,
+    });
+  });
+
+  it('preserves refs & metadata across all HTML save/patch endpoints and normalizes legacy designSystemId on read', async () => {
+    const { baseUrl, homeDir } = await setupTestDaemon();
+
+    await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'meta-preserve', name: 'Meta Preserve' }),
+    });
+
+    await fetch(`${baseUrl}/api/projects/meta-preserve/artifacts/pal-1/payload`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'palette', title: 'Palette 1', payload: { tokens: {} } }),
+    });
+    await fetch(`${baseUrl}/api/projects/meta-preserve/artifacts/icons-1/payload`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'icon', title: 'Icons 1', payload: { icons: {} } }),
+    });
+    await fetch(`${baseUrl}/api/projects/meta-preserve/artifacts/landing`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Landing', html: SAMPLE_ARTIFACT_HTML }),
+    });
+
+    const expectedRefs = [
+      { artifactId: 'pal-1', kind: 'palette', alias: 'brand-colors' },
+      { artifactId: 'icons-1', kind: 'icon', alias: 'ui-icons', lastSyncedRevision: 3 },
+    ];
+    const patchRefsRes = await fetch(
+      `${baseUrl}/api/projects/meta-preserve/artifacts/landing/refs`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refs: expectedRefs }),
+      },
+    );
+    expect(patchRefsRes.status).toBe(200);
+
+    // 1. upsertArtifact (PUT /artifacts/:id) MUST NOT drop existing meta.refs!
+    const upsertRes = await fetch(`${baseUrl}/api/projects/meta-preserve/artifacts/landing`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Landing v2',
+        html: SAMPLE_ARTIFACT_HTML.replace('Hero', 'Hero Updated'),
+      }),
+    });
+    expect(upsertRes.status).toBe(200);
+    expect(((await upsertRes.json()) as { meta: { refs?: unknown } }).meta.refs).toEqual(
+      expectedRefs,
+    );
+
+    // 2. patchArtifactFrame MUST NOT drop meta.refs
+    const frameRes = await fetch(
+      `${baseUrl}/api/projects/meta-preserve/artifacts/landing/frames/option-b`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Option B',
+          html: '<div data-dc-id="sec">Second</div>',
+          createIfMissing: true,
+        }),
+      },
+    );
+    expect(frameRes.status).toBe(200);
+    expect(((await frameRes.json()) as { meta: { refs?: unknown } }).meta.refs).toEqual(
+      expectedRefs,
+    );
+
+    // 3. patchArtifactElement MUST NOT drop meta.refs
+    const elemRes = await fetch(
+      `${baseUrl}/api/projects/meta-preserve/artifacts/landing/frames/option-b/elements/sec`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'replace_inner', html: 'Second Patched' }),
+      },
+    );
+    expect(elemRes.status).toBe(200);
+    expect(((await elemRes.json()) as { meta: { refs?: unknown } }).meta.refs).toEqual(
+      expectedRefs,
+    );
+
+    // 4. updateArtifactMeta MUST NOT drop meta.refs
+    const metaPatchRes = await fetch(`${baseUrl}/api/projects/meta-preserve/artifacts/landing`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pinned: true }),
+    });
+    expect(metaPatchRes.status).toBe(200);
+    expect(((await metaPatchRes.json()) as { meta: { refs?: unknown } }).meta.refs).toEqual(
+      expectedRefs,
+    );
+
+    // 5. Legacy designSystemId on disk without refs[] is normalized into meta.refs on project load
+    const manifestPath = path.join(homeDir, 'projects', 'meta-preserve', 'manifest.json');
+    const diskManifest = JSON.parse(await fs.readFile(manifestPath, 'utf8')) as ProjectManifest;
+    diskManifest.artifacts.push({
+      id: 'legacy-ds',
+      title: 'Legacy DS',
+      kind: 'design-system',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    diskManifest.artifacts.push({
+      id: 'legacy-screen',
+      title: 'Legacy Screen',
+      kind: 'design',
+      designSystemId: 'legacy-ds',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    await fs.writeFile(manifestPath, JSON.stringify(diskManifest, null, 2) + '\n', 'utf8');
+
+    const snap = (await (
+      await fetch(`${baseUrl}/api/projects/meta-preserve`)
+    ).json()) as { project: ProjectManifest };
+    const loadedLegacy = snap.project.artifacts.find((a) => a.id === 'legacy-screen');
+    expect(loadedLegacy?.designSystemId).toBe('legacy-ds');
+    expect(loadedLegacy?.refs).toEqual([
+      { artifactId: 'legacy-ds', kind: 'design-system', alias: 'design-system' },
+    ]);
+  });
+
+  it('enforces O(1) Tier reference validation rules and Direct > Transitive DS > Built-in precedence', async () => {
+    const { baseUrl } = await setupTestDaemon();
+
+    await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'tier-proj', name: 'Tier Rules' }),
+    });
+
+    const mkTyped = async (id: string, kind: 'palette' | 'font' | 'icon' | 'logo') => {
+      const r = await fetch(`${baseUrl}/api/projects/tier-proj/artifacts/${id}/payload`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind, title: id, payload: { ok: true } }),
+      });
+      expect(r.status).toBe(200);
+    };
+    const mkHtml = async (id: string, kind: 'design' | 'design-system') => {
+      const r = await fetch(`${baseUrl}/api/projects/tier-proj/artifacts/${id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind, title: id, html: SAMPLE_ARTIFACT_HTML }),
+      });
+      expect(r.status).toBe(200);
+    };
+
+    await mkTyped('pal-a', 'palette');
+    await mkTyped('pal-b', 'palette');
+    await mkTyped('font-a', 'font');
+    await mkTyped('font-b', 'font');
+    await mkTyped('icon-a', 'icon');
+    await mkTyped('icon-b', 'icon');
+    await mkTyped('logo-a', 'logo');
+    await mkTyped('logo-b', 'logo');
+    await mkHtml('ds-a', 'design-system');
+    await mkHtml('ds-b', 'design-system');
+    await mkHtml('screen-a', 'design');
+    await mkHtml('screen-b', 'design');
+
+    const patchRefs = (id: string, refs: unknown) =>
+      fetch(`${baseUrl}/api/projects/tier-proj/artifacts/${id}/refs`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refs }),
+      });
+
+    // palette (Tier 0) & font (Tier 1): no outbound refs allowed (even font -> palette is forbidden!)
+    const palOut = await patchRefs('pal-a', [
+      { artifactId: 'pal-b', kind: 'palette', alias: 'other' },
+    ]);
+    expect(palOut.status).toBe(400);
+    expect(await palOut.json()).toMatchObject({ code: 'INVALID_ARTIFACT_REFERENCE' });
+
+    const fontToPal = await patchRefs('font-a', [
+      { artifactId: 'pal-a', kind: 'palette', alias: 'colors' },
+    ]);
+    expect(fontToPal.status).toBe(400);
+    expect(await fontToPal.json()).toMatchObject({ code: 'INVALID_ARTIFACT_REFERENCE' });
+
+    // icon (Tier 1): at most 1 palette
+    expect(
+      (await patchRefs('icon-a', [{ artifactId: 'pal-a', kind: 'palette', alias: 'pal' }])).status,
+    ).toBe(200);
+    expect(
+      (
+        await patchRefs('icon-a', [
+          { artifactId: 'pal-a', kind: 'palette', alias: 'pal1' },
+          { artifactId: 'pal-b', kind: 'palette', alias: 'pal2' },
+        ])
+      ).status,
+    ).toBe(400);
+    expect(
+      (await patchRefs('icon-a', [{ artifactId: 'font-a', kind: 'font', alias: 'f' }])).status,
+    ).toBe(400);
+
+    // logo (Tier 2): at most 1 palette + 1 font (cannot reference icon!)
+    expect(
+      (
+        await patchRefs('logo-a', [
+          { artifactId: 'pal-a', kind: 'palette', alias: 'pal' },
+          { artifactId: 'font-a', kind: 'font', alias: 'type' },
+        ])
+      ).status,
+    ).toBe(200);
+    const logoToIcon = await patchRefs('logo-a', [
+      { artifactId: 'icon-a', kind: 'icon', alias: 'ic' },
+    ]);
+    expect(logoToIcon.status).toBe(400);
+    expect(await logoToIcon.json()).toMatchObject({ code: 'INVALID_ARTIFACT_REFERENCE' });
+
+    // design-system (Tier 3): up to 1 palette, N font, N icon, 1 logo
+    expect(
+      (
+        await patchRefs('ds-a', [
+          { artifactId: 'pal-a', kind: 'palette', alias: 'ds-pal' },
+          { artifactId: 'font-a', kind: 'font', alias: 'body-font' },
+          { artifactId: 'font-b', kind: 'font', alias: 'mono-font' },
+          { artifactId: 'icon-a', kind: 'icon', alias: 'core-icons' },
+          { artifactId: 'logo-a', kind: 'logo', alias: 'brand-logo' },
+        ])
+      ).status,
+    ).toBe(200);
+    // Reject 2 logos or peer design-system ref on design-system
+    expect(
+      (
+        await patchRefs('ds-b', [
+          { artifactId: 'logo-a', kind: 'logo', alias: 'l1' },
+          { artifactId: 'logo-b', kind: 'logo', alias: 'l2' },
+        ])
+      ).status,
+    ).toBe(400);
+    expect(
+      (await patchRefs('ds-b', [{ artifactId: 'ds-a', kind: 'design-system', alias: 'parent' }]))
+        .status,
+    ).toBe(400);
+
+    // design (Tier 4): reject duplicate alias, missing target, 2 design-systems, or design -> design
+    expect(
+      (
+        await patchRefs('screen-a', [
+          { artifactId: 'icon-a', kind: 'icon', alias: 'dup' },
+          { artifactId: 'icon-b', kind: 'icon', alias: 'dup' },
+        ])
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await patchRefs('screen-a', [
+          { artifactId: 'nonexistent', kind: 'palette', alias: 'ghost' },
+        ])
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await patchRefs('screen-a', [
+          { artifactId: 'ds-a', kind: 'design-system', alias: 'ds1' },
+          { artifactId: 'ds-b', kind: 'design-system', alias: 'ds2' },
+        ])
+      ).status,
+    ).toBe(400);
+    expect(
+      (await patchRefs('screen-a', [{ artifactId: 'screen-b', kind: 'design', alias: 'peer' }]))
+        .status,
+    ).toBe(400);
+
+    // Direct Ref > Transitive Design-System Ref > Built-in precedence
+    const validScreenRefs = await patchRefs('screen-a', [
+      { artifactId: 'ds-a', kind: 'design-system', alias: 'ds' },
+      { artifactId: 'pal-b', kind: 'palette', alias: 'override-pal' },
+      { artifactId: 'icon-b', kind: 'icon', alias: 'core-icons' }, // shadows ds-a's 'core-icons' alias!
+    ]);
+    expect(validScreenRefs.status).toBe(200);
+
+    const snap = (await (
+      await fetch(`${baseUrl}/api/projects/tier-proj`)
+    ).json()) as { project: ProjectManifest };
+    const screenMeta = snap.project.artifacts.find((a) => a.id === 'screen-a')!;
+    const resolved = resolveEffectiveArtifactRefs(snap.project, screenMeta);
+
+    expect(resolved.palette?.artifactId).toBe('pal-b');
+    expect(resolved.palette?.source).toBe('direct');
+    expect(resolved.palettes.map((p) => p.artifactId)).toEqual(['pal-b']);
+    expect(resolved.icons.map((i) => ({ id: i.artifactId, source: i.source }))).toEqual([
+      { id: 'icon-b', source: 'direct' },
+    ]);
+    expect(resolved.fonts.map((f) => ({ id: f.artifactId, source: f.source }))).toEqual([
+      { id: 'font-a', source: 'design-system' },
+      { id: 'font-b', source: 'design-system' },
+    ]);
+    expect(resolved.logo).toMatchObject({ artifactId: 'logo-a', source: 'design-system' });
+    expect(resolved.fallback).toBe('builtin');
+  });
+
+  it('isolates two same-title Design System artifacts (independent tokens, root sync only on primaryDesignSystemId, isolated locking)', async () => {
+    const { baseUrl } = await setupTestDaemon();
+
+    await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'ds-iso', name: 'DS Isolation' }),
+    });
+
+    // 1. Create Primary DS Artifact A ("Shared Brand Title") -> becomes primaryDesignSystemId = 'ds-alpha'
+    const resA = await fetch(`${baseUrl}/api/projects/ds-iso/design-system/package`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        artifactId: 'ds-alpha',
+        title: 'Shared Brand Title',
+        tokens: {
+          color: { tokens: [{ name: 'brand-accent', value: '#1144ff', usage: 'Primary A' }] },
+        },
+        readme: '# Alpha Root Guidelines',
+      }),
+    });
+    expect(resA.status).toBe(200);
+    expect(await resA.json()).toMatchObject({ syncedDesignMd: true });
+
+    // 2. Create Secondary DS Artifact B with the EXACT SAME TITLE ("Shared Brand Title")
+    const resB = await fetch(`${baseUrl}/api/projects/ds-iso/design-system/package`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        artifactId: 'ds-beta',
+        title: 'Shared Brand Title',
+        tokens: {
+          color: { tokens: [{ name: 'brand-accent', value: '#ff5500', usage: 'Secondary B' }] },
+        },
+        readme: '# Beta Isolated Guidelines',
+      }),
+    });
+    expect(resB.status).toBe(200);
+    expect(await resB.json()).toMatchObject({ syncedDesignMd: false });
+
+    // Project root DESIGN.md still reflects ds-alpha, NOT ds-beta!
+    const rootDsBefore = (await (
+      await fetch(`${baseUrl}/api/projects/ds-iso/design-system`)
+    ).json()) as { content: string };
+    expect(rootDsBefore.content).toContain('#1144ff');
+    expect(rootDsBefore.content).not.toContain('#ff5500');
+
+    // 3. Patching a token on ds-beta MUST NOT overwrite project-root DESIGN.md / design-system/ despite identical title!
+    const patchBetaToken = await fetch(
+      `${baseUrl}/api/projects/ds-iso/artifacts/ds-beta/design-system/tokens`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind: 'color', name: 'brand-accent', value: '#00aa55' }),
+      },
+    );
+    expect(patchBetaToken.status).toBe(200);
+    expect(await patchBetaToken.json()).toMatchObject({ syncedDesignMd: false });
+
+    const rootPkgAfterBetaPatch = (await (
+      await fetch(`${baseUrl}/api/projects/ds-iso/design-system/package`)
+    ).json()) as { package: { tokens: { color: { tokens: Array<{ value: string }> } } } };
+    expect(rootPkgAfterBetaPatch.package.tokens.color.tokens[0]?.value).toBe('#1144ff');
+
+    // 4. Locking ds-alpha locks ONLY ds-alpha (and project root because primaryDesignSystemId === 'ds-alpha'),
+    //    NEVER blocking edits to ds-beta or unbound design canvases!
+    const lockAlpha = await fetch(`${baseUrl}/api/projects/ds-iso/artifacts/ds-alpha`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ locked: true }),
+    });
+    expect(lockAlpha.status).toBe(200);
+
+    // ds-alpha and project root are locked (423)
+    expect(
+      (
+        await fetch(`${baseUrl}/api/projects/ds-iso/artifacts/ds-alpha/design-system/tokens`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ kind: 'color', name: 'brand-accent', value: '#000000' }),
+        })
+      ).status,
+    ).toBe(423);
+    expect(
+      (
+        await fetch(`${baseUrl}/api/projects/ds-iso/design-system`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ content: '# Blocked overwrite' }),
+        })
+      ).status,
+    ).toBe(423);
+
+    // ds-beta reports locked: false and remains 100% editable!
+    const betaState = (await (
+      await fetch(`${baseUrl}/api/projects/ds-iso/artifacts/ds-beta/design-system`)
+    ).json()) as { locked: boolean };
+    expect(betaState.locked).toBe(false);
+
+    const patchBetaWhileAlphaLocked = await fetch(
+      `${baseUrl}/api/projects/ds-iso/artifacts/ds-beta/design-system/tokens`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind: 'color', name: 'brand-accent', value: '#7722ff' }),
+      },
+    );
+    expect(patchBetaWhileAlphaLocked.status).toBe(200);
+
+    // Unbound design canvas can also be created and edited freely
+    const unboundRes = await fetch(`${baseUrl}/api/projects/ds-iso/artifacts/free-canvas`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Free Canvas', html: SAMPLE_ARTIFACT_HTML }),
+    });
+    expect(unboundRes.status).toBe(200);
+  });
+
+  it('enforces symmetric 256 MiB / 2000-file archive quota BEFORE deleting directory and blocks delete/archive on archived reverse-refs', async () => {
+    const { baseUrl, homeDir } = await setupTestDaemon();
+    expect(MAX_ARCHIVE_BYTES).toBe(256 * 1024 * 1024);
+    expect(MAX_ARCHIVE_FILES).toBe(2000);
+
+    await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'quota-proj', name: 'Quota & Reverse Refs' }),
+    });
+
+    await fetch(`${baseUrl}/api/projects/quota-proj/artifacts/over-limit`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Over Limit', html: SAMPLE_ARTIFACT_HTML }),
+    });
+
+    // Populate 2001 files (> MAX_ARCHIVE_FILES = 2000) inside artifacts/over-limit/extra/
+    const overLimitDir = getArtifactDir('quota-proj', 'over-limit', homeDir);
+    const extraDir = path.join(overLimitDir, 'extra');
+    await fs.mkdir(extraDir, { recursive: true });
+    await Promise.all(
+      Array.from({ length: 2000 }, (_, i) =>
+        fs.writeFile(path.join(extraDir, `f-${i}.txt`), `item-${i}`, 'utf8'),
+      ),
+    );
+
+    // Archive MUST fail with 400 BEFORE deleting artifacts/over-limit/!
+    const overArchiveRes = await fetch(
+      `${baseUrl}/api/projects/quota-proj/artifacts/over-limit/archive`,
+      { method: 'POST' },
+    );
+    expect(overArchiveRes.status).toBe(400);
+    expect(await overArchiveRes.json()).toMatchObject({ code: 'ARCHIVE_QUOTA_EXCEEDED' });
+
+    // Verify directory and index.html are still 100% intact on disk!
+    const intactHtml = await fs.readFile(path.join(overLimitDir, 'index.html'), 'utf8');
+    expect(intactHtml).toContain('Option A');
+
+    // Remove 2 files so total files = 2000 (index.html + comments.json + 1998 txt = 2000 <= MAX_ARCHIVE_FILES):
+    // BOTH archive AND unarchive MUST succeed symmetrically at the exact 2000-file boundary!
+    await fs.unlink(path.join(extraDir, 'f-0.txt'));
+    await fs.unlink(path.join(extraDir, 'f-1.txt'));
+    const boundaryArchive = await fetch(
+      `${baseUrl}/api/projects/quota-proj/artifacts/over-limit/archive`,
+      { method: 'POST' },
+    );
+    expect(boundaryArchive.status).toBe(200);
+    const boundaryUnarchive = await fetch(
+      `${baseUrl}/api/projects/quota-proj/artifacts/over-limit/unarchive`,
+      { method: 'POST' },
+    );
+    expect(boundaryUnarchive.status).toBe(200);
+
+    // Reverse-ref protection across BOTH active AND archived referencing artifacts:
+    await fetch(`${baseUrl}/api/projects/quota-proj/artifacts/shared-pal/payload`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'palette', title: 'Shared Palette', payload: {} }),
+    });
+    await fetch(`${baseUrl}/api/projects/quota-proj/artifacts/consumer-screen`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Consumer Screen', html: SAMPLE_ARTIFACT_HTML }),
+    });
+    await fetch(`${baseUrl}/api/projects/quota-proj/artifacts/consumer-screen/refs`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        refs: [{ artifactId: 'shared-pal', kind: 'palette', alias: 'brand' }],
+      }),
+    });
+
+    // Archive consumer-screen -> consumer-screen is now archived: true, still referencing shared-pal
+    const archConsumer = await fetch(
+      `${baseUrl}/api/projects/quota-proj/artifacts/consumer-screen/archive`,
+      { method: 'POST' },
+    );
+    expect(archConsumer.status).toBe(200);
+
+    // Attempting to delete OR archive shared-pal MUST be blocked with 409 ARTIFACT_REFERENCED_BY_OTHERS!
+    const blockedDel = await fetch(
+      `${baseUrl}/api/projects/quota-proj/artifacts/shared-pal`,
+      { method: 'DELETE' },
+    );
+    expect(blockedDel.status).toBe(409);
+    const delBody = (await blockedDel.json()) as { error: string; code: string };
+    expect(delBody.code).toBe('ARTIFACT_REFERENCED_BY_OTHERS');
+    expect(delBody.error).toContain('Consumer Screen');
+
+    const blockedArch = await fetch(
+      `${baseUrl}/api/projects/quota-proj/artifacts/shared-pal/archive`,
+      { method: 'POST' },
+    );
+    expect(blockedArch.status).toBe(409);
+    expect(await blockedArch.json()).toMatchObject({ code: 'ARTIFACT_REFERENCED_BY_OTHERS' });
+
+    // Unarchive consumer-screen, unlink ref, then delete shared-pal succeeds
+    await fetch(`${baseUrl}/api/projects/quota-proj/artifacts/consumer-screen/unarchive`, {
+      method: 'POST',
+    });
+    await fetch(`${baseUrl}/api/projects/quota-proj/artifacts/consumer-screen/refs`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refs: [] }),
+    });
+    const cleanDel = await fetch(`${baseUrl}/api/projects/quota-proj/artifacts/shared-pal`, {
+      method: 'DELETE',
+    });
+    expect(cleanDel.status).toBe(200);
+  }, 30_000); // Creating and archiving 2,000 real files exceeds 5s on Windows CI.
+
+  it('atomically duplicates and cross-project moves full artifact directories (preserving nested subdirs, payloads, locks, comments) while blocking move on refs', async () => {
+    const { baseUrl, homeDir } = await setupTestDaemon();
+
+    await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'proj-src', name: 'Source Project' }),
+    });
+    await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'proj-dst', name: 'Destination Project' }),
+    });
+
+    await fetch(`${baseUrl}/api/projects/proj-src/artifacts/pal-base/payload`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'palette', title: 'Base Palette', payload: { ok: true } }),
+    });
+
+    await fetch(`${baseUrl}/api/projects/proj-src/artifacts/rich-icons/payload`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        kind: 'icon',
+        title: 'Rich Icons',
+        payload: { style: 'outline', revision: 2, current: { search: 'v1' } },
+        summary: { kind: 'icon', style: 'outline', count: 1, revision: 2 },
+        refs: [{ artifactId: 'pal-base', kind: 'palette', alias: 'pal' }],
+      }),
+    });
+
+    // Write nested files inside artifacts/rich-icons/ (versions/, fonts/, locks.json, comments.json)
+    const srcIconDir = getArtifactDir('proj-src', 'rich-icons', homeDir);
+    await fs.mkdir(path.join(srcIconDir, 'versions'), { recursive: true });
+    await fs.writeFile(
+      path.join(srcIconDir, 'versions', 'v1.svg'),
+      '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg>',
+      'utf8',
+    );
+    await fs.mkdir(path.join(srcIconDir, 'fonts'), { recursive: true });
+    await fs.writeFile(
+      path.join(srcIconDir, 'fonts', 'fonts.json'),
+      JSON.stringify({
+        version: 1,
+        updatedAt: new Date().toISOString(),
+        fonts: [{ id: 'f1', family: 'IconFont', artifactId: 'rich-icons', kind: 'css-url', cssUrl: 'https://example.com/f.css' }],
+      }),
+      'utf8',
+    );
+
+    await fetch(`${baseUrl}/api/projects/proj-src/artifacts/rich-icons/locks`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ frames: [], elements: [], items: ['home-icon'] }),
+    });
+    await fetch(`${baseUrl}/api/projects/proj-src/artifacts/rich-icons/comments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        anchor: { kind: 'icon', itemKey: 'search', label: 'search' },
+        body: 'Thicken handle stroke',
+      }),
+    });
+
+    // 1. Duplicate within proj-src: copies all nested files, preserves outbound refs, rewrites comments.json artifactId
+    const dupRes = await fetch(
+      `${baseUrl}/api/projects/proj-src/artifacts/rich-icons/duplicate`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Rich Icons Clone' }),
+      },
+    );
+    expect(dupRes.status).toBe(200);
+    const dupData = (await dupRes.json()) as { meta: { id: string; title: string; refs: unknown[] } };
+    expect(dupData.meta.id).toBe('rich-icons-copy');
+    expect(dupData.meta.title).toBe('Rich Icons Clone');
+    expect(dupData.meta.refs).toEqual([{ artifactId: 'pal-base', kind: 'palette', alias: 'pal' }]);
+
+    const dupDir = getArtifactDir('proj-src', 'rich-icons-copy', homeDir);
+    expect(await fs.readFile(path.join(dupDir, 'versions', 'v1.svg'), 'utf8')).toContain('<circle');
+    const dupDetail = (await (
+      await fetch(`${baseUrl}/api/projects/proj-src/artifacts/rich-icons-copy`)
+    ).json()) as ArtifactDetail;
+    expect(dupDetail.payload).toMatchObject({ style: 'outline', revision: 2 });
+    expect(dupDetail.locks.items).toEqual(['home-icon']);
+    expect(dupDetail.comments[0]?.artifactId).toBe('rich-icons-copy');
+
+    // 2. Move blocked with 409 ARTIFACT_HAS_REFERENCES when artifact has outbound refs (rich-icons-copy -> pal-base)
+    const blockedOutboundMove = await fetch(
+      `${baseUrl}/api/projects/proj-src/artifacts/rich-icons-copy/move`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetProjectId: 'proj-dst' }),
+      },
+    );
+    expect(blockedOutboundMove.status).toBe(409);
+    expect(await blockedOutboundMove.json()).toMatchObject({ code: 'ARTIFACT_HAS_REFERENCES' });
+
+    // 3. Move blocked with 409 ARTIFACT_HAS_REFERENCES when artifact has inbound reverse refs (pal-base <- rich-icons)
+    const blockedInboundMove = await fetch(
+      `${baseUrl}/api/projects/proj-src/artifacts/pal-base/move`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetProjectId: 'proj-dst' }),
+      },
+    );
+    expect(blockedInboundMove.status).toBe(409);
+    expect(await blockedInboundMove.json()).toMatchObject({ code: 'ARTIFACT_HAS_REFERENCES' });
+
+    // 4. Clear outbound refs on rich-icons-copy, seed a colliding ID in proj-dst to verify auto-suffix + comment rewrite, then move!
+    await fetch(`${baseUrl}/api/projects/proj-src/artifacts/rich-icons-copy/refs`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refs: [] }),
+    });
+    await fetch(`${baseUrl}/api/projects/proj-dst/artifacts/rich-icons-copy`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Existing In Dst', html: SAMPLE_ARTIFACT_HTML }),
+    });
+
+    const moveRes = await fetch(
+      `${baseUrl}/api/projects/proj-src/artifacts/rich-icons-copy/move`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetProjectId: 'proj-dst' }),
+      },
+    );
+    expect(moveRes.status).toBe(200);
+    const moved = (await moveRes.json()) as { meta: { id: string } };
+    expect(moved.meta.id).toBe('rich-icons-copy-2');
+
+    // Source directory removed; destination directory has all nested subdirectories + rewritten comments & fonts.json
+    await expect(fs.stat(dupDir)).rejects.toThrow();
+    const movedDir = getArtifactDir('proj-dst', 'rich-icons-copy-2', homeDir);
+    expect(await fs.readFile(path.join(movedDir, 'versions', 'v1.svg'), 'utf8')).toContain(
+      '<circle',
+    );
+    const movedFontsJson = JSON.parse(
+      await fs.readFile(path.join(movedDir, 'fonts', 'fonts.json'), 'utf8'),
+    ) as { fonts: Array<{ artifactId: string }> };
+    expect(movedFontsJson.fonts[0]?.artifactId).toBe('rich-icons-copy-2');
+
+    const movedDetail = (await (
+      await fetch(`${baseUrl}/api/projects/proj-dst/artifacts/rich-icons-copy-2`)
+    ).json()) as ArtifactDetail;
+    expect(movedDetail.payload).toMatchObject({ style: 'outline', revision: 2 });
+    expect(movedDetail.locks.items).toEqual(['home-icon']);
+    expect(movedDetail.comments[0]?.artifactId).toBe('rich-icons-copy-2');
+  });
 });

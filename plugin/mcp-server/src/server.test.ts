@@ -886,6 +886,25 @@ describe('studio MCP server end-to-end', () => {
     ).toBe(true);
   }, 30000);
 
+  it('keeps prepare and compile in the same typed font workbench through MCP', async () => {
+    const { client } = await setupMcpAndDaemon();
+    const ids = { projectId: 'type-workbench', artifactId: 'display' };
+    await client.callTool({ name: 'create_project', arguments: { id: ids.projectId, name: 'Type' } });
+    const run = (op: string, args: Record<string, unknown>) =>
+      client.callTool({ name: 'font_artifact_op', arguments: { ...ids, op, ...args } });
+    const prep = await run('prepare', { skeletonPreset: 'inter-bold', customText: 'ABC' });
+    expect(prep.isError).toBeFalsy();
+    const { jobId, gridInputPath } = prep.structuredContent as { jobId: string; gridInputPath: string };
+    const compiled = await run('compile', {
+      jobId, familyName: 'Workbench', styleName: 'Regular', gridImagePath: gridInputPath,
+    });
+    expect(compiled.isError).toBeFalsy();
+    const reopened = await client.callTool({ name: 'get_artifact', arguments: ids });
+    expect(reopened.structuredContent).toMatchObject({
+      payload: { family: 'Workbench', styles: [{ coveredChars: ['A', 'B', 'C'], woff2File: expect.any(String) }] },
+    });
+  }, 30000);
+
   it('forges a custom display font end-to-end (prepare -> compile -> auto-inject -> export zip)', async () => {
     const { client, baseUrl } = await setupMcpAndDaemon();
 
@@ -1306,5 +1325,314 @@ describe('studio MCP server end-to-end', () => {
     const projects = await proxy.listProjects();
     expect(projects).toEqual([]);
     expect(getDropHits).toBe(2);
+  });
+
+  it('supports polymorphic get_artifact, upsert_typed_artifact, update_artifact_refs, duplicate_artifact, and move_artifact MCP tools', async () => {
+    const { client } = await setupMcpAndDaemon();
+
+    const toolsRes = await client.listTools();
+    const toolNames = new Set(toolsRes.tools.map((t) => t.name));
+    expect(toolNames.has('upsert_typed_artifact')).toBe(true);
+    expect(toolNames.has('update_artifact_refs')).toBe(true);
+    expect(toolNames.has('duplicate_artifact')).toBe(true);
+    expect(toolNames.has('move_artifact')).toBe(true);
+
+    await client.callTool({
+      name: 'create_project',
+      arguments: { id: 'mcp-poly-a', name: 'MCP Poly A' },
+    });
+    await client.callTool({
+      name: 'create_project',
+      arguments: { id: 'mcp-poly-b', name: 'MCP Poly B' },
+    });
+
+    const palUpsert = await client.callTool({
+      name: 'upsert_typed_artifact',
+      arguments: {
+        projectId: 'mcp-poly-a',
+        artifactId: 'core-palette',
+        kind: 'palette',
+        title: 'Core Palette',
+        payload: { seed: '#D97757', tokens: { accent: '#D97757' } },
+        summary: {
+          kind: 'palette',
+          primaryColors: ['#D97757'],
+          tokenCount: 1,
+          hasDarkTheme: false,
+        },
+      },
+    });
+    expect(palUpsert.isError).toBeFalsy();
+
+    const iconUpsert = await client.callTool({
+      name: 'upsert_typed_artifact',
+      arguments: {
+        projectId: 'mcp-poly-a',
+        artifactId: 'core-icons',
+        kind: 'icon',
+        title: 'Core Icons',
+        payload: { style: 'outline', revision: 1, icons: { home: '<svg/>' } },
+        summary: { kind: 'icon', style: 'outline', count: 1, revision: 1 },
+        refs: [{ artifactId: 'core-palette', kind: 'palette', alias: 'pal' }],
+      },
+    });
+    expect(iconUpsert.isError).toBeFalsy();
+
+    // Polymorphic get_artifact returns payload & refs
+    const iconGet = await client.callTool({
+      name: 'get_artifact',
+      arguments: { projectId: 'mcp-poly-a', artifactId: 'core-icons' },
+    });
+    expect(iconGet.isError).toBeFalsy();
+    expect(iconGet.structuredContent).toMatchObject({
+      html: '',
+      payload: { style: 'outline', revision: 1 },
+      refs: [{ artifactId: 'core-palette', kind: 'palette', alias: 'pal' }],
+    });
+
+    // Tier violation rejected by update_artifact_refs
+    const badRefs = await client.callTool({
+      name: 'update_artifact_refs',
+      arguments: {
+        projectId: 'mcp-poly-a',
+        artifactId: 'core-palette',
+        refs: [{ artifactId: 'core-icons', kind: 'icon', alias: 'invalid-upward' }],
+      },
+    });
+    expect(badRefs.isError).toBe(true);
+
+    // Duplicate typed artifact, unlink refs on clone, then move clone to mcp-poly-b
+    const dup = await client.callTool({
+      name: 'duplicate_artifact',
+      arguments: {
+        projectId: 'mcp-poly-a',
+        artifactId: 'core-icons',
+        targetArtifactId: 'portable-icons',
+        title: 'Portable Icons',
+      },
+    });
+    expect(dup.isError).toBeFalsy();
+    expect(dup.structuredContent).toMatchObject({
+      meta: { id: 'portable-icons', title: 'Portable Icons' },
+    });
+
+    // Blocked move while portable-icons still references core-palette
+    const blockedMove = await client.callTool({
+      name: 'move_artifact',
+      arguments: {
+        projectId: 'mcp-poly-a',
+        artifactId: 'portable-icons',
+        targetProjectId: 'mcp-poly-b',
+      },
+    });
+    expect(blockedMove.isError).toBe(true);
+
+    // Unlink refs, then move succeeds
+    const clearRefs = await client.callTool({
+      name: 'update_artifact_refs',
+      arguments: {
+        projectId: 'mcp-poly-a',
+        artifactId: 'portable-icons',
+        refs: [],
+      },
+    });
+    expect(clearRefs.isError).toBeFalsy();
+
+    const moved = await client.callTool({
+      name: 'move_artifact',
+      arguments: {
+        projectId: 'mcp-poly-a',
+        artifactId: 'portable-icons',
+        targetProjectId: 'mcp-poly-b',
+      },
+    });
+    expect(moved.isError).toBeFalsy();
+    expect(moved.structuredContent).toMatchObject({
+      targetProjectId: 'mcp-poly-b',
+      meta: { id: 'portable-icons' },
+    });
+
+    const movedGet = await client.callTool({
+      name: 'get_artifact',
+      arguments: { projectId: 'mcp-poly-b', artifactId: 'portable-icons' },
+    });
+    expect(movedGet.isError).toBeFalsy();
+    expect(movedGet.structuredContent).toMatchObject({
+      payload: { style: 'outline', revision: 1 },
+      refs: [],
+    });
+  });
+
+  it('executes icon_artifact_op, font_artifact_op, palette_artifact_op, logo_artifact_op, and get_artifact_linked_assets end-to-end', async () => {
+    const { client } = await setupMcpAndDaemon();
+
+    const toolsRes = await client.listTools();
+    const toolNames = new Set(toolsRes.tools.map((t) => t.name));
+    expect(toolNames.has('icon_artifact_op')).toBe(true);
+    expect(toolNames.has('font_artifact_op')).toBe(true);
+    expect(toolNames.has('palette_artifact_op')).toBe(true);
+    expect(toolNames.has('logo_artifact_op')).toBe(true);
+    expect(toolNames.has('get_artifact_linked_assets')).toBe(true);
+
+    await client.callTool({
+      name: 'create_project',
+      arguments: { id: 'mcp-domain-ops', name: 'MCP Domain Ops' },
+    });
+
+    // 1. Palette ramp + WCAG/APCA contrast check
+    const palRamp = await client.callTool({
+      name: 'palette_artifact_op',
+      arguments: {
+        projectId: 'mcp-domain-ops',
+        artifactId: 'brand-palette',
+        op: 'generate-ramp',
+        id: 'primary',
+        name: 'Primary',
+        seed: '#c86446',
+      },
+    });
+    expect(palRamp.isError).toBeFalsy();
+    expect(palRamp.structuredContent).toMatchObject({
+      revision: 1,
+      summary: { kind: 'palette' },
+    });
+
+    const palContrast = await client.callTool({
+      name: 'palette_artifact_op',
+      arguments: {
+        projectId: 'mcp-domain-ops',
+        artifactId: 'brand-palette',
+        op: 'contrast',
+        fg: '#111111',
+        bg: '#ffffff',
+      },
+    });
+    expect(palContrast.isError).toBeFalsy();
+    expect((palContrast.structuredContent as { wcag: { aaNormal: boolean } }).wcag.aaNormal).toBe(
+      true,
+    );
+
+    // 2. Icon SVG import & Logo SVG import
+    const iconImp = await client.callTool({
+      name: 'icon_artifact_op',
+      arguments: {
+        projectId: 'mcp-domain-ops',
+        artifactId: 'nav-icons',
+        op: 'import-svgs',
+        icons: [
+          {
+            name: 'custom:bolt',
+            svg: '<svg viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg>',
+          },
+        ],
+      },
+    });
+    expect(iconImp.isError).toBeFalsy();
+    const history = await client.callTool({
+      name: 'icon_artifact_op',
+      arguments: { projectId: 'mcp-domain-ops', artifactId: 'nav-icons', op: 'history', name: 'custom:bolt' },
+    });
+    expect(history.structuredContent).toMatchObject({
+      versions: [{ versionId: expect.any(String), content: expect.stringContaining('<svg') }],
+    });
+
+    const logoImp = await client.callTool({
+      name: 'logo_artifact_op',
+      arguments: {
+        projectId: 'mcp-domain-ops',
+        artifactId: 'acme-logo',
+        op: 'import-svg',
+        lockup: 'mark',
+        colorway: 'full',
+        svg: '<svg viewBox="0 0 128 128"><rect x="16" y="16" width="96" height="96" rx="24" fill="#c86446"/></svg>',
+      },
+    });
+    expect(logoImp.isError).toBeFalsy();
+
+    // 3. Font specimen update (initializes font artifact cleanly)
+    const fontSpec = await client.callTool({
+      name: 'font_artifact_op',
+      arguments: {
+        projectId: 'mcp-domain-ops',
+        artifactId: 'acme-sans',
+        op: 'update-specimen',
+        sampleText: 'ACME STUDIO 2026',
+      },
+    });
+    expect(fontSpec.isError).toBeFalsy();
+
+    // 4. Create canvas, bind refs, inspect linked-assets, and sync icon + logo slots
+    await client.callTool({
+      name: 'upsert_artifact',
+      arguments: {
+        projectId: 'mcp-domain-ops',
+        artifactId: 'dashboard',
+        title: 'Dashboard',
+        html: '<!doctype html><html><body><div data-frame-id="main"><span data-ae-logo="@brand/mark"></span><span data-ae-icon="@nav/custom:bolt"></span></div></body></html>',
+      },
+    });
+    await client.callTool({
+      name: 'update_artifact_refs',
+      arguments: {
+        projectId: 'mcp-domain-ops',
+        artifactId: 'dashboard',
+        refs: [
+          { artifactId: 'brand-palette', kind: 'palette', alias: 'theme' },
+          { artifactId: 'nav-icons', kind: 'icon', alias: 'nav' },
+          { artifactId: 'acme-logo', kind: 'logo', alias: 'brand' },
+        ],
+      },
+    });
+
+    const linkedBefore = await client.callTool({
+      name: 'get_artifact_linked_assets',
+      arguments: { projectId: 'mcp-domain-ops', artifactId: 'dashboard' },
+    });
+    expect(linkedBefore.isError).toBeFalsy();
+    expect(
+      (linkedBefore.structuredContent as { outdatedRefs: unknown[] }).outdatedRefs,
+    ).toHaveLength(2);
+
+    const syncIcons = await client.callTool({
+      name: 'icon_artifact_op',
+      arguments: {
+        projectId: 'mcp-domain-ops',
+        artifactId: 'nav-icons',
+        op: 'sync-canvas',
+        targetArtifactId: 'dashboard',
+      },
+    });
+    expect(syncIcons.isError).toBeFalsy();
+
+    const syncLogo = await client.callTool({
+      name: 'logo_artifact_op',
+      arguments: {
+        projectId: 'mcp-domain-ops',
+        artifactId: 'acme-logo',
+        op: 'sync-canvas',
+        targetArtifactId: 'dashboard',
+      },
+    });
+    expect(syncLogo.isError).toBeFalsy();
+
+    const linkedAfter = await client.callTool({
+      name: 'get_artifact_linked_assets',
+      arguments: { projectId: 'mcp-domain-ops', artifactId: 'dashboard' },
+    });
+    expect(
+      (linkedAfter.structuredContent as { outdatedRefs: unknown[] }).outdatedRefs,
+    ).toHaveLength(0);
+  });
+});
+
+describe('typed workbench skill routing', () => {
+  it.each([
+    ['custom-font', 'font_artifact_op', /prepare_font_grid|compile_font_from_grid/],
+    ['custom-icons', 'icon_artifact_op', /prepare_icon_grid|compile_icon_grid|apply_artifact_icons/],
+  ] as const)('keeps %s jobs in the selected artifact', async (skill, tool, legacy) => {
+    const instructions = await fs.readFile(path.resolve(__dirname, '../../skills', skill, 'SKILL.md'), 'utf8');
+    expect(instructions).toContain(tool);
+    expect(instructions).toContain('artifactId');
+    expect(instructions).not.toMatch(legacy);
   });
 });

@@ -1,8 +1,27 @@
+import type { CommentAnchor, CommentItem, ProjectManifest } from '@antielement/shared';
 import {
   createTranslator,
   type SupportedLocale,
   type Translator,
 } from '@antielement/shared/i18n';
+
+export const PANE_ARTIFACT_KINDS = [
+  'design',
+  'design-system',
+  'icon',
+  'font',
+  'palette',
+  'logo',
+] as const;
+
+export type PaneArtifactKind = (typeof PANE_ARTIFACT_KINDS)[number];
+
+export type PolymorphicCommentAnchor = CommentAnchor & {
+  kind?: 'element' | 'glyph' | 'icon' | 'swatch' | 'logo-variant';
+  itemKey?: string;
+  variantKey?: string;
+  label?: string;
+};
 
 export const paneEnMessages = {
   'pane.title': 'vibit',
@@ -20,10 +39,19 @@ export const paneEnMessages = {
   'pane.projectAndArtifact': 'Project & Artifact',
   'pane.openDesktopCanvas': 'Open in Desktop',
   'pane.openingDesktop': 'Opening...',
-  'pane.openDesktopFailed': 'Could not open desktop canvas.',
+  'pane.openDesktopFailed': 'Could not open artifact in desktop.',
   'pane.projectOption': '{name} ({count} artifacts)',
+  'pane.artifactOptionWithKind': '[{kind}] {title}',
   'pane.noArtifactsInProject': 'No artifacts in this project yet.',
-  'pane.commentsHeading': 'Canvas Comments ({count} open)',
+  'pane.kind.design': 'Design',
+  'pane.kind.design-system': 'Design System',
+  'pane.kind.icon': 'Icon',
+  'pane.kind.font': 'Font',
+  'pane.kind.palette': 'Palette',
+  'pane.kind.logo': 'Logo',
+  'pane.artifactLockedBadge': 'Locked',
+  'pane.artifactRefsBadge': '{count} linked',
+  'pane.commentsHeading': 'Comments ({count} open)',
   'pane.showAll': 'Show All',
   'pane.openOnly': 'Open Only',
   'pane.sending': 'Sending...',
@@ -59,20 +87,20 @@ export const paneEnMessages = {
     'Use design-options to generate 2–3 contrasting layout directions in one canvas artifact for project "{projectName}" ({projectId}), then open it in vibit.',
   'pane.cmdOptionsPromptGeneric':
     'Use design-options to generate 2–3 contrasting layout directions in one vibit canvas artifact.',
-  'pane.cmdExtractLabel': 'Extract DESIGN.md',
-  'pane.cmdExtractHint': 'Tokens & v2 specs',
+  'pane.cmdExtractLabel': 'Design System',
+  'pane.cmdExtractHint': 'Opt-in extract or bind',
   'pane.cmdExtractPromptProject':
-    'Use design-system-extract to scan the current codebase tokens, fonts, components, and SVG assets, and save a structured Design System v2 package + DESIGN.md into project "{projectName}" ({projectId}).',
+    '{cmd} Extract or update an isolated Design System v2 artifact for project "{projectName}" ({projectId}) and open it in vibit.',
   'pane.cmdExtractPromptGeneric':
-    'Use design-system-extract to scan the current codebase styling tokens, fonts, and components, and generate a structured Design System v2 package + DESIGN.md.',
+    '{cmd} Extract or create an isolated Design System v2 artifact from the current codebase or brand brief.',
   'pane.cmdPrototypeLabel': 'Build Prototype',
   'pane.cmdPrototypeHint': 'Interactive canvas',
   'pane.cmdPrototypePromptProject':
-    'Follow DESIGN.md for project "{projectName}" ({projectId}) and use frontend-prototype to create or iterate a high-fidelity interactive HTML artifact with EDITMODE tweaks and data-dc-id anchors, then open it on the canvas.',
+    'Use frontend-prototype to create or iterate a high-fidelity interactive HTML artifact with EDITMODE tweaks and data-dc-id anchors in project "{projectName}" ({projectId}), then open it in vibit.',
   'pane.cmdPrototypePromptGeneric':
     'Use frontend-prototype to create a high-fidelity interactive HTML artifact in vibit with EDITMODE tweaks and data-dc-id anchors.',
   'pane.promptHeader':
-    'Apply the following pinned canvas comments for "{projectName}" ({projectId}) / artifact "{artifactId}", preserving any existing /*EDITMODE-BEGIN*/ user tweaks, update the artifact via upsert_artifact, and mark each applied comment resolved via resolve_comment:',
+    'Apply the following open comments for "{projectName}" ({projectId}) / {kindLabel} artifact "{artifactId}" (preserving existing locks, EDITMODE tweaks, and item locks), persist the updated artifact, and mark each addressed comment resolved via resolve_comment:',
 } as const;
 
 export type PaneMessageKey = keyof typeof paneEnMessages;
@@ -91,13 +119,22 @@ export const paneZhCNMessages: PaneMessages = {
   'pane.emptyProjectsTitle': '暂无设计项目',
   'pane.emptyProjectsDesc':
     '可以在当前 AI 对话中探索设计方向，或在 vibit 桌面端中创建一个示例项目。',
-  'pane.projectAndArtifact': '项目与设计稿',
+  'pane.projectAndArtifact': '项目与产物',
   'pane.openDesktopCanvas': '在桌面端打开',
   'pane.openingDesktop': '正在打开...',
-  'pane.openDesktopFailed': '无法打开桌面端画布。',
-  'pane.projectOption': '{name}（{count} 个设计稿）',
-  'pane.noArtifactsInProject': '该项目下暂无设计稿。',
-  'pane.commentsHeading': '画布批注（{count} 条未处理）',
+  'pane.openDesktopFailed': '无法在桌面端打开该产物。',
+  'pane.projectOption': '{name}（{count} 个产物）',
+  'pane.artifactOptionWithKind': '[{kind}] {title}',
+  'pane.noArtifactsInProject': '该项目下暂无设计产物。',
+  'pane.kind.design': '界面原型',
+  'pane.kind.design-system': '设计系统',
+  'pane.kind.icon': '图标',
+  'pane.kind.font': '字体',
+  'pane.kind.palette': '色板',
+  'pane.kind.logo': '标志',
+  'pane.artifactLockedBadge': '已锁定',
+  'pane.artifactRefsBadge': '{count} 个关联资产',
+  'pane.commentsHeading': '批注（{count} 条未处理）',
   'pane.showAll': '显示全部',
   'pane.openOnly': '仅看未处理',
   'pane.sending': '发送中...',
@@ -108,7 +145,7 @@ export const paneZhCNMessages: PaneMessages = {
   'pane.sendFailed': '发送消息失败。',
   'pane.attachedSuccess': '已将待处理批注附加到你的下条消息。',
   'pane.updateContextFailed': '更新上下文失败。',
-  'pane.noOpenComments': '当前设计稿暂无未处理批注。',
+  'pane.noOpenComments': '当前产物暂无未处理批注。',
   'pane.noCommentsYet': '暂无批注。',
   'pane.statusOpen': '未处理',
   'pane.statusResolved': '已解决',
@@ -122,31 +159,31 @@ export const paneZhCNMessages: PaneMessages = {
   'pane.quickCopiedSuccess': '已复制「{label}」提示词，可粘贴到对话输入框。',
   'pane.quickCopyFailed': '无法发送或复制提示词。',
   'pane.cmdCommentsLabel': '处理批注',
-  'pane.cmdCommentsHint': '解决画布未处理批注',
+  'pane.cmdCommentsHint': '解决当前未处理批注',
   'pane.cmdCommentsPromptTargeted':
-    '{cmd} {projectId} {artifactId} 检查并处理设计稿「{artifactTitle}」上所有未解决的批注。',
+    '{cmd} {projectId} {artifactId} 检查并处理产物「{artifactTitle}」上所有未解决的批注。',
   'pane.cmdCommentsPromptGeneric':
-    '{cmd} 检查并处理当前活动设计稿上所有未解决的批注。',
+    '{cmd} 检查并处理当前活动产物上所有未解决的批注。',
   'pane.cmdOptionsLabel': '探索多方向',
   'pane.cmdOptionsHint': '生成 2–3 套布局方案',
   'pane.cmdOptionsPromptProject':
     '请使用 design-options 技能，在项目「{projectName}」({projectId}) 的同一画布中生成 2–3 套对比鲜明的布局方向方案，完成后在桌面端打开。',
   'pane.cmdOptionsPromptGeneric':
     '请使用 design-options 技能，在 vibit 画布中生成 2–3 套对比鲜明的布局方向方案。',
-  'pane.cmdExtractLabel': '提取设计系统',
-  'pane.cmdExtractHint': '扫描代码库生成 v2 规范',
+  'pane.cmdExtractLabel': '设计系统',
+  'pane.cmdExtractHint': '按需提取或绑定规范',
   'pane.cmdExtractPromptProject':
-    '请使用 design-system-extract 技能扫描当前代码库的 Token、字体、组件与 SVG 资产，生成结构化 Design System v2 与 DESIGN.md 并保存到项目「{projectName}」({projectId})。',
+    '{cmd} 为项目「{projectName}」({projectId}) 提取或更新独立的 Design System v2 设计系统产物，并在桌面端打开。',
   'pane.cmdExtractPromptGeneric':
-    '请使用 design-system-extract 技能扫描当前代码库的样式 Token、字体与组件，生成结构化 Design System v2 与 DESIGN.md。',
+    '{cmd} 从当前代码库或品牌说明按需提取或创建独立的 Design System v2 设计系统产物。',
   'pane.cmdPrototypeLabel': '生成高保真原型',
-  'pane.cmdPrototypeHint': '按规范创建交互画布',
+  'pane.cmdPrototypeHint': '创建可交互单层画布',
   'pane.cmdPrototypePromptProject':
-    '请遵循项目「{projectName}」({projectId}) 的 DESIGN.md 规范，使用 frontend-prototype 技能创建或迭代高保真可交互 HTML 原型（含 EDITMODE 与 data-dc-id），并在桌面端打开画布。',
+    '请使用 frontend-prototype 技能，在项目「{projectName}」({projectId}) 中创建或迭代包含 EDITMODE 微调参数与 data-dc-id 锚点的高保真可交互 HTML 原型，并在桌面端打开。',
   'pane.cmdPrototypePromptGeneric':
     '请使用 frontend-prototype 技能，在 vibit 中创建包含 EDITMODE 微调参数与 data-dc-id 批注锚点的高保真可交互 HTML 原型。',
   'pane.promptHeader':
-    '请为 "{projectName}" ({projectId}) / 设计稿 "{artifactId}" 应用以下画布批注，保留现有的 /*EDITMODE-BEGIN*/ 用户微调参数，通过 upsert_artifact 更新设计稿，并通过 resolve_comment 将每条已处理的批注标记为 resolved：',
+    '请为「{projectName}」({projectId}) / {kindLabel}产物 "{artifactId}" 处理以下待解决批注（保留现有锁定项、EDITMODE 微调参数或条目锁），保存更新后的产物，并通过 resolve_comment 将每条已处理的批注标记为 resolved：',
 };
 
 export const PANE_DICTIONARIES: Record<SupportedLocale, PaneMessages> = {
@@ -156,4 +193,76 @@ export const PANE_DICTIONARIES: Record<SupportedLocale, PaneMessages> = {
 
 export function createPaneTranslator(locale: SupportedLocale): Translator<PaneMessages> {
   return createTranslator(PANE_DICTIONARIES, locale);
+}
+
+const ARTIFACT_KIND_LABEL_KEYS: Record<PaneArtifactKind, PaneMessageKey> = {
+  design: 'pane.kind.design',
+  'design-system': 'pane.kind.design-system',
+  icon: 'pane.kind.icon',
+  font: 'pane.kind.font',
+  palette: 'pane.kind.palette',
+  logo: 'pane.kind.logo',
+};
+
+export function normalizePaneArtifactKind(kind?: string | null): PaneArtifactKind {
+  if (kind && (PANE_ARTIFACT_KINDS as readonly string[]).includes(kind)) {
+    return kind as PaneArtifactKind;
+  }
+  return 'design';
+}
+
+export function getArtifactKindLabelKey(kind?: string | null): PaneMessageKey {
+  return ARTIFACT_KIND_LABEL_KEYS[normalizePaneArtifactKind(kind)];
+}
+
+export function formatArtifactKindLabel(
+  t: Translator<PaneMessages>,
+  kind?: string | null,
+): string {
+  return t(getArtifactKindLabelKey(kind));
+}
+
+export function formatCommentAnchor(anchor: PolymorphicCommentAnchor): string {
+  const parts: string[] = [];
+  if (anchor.kind && anchor.kind !== 'element') {
+    const target = anchor.itemKey ?? anchor.label;
+    parts.push(target ? `${anchor.kind}="${target}"` : `kind="${anchor.kind}"`);
+    if (anchor.variantKey) parts.push(`variant="${anchor.variantKey}"`);
+    if (anchor.label && anchor.itemKey && anchor.label !== anchor.itemKey) {
+      parts.push(`label="${anchor.label}"`);
+    }
+    return parts.join(' ');
+  }
+  if (anchor.itemKey) {
+    parts.push(`item="${anchor.itemKey}"`);
+    if (anchor.variantKey) parts.push(`variant="${anchor.variantKey}"`);
+    return parts.join(' ');
+  }
+  if (anchor.frameId) parts.push(`frame="${anchor.frameId}"`);
+  if (anchor.dcId) parts.push(`data-dc-id="${anchor.dcId}"`);
+  else if (anchor.selector) parts.push(anchor.selector);
+  else parts.push(`${Math.round(anchor.xRatio * 100)}%,${Math.round(anchor.yRatio * 100)}%`);
+  return parts.join(' ');
+}
+
+export function buildCommentsPrompt(
+  project: ProjectManifest,
+  artifactId: string,
+  artifactKind: string | undefined,
+  comments: CommentItem[],
+  t: Translator<PaneMessages>,
+): string {
+  const open = comments.filter((c) => c.status === 'open');
+  const lines = open.map(
+    (c, idx) =>
+      `${idx + 1}. [project="${project.id}" artifact="${artifactId}" kind="${normalizePaneArtifactKind(artifactKind)}" ${formatCommentAnchor(c.anchor as PolymorphicCommentAnchor)} commentId="${c.id}"]: ${c.body}`,
+  );
+  return (
+    t('pane.promptHeader', {
+      projectName: project.name,
+      projectId: project.id,
+      kindLabel: formatArtifactKindLabel(t, artifactKind),
+      artifactId,
+    }) + `\n\n${lines.join('\n')}`
+  );
 }

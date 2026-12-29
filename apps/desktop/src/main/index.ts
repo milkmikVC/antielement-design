@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { existsSync, watch as fsWatch, type FSWatcher } from 'node:fs';
+import { watch as fsWatch, type FSWatcher } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -55,6 +55,7 @@ import {
 } from './codexPlugin.js';
 import { copyFramePngToClipboard, exportArtifactNative } from './exporter.js';
 import { replaceDirectorySafely } from './fsSafe.js';
+import { resolveDesktopUserDataOverride } from './profilePaths.js';
 import {
   disposeThumbnailWorker,
   getCachedThumbnail,
@@ -1529,17 +1530,28 @@ function setupApplicationMenu(devIconPath: string | null): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-// Reuse the pre-rename Electron profile so preferences and the single-instance lock stay together.
-const legacyProfile = path.join(app.getPath('appData'), '@antielement', 'desktop');
-if (!app.commandLine.hasSwitch('user-data-dir') && existsSync(legacyProfile)) {
-  app.setPath('userData', legacyProfile);
-  app.setPath('sessionData', legacyProfile);
+// Isolate dev profiles from packaged builds so a running production app never blocks
+// `pnpm dev:desktop` via SingletonLock, while preserving the pre-rename production profile.
+const userDataOverride = resolveDesktopUserDataOverride({
+  appDataDir: app.getPath('appData'),
+  isPackaged: app.isPackaged,
+  hasUserDataDirSwitch: app.commandLine.hasSwitch('user-data-dir'),
+  envDevUserDataDir: process.env.ANTIELEMENT_DEV_USER_DATA_DIR,
+});
+if (userDataOverride) {
+  app.setPath('userData', userDataOverride);
+  app.setPath('sessionData', userDataOverride);
 }
 
 app.commandLine.appendSwitch('disable-features', 'IsolateSandboxedIframes');
 
+let cachedDevIconPath: string | null = null;
+
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
+  console.warn(
+    `[vibit] Another ${app.isPackaged ? 'packaged' : 'development'} desktop instance is already running (userData: ${app.getPath('userData')}); focusing existing window and exiting.`,
+  );
   app.quit();
 } else {
   app.on('second-instance', () => {
@@ -1550,6 +1562,11 @@ if (!gotSingleInstanceLock) {
       }
       existing.show();
       existing.focus();
+    } else if (app.isReady()) {
+      createMainWindow(cachedDevIconPath);
+    }
+    if (process.platform === 'darwin') {
+      app.focus({ steal: true });
     }
   });
 }
@@ -1560,6 +1577,7 @@ void app.whenReady().then(async () => {
   }
   nativeTheme.themeSource = 'light';
   const devIconPath = !app.isPackaged ? await resolveDevIconPath() : null;
+  cachedDevIconPath = devIconPath;
   if (process.platform === 'darwin' && devIconPath && app.dock) {
     app.dock.setIcon(nativeImage.createFromPath(devIconPath));
   }

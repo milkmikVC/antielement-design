@@ -1,39 +1,42 @@
 ---
 name: design-system-extract
 description: >-
-  Scan an existing codebase, CSS tokens, Tailwind config, or user brand brief to
-  generate or upgrade a structured Design System v2 package (tokens, README
-  engineering specs, component previews, SVG assets) + dual-layer DESIGN.md via
-  the studio MCP server.
+  Scan an existing codebase, CSS tokens, Tailwind config, or user brand brief on
+  explicit opt-in request (or via `/design-system` / `$design-system`) to
+  generate or upgrade an isolated structured Design System v2 package (tokens,
+  README specs, component previews, SVG assets) via the studio MCP server.
 ---
 
-# Design System Extract (v2)
+# Design System Extract (v2 · Explicit Opt-In & Isolated)
 
-Create or upgrade a **structured Design System v2** that serves as the single source of truth for every Artifact in the project. Never guess visual tokens when concrete codebase evidence exists.
+Create or upgrade a **structured Design System v2** (`kind: "design-system"` Artifact, Tier 3) **only** when explicitly requested by the user or routed from **`design-system`** (`/design-system` · `$design-system`). Never run extraction as an unsolicited preflight gate during ordinary UI prototyping, and never guess tokens when concrete codebase evidence exists.
 
-> **Lock Gate**: Before modifying or upgrading a project's Design System (`upsert_design_system_package` / `upsert_design_system`), check `locked` from `get_design_system` or `get_design_system_package`. If `locked: true`, stop and ask the user to unlock the Design System in **vibit** first—never overwrite a locked Design System. When `locked: false`, only update the Design System on explicit user request or after proposing updates and receiving user confirmation.
+> **Per-Artifact Lock & Isolation Gate**:
+> - Before updating an existing `design-system` artifact (`upsert_design_system_package` / `upsert_design_system`), inspect that specific artifact's `locked` status (`get_artifact` / `get_design_system_package`). If `locked: true`, stop and ask the user to unlock that Design System artifact in **vibit** first.
+> - Multiple `kind: "design-system"` artifacts can coexist in the same project independently: locking Design System A never blocks creating or editing Design System B.
+> - **Root `DESIGN.md` isolation**: Pass `syncToProject: false` unless updating the project's designated `primaryDesignSystemId` or the user explicitly asked to set/sync the project-root `DESIGN.md`. Never overwrite project-root `DESIGN.md` merely because titles match.
 
 ## 1. Evidence Gathering
 
 When a local repository (`workspacePath` or active workspace) is available:
-1. Search for CSS variables (`:root`, `@theme`), Tailwind configs (`tailwind.config.*`), shadow/elevation constants, typography scale definitions, layout width constants, motion/easing tokens, icon/SVG assets, and reusable UI primitives.
+1. Search for CSS variables (`:root`, `[data-theme="dark"]`, `@theme`), Tailwind configs (`tailwind.config.*`), shadow/elevation constants, typography scale definitions, layout width constants, motion/easing tokens, icon/SVG assets, and reusable UI primitives.
 2. **Mandatory Font Discovery & Bundling**:
    - Search for `@font-face` declarations, `*.woff2` / `*.woff` / `*.ttf` / `*.otf` font files in the repo (e.g. `src/assets/fonts/`, `public/fonts/`), or `@fontsource*` packages in `node_modules/`.
-   - Always pass discovered local font files via `fonts: [{ family, sourcePath, weight, style, unicodeRange }]` to `upsert_design_system_package` so real fonts are bundled into `design-system/fonts/` and embedded as `@font-face` in `tokens.css` (never omit font files when they exist locally; if fonts come only from an external CDN or system stack, document that in `readme` under Known Caveats / Out-of-Sync).
-3. Audit **WCAG contrast** where foreground/background pairs are tightly defined, and record real usage notes (`usage`) on color, typography, spacing, radius, shadow, and layout tokens.
-4. Inspect codebase localization/copy rules, interactive states (`hover`, `focus-visible`, `disabled`), icon library rules, and code import conventions so they are captured cleanly in `readme` (not pasted as prose walls onto the visual canvas).
+   - Always pass discovered local font files via `fonts: [{ family, sourcePath, weight, style, unicodeRange }]` to `upsert_design_system_package` so real fonts are bundled into the artifact's `design-system/fonts/` directory and embedded as `@font-face` in `tokens.css` (document external-CDN-only or system stacks in `readme` under Known Caveats).
+3. Audit **WCAG AA/AAA & perceptual contrast** where foreground/background pairs are defined, and record concrete usage notes (`usage`) on color, typography, spacing, radius, shadow, and layout tokens.
+4. Inspect codebase localization/copy rules, interactive states (`hover`, `focus-visible`, `disabled`), icon library conventions, and import paths so they are documented cleanly in `readme` (not pasted as prose walls onto the visual canvas).
 5. If no codebase exists, derive an intentional, domain-appropriate visual identity from the user's brief (never fall back to generic purple/indigo SaaS defaults).
 
 ## 2. Structured Design System v2 Schema (`upsert_design_system_package`)
 
-Prefer `upsert_design_system_package` over raw `upsert_design_system` whenever creating or upgrading a Design System so both the project contract (`DESIGN.md` + `design-system/`) and the visual Design System canvas Artifact stay in sync:
+Prefer `upsert_design_system_package` over raw `upsert_design_system` so the isolated `kind: "design-system"` artifact (`artifacts/<artifactId>/design-system/` + visual showcase `index.html`) stays structured and inspectable:
 
 1. **`tokens` (`DesignSystemTokens`)**:
-   - `color.tokens`: `[{ name, value, usage, theme? }]` covering surfaces, text/ink, borders, brand/accent/focus, semantic status, and chart/dark tokens.
+   - `color.tokens`: `[{ name, value, usage, theme? }]` covering surfaces, text/ink, borders, brand/accent/focus, semantic status, and dark-theme tokens.
    - `type`: `families` (`{ display?, sans, mono }`) + `groups` (`[{ name, family, note, styles: [{ name, fontSize, lineHeight, fontWeight, letterSpacing, sample, usage }] }]`).
    - `spacing`, `radius`, `shadow`, `squircle` (optional), `layout`, `motion`: each `{ note?, tokens: [{ name, value, usage }] }`.
-   - `meta`: optional codebase真源 paths (`paths`, `components`, `synced`).
-2. **`readme` (Markdown — displayed in the Desktop Specs & Guidelines reader, kept off the Canvas)**:
+   - `meta`: optional codebase source-of-truth paths (`paths`, `components`, `synced`).
+2. **`readme` (Markdown — rendered in Desktop Specs & Guidelines reader, kept off the Canvas)**:
    - Product positioning & codebase source-of-truth paths
    - Content & copy/i18n principles
    - Visual foundations (Color + contrast notes, Typography, Shape, Elevation/Shadows, Surface hierarchy, Dimensions/Spacing, Motion/Easing, Interactive States)
@@ -43,18 +46,18 @@ Prefer `upsert_design_system_package` over raw `upsert_design_system` whenever c
    - Known out-of-sync / caveat notes
 3. **`componentPreviews` + `bundleCss` + `typeDefs` (when UI primitives exist)**:
    - Include `bundleCss` (component CSS classes) and `typeDefs` (`index.d.ts` public component props).
-   - Provide `componentPreviews`: `[{ name, group, subtitle, height, html, readme }]` with standalone preview HTML snippets using the system's CSS variables & classes (each preview automatically receives synthesized `tokens.css` + `bundle.css`), grouped cleanly (`Actions`, `Forms`, `Surfaces`, `Navigation`, `Status`, `Data`, `Overlays`, `Patterns`).
-4. **`assetGroups` (optional SVG logos/icons/brand marks)**:
-   - `{ Logos: { name: "Logos", tile: "l", readme, files: [{ name, content, encoding: "utf8", mimeType: "image/svg+xml" }] }, Icons: ... }`.
+   - Provide `componentPreviews`: `[{ name, group, subtitle, height, html, readme }]` grouped cleanly (`Actions`, `Forms`, `Surfaces`, `Navigation`, `Status`, `Data`, `Overlays`, `Patterns`).
+4. **`assetGroups` & Tier 0–2 Foundation `refs[]`**:
+   - Embed lightweight static SVG groups in `assetGroups` (`Logos`, `Icons`), OR when dedicated first-class `palette` (Tier 0), `font` (Tier 1), `icon` (Tier 1), or `logo` (Tier 2) artifacts exist in the project, link them to this `design-system` (Tier 3) artifact via `update_artifact_refs` (`up to 1 palette, N font, N icon, 1 logo`) so bound `design` canvases inherit them transitively.
 
 ## 3. Upgrading a Legacy v1 Design System Artifact
 
-When asked to upgrade a legacy v1 Design System artifact (identified by `get_design_system_package` returning `isLegacy: true`):
-1. Read the existing `DESIGN.md` (`get_design_system`), the existing artifact HTML (`get_artifact`), and any linked repository (`workspacePath`).
+When asked to upgrade a legacy v1 Design System artifact (`isLegacy: true`):
+1. Read the existing artifact (`get_artifact` / `get_design_system_package`) and any linked repository (`workspacePath`), checking `locked` first.
 2. Extract all tokens, guidelines, component previews, and assets into the structured v2 schema.
-3. Call `set_canvas_activity` (`{ projectId, artifactId, phase: "working", message }`), then call `upsert_design_system_package` passing the **existing `artifactId`** so the artifact is upgraded in place (`designSystemVersion: 2`) while preserving its ID and comments.
-4. Call `open_artifact` (`{ projectId, artifactId }`) so Electron opens the Design System canvas if the user isn't already viewing it.
+3. Call `set_canvas_activity` (`{ projectId, artifactId, phase: "working", message }`), then call `upsert_design_system_package` passing the **existing `artifactId`** (`designSystemVersion: 2`) while preserving its ID, `refs`, and comments.
+4. Call `open_artifact` (`{ projectId, artifactId }`).
 
-## 4. Handoff Back to Orchestrator
+## 4. Handoff
 
-Summarize the extracted tokens, component count, and key aesthetic guardrails briefly to the user, then proceed with `design-options` or `frontend-prototype` (or call `open_artifact` if updating the Design System itself was the goal).
+Summarize the extracted token groups, component count, and any linked foundation `refs` concisely, call `open_artifact` (`{ projectId, artifactId }`), and if the user asked to govern a specific `design` canvas with this Design System, bind it explicitly via `update_artifact_refs` (`design-system` skill).

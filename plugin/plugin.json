@@ -1,12 +1,12 @@
 {
   "name": "antielement-design",
   "displayName": "vibit",
-  "description": "Local-first visual design studio for Antigravity and Codex: multi-artboard Electron canvas, live EDITMODE tweaks, inline pin comments, and DESIGN.md workflows.",
+  "description": "Local-first visual design studio for Antigravity and Codex: polymorphic design, palette, font, icon, logo, and opt-in Design System artifacts, live EDITMODE tweaks, and inline pin comments.",
   "version": "0.3.0",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
+    "Explore 3 layout directions on the canvas for a settings dashboard",
     "/design-comments Inspect and resolve open comments on the active Artifact",
-    "Extract a DESIGN.md design system from the current codebase",
-    "Explore 3 layout directions on the canvas for a settings dashboard"
+    "/design-system Extract or bind an opt-in Design System for this project"
   ]
 }
