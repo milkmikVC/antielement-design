@@ -122,6 +122,16 @@ import {
   writeDaemonInfo,
   writeStudioSettings,
 } from './store.js';
+import {
+  cancelAllMotionRendersForHome,
+  createDefaultMotionEngineDriver,
+  enrichCommentsWithMotionAnchors,
+  ensureMotionArtifactStarterIfEmpty,
+  isPublicMotionPreviewRequest,
+  resolveMotionCommentAnchor,
+  tryHandleVideoMotionRoute,
+  type MotionEngineDriver,
+} from './videoMotion/index.js';
 
 const execFileAsync = promisify(execFileCb);
 
@@ -153,6 +163,8 @@ export interface StartDaemonOptions {
   mcpClientTtlMs?: number;
   /** Maximum time (ms) `close()` waits for in-flight HTTP writes & project locks to drain. */
   drainTimeoutMs?: number;
+  /** Optional dependency-injected Motion engine driver (defaults to built-in/workspace adapter). */
+  motionEngineDriver?: MotionEngineDriver;
   /** Optional callback invoked when an authorized peer requests graceful shutdown via /api/daemon/shutdown. */
   onExternalShutdown?: (reason: string) => void;
 }
@@ -636,6 +648,7 @@ function isTrustedWorkspaceControlCaller(
 }
 
 function isPublicCrossOriginCaptureEndpoint(method: string, pathname: string): boolean {
+  if (isPublicMotionPreviewRequest(method, pathname)) return true;
   if (method === 'OPTIONS') return true;
   if (method === 'GET') {
     if (
@@ -882,6 +895,8 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
 
   await ensureVibitHomeMigrated({ overrideHome: homeDir });
   await ensureGlobalDirs(homeDir);
+  const motionDriver =
+    options.motionEngineDriver ?? createDefaultMotionEngineDriver({ homeDir });
 
   let info: DaemonInfo | null = null;
   let wss: WebSocketServer | null = null;
@@ -1666,6 +1681,38 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
       return;
     }
 
+    if (
+      await tryHandleVideoMotionRoute({
+        req,
+        res,
+        method,
+        url,
+        pathname,
+        baseUrl,
+        homeDir,
+        isMcpRequest,
+        mcpHost,
+        mutationId,
+        driver: motionDriver,
+        readJsonBody,
+        sendJson,
+        broadcast,
+        onMcpOperationDone: ({ projectId: pid, artifactId: aid, operation }) => {
+          if (getLiveAgentActivity({ host: mcpHost ?? undefined })?.phase !== 'working') {
+            setAgentActivity({
+              projectId: pid,
+              artifactId: aid,
+              host: mcpHost ?? undefined,
+              phase: 'done',
+              operation,
+            });
+          }
+        },
+      })
+    ) {
+      return;
+    }
+
     if (pathname === '/api/projects') {
       if (method === 'GET') {
         const projects = await listProjects(homeDir);
@@ -2079,6 +2126,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
 
       if (parts.length === 5) {
         if (method === 'GET') {
+          await ensureMotionArtifactStarterIfEmpty(projectId, artifactId, homeDir);
           const detail = await getArtifact(projectId, artifactId, homeDir);
           sendJson(res, 200, detail);
           return;
@@ -2691,7 +2739,14 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
               },
               homeDir,
             );
-            sendJson(res, 200, { comments });
+            const enriched = await enrichCommentsWithMotionAnchors({
+              projectId,
+              artifactId,
+              comments,
+              homeDir,
+              resolveAnchorFn: resolveMotionCommentAnchor,
+            });
+            sendJson(res, 200, enriched);
             return;
           }
           if (method === 'POST') {
@@ -2965,6 +3020,8 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
         clearTimeout(entry.timer);
       }
       activitiesByKey.clear();
+
+      await cancelAllMotionRendersForHome(homeDir);
 
       await Promise.all([
         removeDaemonInfo(process.pid, homeDir, instanceId),
