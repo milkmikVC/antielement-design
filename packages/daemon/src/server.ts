@@ -125,8 +125,10 @@ import {
 import {
   cancelAllMotionRendersForHome,
   createDefaultMotionEngineDriver,
+  createMotionPreviewTokenSigner,
   enrichCommentsWithMotionAnchors,
   ensureMotionArtifactStarterIfEmpty,
+  isMotionArtifactPreviewPathname,
   isPublicMotionPreviewRequest,
   resolveMotionCommentAnchor,
   tryHandleVideoMotionRoute,
@@ -897,6 +899,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
   await ensureGlobalDirs(homeDir);
   const motionDriver =
     options.motionEngineDriver ?? createDefaultMotionEngineDriver({ homeDir });
+  const motionPreviewSigner = createMotionPreviewTokenSigner();
 
   let info: DaemonInfo | null = null;
   let wss: WebSocketServer | null = null;
@@ -1231,9 +1234,12 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
     const hasValidSessionToken = Boolean(
       rawSessionToken && rawSessionToken.trim() === sessionToken,
     );
-    const isTrustedOrigin = isTrustedStudioOrigin(rawOrigin) || hasValidSessionToken;
+    const isStudioOrigin = isTrustedStudioOrigin(rawOrigin);
+    const isTrustedOrigin = isStudioOrigin || hasValidSessionToken;
+    const isMotionPreviewPath = isMotionArtifactPreviewPathname(pathname);
+    const isPublicMotionRuntime = isPublicMotionPreviewRequest(method, pathname);
 
-    if (method === 'OPTIONS') {
+    if (method === 'OPTIONS' && !isMotionPreviewPath && !isPublicMotionRuntime) {
       // Packaged Electron `file://` renderer sends `Origin: null` on preflight before attaching
       // `X-Antielement-Token`; allow the preflight and enforce the token on the actual request.
       if (
@@ -1253,6 +1259,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
     }
 
     if (
+      !isMotionPreviewPath &&
       rawOrigin &&
       !isTrustedOrigin &&
       !isPublicCrossOriginCaptureEndpoint(method, pathname)
@@ -1690,6 +1697,10 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
         pathname,
         baseUrl,
         homeDir,
+        rawOrigin,
+        hasValidSessionToken,
+        isTrustedStudioOrigin: isStudioOrigin,
+        previewSigner: motionPreviewSigner,
         isMcpRequest,
         mcpHost,
         mutationId,

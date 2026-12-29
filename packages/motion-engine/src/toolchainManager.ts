@@ -1,5 +1,4 @@
 import crypto from 'node:crypto';
-import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
@@ -13,15 +12,20 @@ import {
   DEFAULT_MOTION_TOOLCHAIN_MANIFEST,
   downloadArchiveWithSha256,
   extractToolchainArchive,
+  isMultiComponentToolchainBundle,
+  type MotionToolchainComponentId,
+  type MotionToolchainComponentSpec,
   type MotionToolchainManifest,
+  type MotionToolchainMultiComponentPlatformBundle,
   normalizeExpectedSha256,
-  persistToolchainLicenses,
   ToolchainIntegrityError,
 } from './toolchainArchive.js';
 import {
   findExecutableInDir,
   inspectManagedToolchainVersionDir,
-  type ManagedToolchainReceipt,
+  type ManagedToolchainComponentArchiveReceipt,
+  resolveSafeStagedRelPath,
+  verifyAndCommitStagedToolchain,
 } from './toolchainManagedStore.js';
 import {
   computeFileSha256,
@@ -68,6 +72,12 @@ export interface ManagedToolchainManagerOptions {
   producerDistDir?: string;
 }
 
+const REQUIRED_COMPONENT_IDS: readonly MotionToolchainComponentId[] = [
+  'ffmpeg',
+  'ffprobe',
+  'chrome',
+];
+
 export class ManagedToolchainManager {
   private readonly homeDir?: string;
   private readonly configuredManifest: MotionToolchainManifest;
@@ -80,6 +90,7 @@ export class ManagedToolchainManager {
   private readonly verifyFfmpegCodecs: boolean;
   private readonly producerDistDir?: string;
 
+  private resolvedManifestVersion?: string;
   private activeInstallState: MotionToolchainInstallState | null = null;
   private activeDownloadRatio: number | undefined;
   private lastInstallError: string | undefined;
@@ -105,24 +116,31 @@ export class ManagedToolchainManager {
     return `${this.platform}-${this.arch}`;
   }
 
+  private getEffectiveManifestVersion(): string {
+    return this.resolvedManifestVersion ?? this.configuredManifest.version;
+  }
+
   private async resolveManifest(signal?: AbortSignal): Promise<MotionToolchainManifest> {
     if (!this.manifestUrl) return this.configuredManifest;
     const fetchFn = this.fetchImpl ?? globalThis.fetch;
     const res = await fetchFn(this.manifestUrl, { signal });
     if (!res.ok) {
-      throw new Error(`Failed to fetch Motion toolchain manifest from ${this.manifestUrl} (HTTP ${res.status})`);
+      throw new Error(
+        `Failed to fetch Motion toolchain manifest from ${this.manifestUrl} (HTTP ${res.status})`,
+      );
     }
     const parsed = (await res.json()) as MotionToolchainManifest;
     if (!parsed || typeof parsed.version !== 'string' || !parsed.platforms) {
       throw new Error(`Invalid Motion toolchain manifest payload at ${this.manifestUrl}`);
     }
+    this.resolvedManifestVersion = parsed.version;
     return parsed;
   }
 
   resolveToolchainBinaries(): Promise<ResolvedMotionToolchainBinaries> {
     return resolveMotionToolchainBinaries({
       toolchainsDir: this.getToolchainsDir(),
-      manifestVersion: this.configuredManifest.version,
+      manifestVersion: this.getEffectiveManifestVersion(),
       env: this.env,
       platform: this.platform,
       allowSystemFallback: this.allowSystemFallback,
@@ -136,7 +154,7 @@ export class ManagedToolchainManager {
       this.resolveToolchainBinaries(),
       inspectManagedToolchainVersionDir({
         toolchainsDir: this.getToolchainsDir(),
-        version: this.configuredManifest.version,
+        version: this.getEffectiveManifestVersion(),
         verifyFfmpegCodecs: this.verifyFfmpegCodecs,
         platform: this.platform,
       }),
@@ -153,7 +171,12 @@ export class ManagedToolchainManager {
       }
       if (!execPath) return { installed: false };
       const probed = await probeFn(execPath);
-      return { installed: true, executablePath: execPath, version: probed.version, sizeBytes: probed.sizeBytes };
+      return {
+        installed: true,
+        executablePath: execPath,
+        version: probed.version,
+        sizeBytes: probed.sizeBytes,
+      };
     };
 
     const [ffmpegInfo, ffprobeInfo, browserInfo] = await Promise.all([
@@ -168,11 +191,14 @@ export class ManagedToolchainManager {
       ),
     ]);
 
-    const combinedError =
-      this.lastInstallError ?? (resolved.errors.length > 0 ? resolved.errors.join('; ') : undefined);
+    const isReady = resolved.tierBReady && companionCheck.ok;
+    const combinedError = isReady
+      ? undefined
+      : (this.lastInstallError ??
+        (resolved.errors.length > 0 ? resolved.errors.join('; ') : undefined));
     const state: MotionToolchainInstallState = this.activeInstallState
       ? this.activeInstallState
-      : resolved.tierBReady && companionCheck.ok
+      : isReady
         ? 'ready'
         : combinedError
           ? 'error'
@@ -180,7 +206,7 @@ export class ManagedToolchainManager {
 
     return {
       tierAReady: companionCheck.ok,
-      tierBReady: resolved.tierBReady && companionCheck.ok,
+      tierBReady: isReady,
       state,
       toolchainsDir: this.getToolchainsDir(),
       motionEngineDir: resolveMotionEngineDir(),
@@ -189,7 +215,9 @@ export class ManagedToolchainManager {
       ffprobe: ffprobeInfo,
       headlessBrowser: browserInfo,
       hardwareAcceleration: resolved.hardwareAcceleration,
-      ...(this.activeDownloadRatio !== undefined ? { downloadProgressRatio: this.activeDownloadRatio } : {}),
+      ...(this.activeDownloadRatio !== undefined
+        ? { downloadProgressRatio: this.activeDownloadRatio }
+        : {}),
       ...(combinedError ? { error: combinedError } : {}),
       checkedAt: new Date().toISOString(),
     };
@@ -200,14 +228,17 @@ export class ManagedToolchainManager {
     options: InstallToolchainArchiveOptions = {},
   ): Promise<MotionToolchainStatus> {
     const resolvedArchive = path.resolve(archivePath);
-    const targetVersion = options.version ?? this.configuredManifest.version;
+    const targetVersion = options.version ?? this.getEffectiveManifestVersion();
     const platformBundle = this.configuredManifest.platforms[this.getPlatformKey()];
     const toolchainsDir = this.getToolchainsDir();
     await fs.mkdir(toolchainsDir, { recursive: true });
 
     this.activeInstallState = 'verifying';
     this.lastInstallError = undefined;
-    const stagingDir = path.join(toolchainsDir, `.staging-${targetVersion}-${crypto.randomUUID()}`);
+    const stagingDir = path.join(
+      toolchainsDir,
+      `.staging-${targetVersion}-${crypto.randomUUID()}`,
+    );
 
     try {
       options.signal?.throwIfAborted();
@@ -215,7 +246,9 @@ export class ManagedToolchainManager {
       if (options.expectedSha256 !== undefined) {
         const expected = normalizeExpectedSha256(options.expectedSha256);
         if (actualArchiveSha256.toLowerCase() !== expected) {
-          if (options.deleteArchiveOnMismatch) await fs.rm(resolvedArchive, { force: true }).catch(() => {});
+          if (options.deleteArchiveOnMismatch) {
+            await fs.rm(resolvedArchive, { force: true }).catch(() => {});
+          }
           throw new ToolchainIntegrityError(
             `SHA-256 digest mismatch for toolchain archive ${resolvedArchive}: expected ${expected}, got ${actualArchiveSha256}`,
             expected,
@@ -236,76 +269,47 @@ export class ManagedToolchainManager {
       const exeSuffix = this.platform === 'win32' ? '.exe' : '';
       const ffmpegRel =
         options.ffmpegRelPath ??
-        (await findExecutableInDir(stagingDir, (p) => path.posix.basename(p) === `ffmpeg${exeSuffix}`));
+        (await findExecutableInDir(
+          stagingDir,
+          (p) => path.posix.basename(p) === `ffmpeg${exeSuffix}`,
+        ));
       const ffprobeRel =
         options.ffprobeRelPath ??
-        (await findExecutableInDir(stagingDir, (p) => path.posix.basename(p) === `ffprobe${exeSuffix}`));
+        (await findExecutableInDir(
+          stagingDir,
+          (p) => path.posix.basename(p) === `ffprobe${exeSuffix}`,
+        ));
       const chromeRel =
         options.chromeRelPath ??
         (await findExecutableInDir(stagingDir, (p) => {
           const base = path.posix.basename(p);
-          return p.includes('.app/Contents/MacOS/') || base === `chrome-headless-shell${exeSuffix}` || base === `chrome${exeSuffix}`;
+          return (
+            p.includes('.app/Contents/MacOS/') ||
+            base === `chrome-headless-shell${exeSuffix}` ||
+            base === `chrome${exeSuffix}`
+          );
         }));
 
       if (!ffmpegRel || !ffprobeRel || !chromeRel) {
-        throw new Error(`Extracted toolchain archive is incomplete (ffmpeg=${String(ffmpegRel)}, ffprobe=${String(ffprobeRel)}, browser=${String(chromeRel)})`);
+        throw new Error(
+          `Extracted toolchain archive is incomplete (ffmpeg=${String(ffmpegRel)}, ffprobe=${String(ffprobeRel)}, browser=${String(chromeRel)})`,
+        );
       }
 
-      const stagedFfmpeg = path.join(stagingDir, ffmpegRel);
-      const stagedFfprobe = path.join(stagingDir, ffprobeRel);
-      const stagedChrome = path.join(stagingDir, chromeRel);
-
-      if (this.platform !== 'win32') {
-        await Promise.all([
-          fs.chmod(stagedFfmpeg, 0o755).catch(() => {}),
-          fs.chmod(stagedFfprobe, 0o755).catch(() => {}),
-          fs.chmod(stagedChrome, 0o755).catch(() => {}),
-        ]);
-      }
-
-      const [ffmpegProbe, ffprobeProbe, browserProbe] = await Promise.all([
-        probeFfmpegBinary(stagedFfmpeg, { verifyCodecs: this.verifyFfmpegCodecs, platform: this.platform }),
-        probeFfprobeBinary(stagedFfprobe, { platform: this.platform }),
-        probeBrowserBinary(stagedChrome, { platform: this.platform }),
-      ]);
-      if (!ffmpegProbe.ok) throw new Error(`Installed FFmpeg failed validation: ${ffmpegProbe.error}`);
-      if (!ffprobeProbe.ok) throw new Error(`Installed FFprobe failed validation: ${ffprobeProbe.error}`);
-      if (!browserProbe.ok) throw new Error(`Installed headless browser failed validation: ${browserProbe.error}`);
-
-      const [ffmpegSha256, ffprobeSha256, browserSha256] = await Promise.all([
-        computeFileSha256(stagedFfmpeg),
-        computeFileSha256(stagedFfprobe),
-        computeFileSha256(stagedChrome),
-      ]);
-
-      await persistToolchainLicenses({
-        versionDir: stagingDir,
-        toolchainsRootDir: toolchainsDir,
-        manifestVersion: targetVersion,
-        ffmpegBuildconfText: ffmpegProbe.buildconfText,
-        ffmpegSourceArchiveUrl: platformBundle?.ffmpegSourceArchiveUrl,
-        chromiumNoticeUrl: platformBundle?.chromiumNoticeUrl,
-        ffmpegLicenseName: platformBundle?.ffmpegLicenseName,
-        ffmpegSha256,
-        ffprobeSha256,
-      });
-
-      const receipt: ManagedToolchainReceipt = {
-        schemaVersion: 1,
-        version: targetVersion,
-        installedAt: new Date().toISOString(),
+      await verifyAndCommitStagedToolchain({
+        stagingDir,
+        toolchainsDir,
+        targetVersion,
         archiveSha256: actualArchiveSha256,
-        ffmpeg: { relPath: ffmpegRel, sha256: ffmpegSha256, version: ffmpegProbe.version },
-        ffprobe: { relPath: ffprobeRel, sha256: ffprobeSha256, version: ffprobeProbe.version },
-        headlessBrowser: { relPath: chromeRel, sha256: browserSha256, version: browserProbe.version },
-      };
-      await fs.writeFile(path.join(stagingDir, 'receipt.json'), `${JSON.stringify(receipt, null, 2)}\n`, 'utf8');
-
-      const finalVersionDir = path.join(toolchainsDir, targetVersion);
-      const backupDir = path.join(toolchainsDir, `.backup-${targetVersion}-${crypto.randomUUID()}`);
-      if (fsSync.existsSync(finalVersionDir)) await fs.rename(finalVersionDir, backupDir);
-      await fs.rename(stagingDir, finalVersionDir);
-      await fs.rm(backupDir, { recursive: true, force: true }).catch(() => {});
+        ffmpegRel,
+        ffprobeRel,
+        chromeRel,
+        platform: this.platform,
+        verifyFfmpegCodecs: this.verifyFfmpegCodecs,
+        platformBundle,
+        signal: options.signal,
+        onProgress: options.onProgress,
+      });
 
       this.activeInstallState = null;
       this.activeDownloadRatio = undefined;
@@ -317,6 +321,137 @@ export class ManagedToolchainManager {
       this.lastInstallError = err instanceof Error ? err.message : String(err);
       await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
       throw err;
+    }
+  }
+
+  private async installMultiComponentBundle(options: {
+    toolchainsDir: string;
+    targetVersion: string;
+    bundle: MotionToolchainMultiComponentPlatformBundle;
+    signal?: AbortSignal;
+    onProgress?: (ratio: number) => void;
+  }): Promise<MotionToolchainStatus> {
+    const byId = new Map<MotionToolchainComponentId, MotionToolchainComponentSpec>();
+    for (const comp of options.bundle.components) {
+      normalizeExpectedSha256(comp.sha256);
+      byId.set(comp.id, comp);
+    }
+    for (const reqId of REQUIRED_COMPONENT_IDS) {
+      if (!byId.has(reqId)) {
+        throw new Error(
+          `Motion toolchain manifest ${options.targetVersion} is missing required component "${reqId}"`,
+        );
+      }
+    }
+
+    const orderedSpecs = REQUIRED_COMPONENT_IDS.map((id) => byId.get(id)!);
+    const allSizesKnown = orderedSpecs.every(
+      (c) => typeof c.sizeBytes === 'number' && c.sizeBytes > 0,
+    );
+    const totalDeclaredBytes = allSizesKnown
+      ? orderedSpecs.reduce((acc, c) => acc + (c.sizeBytes ?? 0), 0)
+      : 0;
+    const weights = orderedSpecs.map((c) =>
+      allSizesKnown ? (c.sizeBytes ?? 0) / totalDeclaredBytes : 1 / orderedSpecs.length,
+    );
+
+    const stagingDir = path.join(
+      options.toolchainsDir,
+      `.staging-${options.targetVersion}-${crypto.randomUUID()}`,
+    );
+    const componentReceipts: ManagedToolchainComponentArchiveReceipt[] = [];
+    const stagedRelById = new Map<MotionToolchainComponentId, string>();
+    let bundledBrowserLicensePath: string | undefined;
+
+    try {
+      await fs.mkdir(stagingDir, { recursive: true });
+      let completedWeight = 0;
+
+      for (let i = 0; i < orderedSpecs.length; i += 1) {
+        const spec = orderedSpecs[i]!;
+        const weight = weights[i]!;
+        options.signal?.throwIfAborted();
+
+        const ext = spec.archiveType === 'zip' ? '.zip' : '.tar.gz';
+        const partPath = path.join(stagingDir, `.download-${spec.id}${ext}.part`);
+        const dlRes = await downloadArchiveWithSha256({
+          url: spec.url,
+          destTempPath: partPath,
+          expectedSha256: spec.sha256,
+          expectedBytes: spec.sizeBytes,
+          signal: options.signal,
+          onProgress: (subRatio) => {
+            const normalizedSub = Math.min(1, subRatio / 0.95);
+            const combined = Math.min(0.92, 0.92 * (completedWeight + weight * normalizedSub));
+            this.activeDownloadRatio = combined;
+            options.onProgress?.(combined);
+          },
+          fetchImpl: this.fetchImpl,
+        });
+
+        componentReceipts.push({
+          id: spec.id,
+          url: spec.url,
+          archiveSha256: dlRes.sha256,
+          bytesWritten: dlRes.bytesWritten,
+          version: spec.version,
+          license: spec.license,
+        });
+
+        const componentExtractDir = path.join(stagingDir, 'components', spec.id);
+        await extractToolchainArchive({
+          archivePath: partPath,
+          stagingDir: componentExtractDir,
+          archiveType: spec.archiveType,
+          signal: options.signal,
+          platform: this.platform,
+        });
+        await fs.rm(partPath, { force: true }).catch(() => {});
+
+        const safeInnerRel = resolveSafeStagedRelPath(componentExtractDir, spec.executableRelPath);
+        stagedRelById.set(spec.id, path.join('components', spec.id, safeInnerRel));
+
+        if (spec.id === 'chrome' && spec.licenseRelPath) {
+          const safeLicRel = resolveSafeStagedRelPath(componentExtractDir, spec.licenseRelPath);
+          bundledBrowserLicensePath = path.join(componentExtractDir, safeLicRel);
+        }
+
+        completedWeight += weight;
+        const postExtractRatio = Math.min(0.95, 0.92 * completedWeight + 0.01 * (i + 1));
+        this.activeDownloadRatio = postExtractRatio;
+        options.onProgress?.(postExtractRatio);
+      }
+
+      this.activeInstallState = 'verifying';
+      const combinedArchiveDigest = crypto
+        .createHash('sha256')
+        .update(componentReceipts.map((r) => `${r.id}:${r.archiveSha256}`).join('|'))
+        .digest('hex');
+
+      await verifyAndCommitStagedToolchain({
+        stagingDir,
+        toolchainsDir: options.toolchainsDir,
+        targetVersion: options.targetVersion,
+        archiveSha256: combinedArchiveDigest,
+        ffmpegRel: stagedRelById.get('ffmpeg')!,
+        ffprobeRel: stagedRelById.get('ffprobe')!,
+        chromeRel: stagedRelById.get('chrome')!,
+        platform: this.platform,
+        verifyFfmpegCodecs: this.verifyFfmpegCodecs,
+        platformBundle: options.bundle,
+        bundledBrowserLicensePath,
+        componentReceipts,
+        componentSpecs: orderedSpecs,
+        signal: options.signal,
+        onProgress: options.onProgress,
+      });
+
+      this.activeInstallState = null;
+      this.activeDownloadRatio = undefined;
+      options.onProgress?.(1);
+      return this.getStatus();
+    } finally {
+      await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
     }
   }
 
@@ -345,11 +480,26 @@ export class ManagedToolchainManager {
       const platformKey = this.getPlatformKey();
       const bundle = manifest.platforms[platformKey];
       if (!bundle) {
-        throw new Error(`No managed Motion toolchain bundle declared for platform "${platformKey}" in manifest ${manifest.version}`);
+        throw new Error(
+          `No managed Motion toolchain bundle declared for platform "${platformKey}" in manifest ${manifest.version}`,
+        );
+      }
+
+      if (isMultiComponentToolchainBundle(bundle)) {
+        return await this.installMultiComponentBundle({
+          toolchainsDir,
+          targetVersion: manifest.version,
+          bundle,
+          signal: options?.signal,
+          onProgress: options?.onProgress,
+        });
       }
 
       const ext = bundle.archiveType === 'zip' ? '.zip' : '.tar.gz';
-      tempDownloadPath = path.join(toolchainsDir, `.download-${manifest.version}-${crypto.randomUUID()}${ext}`);
+      tempDownloadPath = path.join(
+        toolchainsDir,
+        `.download-${manifest.version}-${crypto.randomUUID()}${ext}`,
+      );
 
       await downloadArchiveWithSha256({
         url: bundle.url,
@@ -385,7 +535,10 @@ export class ManagedToolchainManager {
   }
 
   async doctor(options: { projectDir?: string } = {}): Promise<MotionDoctorReport> {
-    const [status, resolved] = await Promise.all([this.getStatus(), this.resolveToolchainBinaries()]);
+    const [status, resolved] = await Promise.all([
+      this.getStatus(),
+      this.resolveToolchainBinaries(),
+    ]);
     return buildMotionDoctorReport({
       status,
       resolved,

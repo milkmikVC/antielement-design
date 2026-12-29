@@ -378,12 +378,27 @@ describe('videoMotionTools — 7 Motion MCP tools & Daemon contract parity', () 
       },
     });
 
+    // Missing expectedRevision on patch_motion_composition must be rejected at schema validation
+    const missingRevPatch = await client.callTool({
+      name: 'patch_motion_composition',
+      arguments: {
+        projectId: 'p1',
+        artifactId: 'launch-reel',
+        patches: [
+          { op: 'set-text', compositionId: 'scene-01-hook', hfId: 's1-title', text: 'No rev' },
+        ],
+      },
+    });
+    expect(missingRevPatch.isError).toBe(true);
+    expect(getToolText(missingRevPatch)).toContain('expectedRevision');
+
     // Empty patch call must be rejected cleanly
     const emptyPatch = await client.callTool({
       name: 'patch_motion_composition',
       arguments: {
         projectId: 'p1',
         artifactId: 'launch-reel',
+        expectedRevision: 6,
       },
     });
     expect(emptyPatch.isError).toBe(true);
@@ -467,6 +482,7 @@ describe('videoMotionTools — 7 Motion MCP tools & Daemon contract parity', () 
         sourcePath: absMediaPath,
         mediaKind: 'video',
         insertTrack: true,
+        expectedRevision: 6,
       },
     });
     expect(importRes.isError).toBeFalsy();
@@ -478,6 +494,7 @@ describe('videoMotionTools — 7 Motion MCP tools & Daemon contract parity', () 
         sourcePath: absMediaPath,
         mediaKind: 'video',
         insertTrack: true,
+        expectedRevision: 6,
       },
     });
 
@@ -625,6 +642,7 @@ describe('videoMotionTools — 7 Motion MCP tools & Daemon contract parity', () 
       arguments: {
         projectId: 'p1',
         artifactId: 'launch-reel',
+        expectedRevision: 4,
         patches: [
           { op: 'set-text', compositionId: 'scene-01-hook', hfId: 'brand-logo', text: 'New' },
         ],
@@ -637,6 +655,44 @@ describe('videoMotionTools — 7 Motion MCP tools & Daemon contract parity', () 
       statusCode: 423,
       code: 'LOCKED',
       lockedTarget: 'scene-01-hook:brand-logo',
+    });
+
+    // 409 REVISION_REQUIRED (Agent omitted expectedRevision on an existing Motion artifact)
+    setHandler(() => ({
+      status: 409,
+      body: {
+        error: 'Motion artifact "launch-reel" already exists at revision 2. Agent updates must include expectedRevision.',
+        code: 'REVISION_REQUIRED',
+        currentRevision: 2,
+        recentUserPatches: [
+          {
+            revision: 2,
+            at: '2026-12-29T18:00:00.000Z',
+            author: 'user',
+            op: 'set-text',
+            summary: 'Updated s1-title to Human Title',
+          },
+        ],
+      },
+    }));
+    const revRequiredRes = await client.callTool({
+      name: 'upsert_motion_artifact',
+      arguments: {
+        projectId: 'p1',
+        artifactId: 'launch-reel',
+        files: { 'index.html': '<div></div>' },
+      },
+    });
+    expect(revRequiredRes.isError).toBe(true);
+    expect(getToolText(revRequiredRes)).toContain('[409 REVISION_REQUIRED]');
+    expect(getToolText(revRequiredRes)).toContain('currentRevision=2');
+    expect(getToolText(revRequiredRes)).toContain('get_motion_artifact');
+    expect(getToolText(revRequiredRes)).toContain('recentUserPatches');
+    expect(getToolText(revRequiredRes)).toContain('expectedRevision: 2');
+    expect(revRequiredRes.structuredContent).toMatchObject({
+      statusCode: 409,
+      code: 'REVISION_REQUIRED',
+      currentRevision: 2,
     });
 
     // 409 VERSION_CONFLICT
@@ -677,6 +733,7 @@ describe('videoMotionTools — 7 Motion MCP tools & Daemon contract parity', () 
       arguments: {
         projectId: 'p1',
         artifactId: 'launch-reel',
+        expectedRevision: 4,
         patches: [{ op: 'set-timing', compositionId: 'scene-01-hook', hfId: 's1-title', startSec: 1.2 }],
       },
     });

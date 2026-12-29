@@ -6,6 +6,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import zlib from 'node:zlib';
 import type { MotionRenderFormat } from '@antielement/shared';
+import { renderedCompositionSize } from '@hyperframes/parsers';
 import type { RenderConfigInput } from '@hyperframes/producer';
 import { probeMediaWithFfprobe } from './mediaTools.js';
 
@@ -110,6 +111,14 @@ export function unwrapTemplateSubCompositionHtml(entryHtml: string): string | nu
   </body>
 </html>
 `;
+}
+
+export function resolveAuthoredCompositionSize(
+  entryHtml: string,
+  unwrappedHtml?: string | null,
+): { width: number; height: number } {
+  const effectiveHtml = unwrappedHtml ?? unwrapTemplateSubCompositionHtml(entryHtml) ?? entryHtml;
+  return renderedCompositionSize(effectiveHtml);
 }
 
 export function mapRenderFormat(format: MotionRenderFormat): {

@@ -51,6 +51,8 @@ export interface MotionArtifactStateResponse {
   activeRenderJob: MotionRenderJob | null;
   lastSucceededRender: MotionRenderJob | null;
   releases: MotionReleaseSnapshot[];
+  previewToken?: string;
+  previewBaseUrl?: string;
 }
 
 export interface PutMotionArtifactInput {
@@ -78,6 +80,17 @@ export interface MotionPatchResponse {
   preparedPreviewHtml?: string;
   resolvedComments?: ResolvedMotionCommentAnchor[];
   motionLocks?: MotionLocks;
+  previewToken?: string;
+  previewBaseUrl?: string;
+}
+
+export interface UploadMotionMediaStreamInput {
+  file: Blob | File;
+  fileName: string;
+  mediaKind: 'video' | 'audio' | 'image';
+  insertTrack?: boolean;
+  compositionId?: string;
+  expectedRevision?: number;
 }
 
 export type MotionMediaActionInput =
@@ -122,6 +135,14 @@ export interface MotionMediaActionResponse {
   ok?: boolean;
   revision?: number;
   assetRelPath?: string;
+  mediaKind?: 'video' | 'audio' | 'image';
+  sizeBytes?: number;
+  sha256Short?: string;
+  insertedHfIds?: string[];
+  durationSec?: number;
+  width?: number;
+  height?: number;
+  peaks?: number[];
   waveformRelPath?: string;
   captionCount?: number;
   previewDiff?: MotionBrandOutdatedDiffItem[] | Record<string, unknown>;

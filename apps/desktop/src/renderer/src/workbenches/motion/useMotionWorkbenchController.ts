@@ -21,11 +21,16 @@ import {
 import {
   buildMotionTimelineLanes,
   deriveThreeVersionRenderModel,
+  findClipAcrossOutline,
   parseCaptionsToStudioSegments,
   popMotionRedo,
   popMotionUndo,
   pushMotionUndoEntry,
+  readElementInlineStyleValue,
+  resolveCompositionHtmlFromState,
   resolveMotionCommentPins,
+  resolveStageTargetAcrossOutline,
+  type MotionSelectedTarget,
 } from './motionModelHelpers';
 import type {
   MotionArtifactStateResponse,
@@ -105,7 +110,8 @@ export function useMotionWorkbenchController(props: CustomWorkbenchProps) {
   } | null>(null);
 
   const [activeCompId, setActiveCompId] = useState<string>('root');
-  const [selectedHfId, setSelectedHfId] = useState<string | null>(null);
+  const [selectedTarget, setSelectedTarget] = useState<MotionSelectedTarget | null>(null);
+  const selectedHfId = selectedTarget?.hfId ?? null;
   const [currentTimeSec, setCurrentTimeSec] = useState(0);
   const [addNoteMode, setAddNoteMode] = useState(false);
   const [drawerTab, setDrawerTab] = useState<'inspector' | 'notes' | 'render'>('inspector');
@@ -286,10 +292,66 @@ export function useMotionWorkbenchController(props: CustomWorkbenchProps) {
     [activeComposition, motionLocks, motionState?.html],
   );
   const allClips = useMemo(() => lanes.flatMap((l) => l.clips), [lanes]);
-  const selectedClip = useMemo(
-    () => (selectedHfId ? (allClips.find((c) => c.hfId === selectedHfId) ?? null) : null),
-    [allClips, selectedHfId],
+  const setSelectedHfId = useCallback(
+    (hfId: string | null) => {
+      if (!hfId) {
+        setSelectedTarget(null);
+        return;
+      }
+      const resolved = resolveStageTargetAcrossOutline({
+        rawHitId: hfId,
+        activeCompositionId: activeComposition?.compositionId ?? activeCompId,
+        outline: compositions,
+        currentTimeSec,
+      });
+      if (resolved) {
+        setSelectedTarget({
+          compositionId: resolved.owningCompositionId,
+          hfId: resolved.clip.hfId,
+          previewSelectId: resolved.previewSelectId,
+        });
+      } else {
+        setSelectedTarget({
+          compositionId: activeComposition?.compositionId ?? activeCompId,
+          hfId,
+          previewSelectId: hfId,
+        });
+      }
+    },
+    [activeCompId, activeComposition?.compositionId, compositions, currentTimeSec],
   );
+
+  const selectedClip = useMemo(() => {
+    if (!selectedTarget) return null;
+    const inActive = allClips.find(
+      (c) =>
+        c.compositionId === selectedTarget.compositionId &&
+        (c.hfId === selectedTarget.hfId || c.clipId === selectedTarget.hfId),
+    );
+    if (inActive) return inActive;
+    const exact = findClipAcrossOutline({
+      outline: compositions,
+      compositionId: selectedTarget.compositionId,
+      hfId: selectedTarget.hfId,
+      activeCompositionId: activeComposition?.compositionId ?? activeCompId,
+      currentTimeSec,
+    });
+    if (exact) return exact.clip;
+    const fallback = findClipAcrossOutline({
+      outline: compositions,
+      hfId: selectedTarget.hfId,
+      activeCompositionId: activeComposition?.compositionId ?? activeCompId,
+      currentTimeSec,
+    });
+    return fallback?.clip ?? null;
+  }, [
+    activeCompId,
+    activeComposition?.compositionId,
+    allClips,
+    compositions,
+    currentTimeSec,
+    selectedTarget,
+  ]);
 
   const pins = useMemo(
     () =>
@@ -307,7 +369,13 @@ export function useMotionWorkbenchController(props: CustomWorkbenchProps) {
     const pin = pins.find((p) => p.commentId === highlighted.id);
     if (pin) {
       setCurrentTimeSec(pin.pinTimeSec);
-      if (pin.hfId) setSelectedHfId(pin.hfId);
+      if (pin.hfId) {
+        setSelectedTarget({
+          compositionId: pin.compositionId,
+          hfId: pin.hfId,
+          previewSelectId: pin.hfId,
+        });
+      }
       setDrawerTab('notes');
     }
   }, [detail.comments, highlightedCommentId, pins]);
@@ -335,6 +403,46 @@ export function useMotionWorkbenchController(props: CustomWorkbenchProps) {
     label = 'Edit composition',
   ) => {
     if (effectiveLocked) return;
+    let derivedInverse = inversePatch;
+    if (!derivedInverse && patch.op === 'set-style') {
+      const compHtml = resolveCompositionHtmlFromState(
+        motionState,
+        patch.compositionId,
+        activeComposition?.compositionId,
+      );
+      const found = findClipAcrossOutline({
+        outline: compositions,
+        compositionId: patch.compositionId,
+        hfId: patch.hfId,
+      });
+      const prevStyles: Record<string, string | null> = {};
+      for (const propKey of Object.keys(patch.styles)) {
+        prevStyles[propKey] = readElementInlineStyleValue(
+          compHtml,
+          patch.hfId,
+          propKey,
+          found?.clip.clipId,
+        );
+      }
+      derivedInverse = {
+        op: 'set-style',
+        compositionId: patch.compositionId,
+        hfId: patch.hfId,
+        styles: prevStyles,
+      };
+    } else if (!derivedInverse && patch.op === 'set-text') {
+      const found = findClipAcrossOutline({
+        outline: compositions,
+        compositionId: patch.compositionId,
+        hfId: patch.hfId,
+      });
+      derivedInverse = {
+        op: 'set-text',
+        compositionId: patch.compositionId,
+        hfId: patch.hfId,
+        text: found?.clip.textContent ?? found?.clip.label ?? '',
+      };
+    }
     await runGuarded(async () => {
       const mutId = generateMotionMutationId();
       trackSelfMutationId(mutId);
@@ -342,9 +450,13 @@ export function useMotionWorkbenchController(props: CustomWorkbenchProps) {
         { patches: [patch], expectedRevision: motionState?.revision, author: 'user' },
         mutId,
       );
-      if (inversePatch) {
+      if (derivedInverse) {
         setUndoStack((prev) =>
-          pushMotionUndoEntry(prev, { label, forwardPatches: [patch], inversePatches: [inversePatch] }),
+          pushMotionUndoEntry(prev, {
+            label,
+            forwardPatches: [patch],
+            inversePatches: [derivedInverse],
+          }),
         );
       }
       await refreshState();
@@ -445,57 +557,15 @@ export function useMotionWorkbenchController(props: CustomWorkbenchProps) {
   };
 
   return {
-    apiClient,
-    motionState,
-    setMotionState,
-    initialLoading,
-    effectiveBusy,
-    effectiveLocked,
-    errorState,
-    setErrorState,
-    activeCompId,
-    setActiveCompId,
-    compositions,
-    activeComposition,
-    motionLocks,
-    lanes,
-    allClips,
-    selectedHfId,
-    setSelectedHfId,
-    selectedClip,
-    pins,
-    renderModel,
-    widthVal,
-    heightVal,
-    fpsVal,
-    durationVal,
-    currentTimeSec,
-    setCurrentTimeSec,
-    addNoteMode,
-    setAddNoteMode,
-    drawerTab,
-    setDrawerTab,
-    forceOpenStudio,
-    setForceOpenStudio,
-    undoStack,
-    captionSegments,
-    setCaptionSegments,
-    waveformsBySrc,
-    inspectResult,
-    setInspectResult,
-    brandDiffPreview,
-    setBrandDiffPreview,
-    toolchainStatus,
-    toolchainDialogOpen,
-    setToolchainDialogOpen,
-    toolchainInstalling,
-    toolchainError,
-    refreshState,
-    runGuarded,
-    applyPatchWithHistory,
-    handleUndo,
-    handleRedo,
-    handleImportedFile,
-    handleInstallToolchain,
+    apiClient, motionState, setMotionState, initialLoading, effectiveBusy, effectiveLocked,
+    errorState, setErrorState, activeCompId, setActiveCompId, compositions, activeComposition,
+    motionLocks, lanes, allClips, selectedTarget, setSelectedTarget, selectedHfId, setSelectedHfId,
+    selectedClip, pins, renderModel, widthVal, heightVal, fpsVal, durationVal, currentTimeSec,
+    setCurrentTimeSec, addNoteMode, setAddNoteMode, drawerTab, setDrawerTab, forceOpenStudio,
+    setForceOpenStudio, undoStack, captionSegments, setCaptionSegments, waveformsBySrc,
+    inspectResult, setInspectResult, brandDiffPreview, setBrandDiffPreview, toolchainStatus,
+    toolchainDialogOpen, setToolchainDialogOpen, toolchainInstalling, toolchainError,
+    refreshState, runGuarded, applyPatchWithHistory, handleUndo, handleRedo,
+    handleImportedFile, handleInstallToolchain,
   };
 }

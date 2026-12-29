@@ -10,7 +10,11 @@ import { Button } from '../../components/ui/button';
 import { Switch } from '../../components/ui/switch';
 import { useI18n } from '../../i18n';
 import { MotionNotesPanel } from './MotionNotesPanel';
-import { classifyClipEditabilityUi, resolveTimingEditIntent } from './motionModelHelpers';
+import {
+  classifyClipEditabilityUi,
+  readElementInlineStyleValue,
+  resolveTimingEditIntent,
+} from './motionModelHelpers';
 import type {
   MotionBrandOutdatedDiffItem,
   MotionBrandOutdatedState,
@@ -20,7 +24,9 @@ import type {
 export interface MotionInspectorPanelProps {
   activeTab: 'inspector' | 'notes';
   composition: MotionCompositionOutline | null;
+  outline?: readonly MotionCompositionOutline[];
   selectedClip: MotionClipOutline | null;
+  selectedClipHtml?: string;
   motionLocks: MotionLocks;
   artifactLocked: boolean;
   brandOutdated?: boolean | MotionBrandOutdatedState;
@@ -45,7 +51,9 @@ export interface MotionInspectorPanelProps {
 export const MotionInspectorPanel: React.FC<MotionInspectorPanelProps> = ({
   activeTab,
   composition,
+  outline,
   selectedClip,
+  selectedClipHtml,
   motionLocks,
   artifactLocked,
   brandOutdated,
@@ -63,21 +71,51 @@ export const MotionInspectorPanel: React.FC<MotionInspectorPanelProps> = ({
   onOpenCommentsDrawer,
 }) => {
   const { t } = useI18n();
-  const [textDraft, setTextDraft] = useState('');
-  const [startDraft, setStartDraft] = useState('0');
-  const [durationDraft, setDurationDraft] = useState('1');
+  const [textDraft, setTextDraft] = useState(() => selectedClip?.textContent ?? selectedClip?.label ?? '');
+  const [startDraft, setStartDraft] = useState(() => String(selectedClip?.startSec ?? 0));
+  const [durationDraft, setDurationDraft] = useState(() => String(selectedClip?.durationSec ?? 1));
   const [volumeDraft, setVolumeDraft] = useState(1);
   const [audioMuted, setAudioMuted] = useState(false);
-  const [colorDraft, setColorDraft] = useState('#ffffff');
-  const [fontSizeDraft, setFontSizeDraft] = useState('');
-  const [opacityDraft, setOpacityDraft] = useState('1');
+  const [colorDraft, setColorDraft] = useState(() => {
+    const c = selectedClip ? readElementInlineStyleValue(selectedClipHtml, selectedClip.hfId, 'color', selectedClip.clipId) : null;
+    return c && /^#[0-9a-fA-F]{6}$/.test(c) ? c : '#ffffff';
+  });
+  const [fontSizeDraft, setFontSizeDraft] = useState(() =>
+    (selectedClip ? readElementInlineStyleValue(selectedClipHtml, selectedClip.hfId, 'font-size', selectedClip.clipId) : null) ?? '',
+  );
+  const [opacityDraft, setOpacityDraft] = useState(() =>
+    (selectedClip ? readElementInlineStyleValue(selectedClipHtml, selectedClip.hfId, 'opacity', selectedClip.clipId) : null) ?? '1',
+  );
 
   useEffect(() => {
     if (!selectedClip) return;
     setTextDraft(selectedClip.textContent ?? selectedClip.label ?? '');
     setStartDraft(String(selectedClip.startSec));
     setDurationDraft(String(selectedClip.durationSec));
-  }, [selectedClip]);
+    const prevColor = readElementInlineStyleValue(
+      selectedClipHtml,
+      selectedClip.hfId,
+      'color',
+      selectedClip.clipId,
+    );
+    setColorDraft(prevColor && /^#[0-9a-fA-F]{6}$/.test(prevColor) ? prevColor : '#ffffff');
+    setFontSizeDraft(
+      readElementInlineStyleValue(
+        selectedClipHtml,
+        selectedClip.hfId,
+        'font-size',
+        selectedClip.clipId,
+      ) ?? '',
+    );
+    setOpacityDraft(
+      readElementInlineStyleValue(
+        selectedClipHtml,
+        selectedClip.hfId,
+        'opacity',
+        selectedClip.clipId,
+      ) ?? '1',
+    );
+  }, [selectedClip, selectedClipHtml]);
 
   if (activeTab === 'notes') {
     return (
@@ -97,7 +135,12 @@ export const MotionInspectorPanel: React.FC<MotionInspectorPanelProps> = ({
   const isBrandOutdated =
     typeof brandOutdated === 'boolean' ? brandOutdated : Boolean(brandOutdated?.outdated);
   const compId = composition?.compositionId ?? 'root';
-  const compLocked = motionLocks.compositions.includes(compId);
+  const compLocked =
+    motionLocks.compositions.includes(compId) ||
+    Boolean(composition?.filePath && motionLocks.compositions.includes(composition.filePath));
+  const owningComposition = selectedClip
+    ? outline?.find((c) => c.compositionId === selectedClip.compositionId)
+    : undefined;
   const elementLockKey = selectedClip ? `${selectedClip.compositionId}:${selectedClip.hfId}` : '';
   const clipDirectlyLocked = selectedClip
     ? motionLocks.elements.includes(elementLockKey) ||
@@ -108,11 +151,26 @@ export const MotionInspectorPanel: React.FC<MotionInspectorPanelProps> = ({
     : false;
 
   const clipUi = selectedClip
-    ? classifyClipEditabilityUi(selectedClip, motionLocks, artifactLocked)
+    ? classifyClipEditabilityUi(
+        owningComposition?.locked ? { ...selectedClip, locked: true } : selectedClip,
+        motionLocks,
+        artifactLocked,
+        owningComposition?.filePath,
+      )
     : null;
 
   const toggleArrayItem = <T,>(arr: readonly T[], item: T): T[] =>
     arr.includes(item) ? arr.filter((x) => x !== item) : [...arr, item];
+
+  const toggleElementLock = (): string[] => {
+    if (!selectedClip) return [...motionLocks.elements];
+    if (clipDirectlyLocked) {
+      return motionLocks.elements.filter(
+        (key) => key !== elementLockKey && key !== selectedClip.hfId,
+      );
+    }
+    return [...motionLocks.elements, elementLockKey];
+  };
 
   return (
     <div className="ae-scroll-y flex h-full flex-col gap-3.5 p-3.5 text-[12px]">
@@ -199,7 +257,11 @@ export const MotionInspectorPanel: React.FC<MotionInspectorPanelProps> = ({
               <Button
                 variant="default"
                 size="xs"
-                disabled={clipUi.isLocked || busy || textDraft === (selectedClip.textContent ?? '')}
+                disabled={
+                  clipUi.isLocked ||
+                  busy ||
+                  textDraft === (selectedClip.textContent ?? selectedClip.label ?? '')
+                }
                 onClick={() =>
                   void onApplyPatch(
                     { op: 'set-text', compositionId: selectedClip.compositionId, hfId: selectedClip.hfId, text: textDraft },
@@ -328,8 +390,18 @@ export const MotionInspectorPanel: React.FC<MotionInspectorPanelProps> = ({
                   disabled={clipUi.isLocked || busy}
                   onChange={(e) => {
                     const nextColor = e.target.value;
+                    const prevColor = readElementInlineStyleValue(
+                      selectedClipHtml,
+                      selectedClip.hfId,
+                      'color',
+                      selectedClip.clipId,
+                    );
                     setColorDraft(nextColor);
-                    void onApplyPatch({ op: 'set-style', compositionId: selectedClip.compositionId, hfId: selectedClip.hfId, styles: { color: nextColor } });
+                    void onApplyPatch(
+                      { op: 'set-style', compositionId: selectedClip.compositionId, hfId: selectedClip.hfId, styles: { color: nextColor } },
+                      { op: 'set-style', compositionId: selectedClip.compositionId, hfId: selectedClip.hfId, styles: { color: prevColor } },
+                      `Style color ${selectedClip.hfId}`,
+                    );
                   }}
                   className="h-7 w-full cursor-pointer rounded border border-border bg-background p-0.5"
                 />
@@ -344,7 +416,17 @@ export const MotionInspectorPanel: React.FC<MotionInspectorPanelProps> = ({
                   onChange={(e) => setFontSizeDraft(e.target.value)}
                   onBlur={() => {
                     if (!fontSizeDraft.trim()) return;
-                    void onApplyPatch({ op: 'set-style', compositionId: selectedClip.compositionId, hfId: selectedClip.hfId, styles: { fontSize: fontSizeDraft.trim() } });
+                    const prevFontSize = readElementInlineStyleValue(
+                      selectedClipHtml,
+                      selectedClip.hfId,
+                      'font-size',
+                      selectedClip.clipId,
+                    );
+                    void onApplyPatch(
+                      { op: 'set-style', compositionId: selectedClip.compositionId, hfId: selectedClip.hfId, styles: { fontSize: fontSizeDraft.trim() } },
+                      { op: 'set-style', compositionId: selectedClip.compositionId, hfId: selectedClip.hfId, styles: { fontSize: prevFontSize } },
+                      `Style fontSize ${selectedClip.hfId}`,
+                    );
                   }}
                   className="h-7 w-full rounded border border-border-strong bg-background px-1.5 font-mono text-[11px] text-foreground"
                 />
@@ -359,7 +441,17 @@ export const MotionInspectorPanel: React.FC<MotionInspectorPanelProps> = ({
                   onChange={(e) => setOpacityDraft(e.target.value)}
                   onBlur={() => {
                     if (!opacityDraft.trim()) return;
-                    void onApplyPatch({ op: 'set-style', compositionId: selectedClip.compositionId, hfId: selectedClip.hfId, styles: { opacity: opacityDraft.trim() } });
+                    const prevOpacity = readElementInlineStyleValue(
+                      selectedClipHtml,
+                      selectedClip.hfId,
+                      'opacity',
+                      selectedClip.clipId,
+                    );
+                    void onApplyPatch(
+                      { op: 'set-style', compositionId: selectedClip.compositionId, hfId: selectedClip.hfId, styles: { opacity: opacityDraft.trim() } },
+                      { op: 'set-style', compositionId: selectedClip.compositionId, hfId: selectedClip.hfId, styles: { opacity: prevOpacity } },
+                      `Style opacity ${selectedClip.hfId}`,
+                    );
                   }}
                   className="h-7 w-full rounded border border-border-strong bg-background px-1.5 font-mono text-[11px] text-foreground"
                 />
@@ -402,7 +494,7 @@ export const MotionInspectorPanel: React.FC<MotionInspectorPanelProps> = ({
                 checked={clipDirectlyLocked}
                 disabled={artifactLocked || busy}
                 onCheckedChange={() =>
-                  void onUpdateMotionLocks({ ...motionLocks, elements: toggleArrayItem(motionLocks.elements, elementLockKey) })
+                  void onUpdateMotionLocks({ ...motionLocks, elements: toggleElementLock() })
                 }
               />
             </label>

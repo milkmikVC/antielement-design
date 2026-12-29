@@ -1,7 +1,12 @@
-import { readFileAsBase64 } from '../sharedWorkbenchTypes';
 import type { MotionApiClient } from './motionApiClient';
 
 export const DEFAULT_WAVEFORM_BUCKET_COUNT = 120;
+/**
+ * Maximum file size decoded inline in renderer WebAudio (`32 MiB`).
+ * Larger files probe exact duration/dimensions via 0-copy `URL.createObjectURL(file)`
+ * without allocating a multi-hundred-MiB `ArrayBuffer` in the Chromium renderer heap.
+ */
+export const MAX_INLINE_WEBAUDIO_DECODE_BYTES = 32 * 1024 * 1024;
 
 export type DetectedMotionFileKind = 'video' | 'audio' | 'captions' | 'unsupported';
 
@@ -13,6 +18,7 @@ export interface ChromiumMediaProbeResult {
   height?: number;
   peaks: number[];
   requiresTierBTranscode: boolean;
+  skippedInlineWaveformDecode?: boolean;
   reason?: string;
 }
 
@@ -227,6 +233,24 @@ function probeOffscreenMediaElement(
 }
 
 /**
+ * Builds lightweight tapered envelope fallback peaks when inline WebAudio decoding is
+ * skipped for files `> MAX_INLINE_WEBAUDIO_DECODE_BYTES` and Daemon Tier B `ffmpeg` is absent.
+ */
+export function createFallbackEnvelopePeaks(
+  bucketCount = DEFAULT_WAVEFORM_BUCKET_COUNT,
+): number[] {
+  const safeBuckets = Math.max(1, Math.min(1024, Math.floor(bucketCount)));
+  return Array.from({ length: safeBuckets }, (_, idx) => {
+    const ratio = safeBuckets <= 1 ? 0.5 : idx / (safeBuckets - 1);
+    const edgeDistance = Math.min(ratio, 1 - ratio);
+    const edgeTaper = Math.min(1, edgeDistance / 0.08);
+    const ripple = 0.06 * Math.sin(idx * 0.65);
+    const value = Math.max(0.18, Math.min(0.6, (0.38 + ripple) * (0.45 + 0.55 * edgeTaper)));
+    return Math.round(value * 10000) / 10000;
+  });
+}
+
+/**
  * Probes local `.mp4 / .webm / .mp3 / .wav` files directly in Electron's Chromium
  * renderer (`<video>`/`<audio>` + `OfflineAudioContext.decodeAudioData`) with zero
  * dependency on Tier B FFmpeg. Never throws on unsupported codecs — returns
@@ -238,6 +262,7 @@ export async function probeLocalMediaFileInChromium(
     mediaKind?: 'video' | 'audio';
     bucketCount?: number;
     timeoutMs?: number;
+    maxInlineWebAudioBytes?: number;
   },
 ): Promise<ChromiumMediaProbeResult> {
   const detected = detectMotionImportFileKind(file.name, file.type);
@@ -245,12 +270,24 @@ export async function probeLocalMediaFileInChromium(
     options?.mediaKind ?? (detected.kind === 'audio' ? 'audio' : 'video');
   const bucketCount = options?.bucketCount ?? DEFAULT_WAVEFORM_BUCKET_COUNT;
   const timeoutMs = options?.timeoutMs ?? 6000;
+  const maxInlineBytes = options?.maxInlineWebAudioBytes ?? MAX_INLINE_WEBAUDIO_DECODE_BYTES;
 
   try {
-    const [meta, arrayBuffer] = await Promise.all([
-      probeOffscreenMediaElement(file, mediaKind, timeoutMs),
-      file.arrayBuffer(),
-    ]);
+    const meta = await probeOffscreenMediaElement(file, mediaKind, timeoutMs);
+    if (file.size > maxInlineBytes) {
+      return {
+        supportedByChromium: true,
+        mediaKind,
+        durationSec: meta.durationSec,
+        ...(meta.width ? { width: meta.width } : {}),
+        ...(meta.height ? { height: meta.height } : {}),
+        peaks: createFallbackEnvelopePeaks(bucketCount),
+        requiresTierBTranscode: false,
+        skippedInlineWaveformDecode: true,
+      };
+    }
+
+    const arrayBuffer = await file.arrayBuffer();
     const decodedPeaks = await decodeWaveformPeaksInWebAudio(arrayBuffer, bucketCount);
     return {
       supportedByChromium: true,
@@ -260,6 +297,7 @@ export async function probeLocalMediaFileInChromium(
       ...(meta.height ? { height: meta.height } : {}),
       peaks: decodedPeaks ?? Array.from({ length: bucketCount }, () => 0),
       requiresTierBTranscode: false,
+      skippedInlineWaveformDecode: false,
     };
   } catch (err) {
     return {
@@ -274,41 +312,65 @@ export async function probeLocalMediaFileInChromium(
 }
 
 /**
- * Full Zero-FFmpeg media import pipeline:
- * 1. Uploads immutable content-hashed media file (`action: 'import'`);
- * 2. Probes duration, dimensions & 120-bucket waveform peaks natively in Chromium;
- * 3. Persists `save_client_probe` so timeline waveforms and `<video muted playsinline>` +
- *    `<audio>` tracks work immediately without Tier B FFmpeg installed.
+ * Full Zero-FFmpeg streaming media import pipeline:
+ * 1. Probes duration & dimensions via 0-copy `URL.createObjectURL(file)` (and 120-bucket
+ *    WebAudio waveform peaks only when `file.size <= 32 MiB`);
+ * 2. Streams raw binary `File` directly to Daemon (`POST .../video-motion/media/upload`)
+ *    without Base64 encoding or 48 MiB JSON body ceilings;
+ * 3. Persists `save_client_probe` (preferring Daemon disk `ffmpeg` peaks when available for
+ *    `> 32 MiB` files) so timeline waveforms and `<video muted playsinline>` + `<audio>`
+ *    tracks work immediately without Tier B FFmpeg installed.
  */
 export async function importMediaWithNativeProbe(params: {
   file: File;
   apiClient: MotionApiClient;
   insertToComposition?: boolean;
+  compositionId?: string;
+  expectedRevision?: number;
   probeOverride?: (file: File) => Promise<ChromiumMediaProbeResult>;
 }): Promise<NativeMediaImportOutcome> {
   const detected = detectMotionImportFileKind(params.file.name, params.file.type);
   const mediaKind: 'video' | 'audio' = detected.kind === 'audio' ? 'audio' : 'video';
   const insertToComposition = params.insertToComposition ?? true;
 
-  const [contentBase64, probe] = await Promise.all([
-    readFileAsBase64(params.file),
-    params.probeOverride
-      ? params.probeOverride(params.file)
-      : probeLocalMediaFileInChromium(params.file, { mediaKind }),
-  ]);
+  const initialProbe = params.probeOverride
+    ? await params.probeOverride(params.file)
+    : await probeLocalMediaFileInChromium(params.file, { mediaKind });
 
-  const importRes = await params.apiClient.manageMotionMedia({
-    action: 'import',
+  const hasValidClientProbe =
+    initialProbe.supportedByChromium && initialProbe.durationSec > 0;
+
+  const uploadRes = await params.apiClient.uploadMotionMediaStream({
+    file: params.file,
     fileName: params.file.name,
-    contentBase64,
     mediaKind,
-    insertTrack: probe.supportedByChromium ? false : insertToComposition,
+    insertTrack: hasValidClientProbe ? false : insertToComposition,
+    ...(params.compositionId ? { compositionId: params.compositionId } : {}),
+    ...(params.expectedRevision !== undefined
+      ? { expectedRevision: params.expectedRevision }
+      : {}),
   });
 
-  const assetRelPath =
-    importRes.assetRelPath ?? `assets/media/${params.file.name.replace(/[^a-zA-Z0-9._-]+/g, '-')}`;
+  if (typeof uploadRes.assetRelPath !== 'string' || !uploadRes.assetRelPath.trim()) {
+    throw new Error('Streaming media upload response did not return a valid "assetRelPath".');
+  }
+  const assetRelPath = uploadRes.assetRelPath.trim();
 
-  if (probe.supportedByChromium && probe.durationSec > 0) {
+  const daemonDiskPeaks =
+    Array.isArray(uploadRes.peaks) && uploadRes.peaks.length > 0 ? uploadRes.peaks : null;
+  const effectivePeaks =
+    initialProbe.skippedInlineWaveformDecode && daemonDiskPeaks
+      ? daemonDiskPeaks
+      : initialProbe.peaks.length > 0
+        ? initialProbe.peaks
+        : daemonDiskPeaks ?? createFallbackEnvelopePeaks(DEFAULT_WAVEFORM_BUCKET_COUNT);
+
+  const probe: ChromiumMediaProbeResult = {
+    ...initialProbe,
+    peaks: hasValidClientProbe ? effectivePeaks : daemonDiskPeaks ?? initialProbe.peaks,
+  };
+
+  if (hasValidClientProbe) {
     await params.apiClient.manageMotionMedia({
       action: 'save_client_probe',
       assetRelPath,

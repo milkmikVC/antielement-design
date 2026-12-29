@@ -24,7 +24,17 @@ export interface ParsedCaptionCue {
   text: string;
 }
 
-function slugifyFileStem(raw: string): string {
+export const ALLOWED_VIDEO_MEDIA_EXTS: ReadonlySet<string> = new Set([
+  '.mp4', '.webm', '.mov', '.m4v', '.ogv', '.mkv',
+]);
+export const ALLOWED_AUDIO_MEDIA_EXTS: ReadonlySet<string> = new Set([
+  '.wav', '.mp3', '.m4a', '.aac', '.ogg', '.flac', '.opus',
+]);
+export const ALLOWED_IMAGE_MEDIA_EXTS: ReadonlySet<string> = new Set([
+  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.avif',
+]);
+
+export function slugifyFileStem(raw: string): string {
   const cleaned = raw
     .trim()
     .toLowerCase()
@@ -33,10 +43,10 @@ function slugifyFileStem(raw: string): string {
   return cleaned || 'media';
 }
 
-function inferMediaKindFromExt(ext: string): 'video' | 'audio' | 'image' {
+export function inferMediaKindFromExt(ext: string): 'video' | 'audio' | 'image' {
   const lower = ext.toLowerCase();
-  if (['.mp4', '.webm', '.mov', '.m4v', '.mkv'].includes(lower)) return 'video';
-  if (['.wav', '.mp3', '.m4a', '.aac', '.ogg', '.flac'].includes(lower)) return 'audio';
+  if (ALLOWED_VIDEO_MEDIA_EXTS.has(lower)) return 'video';
+  if (ALLOWED_AUDIO_MEDIA_EXTS.has(lower)) return 'audio';
   return 'image';
 }
 
@@ -229,6 +239,93 @@ export async function insertImportedMediaTracksIntoComposition(params: {
   }
 }
 
+export async function probeMediaOnDiskOpportunistically(params: {
+  artifactDir: string;
+  assetRelPath: string;
+  destAbs: string;
+  mediaKind: 'video' | 'audio' | 'image';
+  initialDurationSec?: number;
+  driver?: MotionEngineDriver;
+}): Promise<{
+  durationSec?: number;
+  width?: number;
+  height?: number;
+  waveformRelPath?: string;
+  peaks?: number[];
+}> {
+  let probedDurationSec = params.initialDurationSec;
+  let probedWidth: number | undefined;
+  let probedHeight: number | undefined;
+  let waveformRelPath: string | undefined;
+  let probedPeaks: number[] | undefined;
+
+  if (!params.driver || (params.mediaKind !== 'video' && params.mediaKind !== 'audio')) {
+    return {
+      ...(probedDurationSec !== undefined ? { durationSec: probedDurationSec } : {}),
+    };
+  }
+
+  try {
+    const tcStatus = await params.driver.toolchain.getStatus();
+    if (tcStatus.ffprobe.installed && tcStatus.ffprobe.executablePath) {
+      const probeFn =
+        params.driver.probeMediaWithFfprobe ??
+        (await loadMotionEngineModule())?.probeMediaWithFfprobe;
+      if (typeof probeFn === 'function') {
+        const probe = await probeFn(params.destAbs, tcStatus.ffprobe.executablePath);
+        if (probedDurationSec === undefined && probe.durationSec > 0) {
+          probedDurationSec = Number(probe.durationSec.toFixed(3));
+        }
+        probedWidth = probe.width;
+        probedHeight = probe.height;
+      }
+    }
+    if (tcStatus.ffmpeg.installed && tcStatus.ffmpeg.executablePath) {
+      const peaksFn =
+        params.driver.extractAudioWaveformPeaks ??
+        (await loadMotionEngineModule())?.extractAudioWaveformPeaks;
+      if (typeof peaksFn === 'function') {
+        const peaks = await peaksFn(params.destAbs, tcStatus.ffmpeg.executablePath, 96);
+        if (peaks.length > 0) {
+          probedPeaks = peaks;
+          const wfBase = path.posix.basename(
+            params.assetRelPath,
+            path.posix.extname(params.assetRelPath),
+          );
+          waveformRelPath = `assets/waveforms/${wfBase}.peaks.json`;
+          await writeFileAtomic(
+            path.join(params.artifactDir, ...waveformRelPath.split('/')),
+            JSON.stringify(
+              {
+                schemaVersion: 1,
+                assetRelPath: params.assetRelPath,
+                durationSec: probedDurationSec ?? 5,
+                ...(probedWidth ? { width: probedWidth } : {}),
+                ...(probedHeight ? { height: probedHeight } : {}),
+                peaks,
+                probedBy: 'ffmpeg',
+                updatedAt: new Date().toISOString(),
+              },
+              null,
+              2,
+            ) + '\n',
+          );
+        }
+      }
+    }
+  } catch {
+    // Zero-FFmpeg Tier A mode: server-side probe is strictly opportunistic and never blocks import.
+  }
+
+  return {
+    ...(probedDurationSec !== undefined ? { durationSec: probedDurationSec } : {}),
+    ...(probedWidth !== undefined ? { width: probedWidth } : {}),
+    ...(probedHeight !== undefined ? { height: probedHeight } : {}),
+    ...(waveformRelPath ? { waveformRelPath } : {}),
+    ...(probedPeaks ? { peaks: probedPeaks } : {}),
+  };
+}
+
 export async function importMotionMediaAsset(params: {
   artifactDir: string;
   sourcePath?: string;
@@ -253,6 +350,7 @@ export async function importMotionMediaAsset(params: {
   width?: number;
   height?: number;
   waveformRelPath?: string;
+  peaks?: number[];
 }> {
   let bytes: Buffer;
   let originalName: string;
@@ -290,60 +388,14 @@ export async function importMotionMediaAsset(params: {
   }
 
   const resolvedKind = params.mediaKind ?? inferMediaKindFromExt(ext);
-  let probedDurationSec = params.durationSec;
-  let probedWidth: number | undefined;
-  let probedHeight: number | undefined;
-  let waveformRelPath: string | undefined;
-
-  if (params.driver && (resolvedKind === 'video' || resolvedKind === 'audio')) {
-    try {
-      const tcStatus = await params.driver.toolchain.getStatus();
-      if (tcStatus.ffprobe.installed && tcStatus.ffprobe.executablePath) {
-        const probeFn =
-          params.driver.probeMediaWithFfprobe ??
-          (await loadMotionEngineModule())?.probeMediaWithFfprobe;
-        if (typeof probeFn === 'function') {
-          const probe = await probeFn(destAbs, tcStatus.ffprobe.executablePath);
-          if (probedDurationSec === undefined && probe.durationSec > 0) {
-            probedDurationSec = Number(probe.durationSec.toFixed(3));
-          }
-          probedWidth = probe.width;
-          probedHeight = probe.height;
-        }
-      }
-      if (tcStatus.ffmpeg.installed && tcStatus.ffmpeg.executablePath) {
-        const peaksFn =
-          params.driver.extractAudioWaveformPeaks ??
-          (await loadMotionEngineModule())?.extractAudioWaveformPeaks;
-        if (typeof peaksFn === 'function') {
-          const peaks = await peaksFn(destAbs, tcStatus.ffmpeg.executablePath, 96);
-          if (peaks.length > 0) {
-            const wfBase = path.posix.basename(assetRelPath, path.posix.extname(assetRelPath));
-            waveformRelPath = `assets/waveforms/${wfBase}.peaks.json`;
-            await writeFileAtomic(
-              path.join(params.artifactDir, ...waveformRelPath.split('/')),
-              JSON.stringify(
-                {
-                  schemaVersion: 1,
-                  assetRelPath,
-                  durationSec: probedDurationSec ?? 5,
-                  ...(probedWidth ? { width: probedWidth } : {}),
-                  ...(probedHeight ? { height: probedHeight } : {}),
-                  peaks,
-                  probedBy: 'ffmpeg',
-                  updatedAt: new Date().toISOString(),
-                },
-                null,
-                2,
-              ) + '\n',
-            );
-          }
-        }
-      }
-    } catch {
-      // Zero-FFmpeg Tier A mode: server-side probe is strictly opportunistic and never blocks import.
-    }
-  }
+  const probed = await probeMediaOnDiskOpportunistically({
+    artifactDir: params.artifactDir,
+    assetRelPath,
+    destAbs,
+    mediaKind: resolvedKind,
+    initialDurationSec: params.durationSec,
+    driver: params.driver,
+  });
 
   let insertedHfIds: string[] = [];
   if (params.insertTrack) {
@@ -354,7 +406,7 @@ export async function importMotionMediaAsset(params: {
       assetRelPath,
       mediaKind: resolvedKind,
       startSec: params.startSec,
-      durationSec: probedDurationSec,
+      durationSec: probed.durationSec,
       trackIndex: params.trackIndex,
       motionLocks: params.motionLocks,
     });
@@ -367,10 +419,11 @@ export async function importMotionMediaAsset(params: {
     sizeBytes: bytes.byteLength,
     sha256Short: hash8,
     insertedHfIds,
-    ...(probedDurationSec !== undefined ? { durationSec: probedDurationSec } : {}),
-    ...(probedWidth !== undefined ? { width: probedWidth } : {}),
-    ...(probedHeight !== undefined ? { height: probedHeight } : {}),
-    ...(waveformRelPath ? { waveformRelPath } : {}),
+    ...(probed.durationSec !== undefined ? { durationSec: probed.durationSec } : {}),
+    ...(probed.width !== undefined ? { width: probed.width } : {}),
+    ...(probed.height !== undefined ? { height: probed.height } : {}),
+    ...(probed.waveformRelPath ? { waveformRelPath: probed.waveformRelPath } : {}),
+    ...(probed.peaks ? { peaks: probed.peaks } : {}),
   };
 }
 
@@ -426,11 +479,6 @@ export async function saveClientMediaProbe(params: {
     probedBy: 'chromium-native',
     updatedAt: new Date().toISOString(),
   };
-  await writeFileAtomic(
-    path.join(params.artifactDir, ...waveformRelPath.split('/')),
-    JSON.stringify(waveformPayload, null, 2) + '\n',
-  );
-
   let insertedHfIds: string[] = [];
   if (params.insertToComposition) {
     const ext = path.posix.extname(safeAssetRel);
@@ -447,6 +495,11 @@ export async function saveClientMediaProbe(params: {
     });
     insertedHfIds = inserted.insertedHfIds;
   }
+
+  await writeFileAtomic(
+    path.join(params.artifactDir, ...waveformRelPath.split('/')),
+    JSON.stringify(waveformPayload, null, 2) + '\n',
+  );
 
   return {
     assetRelPath: safeAssetRel,

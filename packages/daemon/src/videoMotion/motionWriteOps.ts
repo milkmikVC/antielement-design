@@ -29,6 +29,7 @@ import {
 import { materializeMotionBrandAssets } from './brandMaterializer.js';
 import type { MotionEngineDriver } from './engineDriver.js';
 import {
+  createRevisionRequiredError,
   createVersionConflictError,
   type MotionUserPatchSummary,
 } from './errors.js';
@@ -138,6 +139,22 @@ export async function upsertMotionArtifact(params: {
     const artifactDir = getArtifactDir(params.projectId, params.artifactId, params.homeDir);
     const prevMotionMeta = existing ? await readMotionVibitMeta(artifactDir) : null;
     const currentRevision = prevMotionMeta?.revision ?? 0;
+
+    if (
+      existing &&
+      prevMotionMeta &&
+      prevMotionMeta.revision >= 1 &&
+      input.author === 'agent' &&
+      (input.expectedRevision === undefined ||
+        typeof input.expectedRevision !== 'number' ||
+        !Number.isInteger(input.expectedRevision))
+    ) {
+      throw createRevisionRequiredError({
+        artifactId: params.artifactId,
+        currentRevision,
+        recentUserPatches: prevMotionMeta.recentUserPatches ?? [],
+      });
+    }
 
     if (
       input.expectedRevision !== undefined &&

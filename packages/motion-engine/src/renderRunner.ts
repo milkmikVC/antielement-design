@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { MotionRenderFormat, MotionRenderQuality } from '@antielement/shared';
 import type { MotionWorkerIpcEvent, MotionWorkerRenderRequest } from './motionWorkerEntry.js';
+import { validateRenderDimensions } from './outputScaler.js';
 import { terminateProcessTree, terminateProcessTreeSync } from './processTree.js';
 import { resolveMotionWorkerEntryPath } from './runtimeAssets.js';
 import { ManagedToolchainManager } from './toolchainManager.js';
@@ -40,6 +41,10 @@ export interface MotionEngineRenderResult {
   outputBytes: number;
   durationMs: number;
   renderedFrames: number;
+  width: number;
+  height: number;
+  fps?: number;
+  durationSec?: number;
 }
 
 function createAbortError(signal?: AbortSignal): Error {
@@ -64,6 +69,11 @@ export async function renderProject(
   options: MotionEngineRenderOptions,
 ): Promise<MotionEngineRenderResult> {
   options.signal?.throwIfAborted();
+  validateRenderDimensions({
+    width: options.width,
+    height: options.height,
+    format: options.format,
+  });
 
   let ffmpegPath = options.ffmpegPath;
   let ffprobePath = options.ffprobePath;
@@ -263,13 +273,24 @@ export async function renderProject(
               outputBytes: resultEvent.outputBytes,
               durationMs: resultEvent.durationMs,
               renderedFrames: resultEvent.renderedFrames,
+              width: resultEvent.width,
+              height: resultEvent.height,
+              ...(resultEvent.fps !== undefined ? { fps: resultEvent.fps } : {}),
+              ...(resultEvent.durationSec !== undefined
+                ? { durationSec: resultEvent.durationSec }
+                : {}),
             });
             return;
           }
           const detail =
             workerErrorMsg ??
             (stderrTail.trim() || `Worker exited with code=${String(code)}, signal=${String(signalName)}`);
-          reject(new Error(`Motion render worker failed: ${detail}`));
+          const failureErr = new Error(`Motion render worker failed: ${detail}`);
+          const codeMatch = /^\[([A-Z0-9_]+)\]/.exec(detail);
+          if (codeMatch?.[1]) {
+            (failureErr as Error & { code?: string }).code = codeMatch[1];
+          }
+          reject(failureErr);
         };
         void finalize();
       });

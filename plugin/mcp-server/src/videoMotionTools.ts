@@ -128,6 +128,16 @@ export function formatMotionDaemonError(error: unknown): CallToolResult | null {
       Array.isArray(payload?.recentUserPatches) && payload.recentUserPatches.length > 0
         ? ` Recent user edits: ${JSON.stringify(payload.recentUserPatches)}.`
         : '';
+    if (code === 'REVISION_REQUIRED') {
+      const retryArg =
+        payload?.currentRevision !== undefined
+          ? `expectedRevision: ${String(payload.currentRevision)}`
+          : 'expectedRevision: currentRevision';
+      return buildErrorResult(
+        `[409 REVISION_REQUIRED] ${message}${curRev}.${recent} Call get_motion_artifact first to read currentRevision and latest HTML, merge user manual changes (recentUserPatches), and retry with ${retryArg}.`,
+        { ...base, code: 'REVISION_REQUIRED' },
+      );
+    }
     return buildErrorResult(
       `[409 VERSION_CONFLICT] ${message}${curRev}.${recent} Re-read get_motion_artifact to fetch the latest revision, preserve user manual workbench edits, and retry with updated expectedRevision.`,
       { ...base, code: code ?? 'VERSION_CONFLICT' },
@@ -249,7 +259,7 @@ export function registerVideoMotionTools(
     {
       title: 'Create or Batch-Update Motion Video Artifact',
       description:
-        'Create or batch-update a Tier 4 kind="motion" HyperFrames project (index.html, hyperframes.json, compositions/*.html, BRIEF.md, SCRIPT.md, STORYBOARD.md). Automatically stamps missing data-hf-id attributes, materializes offline brand snapshots into assets/brand/, enforces 423 motionLocks and 409 expectedRevision concurrency, and runs static lint + Level A editability checks.',
+        'Create or batch-update a Tier 4 kind="motion" HyperFrames project (index.html, hyperframes.json, compositions/*.html, BRIEF.md, SCRIPT.md, STORYBOARD.md). Automatically stamps missing data-hf-id attributes, materializes offline brand snapshots into assets/brand/, enforces 423 motionLocks and mandatory 409 expectedRevision concurrency on existing artifacts, and runs static lint + Level A editability checks.',
       inputSchema: {
         projectId: z.string().min(1),
         artifactId: z.string().min(1),
@@ -261,7 +271,12 @@ export function registerVideoMotionTools(
         aspectPreset: z.string().optional().describe('Optional aspect preset label (e.g. "16:9", "9:16", "1:1")'),
         files: z.record(z.string()).describe('Map of relative project file paths to UTF-8 contents'),
         refs: z.array(artifactRefSchema).optional().describe('Optional lower-tier foundation refs'),
-        expectedRevision: z.number().int().nonnegative().optional().describe('Optimistic concurrency revision from get_motion_artifact'),
+        expectedRevision: z
+          .number()
+          .int()
+          .nonnegative()
+          .optional()
+          .describe('REQUIRED when updating an existing Motion artifact (pass revision from get_motion_artifact; omit ONLY when creating a brand-new artifact)'),
       },
     },
     ({ projectId, artifactId, refs, ...rest }) =>
@@ -297,7 +312,11 @@ export function registerVideoMotionTools(
           })
           .optional()
           .describe('Single-composition shorthand mapped to { op: "replace-composition-file", filePath: path, html }'),
-        expectedRevision: z.number().int().nonnegative().optional(),
+        expectedRevision: z
+          .number()
+          .int()
+          .nonnegative()
+          .describe('Required optimistic concurrency revision from get_motion_artifact to protect manual user edits'),
       },
     },
     ({ projectId, artifactId, patches, compositionSrc, expectedRevision }) =>
@@ -315,7 +334,7 @@ export function registerVideoMotionTools(
             method: 'PATCH',
             body: JSON.stringify({
               patches: finalPatches,
-              ...(expectedRevision !== undefined ? { expectedRevision } : {}),
+              expectedRevision,
               author: 'agent',
             }),
           },
@@ -413,10 +432,15 @@ export function registerVideoMotionTools(
         label: z.string().optional().describe('Release label when action="pin_release"'),
         note: z.string().optional(),
         releaseId: z.string().optional().describe('Target releaseId when action="restore_release"'),
-        expectedRevision: z.number().int().nonnegative().optional(),
+        expectedRevision: z
+          .number()
+          .int()
+          .nonnegative()
+          .optional()
+          .describe('Optimistic concurrency revision from get_motion_artifact (required when mutating an existing Motion artifact)'),
       },
     },
-    ({ projectId, artifactId, action, sourcePath, format, content, previewOnly, ...rest }) =>
+    ({ projectId, artifactId, action, sourcePath, format, content, previewOnly, expectedRevision, ...rest }) =>
       runMotionTool(async () => {
         const validatedSourcePath = sourcePath !== undefined ? validateLocalMotionSourcePath(sourcePath) : undefined;
         let resolvedContent = content;
@@ -433,6 +457,7 @@ export function registerVideoMotionTools(
         const body: Record<string, unknown> = {
           ...rest,
           action: effectiveAction,
+          ...(expectedRevision !== undefined ? { expectedRevision } : {}),
           ...(validatedSourcePath && !(action === 'import_captions' && resolvedContent !== undefined)
             ? { sourcePath: validatedSourcePath }
             : {}),

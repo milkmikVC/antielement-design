@@ -17,6 +17,7 @@ import {
   writeManifest,
 } from '../store/shared.js';
 import {
+  createRevisionRequiredError,
   createVersionConflictError,
   type MotionUserPatchSummary,
 } from './errors.js';
@@ -89,8 +90,27 @@ export async function patchMotionArtifact(params: {
       );
     }
 
+    const effectiveAuthor: 'user' | 'agent' =
+      params.defaultAuthor === 'agent'
+        ? 'agent'
+        : params.input.author ?? params.defaultAuthor;
+
     const artifactDir = getArtifactDir(params.projectId, params.artifactId, params.homeDir);
     let motionMeta = await readMotionVibitMeta(artifactDir);
+
+    if (
+      effectiveAuthor === 'agent' &&
+      (params.input.expectedRevision === undefined ||
+        typeof params.input.expectedRevision !== 'number' ||
+        !Number.isInteger(params.input.expectedRevision))
+    ) {
+      throw createRevisionRequiredError({
+        artifactId: params.artifactId,
+        currentRevision: motionMeta?.revision ?? 0,
+        recentUserPatches: motionMeta?.recentUserPatches ?? [],
+      });
+    }
+
     if (!fsSync.existsSync(path.join(artifactDir, 'index.html')) || !motionMeta) {
       motionMeta = await ensureStarterInitializedUnderLock({
         projectId: params.projectId,
@@ -141,11 +161,10 @@ export async function patchMotionArtifact(params: {
 
     const now = new Date().toISOString();
     const nextRevision = motionMeta.revision + 1;
-    const author = params.input.author ?? params.defaultAuthor;
 
     motionMeta.revision = nextRevision;
     motionMeta.updatedAt = now;
-    if (author === 'user') {
+    if (effectiveAuthor === 'user') {
       const nextEntries: MotionUserPatchSummary[] = patchSummaries.map((p) => ({
         revision: nextRevision,
         at: now,

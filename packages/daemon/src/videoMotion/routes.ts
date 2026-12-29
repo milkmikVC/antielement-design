@@ -15,8 +15,17 @@ import { MotionServiceError } from './errors.js';
 import { resolveMotionCommentAnchor } from './index.js';
 import { enrichCommentsWithMotionAnchors } from './motionCommentsEnricher.js';
 import {
+  assertMotionPreviewArtifactKindAllowed,
+  authorizeMotionPreviewRequest,
+  getDefaultMotionPreviewTokenSigner,
+  isMotionArtifactPreviewPathname,
+  sendMotionPreviewRejection,
+  type MotionPreviewTokenSigner,
+} from './previewAuth.js';
+import {
   serveHyperframesRuntimeScript,
   serveMotionArtifactPreviewFile,
+  setMotionPreviewCorsHeaders,
 } from './previewStreaming.js';
 import { handleMotionRenderAction } from './renderQueueManager.js';
 import { readMotionLocksForArtifact } from './storageAndLocks.js';
@@ -31,21 +40,21 @@ import {
   type UpsertMotionArtifactInput,
 } from './videoMotionService.js';
 
+export {
+  buildSignedMotionPreviewBaseUrl,
+  createMotionPreviewTokenSigner,
+  DEFAULT_MOTION_PREVIEW_TOKEN_TTL_MS,
+  isMotionArtifactPreviewPathname,
+  type MotionPreviewTokenSigner,
+  type MotionPreviewTokenVerification,
+} from './previewAuth.js';
+
 export const VIDEO_MOTION_RUNTIME_PATHNAME =
   `${VIDEO_MOTION_GLOBAL_API_PREFIX}/runtime/hyperframe.runtime.iife.js` as const;
 
 export function isPublicMotionPreviewRequest(method: string, pathname: string): boolean {
-  if (method === 'OPTIONS') {
-    return (
-      pathname === VIDEO_MOTION_RUNTIME_PATHNAME ||
-      /^\/api\/projects\/[^/]+\/artifacts\/[^/]+\/video-motion\/preview\/.+$/.test(pathname)
-    );
-  }
-  if (method === 'GET' || method === 'HEAD') {
-    return (
-      pathname === VIDEO_MOTION_RUNTIME_PATHNAME ||
-      /^\/api\/projects\/[^/]+\/artifacts\/[^/]+\/video-motion\/preview\/.+$/.test(pathname)
-    );
+  if (method === 'OPTIONS' || method === 'GET' || method === 'HEAD') {
+    return pathname === VIDEO_MOTION_RUNTIME_PATHNAME;
   }
   return false;
 }
@@ -58,6 +67,10 @@ export interface VideoMotionRouteContext {
   pathname: string;
   baseUrl: string;
   homeDir?: string;
+  rawOrigin?: string;
+  hasValidSessionToken?: boolean;
+  isTrustedStudioOrigin?: boolean;
+  previewSigner?: MotionPreviewTokenSigner;
   isMcpRequest: boolean;
   mcpHost: AiHostId | null;
   mutationId?: string;
@@ -136,9 +149,20 @@ export async function tryHandleVideoMotionRoute(
 
   try {
     // 1. Global /api/video-motion/* endpoints
-    if (pathname === VIDEO_MOTION_RUNTIME_PATHNAME && (method === 'GET' || method === 'HEAD')) {
-      serveHyperframesRuntimeScript(ctx.req, ctx.res);
-      return true;
+    if (pathname === VIDEO_MOTION_RUNTIME_PATHNAME) {
+      if (method === 'OPTIONS') {
+        setMotionPreviewCorsHeaders(ctx.res, '*');
+        ctx.res.writeHead(204, {
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        ctx.res.end();
+        return true;
+      }
+      if (method === 'GET' || method === 'HEAD') {
+        serveHyperframesRuntimeScript(ctx.req, ctx.res);
+        return true;
+      }
     }
 
     if (pathname === `${VIDEO_MOTION_GLOBAL_API_PREFIX}/doctor` && method === 'GET') {
@@ -179,27 +203,83 @@ export async function tryHandleVideoMotionRoute(
       return false;
     }
 
+    const isPreviewRoute = parts[6] === 'preview' || parts[6] === 'preview-s';
+    if (isPreviewRoute) {
+      try {
+        const projectId = decodeUriPart(parts[2]!);
+        const artifactId = decodeUriPart(parts[4]!);
+        const variant = parts[6] as 'preview' | 'preview-s';
+        const signer = ctx.previewSigner ?? getDefaultMotionPreviewTokenSigner();
+
+        let pathToken: string | undefined;
+        let rawTail = '';
+        if (variant === 'preview-s') {
+          const marker = '/video-motion/preview-s/';
+          const idx = pathname.indexOf(marker);
+          const afterMarker = idx >= 0 ? pathname.slice(idx + marker.length) : '';
+          const slashIdx = afterMarker.indexOf('/');
+          const rawTokenSeg = slashIdx >= 0 ? afterMarker.slice(0, slashIdx) : afterMarker;
+          pathToken = rawTokenSeg ? decodeUriPart(rawTokenSeg) : undefined;
+          rawTail = slashIdx >= 0 ? afterMarker.slice(slashIdx + 1) : '';
+        } else {
+          const marker = '/video-motion/preview/';
+          const idx = pathname.indexOf(marker);
+          rawTail = idx >= 0 ? pathname.slice(idx + marker.length) : '';
+        }
+
+        const auth = authorizeMotionPreviewRequest({
+          method,
+          variant,
+          pathToken,
+          url: ctx.url,
+          reqHeaders: ctx.req.headers,
+          rawOrigin: ctx.rawOrigin,
+          hasValidSessionToken: Boolean(ctx.hasValidSessionToken),
+          isTrustedStudioOrigin: Boolean(ctx.isTrustedStudioOrigin),
+          projectId,
+          artifactId,
+          signer,
+        });
+        if (!auth.allowed) {
+          sendMotionPreviewRejection(ctx.res, auth.statusCode, auth.message, method);
+          return true;
+        }
+
+        await assertMotionPreviewArtifactKindAllowed({
+          projectId,
+          artifactId,
+          homeDir: ctx.homeDir,
+        });
+
+        const decodedRel = rawTail
+          ? rawTail
+              .split('/')
+              .map((seg) => decodeUriPart(seg))
+              .join('/')
+          : '';
+        const artifactDir = getArtifactDir(projectId, artifactId, ctx.homeDir);
+        serveMotionArtifactPreviewFile({
+          req: ctx.req,
+          res: ctx.res,
+          artifactDir,
+          rawRelPath: decodedRel,
+          corsMode: auth.corsMode,
+          allowOrigin: auth.allowOrigin,
+        });
+        return true;
+      } catch (previewErr) {
+        if (previewErr instanceof StoreError) {
+          const status = (previewErr as unknown as { statusCode: number }).statusCode || 403;
+          sendMotionPreviewRejection(ctx.res, status, previewErr.message, method);
+          return true;
+        }
+        sendMotionPreviewRejection(ctx.res, 500, 'Internal preview error.', method);
+        return true;
+      }
+    }
+
     const projectId = decodeUriPart(parts[2]!);
     const artifactId = decodeUriPart(parts[4]!);
-
-    // GET/HEAD .../video-motion/preview/*
-    if (parts[6] === 'preview' && (method === 'GET' || method === 'HEAD')) {
-      const previewMarker = '/video-motion/preview/';
-      const idx = pathname.indexOf(previewMarker);
-      const rawTail = idx >= 0 ? pathname.slice(idx + previewMarker.length) : '';
-      const decodedRel = rawTail
-        .split('/')
-        .map((seg) => decodeUriPart(seg))
-        .join('/');
-      const artifactDir = getArtifactDir(projectId, artifactId, ctx.homeDir);
-      serveMotionArtifactPreviewFile({
-        req: ctx.req,
-        res: ctx.res,
-        artifactDir,
-        rawRelPath: decodedRel,
-      });
-      return true;
-    }
 
     // /api/projects/:projectId/artifacts/:artifactId/video-motion
     if (parts.length === 6) {
@@ -214,6 +294,7 @@ export async function tryHandleVideoMotionRoute(
           compositionId,
           includeHtml,
           homeDir: ctx.homeDir,
+          previewSigner: ctx.previewSigner,
           resolveAnchorFn: resolveMotionCommentAnchor,
         });
         ctx.sendJson(ctx.res, 200, state);
@@ -222,12 +303,11 @@ export async function tryHandleVideoMotionRoute(
 
       if (method === 'PUT') {
         const body = await ctx.readJsonBody(ctx.req, 32 * 1024 * 1024);
-        const author: 'user' | 'agent' =
-          body.author === 'user' || body.author === 'agent'
-            ? body.author
-            : ctx.isMcpRequest
-              ? 'agent'
-              : 'user';
+        const author: 'user' | 'agent' = ctx.isMcpRequest
+          ? 'agent'
+          : body.author === 'agent'
+            ? 'agent'
+            : 'user';
         const result = await upsertMotionArtifact({
           projectId,
           artifactId,
@@ -273,6 +353,7 @@ export async function tryHandleVideoMotionRoute(
           baseUrl: ctx.baseUrl,
           includeHtml: true,
           homeDir: ctx.homeDir,
+          previewSigner: ctx.previewSigner,
           resolveAnchorFn: resolveMotionCommentAnchor,
         });
         ctx.sendJson(ctx.res, 200, {
@@ -286,10 +367,18 @@ export async function tryHandleVideoMotionRoute(
       if (method === 'PATCH') {
         const body = await ctx.readJsonBody(ctx.req, 16 * 1024 * 1024);
         const defaultAuthor: 'user' | 'agent' = ctx.isMcpRequest ? 'agent' : 'user';
+        const author: 'user' | 'agent' = ctx.isMcpRequest
+          ? 'agent'
+          : body.author === 'agent'
+            ? 'agent'
+            : 'user';
         const result = await patchMotionArtifact({
           projectId,
           artifactId,
-          input: body as unknown as PatchMotionArtifactInput,
+          input: {
+            ...(body as unknown as PatchMotionArtifactInput),
+            author,
+          },
           defaultAuthor,
           homeDir: ctx.homeDir,
         });
@@ -328,10 +417,13 @@ export async function tryHandleVideoMotionRoute(
           baseUrl: ctx.baseUrl,
           includeHtml: false,
           homeDir: ctx.homeDir,
+          previewSigner: ctx.previewSigner,
           resolveAnchorFn: resolveMotionCommentAnchor,
         });
         ctx.sendJson(ctx.res, 200, {
           ...result,
+          previewToken: postPatchState.previewToken,
+          previewBaseUrl: postPatchState.previewBaseUrl,
           preparedPreviewHtml: postPatchState.preparedPreviewHtml,
           resolvedComments: postPatchState.resolvedComments,
           motionLocks: postPatchState.motionLocks,
@@ -409,6 +501,9 @@ export async function tryHandleVideoMotionRoute(
     // POST .../video-motion/media
     if (parts.length === 7 && parts[6] === 'media' && method === 'POST') {
       const body = await ctx.readJsonBody(ctx.req, 64 * 1024 * 1024);
+      if (ctx.isMcpRequest) {
+        body.author = 'agent';
+      }
       const outcome = await executeMotionMediaOperation({
         projectId,
         artifactId,

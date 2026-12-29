@@ -35,6 +35,22 @@ export class MotionServiceError extends StoreError {
   }
 }
 
+export function createRevisionRequiredError(params: {
+  artifactId: string;
+  currentRevision: number;
+  recentUserPatches: MotionUserPatchSummary[];
+}): MotionServiceError {
+  return new MotionServiceError(
+    409,
+    `Motion artifact "${params.artifactId}" already exists at revision ${params.currentRevision}. Agent updates must include expectedRevision (call get_motion_artifact first to read currentRevision and preserve user edits).`,
+    'REVISION_REQUIRED',
+    {
+      currentRevision: params.currentRevision,
+      recentUserPatches: params.recentUserPatches,
+    },
+  );
+}
+
 export function createVersionConflictError(params: {
   artifactId: string;
   expectedRevision: number;
