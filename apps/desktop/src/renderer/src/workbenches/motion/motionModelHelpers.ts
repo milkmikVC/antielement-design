@@ -206,10 +206,33 @@ export function resolveTimingEditIntent(params: {
   };
 }
 
+export function resolveCompositionSceneStartSec(
+  outline: readonly MotionCompositionOutline[],
+  compositionId: string,
+  compositionSrc?: string,
+  clipId?: string,
+): number {
+  const targetComp = outline.find((c) => c.compositionId === compositionId);
+  if (targetComp?.isRoot) return 0;
+  const rootComp = outline.find((c) => c.isRoot) ?? outline[0];
+  if (!rootComp || rootComp.compositionId === compositionId) return 0;
+
+  const rootSceneClip = rootComp.clips.find(
+    (cl) =>
+      (clipId && cl.clipId === clipId) ||
+      (compositionSrc && cl.subCompositionSrc === compositionSrc) ||
+      (targetComp?.filePath && cl.subCompositionSrc === targetComp.filePath) ||
+      cl.hfId === compositionId ||
+      cl.clipId === compositionId,
+  );
+  return rootSceneClip?.startSec ?? 0;
+}
+
 /**
  * Resolves spatiotemporal motion comment pins across all 3 states
  * (`resolved-live`, `element-missing`, `scene-orphaned`), preferring Daemon's
- * `resolvedComments` and providing identical client-side fallback against `outline`.
+ * `resolvedComments` and providing identical client-side fallback against `outline`
+ * (`effectiveGlobalTimeSec = sceneBaseSec + (matchedClip?.startSec ?? 0) + localOffsetSec`).
  */
 export function resolveMotionCommentPins(params: {
   comments: readonly CommentItem[];
@@ -253,6 +276,7 @@ export function resolveMotionCommentPins(params: {
         (cl) =>
           cl.clipId === target.clipId ||
           (target.compositionSrc && cl.subCompositionSrc === target.compositionSrc) ||
+          (targetComp?.filePath && cl.subCompositionSrc === targetComp.filePath) ||
           cl.hfId === target.compositionId,
       );
       const sceneAlive =
@@ -265,10 +289,13 @@ export function resolveMotionCommentPins(params: {
         displayLabel = target.targetLabelSnapshot || target.compositionId;
       } else {
         const sceneStart = targetComp?.isRoot ? 0 : (rootSceneClip?.startSec ?? 0);
-        effectiveGlobalTimeSec = Math.round((sceneStart + target.localOffsetSec) * 1000) / 1000;
         const elementClip = target.hfId
           ? targetComp?.clips.find((cl) => cl.hfId === target.hfId)
-          : undefined;
+          : target.clipId
+            ? targetComp?.clips.find((cl) => cl.clipId === target.clipId)
+            : undefined;
+        const clipStartSec = sceneStart + (elementClip ? elementClip.startSec : 0);
+        effectiveGlobalTimeSec = Math.round((clipStartSec + target.localOffsetSec) * 1000) / 1000;
         if (target.hfId && !elementClip) {
           resolutionStatus = 'element-missing';
           displayLabel = target.targetLabelSnapshot || target.hfId;
@@ -328,7 +355,8 @@ export function buildSpatiotemporalCommentAnchor(params: {
 }): CommentAnchor {
   const sceneStart = params.sceneStartSec ?? 0;
   const globalTime = Math.max(0, Math.round(params.currentTimeSec * 1000) / 1000);
-  const localOffsetSec = Math.max(0, Math.round((globalTime - sceneStart) * 1000) / 1000);
+  const anchorBaseSec = sceneStart + (params.clip ? params.clip.startSec : 0);
+  const localOffsetSec = Math.max(0, Math.round((globalTime - anchorBaseSec) * 1000) / 1000);
   const resolvedHfId = params.hfId ?? params.clip?.hfId;
   const labelSnapshot =
     params.targetLabelSnapshot ??

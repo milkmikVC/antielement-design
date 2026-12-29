@@ -41,6 +41,7 @@ import {
   popMotionRedo,
   popMotionUndo,
   pushMotionUndoEntry,
+  resolveCompositionSceneStartSec,
   resolveMotionCommentPins,
   resolveTimingEditIntent,
   stepFrameTime,
@@ -374,6 +375,20 @@ describe('3-Tier Editability UI & Undo/Redo Stack', () => {
 
 describe('Spatiotemporal Comment Pins & Studio Timeline/Caption Models', () => {
   it('resolves all 3 spatiotemporal anchor states (resolved-live +2s shift, element-missing, scene-orphaned)', () => {
+    // Before the +2.0s intro was inserted, `scene-02` sat at `sceneStartSec = 0` and
+    // `SAMPLE_CLIPS[0]` (`startSec = 8`) was commented right at `currentTimeSec = 8.0s`
+    // (`anchorBaseSec = 0 + 8 = 8`, `localOffsetSec = 0`).
+    const liveAnchor = buildSpatiotemporalCommentAnchor({
+      xRatio: 0.5,
+      yRatio: 0.3,
+      compositionId: 'scene-02',
+      compositionSrc: 'compositions/scene-02.html',
+      clip: SAMPLE_CLIPS[0]!,
+      currentTimeSec: 8.0,
+      sceneStartSec: 0,
+    });
+    expect(liveAnchor.motion?.localOffsetSec).toBe(0);
+
     const comments: CommentItem[] = [
       {
         id: 'cmt-live',
@@ -382,15 +397,7 @@ describe('Spatiotemporal Comment Pins & Studio Timeline/Caption Models', () => {
         status: 'open',
         createdAt: '2026-12-29T00:00:00Z',
         updatedAt: '2026-12-29T00:00:00Z',
-        anchor: buildSpatiotemporalCommentAnchor({
-          xRatio: 0.5,
-          yRatio: 0.3,
-          compositionId: 'scene-02',
-          compositionSrc: 'compositions/scene-02.html',
-          clip: SAMPLE_CLIPS[0]!,
-          currentTimeSec: 8.0,
-          sceneStartSec: 0,
-        }),
+        anchor: liveAnchor,
       },
       {
         id: 'cmt-missing-el',
@@ -523,6 +530,129 @@ describe('Spatiotemporal Comment Pins & Studio Timeline/Caption Models', () => {
       }),
     );
     expect(notesHtml).toContain('标题《三秒筛出核心资产》');
+  });
+
+  it('maintains 1:1 round-trip parity with Daemon sceneBaseSec + clip.startSec + localOffsetSec math', () => {
+    const subClip: MotionClipOutline = {
+      clipId: 'c-sub-headline',
+      hfId: 'hf-sub-headline',
+      compositionId: 'scene-02',
+      label: 'Mounted Sub-Scene Headline',
+      tagName: 'h2',
+      trackIndex: 0,
+      startSec: 1.0,
+      durationSec: 4.0,
+      endSec: 5.0,
+      editability: 'direct',
+    };
+
+    const outlineBeforeShift: MotionCompositionOutline[] = [
+      {
+        compositionId: 'root',
+        filePath: 'index.html',
+        isRoot: true,
+        width: 1920,
+        height: 1080,
+        fps: 30,
+        durationSec: 12,
+        trackCount: 1,
+        clips: [
+          {
+            clipId: 'mount-s2',
+            hfId: 'scene-02',
+            compositionId: 'root',
+            label: 'Scene 02',
+            subCompositionSrc: 'compositions/scene-02.html',
+            trackIndex: 0,
+            startSec: 5.0,
+            durationSec: 7.0,
+            endSec: 12.0,
+            editability: 'direct',
+          },
+        ],
+      },
+      {
+        compositionId: 'scene-02',
+        filePath: 'compositions/scene-02.html',
+        isRoot: false,
+        width: 1920,
+        height: 1080,
+        fps: 30,
+        durationSec: 7,
+        trackCount: 1,
+        clips: [subClip],
+      },
+    ];
+
+    const sceneStartSec = resolveCompositionSceneStartSec(outlineBeforeShift, 'scene-02');
+    expect(sceneStartSec).toBe(5.0);
+    expect(resolveCompositionSceneStartSec(outlineBeforeShift, 'root')).toBe(0);
+
+    // Pin note at global 8.0s on `subClip` (`startSec = 1.0` inside `scene-02` mounted at `5.0s`):
+    // `anchorBaseSec = 5.0 + 1.0 = 6.0`, so `localOffsetSec` MUST be `2.0` (NOT `3.0` or `8.0`!)
+    const anchor = buildSpatiotemporalCommentAnchor({
+      xRatio: 0.4,
+      yRatio: 0.25,
+      compositionId: 'scene-02',
+      compositionSrc: 'compositions/scene-02.html',
+      clip: subClip,
+      currentTimeSec: 8.0,
+      sceneStartSec,
+    });
+    expect(anchor.motion).toMatchObject({
+      compositionId: 'scene-02',
+      hfId: 'hf-sub-headline',
+      createdGlobalTimeSec: 8.0,
+      localOffsetSec: 2.0,
+    });
+
+    const comment: CommentItem = {
+      id: 'cmt-sub-parity',
+      artifactId: 'teaser-v1',
+      body: 'Tighten kerning on sub-scene headline',
+      status: 'open',
+      createdAt: '2026-12-29T00:00:00Z',
+      updatedAt: '2026-12-29T00:00:00Z',
+      anchor,
+    };
+
+    // Unchanged reload: `5.0 + 1.0 + 2.0 === 8.0s` (zero spurious shift!)
+    const [pinUnchanged] = resolveMotionCommentPins({
+      comments: [comment],
+      resolvedComments: [],
+      outline: outlineBeforeShift,
+    });
+    expect(pinUnchanged).toMatchObject({
+      resolutionStatus: 'resolved-live',
+      effectiveGlobalTimeSec: 8.0,
+      pinTimeSec: 8.0,
+      driftSec: 0,
+    });
+
+    // After +2.0s intro shift (`sceneBaseSec = 7.0`) and +0.4s clip retime (`clip.startSec = 1.4`):
+    // `effectiveGlobalTimeSec = 7.0 + 1.4 + 2.0 === 10.4s` (`driftSec = +2.4s`)
+    const outlineAfterShift: MotionCompositionOutline[] = [
+      {
+        ...outlineBeforeShift[0]!,
+        durationSec: 14,
+        clips: [{ ...outlineBeforeShift[0]!.clips[0]!, startSec: 7.0, endSec: 14.0 }],
+      },
+      {
+        ...outlineBeforeShift[1]!,
+        clips: [{ ...subClip, startSec: 1.4, endSec: 5.4 }],
+      },
+    ];
+    const [pinShifted] = resolveMotionCommentPins({
+      comments: [comment],
+      resolvedComments: [],
+      outline: outlineAfterShift,
+    });
+    expect(pinShifted).toMatchObject({
+      resolutionStatus: 'resolved-live',
+      effectiveGlobalTimeSec: 10.4,
+      pinTimeSec: 10.4,
+      driftSec: 2.4,
+    });
   });
 
   it('parses .srt and .vtt captions through @hyperframes/studio/captions-model', () => {

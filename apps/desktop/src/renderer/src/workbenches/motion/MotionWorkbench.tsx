@@ -10,7 +10,10 @@ import { MotionRenderPanel } from './MotionRenderPanel';
 import { MotionStage } from './MotionStage';
 import { MotionTimeline } from './MotionTimeline';
 import { ToolchainInstallDialog } from './ToolchainInstallDialog';
-import { buildSpatiotemporalCommentAnchor } from './motionModelHelpers';
+import {
+  buildSpatiotemporalCommentAnchor,
+  resolveCompositionSceneStartSec,
+} from './motionModelHelpers';
 import {
   STARTER_MOTION_ROOT_HTML,
   useMotionWorkbenchController,
@@ -228,14 +231,20 @@ export const MotionWorkbench: React.FC<CustomWorkbenchProps> = (props) => {
                 );
               }}
               onCreateStageNote={async ({ xRatio, yRatio, hfId, timeSec, body }) => {
+                const compId = ctrl.activeComposition?.compositionId ?? 'root';
+                const sceneStartSec = resolveCompositionSceneStartSec(ctrl.compositions, compId);
                 const targetClip = hfId ? ctrl.allClips.find((c) => c.hfId === hfId) : ctrl.selectedClip;
                 const anchor = buildSpatiotemporalCommentAnchor({
                   xRatio,
                   yRatio,
-                  compositionId: ctrl.activeComposition?.compositionId ?? 'root',
+                  compositionId: compId,
+                  ...(ctrl.activeComposition && !ctrl.activeComposition.isRoot
+                    ? { compositionSrc: ctrl.activeComposition.filePath }
+                    : {}),
                   clip: targetClip,
                   hfId,
                   currentTimeSec: timeSec,
+                  sceneStartSec,
                 });
                 await ctrl.runGuarded(() => onCreateItemComment(anchor, body));
               }}
@@ -279,12 +288,16 @@ export const MotionWorkbench: React.FC<CustomWorkbenchProps> = (props) => {
               }}
               onApplyTimingPatch={ctrl.applyPatchWithHistory}
               onSendTimingNoteToAgent={async (clip, noteBody) => {
+                const targetComp = ctrl.compositions.find((c) => c.compositionId === clip.compositionId);
+                const sceneStartSec = resolveCompositionSceneStartSec(ctrl.compositions, clip.compositionId);
                 const anchor = buildSpatiotemporalCommentAnchor({
                   xRatio: 0.5,
                   yRatio: 0.5,
                   compositionId: clip.compositionId,
+                  ...(targetComp && !targetComp.isRoot ? { compositionSrc: targetComp.filePath } : {}),
                   clip,
-                  currentTimeSec: clip.startSec,
+                  currentTimeSec: sceneStartSec + clip.startSec,
+                  sceneStartSec,
                 });
                 await ctrl.runGuarded(() => onCreateItemComment(anchor, noteBody));
                 ctrl.setDrawerTab('notes');
@@ -386,12 +399,17 @@ export const MotionWorkbench: React.FC<CustomWorkbenchProps> = (props) => {
                 }}
                 onSeek={ctrl.setCurrentTimeSec}
                 onAddNoteAtPlayhead={async (body, clip) => {
+                  const compId = clip?.compositionId ?? ctrl.activeComposition?.compositionId ?? 'root';
+                  const targetComp = ctrl.compositions.find((c) => c.compositionId === compId);
+                  const sceneStartSec = resolveCompositionSceneStartSec(ctrl.compositions, compId);
                   const anchor = buildSpatiotemporalCommentAnchor({
                     xRatio: 0.5,
                     yRatio: 0.5,
-                    compositionId: ctrl.activeComposition?.compositionId ?? 'root',
+                    compositionId: compId,
+                    ...(targetComp && !targetComp.isRoot ? { compositionSrc: targetComp.filePath } : {}),
                     clip,
                     currentTimeSec: ctrl.currentTimeSec,
+                    sceneStartSec,
                   });
                   await ctrl.runGuarded(() => onCreateItemComment(anchor, body));
                 }}
