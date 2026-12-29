@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
+  ensureVibitHomeMigrated,
   extractEditModeDefaults,
   extractStyleOverridesFromHtml,
   getArtifactCommentsPath,
@@ -2523,7 +2524,7 @@ export interface AcquireDaemonLockOptions {
 }
 
 /**
- * Acquire an exclusive cross-process startup lock (`~/.antielement-design/daemon.lock`)
+ * Acquire an exclusive cross-process startup lock (`~/.vibit/daemon.lock`)
  * so concurrent Electron / CLI launches serialize their probe-and-bind handshake instead
  * of binding two ports and overwriting `daemon.json`.
  */
@@ -2531,6 +2532,7 @@ export async function acquireDaemonStartupLock(
   homeDir?: string,
   options: AcquireDaemonLockOptions = {},
 ): Promise<() => Promise<void>> {
+  await ensureVibitHomeMigrated({ overrideHome: homeDir });
   await ensureGlobalDirs(homeDir);
   const lockPath = getDaemonLockPath(homeDir);
   const timeoutMs = Math.max(200, options.timeoutMs ?? 5_000);

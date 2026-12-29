@@ -22,8 +22,10 @@ import {
   APP_VERSION,
   DAEMON_PROTOCOL_VERSION,
   DEFAULT_DAEMON_PORT,
+  ensureVibitHomeMigrated,
   getDaemonInfoPath,
   getGlobalHomeDir,
+  getLegacyGlobalHomeDir,
   getSharedRuntimeDir,
   isNewerVersion,
   type AiHostConnectionState,
@@ -246,7 +248,7 @@ async function prepareBrowserExtensionDir(): Promise<{
     return { ok: false, error: 'Bundled browser extension files were not found.' };
   }
 
-  const rootDir = path.join(os.homedir(), '.antielement-design');
+  const rootDir = getGlobalHomeDir();
   const targetDir = path.join(rootDir, 'browser-extension');
   await fs.mkdir(rootDir, { recursive: true });
 
@@ -382,6 +384,7 @@ async function probeAllHostsStatus(
       resolvedInstallPath,
       pluginSourcePath,
       getSharedRuntimeDir(),
+      path.join(getLegacyGlobalHomeDir(), 'runtime'),
     ].filter((dir): dir is string => Boolean(dir));
     const byHost = await probeRunningMcpProcessesByHost({
       candidateDirs,
@@ -1575,6 +1578,10 @@ void app.whenReady().then(async () => {
   if (!gotSingleInstanceLock) {
     return;
   }
+  const migrationResult = await ensureVibitHomeMigrated().catch((err) => {
+    console.error('[vibit] failed to migrate global home to ~/.vibit:', err);
+    return null;
+  });
   nativeTheme.themeSource = 'light';
   const devIconPath = !app.isPackaged ? await resolveDevIconPath() : null;
   cachedDevIconPath = devIconPath;
@@ -1732,6 +1739,24 @@ void app.whenReady().then(async () => {
   });
 
   startDaemonDiscoveryWatcher();
+  if (
+    migrationResult &&
+    (migrationResult.action === 'migrated-legacy' ||
+      migrationResult.action === 'recovered-interrupted')
+  ) {
+    void (async () => {
+      const sourcePath = await resolvePluginSourcePath();
+      if (!sourcePath) {
+        return;
+      }
+      const bundledVersion = (await readPluginManifestVersion(sourcePath)) ?? APP_VERSION;
+      await prepareCodexMarketplaceFiles({
+        sourcePath,
+        version: bundledVersion,
+        packagedExecPath: app.isPackaged ? process.execPath : null,
+      }).catch(() => {});
+    })();
+  }
   void maybeAutoSyncOutdatedPlugins();
   void ensureDaemonRunning();
   createMainWindow(devIconPath);

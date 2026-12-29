@@ -184,8 +184,8 @@ export const AiHostsSetupDialog: React.FC<AiHostsSetupDialogProps> = ({
     const marketplacePath =
       codexStatus?.marketplacePath ??
       (isWin
-        ? '%USERPROFILE%\\.antielement-design\\codex-marketplace'
-        : '~/.antielement-design/codex-marketplace');
+        ? '%USERPROFILE%\\.vibit\\codex-marketplace'
+        : '~/.vibit/codex-marketplace');
     const pluginId = codexStatus?.pluginId ?? 'antielement-design@antielement-design';
     return `codex plugin marketplace add "${marketplacePath}" && codex plugin add ${pluginId}`;
   }, [codexStatus?.marketplacePath, codexStatus?.pluginId]);

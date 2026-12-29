@@ -4,20 +4,55 @@
  * Useful when calling live-page capture, outline inspection, project updates,
  * or element patching from scripts or sessions where MCP tools have not yet refreshed.
  */
+import { realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-function getDaemonInfoPath() {
-  const homeDir =
-    process.env.ANTIELEMENT_HOME ||
-    process.env.ANTIELEMENT_DESIGN_HOME ||
-    path.join(os.homedir(), '.antielement-design');
-  return path.join(homeDir, 'daemon.json');
+async function fileExists(targetPath) {
+  try {
+    await fs.access(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
-async function getDaemonBaseUrl() {
-  const infoPath = getDaemonInfoPath();
+export async function resolveDaemonInfoPath(options = {}) {
+  const env = options.env ?? process.env;
+  const userHome =
+    options.userHomeDir && String(options.userHomeDir).trim().length > 0
+      ? path.resolve(String(options.userHomeDir))
+      : os.homedir();
+
+  const vibitEnv = env.VIBIT_HOME && String(env.VIBIT_HOME).trim();
+  if (vibitEnv) {
+    return path.join(path.resolve(vibitEnv), 'daemon.json');
+  }
+
+  const legacyEnv =
+    (env.ANTIELEMENT_HOME && String(env.ANTIELEMENT_HOME).trim()) ||
+    (env.ANTIELEMENT_DESIGN_HOME && String(env.ANTIELEMENT_DESIGN_HOME).trim());
+  if (legacyEnv) {
+    return path.join(path.resolve(legacyEnv), 'daemon.json');
+  }
+
+  const vibitDaemonJson = path.join(userHome, '.vibit', 'daemon.json');
+  if (await fileExists(vibitDaemonJson)) {
+    return vibitDaemonJson;
+  }
+
+  const legacyDaemonJson = path.join(userHome, '.antielement-design', 'daemon.json');
+  if (await fileExists(legacyDaemonJson)) {
+    return legacyDaemonJson;
+  }
+
+  return vibitDaemonJson;
+}
+
+async function getDaemonBaseUrl(options = {}) {
+  const infoPath = await resolveDaemonInfoPath(options);
   let raw;
   try {
     raw = await fs.readFile(infoPath, 'utf8');
@@ -105,7 +140,7 @@ async function main() {
   const [command, ...rest] = process.argv.slice(2);
   const { flags } = parseFlags(rest);
 
-  if (!command || command === 'help' || flags.help) {
+  if (!command || command === 'help' || command === '--help' || command === '-h' || flags.help) {
     console.log(
       [
         'Usage: node studio-cli.mjs <command> [options]',
@@ -243,7 +278,21 @@ async function main() {
   throw new Error(`Unknown command "${command}". Run with --help to see available commands.`);
 }
 
-main().catch((err) => {
-  console.error(err instanceof Error ? err.message : String(err));
-  process.exit(1);
-});
+function isMainModule() {
+  const entryArg = process.argv[1];
+  if (!entryArg) {
+    return false;
+  }
+  try {
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(path.resolve(entryArg));
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) {
+  main().catch((err) => {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  });
+}

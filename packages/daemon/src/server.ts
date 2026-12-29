@@ -15,6 +15,7 @@ import {
   BUILTIN_CURATED_FONTS,
   DAEMON_PROTOCOL_VERSION,
   DEFAULT_DAEMON_PORT_FALLBACK_COUNT,
+  ensureVibitHomeMigrated,
   isNewerVersion,
   SUPPORTED_LOCALES,
   type ActiveStudioContext,
@@ -879,6 +880,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
   const startedAtMs = Date.now();
   const sessionToken = crypto.randomBytes(24).toString('hex');
 
+  await ensureVibitHomeMigrated({ overrideHome: homeDir });
   await ensureGlobalDirs(homeDir);
 
   let info: DaemonInfo | null = null;

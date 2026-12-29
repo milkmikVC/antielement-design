@@ -95,7 +95,12 @@ describe('antigravityProbe', () => {
     expect(winResult).toEqual({ running: true, pid: 8888 });
   });
 
-  it('separates running Antigravity and Codex MCP server processes by host', async () => {
+  it('separates running Antigravity and Codex MCP server processes by host across both .vibit and legacy .antielement-design runtimes', async () => {
+    expect(
+      inferMcpCommandHost(
+        '/usr/local/bin/node /Users/kirei/.vibit/runtime/mcp-server/dist/index.mjs --client codex',
+      ),
+    ).toBe('codex');
     expect(
       inferMcpCommandHost(
         '/usr/local/bin/node /Users/kirei/.antielement-design/runtime/mcp-server/dist/index.mjs --client codex',
@@ -106,6 +111,20 @@ describe('antigravityProbe', () => {
         '/usr/local/bin/node /Users/kirei/.gemini/config/plugins/antielement-design/mcp-server/dist/index.mjs',
       ),
     ).toBe('antigravity');
+    expect(
+      isAntielementMcpCommandLine(
+        '/usr/local/bin/node /Users/kirei/.vibit/runtime/mcp-server/dist/index.mjs --client codex',
+        [],
+        'darwin',
+      ),
+    ).toBe(true);
+    expect(
+      isAntielementMcpCommandLine(
+        '/usr/local/bin/node /Users/kirei/.antielement-design/runtime/mcp-server/dist/index.mjs --client codex',
+        [],
+        'darwin',
+      ),
+    ).toBe(true);
 
     const byHost = await probeRunningMcpProcessesByHost({
       platform: 'darwin',

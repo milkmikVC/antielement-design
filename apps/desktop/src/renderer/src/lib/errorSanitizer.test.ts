@@ -5,6 +5,7 @@ describe('sanitizeErrorForUser', () => {
   const sensitiveInputs = [
     new Error('connect ECONNREFUSED 127.0.0.1:47821 at TCPConnectWrap.afterConnect (/Users/kirei/app.ts:42:10)'),
     new Error('ENOENT: no such file or directory, open \'/Users/kirei/.antielement-design/projects/nora/index.html\''),
+    new Error('ENOENT: no such file or directory, open \'/Users/kirei/.vibit/projects/nora/index.html\''),
     new Error('Error: Timed out after 25000ms during Page.captureScreenshot at exporter.ts:285'),
     new Error('EACCES: permission denied, write C:\\Users\\secret\\out.pdf'),
     'TypeError: Cannot read properties of undefined (reading \'html\') in bundleHydrate',
@@ -37,7 +38,7 @@ describe('sanitizeErrorForUser', () => {
 
         expect(result.title.length).toBeGreaterThan(0);
         expect(result.message.length).toBeGreaterThan(0);
-        expect(combined).not.toMatch(/\/Users\/|C:\\|127\.0\.0\.1|47821|\.antielement-design/i);
+        expect(combined).not.toMatch(/\/Users\/|C:\\|127\.0\.0\.1|47821|\.antielement-design|\.vibit/i);
         expect(combined).not.toMatch(/\b(ENOENT|EACCES|ECONNREFUSED|TypeError|exporter\.ts|captureScreenshot|bundleHydrate)\b/);
       }
     }
@@ -60,7 +61,7 @@ describe('sanitizeErrorForUser', () => {
 
         expect(result.title.length).toBeGreaterThan(0);
         expect(result.message.length).toBeGreaterThan(0);
-        expect(combined).not.toMatch(/\/Users\/|C:\\|127\.0\.0\.1|47821|\.antielement-design/i);
+        expect(combined).not.toMatch(/\/Users\/|C:\\|127\.0\.0\.1|47821|\.antielement-design|\.vibit/i);
         expect(combined).not.toMatch(/\b(ENOENT|EACCES|ECONNREFUSED|TypeError|exporter\.ts|captureScreenshot|bundleHydrate)\b/);
       }
     }

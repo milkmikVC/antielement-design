@@ -144,7 +144,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     {
       title: 'List Design Projects',
       description:
-        'List all design projects stored under ~/.antielement-design/projects/ via the local Daemon. Pass optional workspacePath (your current repo or Git worktree path) to automatically match the linked project across the main repo and any sibling Git worktrees.',
+        'List all design projects stored under ~/.vibit/projects/ via the local Daemon. Pass optional workspacePath (your current repo or Git worktree path) to automatically match the linked project across the main repo and any sibling Git worktrees.',
       inputSchema: {
         workspacePath: z
           .string()
@@ -164,7 +164,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
             : '';
         return toolSuccess(
           (projects.length === 0
-            ? 'No design projects found under ~/.antielement-design/projects/.'
+            ? 'No design projects found under ~/.vibit/projects/.'
             : `Found ${projects.length} design project(s): ${projects.map((p) => p.id).join(', ')}.`) +
             matchSuffix,
           { projects, ...(workspacePath ? { workspaceMatch } : {}) },
@@ -177,7 +177,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     {
       title: 'Create Design Project',
       description:
-        'Initialize a new design project under ~/.antielement-design/projects/<id>/ with DESIGN.md and optional workspacePath.',
+        'Initialize a new design project under ~/.vibit/projects/<id>/ with DESIGN.md and optional workspacePath.',
       inputSchema: {
         id: z.string().min(1).describe('Alphanumeric/hyphen/underscore project ID'),
         name: z.string().min(1).describe('Human-readable project name'),

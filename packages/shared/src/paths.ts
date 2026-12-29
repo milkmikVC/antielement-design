@@ -1,6 +1,22 @@
-import type { TypedArtifactKind } from './types.js';
 import os from 'node:os';
 import path from 'node:path';
+import type { TypedArtifactKind } from './types.js';
+import {
+  LEGACY_ANTIELEMENT_HOME_DIRNAME,
+  VIBIT_HOME_DIRNAME,
+  VIBIT_MIGRATION_LOCK_FILENAME,
+} from './vibitHomeMigration.js';
+
+export {
+  ensureVibitHomeMigrated,
+  LEGACY_ANTIELEMENT_HOME_DIRNAME,
+  VIBIT_HOME_DIRNAME,
+  VIBIT_MIGRATING_MARKER,
+  VIBIT_MIGRATION_LOCK_FILENAME,
+  type EnsureVibitHomeMigratedOptions,
+  type VibitHomeMigrationAction,
+  type VibitHomeMigrationResult,
+} from './vibitHomeMigration.js';
 
 export const DEFAULT_DAEMON_PORT = 47821;
 export const DEFAULT_DAEMON_PORT_FALLBACK_COUNT = 20;
@@ -25,17 +41,47 @@ export function assertSafeId(id: string, label = 'id'): void {
 }
 
 /**
- * Returns the global vibit data directory (~/.antielement-design by default).
+ * Returns the global vibit data directory (~/.vibit by default).
+ * Priority: `overrideHome` -> `process.env.VIBIT_HOME` -> `process.env.ANTIELEMENT_HOME` -> `~/.vibit`.
  */
 export function getGlobalHomeDir(overrideHome?: string): string {
-  if (overrideHome) {
+  if (overrideHome && overrideHome.trim().length > 0) {
     return path.resolve(overrideHome);
   }
-  const envHome = process.env.ANTIELEMENT_HOME;
-  if (envHome && envHome.trim().length > 0) {
-    return path.resolve(envHome);
+  const vibitEnv = process.env.VIBIT_HOME;
+  if (vibitEnv && vibitEnv.trim().length > 0) {
+    return path.resolve(vibitEnv.trim());
   }
-  return path.join(os.homedir(), '.antielement-design');
+  const legacyEnv = process.env.ANTIELEMENT_HOME;
+  if (legacyEnv && legacyEnv.trim().length > 0) {
+    return path.resolve(legacyEnv.trim());
+  }
+  return path.join(os.homedir(), VIBIT_HOME_DIRNAME);
+}
+
+/**
+ * Returns the legacy pre-v0.4 global data directory (~/.antielement-design).
+ */
+export function getLegacyGlobalHomeDir(userHomeDir?: string): string {
+  const base =
+    userHomeDir && userHomeDir.trim().length > 0 ? path.resolve(userHomeDir) : os.homedir();
+  return path.join(base, LEGACY_ANTIELEMENT_HOME_DIRNAME);
+}
+
+/**
+ * Returns the sibling cross-process migration lock path (<homedir>/.vibit.migration.lock).
+ */
+export function getVibitMigrationLockPath(userHomeDir?: string): string {
+  const base =
+    userHomeDir && userHomeDir.trim().length > 0 ? path.resolve(userHomeDir) : os.homedir();
+  return path.join(base, VIBIT_MIGRATION_LOCK_FILENAME);
+}
+
+/**
+ * Returns the managed Motion video toolchains directory (~/.vibit/toolchains/motion).
+ */
+export function getMotionToolchainsDir(homeDir?: string): string {
+  return path.join(getGlobalHomeDir(homeDir), 'toolchains', 'motion');
 }
 
 /**
@@ -46,7 +92,7 @@ export function getDaemonInfoPath(homeDir?: string): string {
 }
 
 /**
- * Returns the path to the private control secret file (~/.antielement-design/daemon-control.json, mode 0600)
+ * Returns the path to the private control secret file (~/.vibit/daemon-control.json, mode 0600)
  * kept strictly separate from public `daemon.json` discovery metadata.
  */
 export function getDaemonControlPath(homeDir?: string): string {
@@ -54,7 +100,7 @@ export function getDaemonControlPath(homeDir?: string): string {
 }
 
 /**
- * Returns the path to the exclusive startup lock file (~/.antielement-design/daemon.lock)
+ * Returns the path to the exclusive startup lock file (~/.vibit/daemon.lock)
  * used to prevent split-brain concurrent Daemon launches.
  */
 export function getDaemonLockPath(homeDir?: string): string {
@@ -62,21 +108,21 @@ export function getDaemonLockPath(homeDir?: string): string {
 }
 
 /**
- * Returns the path to global Studio settings (settings.json) under ~/.antielement-design.
+ * Returns the path to global Studio settings (settings.json) under ~/.vibit.
  */
 export function getStudioSettingsPath(homeDir?: string): string {
   return path.join(getGlobalHomeDir(homeDir), 'settings.json');
 }
 
 /**
- * Returns the host-agnostic shared MCP runtime directory (~/.antielement-design/runtime).
+ * Returns the host-agnostic shared MCP runtime directory (~/.vibit/runtime).
  */
 export function getSharedRuntimeDir(homeDir?: string): string {
   return path.join(getGlobalHomeDir(homeDir), 'runtime');
 }
 
 /**
- * Returns the local Codex plugin marketplace root (~/.antielement-design/codex-marketplace).
+ * Returns the local Codex plugin marketplace root (~/.vibit/codex-marketplace).
  */
 export function getCodexMarketplaceDir(homeDir?: string): string {
   return path.join(getGlobalHomeDir(homeDir), 'codex-marketplace');

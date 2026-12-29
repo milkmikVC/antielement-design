@@ -2,7 +2,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DAEMON_PROTOCOL_VERSION, DEFAULT_DAEMON_PORT } from '@antielement/shared';
+import {
+  DAEMON_PROTOCOL_VERSION,
+  DEFAULT_DAEMON_PORT,
+  ensureVibitHomeMigrated,
+} from '@antielement/shared';
 import {
   DAEMON_VERSION,
   isAntielementDaemonHealthPayload,
@@ -118,6 +122,7 @@ async function probeExistingDaemon(): Promise<ExistingDaemonProbe> {
 }
 
 if (isMainModule()) {
+  await ensureVibitHomeMigrated();
   const releaseLock = await acquireDaemonStartupLock();
   let daemon: Awaited<ReturnType<typeof startDaemon>> | null = null;
   try {
