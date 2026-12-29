@@ -1,8 +1,8 @@
 # 发布与部署指南（Release & Deployment）
 
 > Status: Current
-> Last reviewed: 2026-12-24
-> Applies to: Dual-platform CI/CD (`ci.yml` + `release.yml`), macOS & Windows packaging, GitHub Release publishing, and in-app update artifact requirements.
+> Last reviewed: 2026-12-29
+> Applies to: Dual-platform CI/CD (`ci.yml` + `release.yml`), macOS & Windows packaging (including externalized `Resources/motion-engine`), GitHub Release publishing, and in-app update artifact requirements.
 
 ## 1. 日常开发 CI 与发版流程
 
@@ -53,6 +53,14 @@ pnpm --filter @antielement/desktop dist:mac
 | `*.dmg` | macOS 首次安装（拖拽 `vibit.app` 到 `Applications`） | **必须** |
 | `*.zip` | macOS 应用内更新器（自动下载、校验并替换 `.app`） | **必须** |
 | `checksums.sha256` | 由 `scripts/generate-checksums.mjs` 生成的 macOS `.dmg` / `.zip` SHA-256 校验清单 | **必须** |
+
+### 2.1 外部化 `Resources/motion-engine` 打包与体积说明
+
+`dist:mac`、`dist:mac:dir`、`dist:win` 与 `dist:win:dir` 均已自动串联 `pnpm run motion:materialize`（执行 [`scripts/materialize-motion-engine.mjs`](../../scripts/materialize-motion-engine.mjs)）：
+
+- **外部化部署原因**：`@hyperframes/producer@0.10.81` 运行时需从同级磁盘目录加载 `hyperframe.manifest.json`、`hyperframe.runtime.iife.js` 及 4 个 `worker_threads` 脚本（`compileWorker.js`、`hyperframeLintWorker.js`、`healthWorkerThread.js`、`shaderTransitionWorker.js`），因此不可拍扁进 `app.asar`。脚本通过 `pnpm --filter @antielement/motion-engine deploy --prod --legacy packages/motion-engine/.deploy-runtime` 物化生产依赖，自动裁剪非运行期 `.d.ts` / `.map` / `__test_utils__`，随附 [`THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md)，并在校验全部 6 个伴生文件后由 `apps/desktop/electron-builder.yml` 的 `extraResources` 打包进 `Contents/Resources/motion-engine`（macOS）或 `resources/motion-engine`（Windows）。
+- **跨平台原生依赖注意事项**：`motion-engine` 传递依赖平台原生二进制（`@img/sharp-libvips-<os>-<arch>` 与 `@esbuild/<os>-<arch>`），因此 **macOS 与 Windows 安装包必须各自在对应目标操作系统与架构上执行 `motion:materialize`**，严禁跨平台直接复用 `.deploy-runtime/` 目录（该目录已加入 `.gitignore`）。
+- **实测体积与 Tier B 按需隔离**：`darwin-arm64` 下裁剪后的 `Resources/motion-engine` 实测为 `4,838` 个文件、`91.21 MiB` 逻辑体积（较未裁剪省去 `34.79 MiB`），安装包压缩体积增量约 `28.2 MiB`（`.tar.gz`）/ `33.4 MiB`（`.zip`）。重度无头浏览器与 FFmpeg（Tier B）**不打入桌面安装包（`0 B` 预捆绑）**，仅在用户首次导出视频或运行无头视觉巡检时按需下载至 `~/.vibit/toolchains/motion/` 并强制执行 SHA-256 摘要校验。
 
 ## 3. 打包 Windows 发布产物（`.exe`）
 

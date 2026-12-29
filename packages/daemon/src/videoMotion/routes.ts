@@ -5,10 +5,15 @@ import {
   type AiHostId,
   type DaemonWsEvent,
 } from '@antielement/shared';
-import { readManifestOrThrow, StoreError } from '../store/shared.js';
+import {
+  readArtifactComments,
+  readManifestOrThrow,
+  StoreError,
+} from '../store/shared.js';
 import type { MotionEngineDriver } from './engineDriver.js';
 import { MotionServiceError } from './errors.js';
 import { resolveMotionCommentAnchor } from './index.js';
+import { enrichCommentsWithMotionAnchors } from './motionCommentsEnricher.js';
 import {
   serveHyperframesRuntimeScript,
   serveMotionArtifactPreviewFile,
@@ -88,6 +93,35 @@ function sendMotionError(
     return true;
   }
   return false;
+}
+
+async function broadcastReanchoredMotionCommentsIfAny(params: {
+  projectId: string;
+  artifactId: string;
+  homeDir?: string;
+  broadcast: (event: DaemonWsEvent) => void;
+}): Promise<void> {
+  const rawComments = await readArtifactComments(
+    params.projectId,
+    params.artifactId,
+    params.homeDir,
+  ).catch(() => []);
+  if (rawComments.length === 0) {
+    return;
+  }
+  const enriched = await enrichCommentsWithMotionAnchors({
+    projectId: params.projectId,
+    artifactId: params.artifactId,
+    comments: rawComments,
+    homeDir: params.homeDir,
+    resolveAnchorFn: resolveMotionCommentAnchor,
+  });
+  params.broadcast({
+    type: 'comments.updated',
+    projectId: params.projectId,
+    artifactId: params.artifactId,
+    comments: enriched.comments,
+  });
 }
 
 /**
@@ -220,6 +254,12 @@ export async function tryHandleVideoMotionRoute(
           ...(ctx.mutationId ? { mutationId: ctx.mutationId } : {}),
         });
         ctx.broadcast({ type: 'project.updated', projectId, manifest: result.manifest });
+        await broadcastReanchoredMotionCommentsIfAny({
+          projectId,
+          artifactId,
+          homeDir: ctx.homeDir,
+          broadcast: ctx.broadcast,
+        });
         if (ctx.isMcpRequest) {
           ctx.onMcpOperationDone?.({
             projectId,
@@ -269,6 +309,12 @@ export async function tryHandleVideoMotionRoute(
           ...(ctx.mutationId ? { mutationId: ctx.mutationId } : {}),
         });
         ctx.broadcast({ type: 'project.updated', projectId, manifest: result.manifest });
+        await broadcastReanchoredMotionCommentsIfAny({
+          projectId,
+          artifactId,
+          homeDir: ctx.homeDir,
+          broadcast: ctx.broadcast,
+        });
         if (ctx.isMcpRequest) {
           ctx.onMcpOperationDone?.({
             projectId,
@@ -387,6 +433,12 @@ export async function tryHandleVideoMotionRoute(
           ...(ctx.mutationId ? { mutationId: ctx.mutationId } : {}),
         });
         ctx.broadcast({ type: 'project.updated', projectId, manifest: outcome.manifest });
+        await broadcastReanchoredMotionCommentsIfAny({
+          projectId,
+          artifactId,
+          homeDir: ctx.homeDir,
+          broadcast: ctx.broadcast,
+        });
       }
       if (ctx.isMcpRequest) {
         ctx.onMcpOperationDone?.({

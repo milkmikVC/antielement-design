@@ -890,4 +890,75 @@ describe('Zero-FFmpeg Native Media Probe & 3-Version Render Model', () => {
     expect(dialogHtml).toContain('fixed inset-0');
     expect(dialogHtml).toContain('Download &amp; Verify Toolchain');
   });
+
+  it('parses Daemon transcript.json { cues: [{ startSec, endSec, text }] } and splits distinct overlay trackIndex lanes without horizontal overlap', () => {
+    const daemonTranscriptJson = JSON.stringify({
+      schemaVersion: 1,
+      format: 'srt',
+      updatedAt: '2026-12-29T00:00:00.000Z',
+      cues: [
+        { id: 'cue-1', startSec: 0.3, endSec: 4.1, text: 'First caption sentence' },
+        { id: 'cue-2', startSec: 4.25, endSec: 8.4, text: 'Second caption sentence' },
+      ],
+    });
+    const parsedCaptions = parseCaptionsToStudioSegments({
+      rawText: daemonTranscriptJson,
+      format: 'json',
+      width: 1920,
+      height: 1080,
+      durationSec: 12,
+    });
+    expect(parsedCaptions.segments).toHaveLength(2);
+    expect(parsedCaptions.segments[0]?.text).toBe('First caption sentence');
+    expect(parsedCaptions.segments[1]?.startSec).toBe(4.25);
+
+    const multiTrackLanes = buildMotionTimelineLanes({
+      composition: {
+        compositionId: 'root',
+        filePath: 'index.html',
+        isRoot: true,
+        width: 1920,
+        height: 1080,
+        fps: 30,
+        durationSec: 12,
+        trackCount: 4,
+        clips: [
+          {
+            clipId: 'kicker',
+            hfId: 'kicker',
+            compositionId: 'root',
+            label: 'Kicker',
+            tagName: 'div',
+            trackIndex: 2,
+            startSec: 0,
+            durationSec: 6,
+            endSec: 6,
+            editability: 'direct',
+          },
+          {
+            clipId: 'headline',
+            hfId: 'headline',
+            compositionId: 'root',
+            label: 'Headline',
+            tagName: 'h1',
+            trackIndex: 3,
+            startSec: 0,
+            durationSec: 8,
+            endSec: 8,
+            editability: 'direct',
+          },
+        ],
+      },
+      locks: { compositions: [], elements: [], tracks: [2] },
+    });
+
+    const overlayLanes = multiTrackLanes.filter((l) => l.kind === 'overlays');
+    expect(overlayLanes).toHaveLength(2);
+    expect(overlayLanes[0]?.id).toBe('lane-overlays');
+    expect(overlayLanes[0]?.trackIndex).toBe(2);
+    expect(overlayLanes[0]?.locked).toBe(true);
+    expect(overlayLanes[1]?.id).toBe('lane-overlays-3');
+    expect(overlayLanes[1]?.trackIndex).toBe(3);
+    expect(overlayLanes[1]?.locked).toBe(false);
+  });
 });

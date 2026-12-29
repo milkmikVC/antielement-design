@@ -90,17 +90,48 @@ export function buildMotionTimelineLanes(params: {
   const order: MotionTimelineLaneKind[] = ['scenes', 'video', 'overlays', 'audio'];
   const lanes: MotionTimelineLane[] = [];
   order.forEach((kind, idx) => {
-    const clips = buckets[kind].sort((a, b) => a.startSec - b.startSec);
-    if (clips.length > 0 || kind === 'scenes' || kind === 'overlays' || kind === 'audio') {
-      const representativeTrack = clips[0]?.trackIndex ?? idx;
-      lanes.push({
-        id: `lane-${kind}`,
-        kind,
-        trackIndex: representativeTrack,
-        locked: locks.tracks.includes(representativeTrack),
-        clips,
-      });
+    const clips = buckets[kind].sort(
+      (a, b) => a.trackIndex - b.trackIndex || a.startSec - b.startSec,
+    );
+    if (clips.length === 0) {
+      if (kind === 'scenes' || kind === 'overlays' || kind === 'audio') {
+        lanes.push({
+          id: `lane-${kind}`,
+          kind,
+          trackIndex: idx,
+          locked: locks.tracks.includes(idx),
+          clips: [],
+        });
+      }
+      return;
     }
+
+    // Group clips by distinct trackIndex when time ranges overlap across multiple authored tracks
+    // (preserving canonical `lane-${kind}` id for the primary track).
+    const byTrack = new Map<number, MotionClipOutline[]>();
+    for (const clip of clips) {
+      if (kind === 'scenes') {
+        const list = byTrack.get(clip.trackIndex) ?? byTrack.get(clips[0]!.trackIndex) ?? [];
+        list.push(clip);
+        byTrack.set(clips[0]!.trackIndex, list);
+      } else {
+        const list = byTrack.get(clip.trackIndex) ?? [];
+        list.push(clip);
+        byTrack.set(clip.trackIndex, list);
+      }
+    }
+
+    const trackEntries = Array.from(byTrack.entries()).sort((a, b) => a[0] - b[0]);
+    trackEntries.forEach(([trackIdx, trackClips], subIdx) => {
+      trackClips.sort((a, b) => a.startSec - b.startSec);
+      lanes.push({
+        id: subIdx === 0 ? `lane-${kind}` : `lane-${kind}-${trackIdx}`,
+        kind,
+        trackIndex: trackIdx,
+        locked: locks.tracks.includes(trackIdx),
+        clips: trackClips,
+      });
+    });
   });
   return lanes;
 }
@@ -136,32 +167,61 @@ export function parseCaptionsToStudioSegments(params: {
   let words: TranscriptWord[] = [];
   const trimmed = params.rawText.trim();
 
+  let isSentenceCues = params.format === 'srt' || params.format === 'vtt';
+
   if (params.format === 'html') {
     words = extractTranscript(trimmed);
   } else if (params.format === 'json') {
     try {
+      type RawCaptionItem = {
+        id?: string;
+        text?: string;
+        start?: number;
+        end?: number;
+        startSec?: number;
+        endSec?: number;
+      };
       const parsed = JSON.parse(trimmed) as
-        | TranscriptWord[]
+        | RawCaptionItem[]
         | {
-            words?: TranscriptWord[];
-            segments?: Array<{ id?: string; text: string; start: number; end: number }>;
+            format?: string;
+            cues?: RawCaptionItem[];
+            words?: RawCaptionItem[];
+            segments?: RawCaptionItem[];
           };
-      const list = Array.isArray(parsed)
+      const hasCuesArray = !Array.isArray(parsed) && Array.isArray(parsed.cues);
+      if (
+        hasCuesArray ||
+        (!Array.isArray(parsed) && (parsed.format === 'srt' || parsed.format === 'vtt'))
+      ) {
+        isSentenceCues = true;
+      }
+      const list: RawCaptionItem[] = Array.isArray(parsed)
         ? parsed
-        : Array.isArray(parsed.words)
-          ? parsed.words
-          : Array.isArray(parsed.segments)
-            ? parsed.segments
-            : [];
+        : Array.isArray(parsed.cues)
+          ? parsed.cues
+          : Array.isArray(parsed.words)
+            ? parsed.words
+            : Array.isArray(parsed.segments)
+              ? parsed.segments
+              : [];
       words = list
-        .filter(
-          (w) => typeof w.text === 'string' && Number.isFinite(w.start) && Number.isFinite(w.end),
-        )
-        .map((w, idx) => ({
-          id: w.id ?? `w${idx}`,
-          text: w.text.trim(),
-          start: Math.max(0, Number(w.start)),
-          end: Math.max(Number(w.start) + 0.05, Number(w.end)),
+        .map((w, idx) => {
+          const startVal = Number(w.start ?? w.startSec);
+          const endVal = Number(w.end ?? w.endSec);
+          return {
+            id: w.id ?? `w${idx}`,
+            text: typeof w.text === 'string' ? w.text.trim() : '',
+            start: startVal,
+            end: endVal,
+          };
+        })
+        .filter((w) => w.text.length > 0 && Number.isFinite(w.start) && Number.isFinite(w.end))
+        .map((w) => ({
+          id: w.id,
+          text: w.text,
+          start: Math.max(0, w.start),
+          end: Math.max(w.start + 0.05, w.end),
         }));
     } catch {
       words = [];
@@ -200,7 +260,7 @@ export function parseCaptionsToStudioSegments(params: {
     width: params.width || 1920,
     height: params.height || 1080,
     duration: Math.max(1, params.durationSec || 6),
-    wordsPerGroup: params.format === 'srt' || params.format === 'vtt' ? 1 : 5,
+    wordsPerGroup: isSentenceCues ? 1 : 5,
   });
 
   const segments: MotionCaptionSegmentItem[] = [];

@@ -75,6 +75,14 @@ export interface MotionEngineDriver {
   readonly toolchain: ManagedMotionToolchainProvider;
   inspectProject(options: MotionEngineInspectOptions): Promise<MotionInspectResult>;
   renderProject(options: MotionEngineRenderOptions): Promise<MotionEngineRenderResult>;
+  readHyperframesRuntimeIife(): Promise<string>;
+  probeMediaWithFfprobe(filePath: string, ffprobePath?: string): Promise<MotionMediaProbeResult>;
+  extractAudioWaveformPeaks(
+    filePath: string,
+    ffmpegPath?: string,
+    bucketCount?: number,
+  ): Promise<number[]>;
+  trimOrTranscodeMedia(options: TrimOrTranscodeMediaOptions): Promise<TrimOrTranscodeMediaResult>;
 }
 
 /**
@@ -97,6 +105,52 @@ export function createMotionEngineDriver(
         homeDir: options.homeDir,
         ...renderOpts,
       }),
+    readHyperframesRuntimeIife: () => readHyperframesRuntimeIife(),
+    probeMediaWithFfprobe: async (filePath, ffprobePathOverride) => {
+      const ffprobePath =
+        ffprobePathOverride ?? (await toolchain.resolveToolchainBinaries()).ffprobePath;
+      if (!ffprobePath) {
+        const err = new Error(
+          'RUNTIME_NOT_INSTALLED: Tier B Motion toolchain is missing ffprobe.',
+        );
+        (err as Error & { code?: string }).code = 'RUNTIME_NOT_INSTALLED';
+        throw err;
+      }
+      return probeMediaWithFfprobe(filePath, ffprobePath);
+    },
+    extractAudioWaveformPeaks: async (filePath, ffmpegPathOverride, bucketCount) => {
+      const ffmpegPath =
+        ffmpegPathOverride ?? (await toolchain.resolveToolchainBinaries()).ffmpegPath;
+      if (!ffmpegPath) {
+        const err = new Error(
+          'RUNTIME_NOT_INSTALLED: Tier B Motion toolchain is missing ffmpeg.',
+        );
+        (err as Error & { code?: string }).code = 'RUNTIME_NOT_INSTALLED';
+        throw err;
+      }
+      return extractAudioWaveformPeaks(filePath, ffmpegPath, bucketCount);
+    },
+    trimOrTranscodeMedia: async (trimOpts) => {
+      let ffmpegPath = trimOpts.ffmpegPath;
+      let ffprobePath = trimOpts.ffprobePath;
+      if (!ffmpegPath || !ffprobePath) {
+        const resolved = await toolchain.resolveToolchainBinaries();
+        ffmpegPath = ffmpegPath || resolved.ffmpegPath || '';
+        ffprobePath = ffprobePath ?? resolved.ffprobePath;
+      }
+      if (!ffmpegPath) {
+        const err = new Error(
+          'RUNTIME_NOT_INSTALLED: Tier B Motion toolchain is missing ffmpeg.',
+        );
+        (err as Error & { code?: string }).code = 'RUNTIME_NOT_INSTALLED';
+        throw err;
+      }
+      return trimOrTranscodeMedia({
+        ...trimOpts,
+        ffmpegPath,
+        ...(ffprobePath ? { ffprobePath } : {}),
+      });
+    },
   };
 }
 

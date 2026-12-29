@@ -1,7 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import { Icon } from '@iconify/react';
-import type { CommentItem } from '@antielement/shared';
+import type { ArtifactKind, CommentItem } from '@antielement/shared';
 import { useI18n } from '../i18n';
+import {
+  extractMotionNoteDisplay,
+  formatMotionAnchorForAiPrompt,
+} from './notesMotionFormatting';
 import { Button } from './ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
 
@@ -10,6 +14,7 @@ interface NotesDrawerProps {
   projectName: string;
   artifactId: string;
   artifactTitle: string;
+  artifactKind?: ArtifactKind;
   comments: CommentItem[];
   showOpen: boolean;
   showResolved: boolean;
@@ -23,6 +28,10 @@ interface NotesDrawerProps {
 }
 
 function formatCommentAnchorForPrompt(c: CommentItem): string {
+  const motionPrompt = formatMotionAnchorForAiPrompt(c);
+  if (motionPrompt) {
+    return motionPrompt;
+  }
   const parts: string[] = [];
   if (c.anchor.kind && c.anchor.kind !== 'element') {
     parts.push(`anchorKind="${c.anchor.kind}"`);
@@ -46,6 +55,10 @@ function formatCommentAnchorForPrompt(c: CommentItem): string {
 }
 
 function formatCommentAnchorBadge(c: CommentItem): string {
+  const motionDisplay = extractMotionNoteDisplay(c);
+  if (motionDisplay) {
+    return `${motionDisplay.timecodeLabel} ${motionDisplay.badgeTargetText}`;
+  }
   const { kind, itemKey, variantKey, label, frameId, dcId } = c.anchor;
   if ((kind && kind !== 'element') || itemKey) {
     const kindPrefix = kind === 'logo-variant' ? 'logo' : (kind ?? 'item');
@@ -62,6 +75,7 @@ export const NotesDrawer: React.FC<NotesDrawerProps> = ({
   projectName,
   artifactId,
   artifactTitle,
+  artifactKind,
   comments,
   showOpen,
   showResolved,
@@ -92,11 +106,17 @@ export const NotesDrawer: React.FC<NotesDrawerProps> = ({
       (c, idx) =>
         `${idx + 1}. [project="${projectId}" artifact="${artifactId}" ${formatCommentAnchorForPrompt(c)} commentId="${c.id}"]: ${c.body}`,
     );
-    const prompt = `${t('notes.copyPromptHeader', {
-      projectName,
-      projectId,
-      artifactId,
-    })}\n\n${lines.join('\n')}`;
+    const isMotionPrompt =
+      artifactKind === 'motion' || openComments.some((c) => Boolean(c.anchor.motion));
+    const header = t(
+      isMotionPrompt ? 'notes.copyMotionPromptHeader' : 'notes.copyPromptHeader',
+      {
+        projectName,
+        projectId,
+        artifactId,
+      },
+    );
+    const prompt = `${header}\n\n${lines.join('\n')}`;
 
     try {
       if (navigator.clipboard?.writeText) {
@@ -344,6 +364,7 @@ export const NotesDrawer: React.FC<NotesDrawerProps> = ({
               const isActive = comment.id === highlightedCommentId;
               const isResolved = comment.status === 'resolved';
               const anchorTag = formatCommentAnchorBadge(comment);
+              const motionInfo = extractMotionNoteDisplay(comment);
 
               return (
                 <div
@@ -396,6 +417,41 @@ export const NotesDrawer: React.FC<NotesDrawerProps> = ({
                       </TooltipContent>
                     </Tooltip>
                   </div>
+
+                  {motionInfo ? (
+                    <div className="mb-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10.5px] font-semibold ${
+                          motionInfo.status === 'resolved-live'
+                            ? 'border-violet-500/35 bg-violet-500/10 text-violet-700'
+                            : motionInfo.status === 'element-missing'
+                              ? 'border-amber-500/40 bg-amber-500/12 text-amber-800'
+                              : 'border-dashed border-border-strong bg-surface-elevated text-muted-foreground'
+                        }`}
+                      >
+                        {motionInfo.status}
+                      </span>
+                      {motionInfo.driftLabel ? (
+                        <span className="rounded bg-surface-elevated px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground">
+                          {t('notes.motionDriftedBadge', { drift: motionInfo.driftLabel })}
+                        </span>
+                      ) : null}
+                      {motionInfo.status === 'element-missing' &&
+                      motionInfo.targetLabelSnapshot ? (
+                        <span className="w-full truncate text-[11px] text-amber-800">
+                          {t('motion.pinMissingElement', {
+                            label: motionInfo.targetLabelSnapshot,
+                          })}
+                        </span>
+                      ) : motionInfo.status === 'scene-orphaned' ? (
+                        <span className="w-full truncate text-[11px] text-muted-foreground">
+                          {t('motion.pinSceneOrphaned', {
+                            time: motionInfo.createdTimecodeLabel,
+                          })}
+                        </span>
+                      ) : null}
+                    </div>
+                  ) : null}
 
                   <p className="whitespace-pre-wrap text-[13px] leading-relaxed text-foreground">
                     {comment.body}

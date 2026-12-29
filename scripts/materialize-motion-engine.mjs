@@ -6,7 +6,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = path.resolve(__dirname, '..');
-const DEFAULT_OUTPUT_DIR = path.join(DEFAULT_REPO_ROOT, 'out', 'Resources', 'motion-engine');
+const DEFAULT_OUTPUT_DIR = path.join(
+  DEFAULT_REPO_ROOT,
+  'packages',
+  'motion-engine',
+  '.deploy-runtime',
+);
 
 export const REQUIRED_PRODUCER_COMPANIONS = [
   'hyperframe.manifest.json',

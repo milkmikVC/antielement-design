@@ -65,11 +65,24 @@ export function useMotionWorkbenchController(props: CustomWorkbenchProps) {
     busy = false,
     highlightedCommentId,
     onNotify,
+    onRegisterSelfMutation,
   } = props;
   const { t } = useI18n();
 
   const inFlightRef = useRef(false);
-  const lastMutationIdRef = useRef<string | null>(null);
+  const selfMutationIdsRef = useRef<Set<string>>(new Set());
+  const onRegisterSelfMutationRef = useRef(onRegisterSelfMutation);
+  onRegisterSelfMutationRef.current = onRegisterSelfMutation;
+
+  const trackSelfMutationId = useCallback((mutId: string) => {
+    selfMutationIdsRef.current.add(mutId);
+    onRegisterSelfMutationRef.current?.(mutId);
+    if (typeof window !== 'undefined') {
+      window.setTimeout(() => {
+        selfMutationIdsRef.current.delete(mutId);
+      }, 30_000);
+    }
+  }, []);
 
   const apiClient = useMemo(
     () =>
@@ -78,8 +91,9 @@ export function useMotionWorkbenchController(props: CustomWorkbenchProps) {
         sessionToken: daemonSessionToken,
         projectId: project.id,
         artifactId: detail.meta.id,
+        onMutationId: trackSelfMutationId,
       }),
-    [daemonBaseUrl, daemonSessionToken, project.id, detail.meta.id],
+    [daemonBaseUrl, daemonSessionToken, project.id, detail.meta.id, trackSelfMutationId],
   );
 
   const [motionState, setMotionState] = useState<MotionArtifactStateResponse | null>(null);
@@ -221,7 +235,7 @@ export function useMotionWorkbenchController(props: CustomWorkbenchProps) {
         evt.projectId === project.id &&
         evt.artifactId === detail.meta.id
       ) {
-        if (evt.mutationId && evt.mutationId === lastMutationIdRef.current) return;
+        if (evt.mutationId && selfMutationIdsRef.current.has(evt.mutationId)) return;
         void refreshState();
       }
     });
@@ -323,7 +337,7 @@ export function useMotionWorkbenchController(props: CustomWorkbenchProps) {
     if (effectiveLocked) return;
     await runGuarded(async () => {
       const mutId = generateMotionMutationId();
-      lastMutationIdRef.current = mutId;
+      trackSelfMutationId(mutId);
       await apiClient.patchMotionComposition(
         { patches: [patch], expectedRevision: motionState?.revision, author: 'user' },
         mutId,
@@ -342,7 +356,7 @@ export function useMotionWorkbenchController(props: CustomWorkbenchProps) {
     if (!entry || effectiveLocked) return;
     await runGuarded(async () => {
       const mutId = generateMotionMutationId();
-      lastMutationIdRef.current = mutId;
+      trackSelfMutationId(mutId);
       await apiClient.patchMotionComposition(
         { patches: entry.inversePatches, expectedRevision: motionState?.revision, author: 'user' },
         mutId,
@@ -357,7 +371,7 @@ export function useMotionWorkbenchController(props: CustomWorkbenchProps) {
     if (!entry || effectiveLocked) return;
     await runGuarded(async () => {
       const mutId = generateMotionMutationId();
-      lastMutationIdRef.current = mutId;
+      trackSelfMutationId(mutId);
       await apiClient.patchMotionComposition(
         { patches: entry.forwardPatches, expectedRevision: motionState?.revision, author: 'user' },
         mutId,

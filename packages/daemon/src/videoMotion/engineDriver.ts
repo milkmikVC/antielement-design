@@ -1,7 +1,8 @@
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { getHyperframeRuntimeScript } from '@hyperframes/core/runtime-script';
 import {
   getMotionToolchainsDir,
@@ -26,6 +27,7 @@ export interface MotionEngineRenderOptions {
   projectDir: string;
   outputFilePath: string;
   compositionId?: string;
+  entryFile?: string;
   format: MotionRenderFormat;
   quality: MotionRenderQuality;
   fps: number;
@@ -55,6 +57,35 @@ export interface MotionEngineInspectOptions {
   signal?: AbortSignal;
 }
 
+export interface MotionMediaProbeInfo {
+  durationSec: number;
+  width?: number;
+  height?: number;
+  fps?: number;
+  hasVideo: boolean;
+  hasAudio: boolean;
+  videoCodec?: string;
+  audioCodec?: string;
+  sizeBytes: number;
+}
+
+export interface MotionTrimOrTranscodeOptions {
+  inputPath: string;
+  outputPath: string;
+  ffmpegPath?: string;
+  ffprobePath?: string;
+  trimStartSec?: number;
+  durationSec?: number;
+  loudnorm?: boolean;
+  signal?: AbortSignal;
+}
+
+export interface MotionTrimOrTranscodeResult {
+  outputPath: string;
+  outputBytes: number;
+  durationSec: number;
+}
+
 export interface ManagedMotionToolchainProvider {
   getStatus(): Promise<MotionToolchainStatus>;
   ensureInstalled(options?: {
@@ -64,52 +95,195 @@ export interface ManagedMotionToolchainProvider {
 }
 
 /**
- * Dependency-injected driver contract matching `@antielement/motion-engine` 1:1.
- * Allows Daemon to build & test hermetically in Stage 1 and seamlessly adopt
- * `worker-engine`'s full `ManagedToolchainManager` + Producer worker in Stage 2.
+ * Live driver contract bridging Daemon to `@antielement/motion-engine` across
+ * both monorepo workspaces and externalized `Resources/motion-engine` Electron builds.
  */
 export interface MotionEngineDriver {
   readonly toolchain: ManagedMotionToolchainProvider;
   inspectProject(options: MotionEngineInspectOptions): Promise<MotionInspectResult>;
   renderProject(options: MotionEngineRenderOptions): Promise<MotionEngineRenderResult>;
+  readHyperframesRuntimeIife?(): Promise<string>;
+  probeMediaWithFfprobe?(filePath: string, ffprobePath?: string): Promise<MotionMediaProbeInfo>;
+  extractAudioWaveformPeaks?(
+    filePath: string,
+    ffmpegPath?: string,
+    bucketCount?: number,
+  ): Promise<number[]>;
+  trimOrTranscodeMedia?(
+    options: MotionTrimOrTranscodeOptions,
+  ): Promise<MotionTrimOrTranscodeResult>;
 }
 
-let cachedRuntimeIifeFilePath: string | null | undefined;
+interface LoadedMotionEngineModule {
+  createMotionEngineDriver?: (opts?: { homeDir?: string }) => MotionEngineDriver;
+  resolveHyperframesRuntimeIifePath?: () => string;
+  readHyperframesRuntimeIife?: () => Promise<string>;
+  probeMediaWithFfprobe?: (filePath: string, ffprobePath: string) => Promise<MotionMediaProbeInfo>;
+  extractAudioWaveformPeaks?: (
+    filePath: string,
+    ffmpegPath: string,
+    bucketCount?: number,
+  ) => Promise<number[]>;
+  trimOrTranscodeMedia?: (
+    opts: MotionTrimOrTranscodeOptions & { ffmpegPath: string },
+  ) => Promise<MotionTrimOrTranscodeResult>;
+}
 
 /**
- * Resolves `hyperframe.runtime.iife.js` on disk (preferring `@hyperframes/producer` or
- * `@hyperframes/core/runtime`), falling back to `@hyperframes/core/runtime-script`'s
- * in-memory prebuilt bundle string so packaged & workspace modes both work 100%.
+ * Enumerates candidate externalized and workspace `motion-engine` directories in priority order:
+ * 1. `VIBIT_MOTION_ENGINE_DIR` explicit override;
+ * 2. Packaged Electron `path.join(process.resourcesPath, 'motion-engine')`;
+ * 3. Monorepo workspace `packages/motion-engine` relative to Daemon or `process.cwd()`.
+ */
+export function resolveMotionEngineRootCandidates(): string[] {
+  const candidates: string[] = [];
+  const envDir = process.env.VIBIT_MOTION_ENGINE_DIR?.trim();
+  if (envDir) {
+    candidates.push(path.resolve(envDir));
+  }
+
+  const procWithRes = process as NodeJS.Process & { resourcesPath?: string };
+  if (typeof procWithRes.resourcesPath === 'string' && procWithRes.resourcesPath.trim()) {
+    candidates.push(path.join(procWithRes.resourcesPath, 'motion-engine'));
+  }
+
+  try {
+    const currentDir = path.dirname(fileURLToPath(import.meta.url));
+    // From packages/daemon/{src,dist}/videoMotion -> packages/motion-engine
+    candidates.push(path.resolve(currentDir, '../../../motion-engine'));
+    // From apps/desktop/out/main -> packages/motion-engine (electron-vite dev/preview)
+    candidates.push(path.resolve(currentDir, '../../../../packages/motion-engine'));
+  } catch {
+    // Ignore non-file import.meta.url environments
+  }
+
+  candidates.push(path.resolve(process.cwd(), 'packages/motion-engine'));
+  candidates.push(path.resolve(process.cwd(), '../../packages/motion-engine'));
+
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const dir of candidates) {
+    if (!seen.has(dir)) {
+      seen.add(dir);
+      unique.push(dir);
+    }
+  }
+  return unique;
+}
+
+function findRuntimeIifeFromEngineRoot(engineRootDir: string): string | null {
+  const direct = path.join(
+    engineRootDir,
+    'node_modules',
+    '@hyperframes',
+    'producer',
+    'dist',
+    'hyperframe.runtime.iife.js',
+  );
+  if (fsSync.existsSync(direct) && fsSync.statSync(direct).isFile()) {
+    return direct;
+  }
+  const pkgJson = path.join(engineRootDir, 'package.json');
+  if (fsSync.existsSync(pkgJson)) {
+    try {
+      const req = createRequire(pkgJson);
+      const producerEntry = req.resolve('@hyperframes/producer');
+      const resolved = path.join(path.dirname(producerEntry), 'hyperframe.runtime.iife.js');
+      if (fsSync.existsSync(resolved) && fsSync.statSync(resolved).isFile()) {
+        return resolved;
+      }
+    } catch {
+      // Producer not linked under this candidate directory
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolves `hyperframe.runtime.iife.js` on disk (preferring externalized
+ * `Resources/motion-engine` or workspace `@antielement/motion-engine`'s `@hyperframes/producer`),
+ * falling back to `@hyperframes/core/runtime-script` only if disk files are absent.
  */
 export function resolveHyperframesRuntimeSource():
   | { kind: 'file'; filePath: string }
   | { kind: 'inline'; content: string } {
-  if (cachedRuntimeIifeFilePath === undefined) {
-    cachedRuntimeIifeFilePath = null;
-    const candidates: string[] = [];
-    try {
-      const producerEntry = fileURLToPath(import.meta.resolve('@hyperframes/producer'));
-      candidates.push(path.join(path.dirname(producerEntry), 'hyperframe.runtime.iife.js'));
-    } catch {
-      // @hyperframes/producer is externalized into motion-engine when not directly linked
-    }
-    try {
-      const coreRuntime = fileURLToPath(import.meta.resolve('@hyperframes/core/runtime'));
-      candidates.push(coreRuntime);
-    } catch {
-      // Fallback to inline runtime-script below
-    }
-    for (const candidate of candidates) {
-      if (fsSync.existsSync(candidate) && fsSync.statSync(candidate).isFile()) {
-        cachedRuntimeIifeFilePath = candidate;
-        break;
-      }
+  for (const engineRoot of resolveMotionEngineRootCandidates()) {
+    const found = findRuntimeIifeFromEngineRoot(engineRoot);
+    if (found) {
+      return { kind: 'file', filePath: found };
     }
   }
-  if (cachedRuntimeIifeFilePath && fsSync.existsSync(cachedRuntimeIifeFilePath)) {
-    return { kind: 'file', filePath: cachedRuntimeIifeFilePath };
+
+  const localCandidates: string[] = [];
+  try {
+    const producerEntry = fileURLToPath(import.meta.resolve('@hyperframes/producer'));
+    localCandidates.push(path.join(path.dirname(producerEntry), 'hyperframe.runtime.iife.js'));
+  } catch {
+    // @hyperframes/producer lives in motion-engine
+  }
+  try {
+    const coreRuntime = fileURLToPath(import.meta.resolve('@hyperframes/core/runtime'));
+    localCandidates.push(coreRuntime);
+  } catch {
+    // Fallback to inline runtime-script below
+  }
+  for (const candidate of localCandidates) {
+    if (fsSync.existsSync(candidate) && fsSync.statSync(candidate).isFile()) {
+      return { kind: 'file', filePath: candidate };
+    }
   }
   return { kind: 'inline', content: getHyperframeRuntimeScript() };
+}
+
+let cachedEngineModulePromise: {
+  cacheKey: string;
+  promise: Promise<LoadedMotionEngineModule | null>;
+} | null = null;
+
+export async function loadMotionEngineModule(): Promise<LoadedMotionEngineModule | null> {
+  const cacheKey = process.env.VIBIT_MOTION_ENGINE_DIR?.trim() ?? '__default__';
+  if (cachedEngineModulePromise && cachedEngineModulePromise.cacheKey === cacheKey) {
+    return cachedEngineModulePromise.promise;
+  }
+
+  const loadPromise = (async (): Promise<LoadedMotionEngineModule | null> => {
+    for (const engineRoot of resolveMotionEngineRootCandidates()) {
+      const distEntry = path.join(engineRoot, 'dist', 'index.js');
+      const srcEntry = path.join(engineRoot, 'src', 'index.ts');
+      const entryToImport = fsSync.existsSync(distEntry)
+        ? distEntry
+        : fsSync.existsSync(srcEntry)
+          ? srcEntry
+          : null;
+      if (!entryToImport) {
+        continue;
+      }
+      try {
+        const mod = (await import(
+          /* @vite-ignore */ pathToFileURL(entryToImport).href
+        )) as LoadedMotionEngineModule;
+        if (typeof mod.createMotionEngineDriver === 'function') {
+          return mod;
+        }
+      } catch {
+        // Try next candidate if e.g. uncompiled .ts cannot be loaded in plain Node
+      }
+    }
+
+    try {
+      const bareSpecifier = ['@antielement', 'motion-engine'].join('/');
+      const mod = (await import(/* @vite-ignore */ bareSpecifier)) as LoadedMotionEngineModule;
+      if (typeof mod.createMotionEngineDriver === 'function') {
+        return mod;
+      }
+    } catch {
+      // Externalized motion-engine unavailable
+    }
+    return null;
+  })();
+
+  cachedEngineModulePromise = { cacheKey, promise: loadPromise };
+  return loadPromise;
 }
 
 async function probeBinaryComponent(
@@ -134,39 +308,27 @@ async function probeBinaryComponent(
   return { installed: false };
 }
 
-async function tryLoadWorkspaceMotionEngineDriver(
-  homeDir?: string,
-): Promise<MotionEngineDriver | null> {
-  try {
-    const specifier = '@antielement/motion-engine';
-    const mod = (await import(specifier)) as Record<string, unknown>;
-    if (typeof mod.createMotionEngineDriver === 'function') {
-      return (mod.createMotionEngineDriver as (opts?: { homeDir?: string }) => MotionEngineDriver)({
-        homeDir,
-      });
-    }
-  } catch {
-    // Not linked into daemon package during Stage 1 isolated workspace execution
-  }
-  return null;
-}
-
 /**
- * Default fallback `MotionEngineDriver` used when no custom driver is injected into `startDaemon`.
- * Probes managed `~/.vibit/toolchains/motion` / explicit `VIBIT_*` env overrides and delegates to
- * `@antielement/motion-engine` automatically if `createMotionEngineDriver` is present.
+ * Default production `MotionEngineDriver` used by `startDaemon`.
+ * Dynamically binds to `@antielement/motion-engine` from either packaged Electron
+ * `path.join(process.resourcesPath, 'motion-engine')` or the workspace package,
+ * exposing `ManagedToolchainManager`, `renderProject`, `inspectProject`,
+ * `readHyperframesRuntimeIife`, `probeMediaWithFfprobe`, `extractAudioWaveformPeaks`,
+ * and `trimOrTranscodeMedia` with zero stub gaps.
  */
 export function createDefaultMotionEngineDriver(options?: {
   homeDir?: string;
 }): MotionEngineDriver {
   const homeDir = options?.homeDir;
-  let dynamicDriverPromise: Promise<MotionEngineDriver | null> | null = null;
+  let liveDriverPromise: Promise<MotionEngineDriver | null> | null = null;
 
-  const getDynamicDriver = (): Promise<MotionEngineDriver | null> => {
-    if (!dynamicDriverPromise) {
-      dynamicDriverPromise = tryLoadWorkspaceMotionEngineDriver(homeDir);
+  const getLiveDriver = (): Promise<MotionEngineDriver | null> => {
+    if (!liveDriverPromise) {
+      liveDriverPromise = loadMotionEngineModule().then((mod) =>
+        mod?.createMotionEngineDriver ? mod.createMotionEngineDriver({ homeDir }) : null,
+      );
     }
-    return dynamicDriverPromise;
+    return liveDriverPromise;
   };
 
   const buildFallbackStatus = async (): Promise<MotionToolchainStatus> => {
@@ -193,16 +355,16 @@ export function createDefaultMotionEngineDriver(options?: {
   return {
     toolchain: {
       async getStatus(): Promise<MotionToolchainStatus> {
-        const dynamic = await getDynamicDriver();
-        if (dynamic) {
-          return dynamic.toolchain.getStatus();
+        const live = await getLiveDriver();
+        if (live) {
+          return live.toolchain.getStatus();
         }
         return buildFallbackStatus();
       },
       async ensureInstalled(installOpts): Promise<MotionToolchainStatus> {
-        const dynamic = await getDynamicDriver();
-        if (dynamic) {
-          return dynamic.toolchain.ensureInstalled(installOpts);
+        const live = await getLiveDriver();
+        if (live) {
+          return live.toolchain.ensureInstalled(installOpts);
         }
         const current = await buildFallbackStatus();
         if (current.tierBReady) {
@@ -213,31 +375,55 @@ export function createDefaultMotionEngineDriver(options?: {
           ...current,
           state: 'error',
           error:
-            'Managed Tier B motion toolchain installer is not configured in fallback mode. Set VIBIT_FFMPEG_PATH, VIBIT_FFPROBE_PATH, and VIBIT_CHROME_PATH or connect @antielement/motion-engine.',
+            'Managed Tier B motion toolchain installer is unavailable because motion-engine could not be loaded.',
           checkedAt: new Date().toISOString(),
         };
       },
     },
     async inspectProject(inspectOpts): Promise<MotionInspectResult> {
-      const dynamic = await getDynamicDriver();
-      if (dynamic) {
-        return dynamic.inspectProject(inspectOpts);
+      const live = await getLiveDriver();
+      if (live) {
+        return live.inspectProject(inspectOpts);
       }
-      return {
-        ok: true,
-        revision: 1,
-        issues: [],
-        editabilitySummary: {
-          directCount: 0,
-          splittableCount: 0,
-          scriptBoundCount: 0,
-        },
-      };
+      const status = await buildFallbackStatus();
+      throw createRuntimeNotInstalledError(status);
     },
     async renderProject(renderOpts): Promise<MotionEngineRenderResult> {
-      const dynamic = await getDynamicDriver();
-      if (dynamic) {
-        return dynamic.renderProject(renderOpts);
+      const live = await getLiveDriver();
+      if (live) {
+        return live.renderProject(renderOpts);
+      }
+      const status = await buildFallbackStatus();
+      throw createRuntimeNotInstalledError(status);
+    },
+    async readHyperframesRuntimeIife(): Promise<string> {
+      const live = await getLiveDriver();
+      if (live?.readHyperframesRuntimeIife) {
+        return live.readHyperframesRuntimeIife();
+      }
+      const src = resolveHyperframesRuntimeSource();
+      return src.kind === 'file' ? fs.readFile(src.filePath, 'utf8') : src.content;
+    },
+    async probeMediaWithFfprobe(filePath, ffprobePath): Promise<MotionMediaProbeInfo> {
+      const live = await getLiveDriver();
+      if (live?.probeMediaWithFfprobe) {
+        return live.probeMediaWithFfprobe(filePath, ffprobePath);
+      }
+      const status = await buildFallbackStatus();
+      throw createRuntimeNotInstalledError(status);
+    },
+    async extractAudioWaveformPeaks(filePath, ffmpegPath, bucketCount): Promise<number[]> {
+      const live = await getLiveDriver();
+      if (live?.extractAudioWaveformPeaks) {
+        return live.extractAudioWaveformPeaks(filePath, ffmpegPath, bucketCount);
+      }
+      const status = await buildFallbackStatus();
+      throw createRuntimeNotInstalledError(status);
+    },
+    async trimOrTranscodeMedia(trimOpts): Promise<MotionTrimOrTranscodeResult> {
+      const live = await getLiveDriver();
+      if (live?.trimOrTranscodeMedia) {
+        return live.trimOrTranscodeMedia(trimOpts);
       }
       const status = await buildFallbackStatus();
       throw createRuntimeNotInstalledError(status);

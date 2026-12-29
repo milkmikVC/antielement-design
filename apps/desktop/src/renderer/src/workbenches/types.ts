@@ -88,6 +88,7 @@ export interface CustomWorkbenchProps {
   ) => Promise<void>;
   onOpenCommentsDrawer?: () => void;
   onNotify?: (message: string) => void;
+  onRegisterSelfMutation?: (mutationId: string) => void;
 }
 
 export type CustomWorkbenchComponent = React.ComponentType<CustomWorkbenchProps>;

@@ -84,6 +84,34 @@ export async function resolveCompositionEntryFile(
   throw new Error(`Composition "${targetId}" was not found in project ${realProjectDir}`);
 }
 
+export function unwrapTemplateSubCompositionHtml(entryHtml: string): string | null {
+  const trimmed = entryHtml.trim();
+  const tplMatch = /^<template\b[^>]*>([\s\S]*)<\/template>$/i.exec(trimmed);
+  if (!tplMatch) {
+    return null;
+  }
+  const inner = tplMatch[1]!.trim();
+  return `<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="../assets/brand/brand-tokens.css" />
+    <style>
+      html, body {
+        margin: 0;
+        padding: 0;
+        background: transparent;
+        overflow: hidden;
+      }
+    </style>
+  </head>
+  <body>
+    ${inner}
+  </body>
+</html>
+`;
+}
+
 export function mapRenderFormat(format: MotionRenderFormat): {
   producerFormat: NonNullable<RenderConfigInput['format']>;
   proresProfile?: RenderConfigInput['proresProfile'];

@@ -68,7 +68,7 @@ export interface UpsertMotionArtifactInput {
   height?: number;
   fps?: number;
   aspectPreset?: string;
-  files: Record<string, string>;
+  files?: Record<string, string>;
   refs?: ArtifactRef[];
   expectedRevision?: number;
   author?: 'user' | 'agent';
@@ -91,16 +91,19 @@ export async function upsertMotionArtifact(params: {
   assertSafeIdOrThrow(params.projectId, 'projectId');
   assertSafeIdOrThrow(params.artifactId, 'artifactId');
   const { input } = params;
-  if (!input || typeof input.files !== 'object' || input.files === null || Array.isArray(input.files)) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new StoreError(400, 'Motion PUT request body must be a JSON object.');
+  }
+  if (
+    input.files !== undefined &&
+    (typeof input.files !== 'object' || input.files === null || Array.isArray(input.files))
+  ) {
     throw new StoreError(
       400,
       'Motion PUT request requires a "files" object mapping paths to content.',
     );
   }
-  const fileEntries = Object.entries(input.files);
-  if (fileEntries.length === 0) {
-    throw new StoreError(400, 'Motion PUT "files" record cannot be empty.');
-  }
+  let fileEntries = input.files ? Object.entries(input.files) : [];
 
   return withProjectLock(params.projectId, params.homeDir, async () => {
     const manifest = await readManifestOrThrow(params.projectId, params.homeDir);
@@ -109,7 +112,19 @@ export async function upsertMotionArtifact(params: {
 
     if (!existing) {
       assertArtifactIdAvailable(manifest, params.artifactId);
+      if (fileEntries.length === 0) {
+        const starterFiles = buildMotionStarterFiles({
+          title: input.title ?? params.artifactId,
+          width: input.width,
+          height: input.height,
+          fps: input.fps,
+        });
+        fileEntries = Object.entries(starterFiles);
+      }
     } else {
+      if (fileEntries.length === 0) {
+        throw new StoreError(400, 'Motion PUT "files" record cannot be empty when updating an existing artifact.');
+      }
       assertArtifactNotArchived(existing, 'edit');
       if (existing.kind !== 'motion') {
         throw new StoreError(
@@ -235,10 +250,13 @@ export async function upsertMotionArtifact(params: {
         height: input.height,
         fps: input.fps,
       });
-      await writeFileAtomic(
-        path.join(artifactDir, 'index.html'),
-        stampHfIdsInPlace(starter['index.html']!),
-      );
+      for (const [relPath, content] of Object.entries(starter)) {
+        const destAbs = path.join(artifactDir, ...relPath.split('/'));
+        if (!fsSync.existsSync(destAbs)) {
+          const toWrite = relPath.endsWith('.html') ? stampHfIdsInPlace(content) : content;
+          await writeFileAtomic(destAbs, toWrite);
+        }
+      }
     }
 
     const now = new Date().toISOString();

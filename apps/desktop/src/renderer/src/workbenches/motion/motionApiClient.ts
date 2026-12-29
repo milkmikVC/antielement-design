@@ -69,6 +69,7 @@ export interface MotionApiClientOptions {
   projectId: string;
   artifactId: string;
   fetchImpl?: typeof fetch;
+  onMutationId?: (mutationId: string) => void;
 }
 
 export interface MotionApiClient {
@@ -161,6 +162,9 @@ export function createMotionApiClient(options: MotionApiClientOptions): MotionAp
     const url = pathOrUrl.startsWith('http') ? pathOrUrl : `${cleanBaseUrl}${pathOrUrl}`;
     const isWrite = Boolean(init?.method && init.method !== 'GET' && init.method !== 'HEAD');
     const effectiveMutationId = isWrite ? (mutationId ?? generateMotionMutationId()) : undefined;
+    if (effectiveMutationId) {
+      options.onMutationId?.(effectiveMutationId);
+    }
 
     const response = await fetchFn(url, {
       ...init,

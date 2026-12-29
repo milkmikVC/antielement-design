@@ -427,13 +427,14 @@ export const zhCNMessages: DesktopMessages = {
   'setup.restartDaemon': '重启本地服务',
   'setup.restartingDaemon': '重启中...',
 
-  'import.title': '从 Claude Design 导入',
-  'import.subtitlePrefix': '支持导出的独立 ',
-  'import.subtitleMiddle': ' 页面或 Handoff ',
-  'import.subtitleSuffix': ' 压缩包。',
+  'import.title': '导入设计稿或动画工程',
+  'import.subtitlePrefix': '支持 Claude Design 的 ',
+  'import.subtitleMiddle': ' / ',
+  'import.subtitleSuffix': ' 资源包及 HyperFrames 动画工程目录。',
   'import.closeAria': '关闭导入弹窗',
   'import.chooseFile': '选择 .html 或 .zip 文件',
-  'import.chooseFileHint': '保留资源文件、Token 与 EDITMODE 微调参数',
+  'import.chooseFileHint': '保留资源文件、Token、HyperFrames 子合成与 EDITMODE 微调参数',
+  'import.chooseFolder': '选择 HyperFrames / 工程目录…',
   'import.invalidExt': '请选择 Claude Design 导出的 .html 或 .zip 文件。',
   'import.targetProject': '目标项目',
   'import.createNewProjectOption': '+ 创建新项目...',
@@ -650,6 +651,9 @@ export const zhCNMessages: DesktopMessages = {
     '将所有未处理批注打包为结构化提示词，可直接粘贴到 Codex（$design-comments）或 Antigravity（/design-comments）',
   'notes.copyPromptHeader':
     '请检查并处理以下来自 vibit 项目「{projectName}」（projectId="{projectId}", artifactId="{artifactId}"）的未处理画布批注。先调用 get_artifact 读取最新源码（严格遵守锁状态并保留 EDITMODE 默认值与用户手动 styleOverrides），局部修改完成后对每条已处理批注调用 resolve_comment，最后调用 open_artifact：',
+  'notes.copyMotionPromptHeader':
+    '请检查并处理以下来自 vibit 项目「{projectName}」（projectId="{projectId}", artifactId="{artifactId}"）的未处理时空双锚定动画批注。先调用 get_motion_artifact 读取最新合成大纲与源码（严格遵守 423 多层锁与 expectedRevision），使用 patch_motion_composition 执行局部改字/改时/换素材修订，完成后对每条批注调用 resolve_comment，最后调用 open_artifact：',
+  'notes.motionDriftedBadge': '已漂移 {drift}',
 
   'properties.asideAria': '元素属性',
   'properties.title': '属性',

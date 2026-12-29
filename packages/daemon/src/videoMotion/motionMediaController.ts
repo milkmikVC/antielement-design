@@ -178,6 +178,7 @@ export async function executeMotionMediaOperation(params: {
         trackIndex:
           typeof params.body.trackIndex === 'number' ? params.body.trackIndex : undefined,
         motionLocks,
+        driver: params.driver,
       });
       await commitMutation();
       return {
@@ -302,13 +303,13 @@ export async function executeMotionMediaOperation(params: {
         motionMeta.brandSnapshot = syncRes.brandSnapshot;
         await commitMutation();
       }
-      const previewDiff = syncRes.outdatedRefs.map((r) => ({
+      const previewDiff = syncRes.outdatedBrandRefs.map((r) => ({
         artifactId: r.artifactId,
         kind: r.kind,
         alias: r.alias,
-        previousRevision: r.lastSyncedRevision,
+        previousRevision: r.previousRevision,
         currentRevision: r.currentRevision,
-        summary: `${r.kind}:${r.alias} rev ${r.lastSyncedRevision ?? 0} -> ${r.currentRevision}`,
+        summary: `${r.kind}:${r.alias} rev ${r.previousRevision} -> ${r.currentRevision}`,
       }));
       return {
         response: {

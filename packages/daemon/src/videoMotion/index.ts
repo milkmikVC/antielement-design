@@ -16,6 +16,7 @@ export * from './outlineParser.js';
 export * from './brandMaterializer.js';
 export * from './inspectAndPatch.js';
 export * from './mediaAndReleases.js';
+export * from './motionImporter.js';
 export * from './previewStreaming.js';
 export * from './renderQueueManager.js';
 export * from './streamArchiveService.js';

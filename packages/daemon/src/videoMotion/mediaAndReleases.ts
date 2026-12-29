@@ -10,7 +10,10 @@ import {
   StoreError,
   writeFileAtomic,
 } from '../store/shared.js';
-import type { MotionEngineDriver } from './engineDriver.js';
+import {
+  loadMotionEngineModule,
+  type MotionEngineDriver,
+} from './engineDriver.js';
 import { createRuntimeNotInstalledError } from './errors.js';
 import { assertCompositionUnlocked } from './storageAndLocks.js';
 
@@ -239,12 +242,17 @@ export async function importMotionMediaAsset(params: {
   durationSec?: number;
   trackIndex?: number;
   motionLocks: MotionLocks;
+  driver?: MotionEngineDriver;
 }): Promise<{
   assetRelPath: string;
   mediaKind: 'video' | 'audio' | 'image';
   sizeBytes: number;
   sha256Short: string;
   insertedHfIds: string[];
+  durationSec?: number;
+  width?: number;
+  height?: number;
+  waveformRelPath?: string;
 }> {
   let bytes: Buffer;
   let originalName: string;
@@ -282,6 +290,61 @@ export async function importMotionMediaAsset(params: {
   }
 
   const resolvedKind = params.mediaKind ?? inferMediaKindFromExt(ext);
+  let probedDurationSec = params.durationSec;
+  let probedWidth: number | undefined;
+  let probedHeight: number | undefined;
+  let waveformRelPath: string | undefined;
+
+  if (params.driver && (resolvedKind === 'video' || resolvedKind === 'audio')) {
+    try {
+      const tcStatus = await params.driver.toolchain.getStatus();
+      if (tcStatus.ffprobe.installed && tcStatus.ffprobe.executablePath) {
+        const probeFn =
+          params.driver.probeMediaWithFfprobe ??
+          (await loadMotionEngineModule())?.probeMediaWithFfprobe;
+        if (typeof probeFn === 'function') {
+          const probe = await probeFn(destAbs, tcStatus.ffprobe.executablePath);
+          if (probedDurationSec === undefined && probe.durationSec > 0) {
+            probedDurationSec = Number(probe.durationSec.toFixed(3));
+          }
+          probedWidth = probe.width;
+          probedHeight = probe.height;
+        }
+      }
+      if (tcStatus.ffmpeg.installed && tcStatus.ffmpeg.executablePath) {
+        const peaksFn =
+          params.driver.extractAudioWaveformPeaks ??
+          (await loadMotionEngineModule())?.extractAudioWaveformPeaks;
+        if (typeof peaksFn === 'function') {
+          const peaks = await peaksFn(destAbs, tcStatus.ffmpeg.executablePath, 96);
+          if (peaks.length > 0) {
+            const wfBase = path.posix.basename(assetRelPath, path.posix.extname(assetRelPath));
+            waveformRelPath = `assets/waveforms/${wfBase}.peaks.json`;
+            await writeFileAtomic(
+              path.join(params.artifactDir, ...waveformRelPath.split('/')),
+              JSON.stringify(
+                {
+                  schemaVersion: 1,
+                  assetRelPath,
+                  durationSec: probedDurationSec ?? 5,
+                  ...(probedWidth ? { width: probedWidth } : {}),
+                  ...(probedHeight ? { height: probedHeight } : {}),
+                  peaks,
+                  probedBy: 'ffmpeg',
+                  updatedAt: new Date().toISOString(),
+                },
+                null,
+                2,
+              ) + '\n',
+            );
+          }
+        }
+      }
+    } catch {
+      // Zero-FFmpeg Tier A mode: server-side probe is strictly opportunistic and never blocks import.
+    }
+  }
+
   let insertedHfIds: string[] = [];
   if (params.insertTrack) {
     const inserted = await insertImportedMediaTracksIntoComposition({
@@ -291,7 +354,7 @@ export async function importMotionMediaAsset(params: {
       assetRelPath,
       mediaKind: resolvedKind,
       startSec: params.startSec,
-      durationSec: params.durationSec,
+      durationSec: probedDurationSec,
       trackIndex: params.trackIndex,
       motionLocks: params.motionLocks,
     });
@@ -304,6 +367,10 @@ export async function importMotionMediaAsset(params: {
     sizeBytes: bytes.byteLength,
     sha256Short: hash8,
     insertedHfIds,
+    ...(probedDurationSec !== undefined ? { durationSec: probedDurationSec } : {}),
+    ...(probedWidth !== undefined ? { width: probedWidth } : {}),
+    ...(probedHeight !== undefined ? { height: probedHeight } : {}),
+    ...(waveformRelPath ? { waveformRelPath } : {}),
   };
 }
 
@@ -418,61 +485,53 @@ export async function trimOrTranscodeMotionMedia(params: {
     throw new StoreError(404, `Media asset "${params.sourcePath || params.assetRelPath}" not found.`);
   }
   const status = await params.driver.toolchain.getStatus();
-  if (!status.tierBReady || !status.ffmpeg.executablePath) {
+  if (!status.ffmpeg.installed || !status.ffmpeg.executablePath) {
     throw createRuntimeNotInstalledError(status);
   }
-  try {
-    const specifier = '@antielement/motion-engine';
-    const mod = (await import(specifier)) as {
-      trimOrTranscodeMedia?: (opts: Record<string, unknown>) => Promise<{
-        outputPath: string;
-        outputBytes: number;
-        durationSec: number;
-      }>;
-    };
-    if (typeof mod.trimOrTranscodeMedia === 'function') {
-      const ext = path.extname(inputAbs).toLowerCase() || '.mp4';
-      const stem = slugifyFileStem(path.basename(inputAbs, ext));
-      const tmpOut = path.join(
-        params.artifactDir,
-        'assets',
-        'media',
-        `.transcode-${crypto.randomUUID().slice(0, 8)}${ext}`,
-      );
-      await fs.mkdir(path.dirname(tmpOut), { recursive: true });
-      try {
-        const res = await mod.trimOrTranscodeMedia({
-          inputPath: inputAbs,
-          outputPath: tmpOut,
-          ffmpegPath: status.ffmpeg.executablePath,
-          ffprobePath: status.ffprobe.executablePath,
-          trimStartSec: params.trimStartSec,
-          durationSec: params.durationSec,
-          loudnorm: params.loudnorm,
-        });
-        const bytes = await fs.readFile(tmpOut);
-        const hash8 = crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 8);
-        const finalName = `${stem}-${hash8}${ext}`;
-        const finalAbs = path.join(params.artifactDir, 'assets', 'media', finalName);
-        if (!fsSync.existsSync(finalAbs)) {
-          await fs.rename(tmpOut, finalAbs);
-        } else {
-          await fs.rm(tmpOut, { force: true });
-        }
-        return {
-          assetRelPath: `assets/media/${finalName}`,
-          sizeBytes: bytes.byteLength,
-          durationSec: res.durationSec,
-        };
-      } catch (err) {
-        await fs.rm(tmpOut, { force: true }).catch(() => {});
-        throw err;
-      }
-    }
-  } catch (err) {
-    if (err instanceof StoreError) throw err;
+  const transcodeFn =
+    params.driver.trimOrTranscodeMedia ??
+    (await loadMotionEngineModule())?.trimOrTranscodeMedia;
+  if (typeof transcodeFn !== 'function') {
+    throw createRuntimeNotInstalledError(status);
   }
-  throw createRuntimeNotInstalledError(status);
+
+  const ext = path.extname(inputAbs).toLowerCase() || '.mp4';
+  const stem = slugifyFileStem(path.basename(inputAbs, ext));
+  const tmpOut = path.join(
+    params.artifactDir,
+    'assets',
+    'media',
+    `.transcode-${crypto.randomUUID().slice(0, 8)}${ext}`,
+  );
+  await fs.mkdir(path.dirname(tmpOut), { recursive: true });
+  try {
+    const res = await transcodeFn({
+      inputPath: inputAbs,
+      outputPath: tmpOut,
+      ffmpegPath: status.ffmpeg.executablePath,
+      ffprobePath: status.ffprobe.executablePath,
+      trimStartSec: params.trimStartSec,
+      durationSec: params.durationSec,
+      loudnorm: params.loudnorm,
+    });
+    const bytes = await fs.readFile(tmpOut);
+    const hash8 = crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 8);
+    const finalName = `${stem}-${hash8}${ext}`;
+    const finalAbs = path.join(params.artifactDir, 'assets', 'media', finalName);
+    if (!fsSync.existsSync(finalAbs)) {
+      await fs.rename(tmpOut, finalAbs);
+    } else {
+      await fs.rm(tmpOut, { force: true });
+    }
+    return {
+      assetRelPath: `assets/media/${finalName}`,
+      sizeBytes: bytes.byteLength,
+      durationSec: res.durationSec,
+    };
+  } catch (err) {
+    await fs.rm(tmpOut, { force: true }).catch(() => {});
+    throw err;
+  }
 }
 
 export * from './releaseOps.js';

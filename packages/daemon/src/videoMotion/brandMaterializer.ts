@@ -6,6 +6,7 @@ import {
   buildWorkspaceFontFaceRule,
   getArtifactDir,
   getProjectDesignSystemPath,
+  type ArtifactKind,
   type MotionBrandAssetDigest,
   type MotionLocks,
   type MotionVibitMeta,
@@ -19,6 +20,14 @@ import { resolveLinkedAssetsBundle } from '../artifacts/linkedAssetsResolver.js'
 import { readTypedArtifactPayload } from '../store/payloadStore.js';
 import { readManifestOrThrow, writeFileAtomic } from '../store/shared.js';
 
+export interface MotionOutdatedBrandRef {
+  artifactId: string;
+  kind: ArtifactKind | string;
+  alias: string;
+  previousRevision: number;
+  currentRevision: number;
+}
+
 export interface MotionBrandSnapshotInspection {
   brandOutdated: boolean;
   hasUpstreamBrand: boolean;
@@ -27,6 +36,7 @@ export interface MotionBrandSnapshotInspection {
   designSystemId?: string;
   changedItems: string[];
   outdatedRefs: OutdatedLinkedRef[];
+  outdatedBrandRefs: MotionOutdatedBrandRef[];
   refsSnapshot: NonNullable<MotionBrandAssetDigest['refs']>;
 }
 
@@ -268,6 +278,55 @@ export async function inspectMotionBrandStatus(params: {
     params.homeDir,
   );
   const syncedDigest = params.motionMeta.brandSnapshot?.digest;
+  const syncedRefs = params.motionMeta.brandSnapshot?.refs ?? [];
+  const outdatedBrandRefs: MotionOutdatedBrandRef[] = upstream.outdatedRefs.map((r) => ({
+    artifactId: r.artifactId,
+    kind: r.kind,
+    alias: r.alias,
+    previousRevision: r.lastSyncedRevision ?? 0,
+    currentRevision: r.currentRevision,
+  }));
+
+  for (const curRef of upstream.refsSnapshot) {
+    if (outdatedBrandRefs.some((o) => o.artifactId === curRef.artifactId && o.alias === curRef.alias)) {
+      continue;
+    }
+    const prevRef = syncedRefs.find(
+      (r) => r.artifactId === curRef.artifactId && r.alias === curRef.alias,
+    );
+    if (
+      prevRef &&
+      typeof curRef.revision === 'number' &&
+      typeof prevRef.revision === 'number' &&
+      curRef.revision !== prevRef.revision
+    ) {
+      outdatedBrandRefs.push({
+        artifactId: curRef.artifactId,
+        kind: curRef.kind,
+        alias: curRef.alias,
+        previousRevision: prevRef.revision,
+        currentRevision: curRef.revision,
+      });
+    } else if (
+      syncedDigest &&
+      syncedDigest !== upstream.currentDigest &&
+      (curRef.kind === 'palette' || curRef.kind === 'font' || curRef.kind === 'design-system')
+    ) {
+      const prevRev = prevRef?.revision ?? 1;
+      const curRev =
+        typeof curRef.revision === 'number' && curRef.revision > prevRev
+          ? curRef.revision
+          : prevRev + 1;
+      outdatedBrandRefs.push({
+        artifactId: curRef.artifactId,
+        kind: curRef.kind,
+        alias: curRef.alias,
+        previousRevision: prevRev,
+        currentRevision: curRev,
+      });
+    }
+  }
+
   const changedItems: string[] = [];
 
   if (upstream.hasUpstreamBrand && syncedDigest !== upstream.currentDigest) {
@@ -276,7 +335,7 @@ export async function inspectMotionBrandStatus(params: {
     } else {
       changedItems.push('brand-digest-changed');
     }
-    for (const ref of upstream.outdatedRefs) {
+    for (const ref of outdatedBrandRefs) {
       changedItems.push(`${ref.kind}:${ref.alias}@rev${ref.currentRevision}`);
     }
   }
@@ -284,7 +343,7 @@ export async function inspectMotionBrandStatus(params: {
   const brandOutdated = Boolean(
     upstream.hasUpstreamBrand &&
       ((syncedDigest && syncedDigest !== upstream.currentDigest) ||
-        upstream.outdatedRefs.length > 0),
+        outdatedBrandRefs.length > 0),
   );
 
   return {
@@ -295,6 +354,7 @@ export async function inspectMotionBrandStatus(params: {
     ...(upstream.designSystemId ? { designSystemId: upstream.designSystemId } : {}),
     changedItems,
     outdatedRefs: upstream.outdatedRefs,
+    outdatedBrandRefs,
     refsSnapshot: upstream.refsSnapshot,
   };
 }

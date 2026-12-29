@@ -10,3 +10,5 @@ docs/research/
 .vercel/
 .env.local
 .agents/code-map/
+.deploy-runtime/
+packages/motion-engine/.deploy-runtime/

@@ -2128,6 +2128,17 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
         if (method === 'GET') {
           await ensureMotionArtifactStarterIfEmpty(projectId, artifactId, homeDir);
           const detail = await getArtifact(projectId, artifactId, homeDir);
+          if (detail.meta.kind === 'motion' && detail.comments.length > 0) {
+            const enriched = await enrichCommentsWithMotionAnchors({
+              projectId,
+              artifactId,
+              comments: detail.comments,
+              homeDir,
+              resolveAnchorFn: resolveMotionCommentAnchor,
+            });
+            sendJson(res, 200, { ...detail, comments: enriched.comments });
+            return;
+          }
           sendJson(res, 200, detail);
           return;
         }
@@ -2765,13 +2776,22 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
               ...(persistedLocale ? { locale: persistedLocale } : {}),
               updatedAt: result.comment.updatedAt,
             };
+            const enriched = await enrichCommentsWithMotionAnchors({
+              projectId,
+              artifactId,
+              comments: result.comments,
+              homeDir,
+              resolveAnchorFn: resolveMotionCommentAnchor,
+            });
+            const createdComment =
+              enriched.comments.find((c) => c.id === result.comment.id) ?? result.comment;
             broadcast({
               type: 'comments.updated',
               projectId,
               artifactId,
-              comments: result.comments,
+              comments: enriched.comments,
             });
-            sendJson(res, 201, { comment: result.comment });
+            sendJson(res, 201, { comment: createdComment });
             return;
           }
         }
@@ -2787,18 +2807,39 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
               body as unknown as UpdateCommentInput,
               homeDir,
             );
+            const enriched = await enrichCommentsWithMotionAnchors({
+              projectId,
+              artifactId,
+              comments: result.comments,
+              homeDir,
+              resolveAnchorFn: resolveMotionCommentAnchor,
+            });
+            const updatedComment =
+              enriched.comments.find((c) => c.id === result.comment.id) ?? result.comment;
             broadcast({
               type: 'comments.updated',
               projectId,
               artifactId,
-              comments: result.comments,
+              comments: enriched.comments,
             });
-            sendJson(res, 200, { comment: result.comment });
+            sendJson(res, 200, { comment: updatedComment });
             return;
           }
           if (method === 'DELETE') {
             const comments = await deleteComment(projectId, artifactId, commentId, homeDir);
-            broadcast({ type: 'comments.updated', projectId, artifactId, comments });
+            const enriched = await enrichCommentsWithMotionAnchors({
+              projectId,
+              artifactId,
+              comments,
+              homeDir,
+              resolveAnchorFn: resolveMotionCommentAnchor,
+            });
+            broadcast({
+              type: 'comments.updated',
+              projectId,
+              artifactId,
+              comments: enriched.comments,
+            });
             sendJson(res, 200, { deleted: true });
             return;
           }

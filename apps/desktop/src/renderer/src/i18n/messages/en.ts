@@ -436,13 +436,14 @@ export const enMessages = {
   'setup.restartDaemon': 'Restart service',
   'setup.restartingDaemon': 'Restarting...',
 
-  'import.title': 'Import from Claude Design',
-  'import.subtitlePrefix': 'Supports exported standalone ',
-  'import.subtitleMiddle': ' or Handoff ',
-  'import.subtitleSuffix': ' bundles.',
+  'import.title': 'Import Artifact or Project',
+  'import.subtitlePrefix': 'Supports Claude Design ',
+  'import.subtitleMiddle': ' / ',
+  'import.subtitleSuffix': ' bundles and HyperFrames Motion folders.',
   'import.closeAria': 'Close import dialog',
   'import.chooseFile': 'Choose .html or .zip file',
-  'import.chooseFileHint': 'Preserves assets, tokens, and EDITMODE tweaks',
+  'import.chooseFileHint': 'Preserves assets, tokens, HyperFrames compositions, and EDITMODE tweaks',
+  'import.chooseFolder': 'Choose HyperFrames / Project Folder…',
   'import.invalidExt': 'Please select a Claude Design .html or .zip export.',
   'import.targetProject': 'Target Project',
   'import.createNewProjectOption': '+ Create new project...',
@@ -662,6 +663,9 @@ export const enMessages = {
     'Copy all open comments as a structured prompt for Codex ($design-comments) or Antigravity (/design-comments)',
   'notes.copyPromptHeader':
     'Please inspect and resolve the following open vibit comments on project "{projectName}" (projectId="{projectId}", artifactId="{artifactId}"). Read the latest artifact via get_artifact (respecting locks, EDITMODE defaults, and manual styleOverrides), apply surgical visual edits, call resolve_comment for each addressed item, and open_artifact when done:',
+  'notes.copyMotionPromptHeader':
+    'Please inspect and resolve the following open spatiotemporal Motion comments on project "{projectName}" (projectId="{projectId}", artifactId="{artifactId}"). Read the latest Motion composition state via get_motion_artifact (respecting 423 locks and expectedRevision), apply surgical timing/copy/media edits via patch_motion_composition, call resolve_comment for each addressed item, and open_artifact when done:',
+  'notes.motionDriftedBadge': 'drifted {drift}',
 
   'properties.asideAria': 'Element Properties',
   'properties.title': 'Properties',

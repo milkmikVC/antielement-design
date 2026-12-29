@@ -39,6 +39,8 @@ extraResources:
     to: font-forge/skeletons
     filter:
       - "*.woff2"
+  - from: ../../packages/motion-engine/.deploy-runtime
+    to: motion-engine
 afterPack: scripts/after-pack.mjs
 mac:
   icon: build/icon.icns

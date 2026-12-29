@@ -19,6 +19,7 @@ import {
   packDirectoryToStoreZip,
   resolveCompositionEntryFile,
   toEngineConfigFps,
+  unwrapTemplateSubCompositionHtml,
 } from './motionWorkerHelpers.js';
 import { verifyProducerCompanionFilesSync } from './runtimeAssets.js';
 import { validateMacOsBrowserBundle } from './toolchainProbe.js';
@@ -160,13 +161,29 @@ async function runMotionWorker(): Promise<void> {
 
   // 3. Always normalize realpath before linting/compiling (Stage 0.5 Finding #8)
   const realProjectDir = await fs.realpath(req.projectDir);
-  const entryFile = await resolveCompositionEntryFile(
+  const resolvedEntryFile = await resolveCompositionEntryFile(
     realProjectDir,
     req.compositionId,
     req.entryFile,
   );
-  const entryHtml = await fs.readFile(path.join(realProjectDir, entryFile), 'utf8');
+  const entryHtml = await fs.readFile(path.join(realProjectDir, resolvedEntryFile), 'utf8');
   const authoredSize = renderedCompositionSize(entryHtml);
+
+  // If rendering a standalone `<template>`-wrapped sub-composition directly (e.g. `compositions/scene.html`
+  // exported as `webm-alpha`, `mov-prores4444`, or `mp4`), unwrap `<template>` into a transparent-body
+  // sibling HTML wrapper so Chromium renders live DOM with transparent backdrop instead of an inert `<template>`.
+  let entryFile = resolvedEntryFile;
+  let tempUnwrappedEntryAbs: string | null = null;
+  const unwrappedHtml = unwrapTemplateSubCompositionHtml(entryHtml);
+  if (unwrappedHtml) {
+    const entryDirRel = path.posix.dirname(resolvedEntryFile);
+    const tempFileName = `__vibit_subcomp_entry_${process.pid}_${Date.now()}.html`;
+    const tempEntryRel =
+      entryDirRel === '.' ? tempFileName : `${entryDirRel}/${tempFileName}`;
+    tempUnwrappedEntryAbs = path.join(realProjectDir, ...tempEntryRel.split('/'));
+    await fs.writeFile(tempUnwrappedEntryAbs, unwrappedHtml, 'utf8');
+    entryFile = tempEntryRel;
+  }
 
   const outputResolutionDecision =
     req.width > 0 &&
@@ -264,6 +281,9 @@ async function runMotionWorker(): Promise<void> {
       });
     }
   } finally {
+    if (tempUnwrappedEntryAbs) {
+      await fs.rm(tempUnwrappedEntryAbs, { force: true }).catch(() => {});
+    }
     if (tempPngSeqStagingDir) {
       await fs.rm(tempPngSeqStagingDir, { recursive: true, force: true }).catch(() => {});
     }
