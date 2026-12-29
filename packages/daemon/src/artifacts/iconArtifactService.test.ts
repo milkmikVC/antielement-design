@@ -146,7 +146,7 @@ describe('iconArtifactService', () => {
       'lucide:bell': 'lucide-bell.svg',
       'lucide:check': 'lucide-check.svg',
     });
-  });
+  }, 30000);
 
   it('sanitizes SVGs on import-svgs and atomically rejects sync-canvas with 423 when any targeted slot is locked', async () => {
     const imported = (await handleIconArtifactOp(

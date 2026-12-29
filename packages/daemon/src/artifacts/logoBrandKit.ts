@@ -1,3 +1,4 @@
+import { buildLogoArtifactSummary } from '@antielement/shared';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -8,7 +9,6 @@ import { sha256Hex } from './artifactStorage.js';
 import {
   LOGO_COLORWAYS,
   LOGO_LOCKUPS,
-  type ArtifactSummary,
   type LogoArtifactPayload,
   type LogoColorway,
   type LogoLockup,
@@ -150,37 +150,7 @@ export function buildMultiSizeIco(
   return out;
 }
 
-export function buildLogoArtifactSummary(payload: LogoArtifactPayload): ArtifactSummary {
-  const lockupsSet = new Set<string>();
-  const colorwaysSet = new Set<string>();
-  let primarySvg: string | undefined;
-
-  for (const lockup of LOGO_LOCKUPS) {
-    const row = payload.variants[lockup];
-    if (!row) continue;
-    for (const cw of LOGO_COLORWAYS) {
-      const cell = row[cw];
-      if (cell?.current && cell.svg) {
-        lockupsSet.add(lockup);
-        colorwaysSet.add(cw);
-        if (!primarySvg) primarySvg = cell.svg;
-      }
-    }
-  }
-
-  primarySvg =
-    payload.variants.mark?.full?.svg ??
-    payload.variants.horizontal?.full?.svg ??
-    primarySvg;
-
-  return {
-    kind: 'logo',
-    lockups: [...lockupsSet],
-    colorways: [...colorwaysSet],
-    ...(primarySvg ? { primarySvg } : {}),
-    revision: payload.revision,
-  };
-}
+export { buildLogoArtifactSummary };
 
 export async function saveLogoVersion(
   artifactDir: string,

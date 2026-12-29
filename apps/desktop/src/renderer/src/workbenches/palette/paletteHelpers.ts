@@ -1,27 +1,19 @@
+import { buildPaletteArtifactSummary } from '@antielement/shared';
 import { isRecord, type ArtifactSummary } from '../sharedWorkbenchTypes';
 import {
   computeApcaContrast,
   computeWcagContrast,
   generateClientColorRamp,
-  normalizeHex,
-  RAMP_STEPS,
   type ApcaContrastResult,
   type WcagContrastResult,
 } from './paletteColorMath';
 
-export const SEMANTIC_TOKEN_KEYS = [
-  'background',
-  'surface',
-  'foreground',
-  'muted',
-  'accent',
-  'border',
-  'success',
-  'warning',
-  'danger',
-] as const;
+import {
+  SEMANTIC_TOKEN_KEYS, type SemanticTokenKey, normalizePaletteArtifactPayload,
+  exportPaletteTokensCss, exportPaletteTailwindV4Css, parsePaletteTokensInput,
+} from '@antielement/shared';
+export { SEMANTIC_TOKEN_KEYS, type SemanticTokenKey };
 
-export type SemanticTokenKey = (typeof SEMANTIC_TOKEN_KEYS)[number];
 export type PaletteRampRole = 'primary' | 'secondary' | 'neutral' | 'semantic';
 
 export interface NormalizedPaletteRamp {
@@ -85,154 +77,19 @@ function parseRole(raw: unknown, fallbackId: string): PaletteRampRole {
   return 'primary';
 }
 
-function normalizeSwatchesRecord(rawSwatches: unknown, seed: string): Record<string, string> {
-  const generated = generateClientColorRamp(seed);
-  if (Array.isArray(rawSwatches)) {
-    const result: Record<string, string> = { ...generated };
-    for (const item of rawSwatches) {
-      if (!isRecord(item)) continue;
-      const stepKey =
-        typeof item.step === 'number' || typeof item.step === 'string'
-          ? String(item.step).trim()
-          : '';
-      const clean = typeof item.hex === 'string' ? normalizeHex(item.hex) : null;
-      if (stepKey && clean) {
-        result[stepKey] = clean;
-      }
-    }
-    return result;
-  }
-  if (!isRecord(rawSwatches)) {
-    return generated;
-  }
-  const result: Record<string, string> = { ...generated };
-  for (const [k, v] of Object.entries(rawSwatches)) {
-    if (typeof v === 'string') {
-      const clean = normalizeHex(v);
-      if (clean) {
-        result[k] = clean;
-      }
-    } else if (isRecord(v) && typeof v.hex === 'string') {
-      const clean = normalizeHex(v.hex);
-      if (clean) {
-        result[k] = clean;
-      }
-    }
-  }
-  return result;
-}
-
 export function normalizePalettePayload(
   rawPayload: Record<string, unknown> | null | undefined,
 ): NormalizedPalettePayload {
   const raw = isRecord(rawPayload) ? rawPayload : {};
-  const ramps: NormalizedPaletteRamp[] = [];
-
-  if (Array.isArray(raw.ramps)) {
-    raw.ramps.forEach((item, idx) => {
-      if (!isRecord(item)) return;
-      const id =
-        (typeof item.id === 'string' && item.id.trim()) ||
-        (typeof item.name === 'string' &&
-          item.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-')) ||
-        `ramp-${idx + 1}`;
-      const name =
-        (typeof item.name === 'string' && item.name.trim()) ||
-        id.charAt(0).toUpperCase() + id.slice(1);
-      const rawSwatches = item.swatches ?? item.steps ?? item.scale;
-      const fallbackSeedFromSwatch =
-        isRecord(rawSwatches) && typeof rawSwatches['500'] === 'string'
-          ? normalizeHex(rawSwatches['500'])
-          : Array.isArray(rawSwatches)
-            ? (() => {
-                const mid = rawSwatches.find(
-                  (sw) => isRecord(sw) && (sw.step === 500 || sw.step === '500'),
-                ) as Record<string, unknown> | undefined;
-                return typeof mid?.hex === 'string' ? normalizeHex(mid.hex) : null;
-              })()
-            : null;
-      const seed =
-        (typeof item.seed === 'string' && normalizeHex(item.seed)) ||
-        fallbackSeedFromSwatch ||
-        '#c86446';
-      ramps.push({
-        id,
-        name,
-        role: parseRole(item.role, id),
-        seed,
-        swatches: normalizeSwatchesRecord(rawSwatches, seed),
-      });
-    });
-  } else if (isRecord(raw.ramps)) {
-    for (const [key, val] of Object.entries(raw.ramps)) {
-      if (!isRecord(val)) continue;
-      const rawSwatches = val.swatches ?? val.steps ?? val;
-      const seed =
-        (typeof val.seed === 'string' && normalizeHex(val.seed)) ||
-        (isRecord(rawSwatches) && typeof rawSwatches['500'] === 'string'
-          ? normalizeHex(rawSwatches['500'])
-          : null) ||
-        '#c86446';
-      ramps.push({
-        id: key,
-        name:
-          (typeof val.name === 'string' && val.name.trim()) ||
-          key.charAt(0).toUpperCase() + key.slice(1),
-        role: parseRole(val.role, key),
-        seed,
-        swatches: normalizeSwatchesRecord(rawSwatches, seed),
-      });
-    }
-  }
-
-  const light: Record<SemanticTokenKey, string> = { ...DEFAULT_LIGHT_SEMANTIC };
-  const dark: Record<SemanticTokenKey, string> = { ...DEFAULT_DARK_SEMANTIC };
-  let hasExplicitTokens = false;
-
-  const semanticSource = isRecord(raw.semanticTokens)
-    ? raw.semanticTokens
-    : isRecord(raw.tokens)
-      ? raw.tokens
-      : isRecord(raw.semantic)
-        ? raw.semantic
-        : null;
-
-  if (semanticSource) {
-    if (isRecord(semanticSource.light)) {
-      for (const key of SEMANTIC_TOKEN_KEYS) {
-        const rawVal = semanticSource.light[key];
-        const clean = typeof rawVal === 'string' ? normalizeHex(rawVal) : null;
-        if (clean) {
-          light[key] = clean;
-          hasExplicitTokens = true;
-        }
-      }
-    }
-    if (isRecord(semanticSource.dark)) {
-      for (const key of SEMANTIC_TOKEN_KEYS) {
-        const rawVal = semanticSource.dark[key];
-        const clean = typeof rawVal === 'string' ? normalizeHex(rawVal) : null;
-        if (clean) {
-          dark[key] = clean;
-          hasExplicitTokens = true;
-        }
-      }
-    }
-    for (const key of SEMANTIC_TOKEN_KEYS) {
-      const directVal = semanticSource[key];
-      const clean = typeof directVal === 'string' ? normalizeHex(directVal) : null;
-      if (clean) {
-        light[key] = clean;
-        hasExplicitTokens = true;
-      }
-    }
-  }
-
+  const hasContent = !!(raw.ramps || raw.semanticTokens || raw.tokens || raw.semantic);
+  const parsed = normalizePaletteArtifactPayload(hasContent ? raw : { ramps: [] });
+  const ramps = parsed.ramps.map(ramp => ({
+    id: ramp.id, name: ramp.name, role: parseRole(ramp.role, ramp.id), seed: ramp.seed,
+    swatches: Object.fromEntries(ramp.swatches.map(sw => [String(sw.step), sw.hex])),
+  }));
   return {
-    ramps,
-    semanticTokens: { light, dark },
-    hasExplicitContent: ramps.length > 0 || hasExplicitTokens,
-    raw,
+    ramps, semanticTokens: parsed.semantic, raw,
+    hasExplicitContent: !!(ramps.length || raw.semanticTokens || raw.tokens || raw.semantic),
   };
 }
 
@@ -342,189 +199,33 @@ export function evaluateSemanticContrastPairs(
   });
 }
 
+function canonicalPalette(payload: NormalizedPalettePayload) {
+  return normalizePaletteArtifactPayload({
+    ...payload.raw, ramps: payload.ramps, semanticTokens: payload.semanticTokens,
+  });
+}
+
 export function exportPaletteAsCssVariables(payload: NormalizedPalettePayload): string {
-  const rootLines: string[] = [':root {'];
-  for (const ramp of payload.ramps) {
-    const slug = ramp.id.toLowerCase().replace(/[^a-z0-9-]+/g, '-');
-    for (const step of RAMP_STEPS) {
-      const hex = ramp.swatches[String(step)];
-      if (hex) {
-        rootLines.push(`  --color-${slug}-${step}: ${hex};`);
-      }
-    }
-  }
-  for (const key of SEMANTIC_TOKEN_KEYS) {
-    rootLines.push(`  --color-${key}: ${payload.semanticTokens.light[key]};`);
-  }
-  rootLines.push('}', '', '[data-theme="dark"] {');
-  for (const key of SEMANTIC_TOKEN_KEYS) {
-    rootLines.push(`  --color-${key}: ${payload.semanticTokens.dark[key]};`);
-  }
-  rootLines.push('}');
-  return rootLines.join('\n');
+  return exportPaletteTokensCss(canonicalPalette(payload));
 }
 
 export function exportPaletteAsTailwindV4Theme(payload: NormalizedPalettePayload): string {
-  const lines: string[] = ['@theme {'];
-  for (const ramp of payload.ramps) {
-    const slug = ramp.id.toLowerCase().replace(/[^a-z0-9-]+/g, '-');
-    for (const step of RAMP_STEPS) {
-      const hex = ramp.swatches[String(step)];
-      if (hex) {
-        lines.push(`  --color-${slug}-${step}: ${hex};`);
-      }
-    }
-  }
-  for (const key of SEMANTIC_TOKEN_KEYS) {
-    lines.push(`  --color-${key}: ${payload.semanticTokens.light[key]};`);
-  }
-  lines.push('}', '', '@layer base {', '  [data-theme="dark"] {');
-  for (const key of SEMANTIC_TOKEN_KEYS) {
-    lines.push(`    --color-${key}: ${payload.semanticTokens.dark[key]};`);
-  }
-  lines.push('  }', '}');
-  return lines.join('\n');
+  return exportPaletteTailwindV4Css(canonicalPalette(payload));
 }
 
-/**
- * Parses imported CSS (`:root` / `@theme` custom properties) or JSON palette token files.
- */
 export function parseImportedPaletteText(
-  rawText: string,
-  basePayload?: NormalizedPalettePayload,
+  rawText: string, basePayload?: NormalizedPalettePayload,
 ): Record<string, unknown> {
-  const trimmed = rawText.trim();
-  if (!trimmed) {
-    throw new Error('Token file is empty.');
-  }
-  if (trimmed.startsWith('{')) {
-    const parsed = JSON.parse(trimmed) as unknown;
-    if (!isRecord(parsed)) {
-      throw new Error('Expected JSON object at root of token file.');
-    }
-    const normalized = normalizePalettePayload(parsed);
-    if (normalized.hasExplicitContent) {
-      return serializePalettePayload(normalized);
-    }
-  }
-
-  // Parse CSS custom properties (--color-primary-500: #...; --color-background: #...;)
-  const rampsBySlug = new Map<string, Record<string, string>>();
-  const lightTokens: Record<SemanticTokenKey, string> = {
-    ...(basePayload?.semanticTokens.light ?? DEFAULT_LIGHT_SEMANTIC),
-  };
-  const darkTokens: Record<SemanticTokenKey, string> = {
-    ...(basePayload?.semanticTokens.dark ?? DEFAULT_DARK_SEMANTIC),
-  };
-
-  const darkBlockMatch = /\[data-theme=["']?dark["']?\][\s\S]*?\{([\s\S]*?)\}/i.exec(trimmed);
-  const darkSection = darkBlockMatch?.[1] ?? '';
-  const mainSection = darkBlockMatch ? trimmed.replace(darkBlockMatch[0], '') : trimmed;
-
-  const extractVars = (cssChunk: string, isDark: boolean) => {
-    const propRe = /--(?:color-|ae-)?([a-z0-9-_]+)\s*:\s*([^;}\n]+)/gi;
-    for (const match of cssChunk.matchAll(propRe)) {
-      const varName = (match[1] ?? '').trim().toLowerCase();
-      const hex = normalizeHex((match[2] ?? '').trim());
-      if (!varName || !hex) continue;
-
-      if ((SEMANTIC_TOKEN_KEYS as readonly string[]).includes(varName)) {
-        if (isDark) {
-          darkTokens[varName as SemanticTokenKey] = hex;
-        } else {
-          lightTokens[varName as SemanticTokenKey] = hex;
-        }
-        continue;
-      }
-
-      const rampMatch = /^([a-z0-9-]+)-(50|100|200|300|400|500|600|700|800|900|950)$/.exec(
-        varName,
-      );
-      if (rampMatch?.[1] && rampMatch[2] && !isDark) {
-        const slug = rampMatch[1];
-        const step = rampMatch[2];
-        const rec = rampsBySlug.get(slug) ?? {};
-        rec[step] = hex;
-        rampsBySlug.set(slug, rec);
-      }
-    }
-  };
-
-  extractVars(mainSection, false);
-  if (darkSection) {
-    extractVars(darkSection, true);
-  }
-
-  const ramps: NormalizedPaletteRamp[] = [];
-  for (const [slug, steps] of rampsBySlug.entries()) {
-    const seed = steps['500'] ?? steps['600'] ?? Object.values(steps)[0] ?? '#c86446';
-    ramps.push({
-      id: slug,
-      name: slug.charAt(0).toUpperCase() + slug.slice(1),
-      role: parseRole(undefined, slug),
-      seed,
-      swatches: normalizeSwatchesRecord(steps, seed),
-    });
-  }
-
-  if (ramps.length === 0 && basePayload && basePayload.ramps.length > 0) {
-    ramps.push(...basePayload.ramps);
-  } else if (ramps.length === 0) {
-    ramps.push({
-      id: 'primary',
-      name: 'Primary',
-      role: 'primary',
-      seed: lightTokens.accent,
-      swatches: generateClientColorRamp(lightTokens.accent),
-    });
-  }
-
-  return {
-    ...(basePayload?.raw ?? {}),
-    ramps,
-    semanticTokens: {
-      light: lightTokens,
-      dark: darkTokens,
-    },
-  };
+  return parsePaletteTokensInput(rawText, basePayload ? canonicalPalette(basePayload) : undefined);
 }
 
 export function serializePalettePayload(payload: NormalizedPalettePayload): Record<string, unknown> {
-  return {
-    ...payload.raw,
-    ramps: payload.ramps.map((r) => ({
-      id: r.id,
-      name: r.name,
-      role: r.role,
-      seed: r.seed,
-      swatches: r.swatches,
-    })),
-    semanticTokens: payload.semanticTokens,
-    semantic: payload.semanticTokens,
-  };
+  const { semanticTokens: _, ...rest } = payload.raw;
+  return { ...rest, ...canonicalPalette(payload) };
 }
 
 export function buildPaletteSummary(payload: NormalizedPalettePayload): ArtifactSummary {
-  const primaryColors: string[] = [];
-  for (const ramp of payload.ramps) {
-    const mid = ramp.swatches['500'] ?? ramp.seed;
-    if (mid && !primaryColors.includes(mid)) {
-      primaryColors.push(mid);
-    }
-  }
-  if (primaryColors.length < 4 && !primaryColors.includes(payload.semanticTokens.light.accent)) {
-    primaryColors.push(payload.semanticTokens.light.accent);
-  }
-
-  const tokenCount =
-    payload.ramps.length * RAMP_STEPS.length + SEMANTIC_TOKEN_KEYS.length * 2;
-
-  return {
-    kind: 'palette',
-    primaryColors: primaryColors.slice(0, 6),
-    tokenCount,
-    hasDarkTheme: true,
-  };
+  return buildPaletteArtifactSummary(canonicalPalette(payload));
 }
 
 export function buildPaletteStarterPrompt(

@@ -1,3 +1,5 @@
+import { createDefaultLogoPayload as initialLogo } from '@antielement/shared';
+import { isLogoVariantLocked } from '@antielement/shared';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -75,14 +77,7 @@ function parseColorway(raw: unknown, fallback: LogoColorway = 'full'): LogoColor
 }
 
 function createDefaultLogoPayload(brandName?: string): LogoArtifactPayload {
-  return {
-    schemaVersion: 1,
-    ...(brandName ? { brandName } : {}),
-    revision: 0,
-    clearspaceRatio: 0.25,
-    variants: {},
-    candidates: [],
-  };
+  return initialLogo(brandName);
 }
 
 function assertExpectedLogoRevision(payload: LogoArtifactPayload, expected: unknown): void {
@@ -93,16 +88,6 @@ function assertExpectedLogoRevision(payload: LogoArtifactPayload, expected: unkn
       'VERSION_CONFLICT',
     );
   }
-}
-
-function isLogoVariantLocked(
-  lockup: LogoLockup,
-  colorway: LogoColorway,
-  lockedItems?: string[],
-): boolean {
-  if (!lockedItems || lockedItems.length === 0) return false;
-  const set = new Set(lockedItems.map((s) => s.trim().toLowerCase()));
-  return set.has(lockup) || set.has(`${lockup}:${colorway}`) || set.has(`${lockup}/${colorway}`);
 }
 
 function inlineLogoSvg(svg: string, lockup: LogoLockup, colorway: LogoColorway): string {
@@ -177,6 +162,7 @@ export async function handleLogoArtifactOp(
       resolvedOp === 'get';
     const manifestCtx = await loadOrInitDomainArtifactMeta(projectId, artifactId, 'logo', {
       homeDir,
+      defaultTitle: typeof body.title === 'string' ? body.title : undefined,
       requireUnlocked: !isReadOrSyncOnly,
       createIfMissing: !isReadOrSyncOnly,
     });
@@ -225,6 +211,9 @@ export async function handleLogoArtifactOp(
           writeFileAtomic(path.join(jobDir, 'job.json'), JSON.stringify(job, null, 2) + '\n'),
         ]);
 
+        if (manifestCtx.isNew) {
+          await saveDomainPayloadAndMeta(manifestCtx, payload, buildLogoArtifactSummary(payload), homeDir);
+        }
         return {
           jobId,
           lockup,
@@ -320,15 +309,7 @@ export async function handleLogoArtifactOp(
         ];
 
         const summary = buildLogoArtifactSummary(payload);
-        await saveDomainPayloadAndMeta(
-          projectId,
-          artifactId,
-          'logo',
-          payload,
-          summary,
-          manifestCtx,
-          homeDir,
-        );
+        await saveDomainPayloadAndMeta(manifestCtx, payload, summary, homeDir);
 
         return {
           ...(job ? { jobId: job.jobId } : {}),
@@ -442,15 +423,7 @@ export async function handleLogoArtifactOp(
         payload.revision += 1;
 
         const summary = buildLogoArtifactSummary(payload);
-        await saveDomainPayloadAndMeta(
-          projectId,
-          artifactId,
-          'logo',
-          payload,
-          summary,
-          manifestCtx,
-          homeDir,
-        );
+        await saveDomainPayloadAndMeta(manifestCtx, payload, summary, homeDir);
         return { revision: payload.revision, selected: selectedKeys, summary, payload };
       }
 
@@ -495,15 +468,7 @@ export async function handleLogoArtifactOp(
         payload.revision += 1;
 
         const summary = buildLogoArtifactSummary(payload);
-        await saveDomainPayloadAndMeta(
-          projectId,
-          artifactId,
-          'logo',
-          payload,
-          summary,
-          manifestCtx,
-          homeDir,
-        );
+        await saveDomainPayloadAndMeta(manifestCtx, payload, summary, homeDir);
         return { revision: payload.revision, versionId, lockup, colorway, summary, payload };
       }
 

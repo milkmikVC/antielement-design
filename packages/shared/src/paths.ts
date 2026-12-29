@@ -1,3 +1,4 @@
+import type { TypedArtifactKind } from './types.js';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -163,13 +164,17 @@ export function getArtifactHtmlPath(
   return path.join(getArtifactDir(projectId, artifactId, homeDir), 'index.html');
 }
 
+export function payloadFileName(kind: TypedArtifactKind): string {
+  return kind + '-artifact.json';
+}
+
 export function getArtifactPayloadPath(
   projectId: string,
   artifactId: string,
-  kind: 'icon' | 'font' | 'palette' | 'logo',
+  kind: TypedArtifactKind,
   homeDir?: string,
 ): string {
-  return path.join(getArtifactDir(projectId, artifactId, homeDir), `${kind}-artifact.json`);
+  return path.join(getArtifactDir(projectId, artifactId, homeDir), payloadFileName(kind));
 }
 
 export function getArtifactCommentsPath(

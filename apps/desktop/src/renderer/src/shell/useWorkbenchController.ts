@@ -19,10 +19,16 @@ import {
   type ExtendedArtifactKind,
   type OutdatedArtifactRef,
   type PolymorphicArtifactLocks,
-  type PolymorphicArtifactMeta,
   type WorkbenchDomainOp,
 } from '../workbenches/types';
-import { normalizeEffectiveArtifactRefs } from './LinkedArtifactsPopover';
+
+export interface HtmlMutationOptions {
+  clearSelection?: boolean;
+  recordHistory?: boolean;
+  beforeHtml?: string;
+  syncedRefs?: ArtifactRef[];
+  expectedUpdatedAt?: string;
+}
 
 export interface UseWorkbenchControllerOptions {
   client: DaemonClient | null;
@@ -44,7 +50,7 @@ export interface UseWorkbenchControllerOptions {
   persistMutatedHtml: (
     nextHtml: string,
     successNotice?: string,
-    opts?: { clearSelection?: boolean; recordHistory?: boolean; beforeHtml?: string },
+    opts?: HtmlMutationOptions,
   ) => Promise<boolean>;
   showCanvasNotice: (message: string) => void;
   setDialogError: (err: UserFacingError | null) => void;
@@ -151,7 +157,7 @@ export function useWorkbenchController({
       try {
         let workingHtml = initialHtml;
         let totalUpdatedSlots = 0;
-        const syncedRevs = new Map<string, number>();
+        const syncedRefs: ArtifactRef[] = [];
 
         for (const item of outdatedList) {
           const domain: WorkbenchDomainOp = item.kind === 'icon' ? 'icon-ops' : 'logo-ops';
@@ -168,43 +174,27 @@ export function useWorkbenchController({
           });
           workingHtml = res.html;
           totalUpdatedSlots += res.updatedCount;
-          syncedRevs.set(item.artifactId, res.syncedRevision);
+          if (res.updatedCount > 0) {
+            syncedRefs.push({ artifactId: item.artifactId, kind: item.kind,
+              alias: item.alias, lastSyncedRevision: res.syncedRevision });
+          }
         }
 
         const firstItem = outdatedList[0]!;
         const syncedNotice = t('refs.syncedNotice', {
           count: totalUpdatedSlots,
           alias: firstItem.alias,
-          rev: syncedRevs.get(firstItem.artifactId) ?? firstItem.currentRevision,
+          rev: firstItem.currentRevision,
         });
 
-        if (workingHtml !== initialHtml) {
-          const savedOk = await persistMutatedHtml(workingHtml, syncedNotice, {
-            beforeHtml: initialHtml,
-          });
-          if (!savedOk) return;
-        } else {
+        if (!syncedRefs.length) {
           showCanvasNotice(syncedNotice);
+          return;
         }
-
-        const currentRefs = normalizeEffectiveArtifactRefs(
-          artifactDetail.meta as PolymorphicArtifactMeta,
-        );
-        const updatedRefs = currentRefs.map((ref) =>
-          syncedRevs.has(ref.artifactId)
-            ? { ...ref, lastSyncedRevision: syncedRevs.get(ref.artifactId)! }
-            : ref,
-        );
-        const mutationId = beginSelfMutation();
-        const refRes = await client.updateArtifactRefs(
-          currentProject.id,
-          artifactDetail.meta.id,
-          updatedRefs,
-          { mutationId },
-        );
-        setArtifactDetail((prev) =>
-          prev ? { ...prev, meta: refRes.meta as ArtifactMeta } : prev,
-        );
+        const savedOk = await persistMutatedHtml(workingHtml, syncedNotice, {
+          beforeHtml: initialHtml, syncedRefs, expectedUpdatedAt: artifactDetail.meta.updatedAt,
+        });
+        if (!savedOk) return;
         await refreshLinkedAssets(currentProject.id, artifactDetail.meta.id);
       } catch (err) {
         console.error('Failed to sync upstream icon/logo refs:', err);
@@ -223,8 +213,6 @@ export function useWorkbenchController({
       showCanvasNotice,
       t,
       persistMutatedHtml,
-      beginSelfMutation,
-      setArtifactDetail,
       refreshLinkedAssets,
       setDialogError,
       localeRef,
@@ -244,7 +232,7 @@ export function useWorkbenchController({
         const res = await client.upsertArtifactPayload(
           currentProject.id,
           artifactDetail.meta.id,
-          { payload, ...(summary ? { summary } : {}) },
+          { payload, expectedUpdatedAt: artifactDetail.meta.updatedAt, ...(summary ? { summary } : {}) },
           { mutationId },
         );
         lastSelfSavedRef.current = {
@@ -307,10 +295,13 @@ export function useWorkbenchController({
       }
       const opName = typeof body.op === 'string' ? body.op : '';
       const isReadOnlyOp =
-        opName === 'prepare' || opName === 'export' || opName === 'export-brand-kit';
+        opName === 'history' || opName === 'export' || opName === 'export-brand-kit';
       if (!isReadOnlyOp && artifactDetail.meta.locked) {
         showCanvasNotice(t('canvas.noticeArtifactLockedUnlockFirst'));
         throw new Error('Artifact is locked.');
+      }
+      if (opName === 'history') {
+        return client.invokeArtifactDomainOp<T>(currentProject.id, artifactDetail.meta.id, domain, body);
       }
       setWorkbenchBusy(true);
       try {
@@ -428,7 +419,8 @@ export function useWorkbenchController({
           body,
         });
         setArtifactDetail((prev) =>
-          prev ? { ...prev, comments: [...prev.comments, res.comment] } : prev,
+          prev && !prev.comments.some(c => c.id === res.comment.id)
+            ? { ...prev, comments: [...prev.comments, res.comment] } : prev,
         );
         onHighlightNewComment(res.comment.id);
       } catch (err) {

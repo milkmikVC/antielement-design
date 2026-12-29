@@ -39,12 +39,12 @@ Use this workflow whenever the user invokes `/design-comments`, `$design-comment
    - **`glyph` (on `kind: "font"` artifacts)**:
      - `anchor.itemKey` identifies the target character (e.g. `"Q"` or `"界"`), and `anchor.variantKey` identifies the style (e.g. `"Regular"` / `"Bold"`).
      - Verify `anchor.itemKey` is **not** in `locks.items`.
-     - Follow **`custom-font`** single-character / subset regeneration: prepare a focused skeleton/refinement grid for the unlocked target glyph(s), redesign according to `body`, and compile/merge (`mergeMode: "auto"` / `"merge"`) back into the `font` artifact (`upsert_typed_artifact` / font domain workflow) so every untouched glyph and every locked character in `locks.items` stays byte-for-byte preserved.
+     - Follow **`custom-font`** single-character / subset regeneration: prepare a focused skeleton/refinement grid for the unlocked target glyph(s), redesign according to `body`, and compile/merge (`mergeMode: "auto"` / `"merge"`) back into the `font` artifact (`font_artifact_op` with the original `projectId` and `artifactId`) so every untouched glyph and every locked character in `locks.items` stays byte-for-byte preserved.
 
    - **`icon` (on `kind: "icon"` artifacts)**:
      - `anchor.itemKey` identifies the icon name (e.g. `"lucide:calendar"` or `"custom:assistant"`).
      - Verify `anchor.itemKey` is **not** in `locks.items`.
-     - Follow **`custom-icons`** single-icon regeneration: include 3–4 approved sibling icons from the artifact as `reference: true` cells so stroke weight and visual language match, regenerate/compile only the targeted `anchor.itemKey` icon, and update the `icon` artifact (`upsert_typed_artifact` / icon domain workflow) without altering sibling icons or `locks.items`.
+     - Follow **`custom-icons`** single-icon regeneration: include 3–4 approved sibling icons from the artifact as `reference: true` cells so stroke weight and visual language match, regenerate/compile only the targeted `anchor.itemKey` icon, and update the `icon` artifact (`icon_artifact_op` with the original `projectId` and `artifactId`) without altering sibling icons or `locks.items`.
 
    - **`swatch` (on `kind: "palette"` artifacts)**:
      - `anchor.itemKey` identifies the ramp, step, or semantic token (e.g. `"primary"`, `"primary.500"`, `"accent"`), with optional `anchor.variantKey` (`"light"` / `"dark"`).
@@ -54,7 +54,7 @@ Use this workflow whenever the user invokes `/design-comments`, `$design-comment
    - **`logo-variant` (on `kind: "logo"` artifacts)**:
      - `anchor.itemKey` identifies the lockup (`mark | wordmark | horizontal | stacked | favicon`) and optional `anchor.variantKey` identifies the colorway (`full | mono-dark | mono-light`).
      - Verify `anchor.itemKey` (and `${itemKey}:${variantKey}`) is **not** in `locks.items`.
-     - Follow **`custom-logo`**: refine only the targeted lockup/colorway vector `<svg>` or candidate sheet while preserving clearspace rules, sibling lockups, and `locks.items`, then persist via `upsert_typed_artifact` / logo domain workflow.
+     - Follow **`custom-logo`**: refine only the targeted lockup/colorway vector `<svg>` or candidate sheet while preserving clearspace rules, sibling lockups, and `locks.items`, then persist via `logo_artifact_op` with the original `projectId` and `artifactId`.
 
 4. **Mark resolved & focus Desktop tab**
    - Call `resolve_comment` (`{ projectId, artifactId, commentId, status: "resolved" }`) for every comment that was successfully applied (keep locked/blocked comments `open`).

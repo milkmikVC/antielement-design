@@ -1,10 +1,11 @@
+import { buildIconArtifactSummary, ICON_STYLES } from '@antielement/shared';
 import {
   isRecord,
   sanitizeSvgMarkup,
   type ArtifactSummary,
 } from '../sharedWorkbenchTypes';
 
-export const ICON_STYLES = ['outline', 'solid', 'chunky', 'duotone', 'clay'] as const;
+export { ICON_STYLES };
 export type IconStyleKind = (typeof ICON_STYLES)[number];
 
 export const ICON_PREVIEW_SIZES = [16, 20, 24, 32, 48, 96] as const;
@@ -72,7 +73,7 @@ function readCleanedGraphic(raw: unknown): { svg: string; isRasterDataUri: boole
   return { svg: clean, isRasterDataUri: false };
 }
 
-function parseVersionObject(
+export function parseVersionObject(
   raw: unknown,
   fallbackName: string,
   fallbackStyle: IconStyleKind,
@@ -198,6 +199,10 @@ export function normalizeIconPayload(
           const known = versionsById.get(histItem);
           if (known) {
             history.push({ ...known, name: known.name || iconName });
+          } else if (histItem !== currentVersionId) {
+            // Keep restorable IDs even before opening this icon's version previews.
+            history.push({ name: iconName, versionId: histItem, style: defaultStyle,
+              svg: '', isRasterDataUri: false });
           }
         } else {
           const parsed = parseVersionObject(
@@ -414,20 +419,11 @@ export function deriveIconNameFromFilename(filename: string): string {
 }
 
 export function buildIconSummary(payload: NormalizedIconPayload): ArtifactSummary {
-  const approvedIcons = payload.icons.filter((item) => Boolean(item.currentSvg));
-  const previewSvgs = approvedIcons
-    .filter((item) => !item.isRasterDataUri)
-    .slice(0, 8)
-    .map((item) => item.currentSvg);
-
-  return {
-    kind: 'icon',
-    style: payload.style,
-    count: approvedIcons.length,
-    revision: payload.revision,
-    ...(payload.candidates.length > 0 ? { pendingCandidates: payload.candidates.length } : {}),
-    ...(previewSvgs.length > 0 ? { previewSvgs } : {}),
-  };
+  return buildIconArtifactSummary({
+    ...payload, icons: Object.fromEntries(payload.icons.map(i => [
+      i.name, { current: i.currentSvg ? i.currentVersionId ?? i.name : null, svg: i.currentSvg },
+    ])),
+  });
 }
 
 export function buildIconStarterPrompt(
@@ -438,6 +434,7 @@ export function buildIconStarterPrompt(
 ): string {
   return [
     `Use /custom-icons to forge a cohesive "${style}" icon set in project "${projectName}" (projectId="${projectId}", artifactId="${artifactId}").`,
+    'Use icon_artifact_op in this same project and artifact for prepare, compile, and select. Keep the jobId from prepare.',
     'Start with 12 core product icons (e.g. custom:compass, custom:sparkles-badge, custom:layers-stack, custom:shield-check, custom:sliders-tune, custom:bell-alert) with consistent optical weight, corner radius, and 24x24 keyline balance, then open the artifact for candidate review.',
   ].join('\n');
 }

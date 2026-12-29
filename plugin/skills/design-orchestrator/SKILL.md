@@ -49,7 +49,7 @@ vibit supports **6 first-class `ArtifactKind`s** organized into a strict O(1) ac
 - **Effective Precedence (`resolveEffectiveArtifactRefs`)**: **`Direct Ref > Transitive Design-System Ref > Built-in`** — a `design` canvas's direct `palette`, `font`, `icon`, or `logo` ref overrides any same-kind/alias ref inherited through its bound `design-system`, which in turn overrides built-in defaults (12 curated EN/ZH fonts and built-in Lucide/Heroicons).
 - **Write & Lifecycle Guards**:
   - HTML write tools (`upsert_artifact`, `patch_artifact_frame`, `patch_artifact_element`, `patch_artifact_editmode`) apply **only** to `design` and `design-system` (non-HTML kinds return `400 UNSUPPORTED_ARTIFACT_KIND`) and preserve `meta.refs` / `summary`.
-  - Non-HTML kinds (`palette`, `font`, `icon`, `logo`) persist structured payloads and `summary` via `upsert_typed_artifact` (and domain forge tools).
+  - For non-HTML artifacts, use `font_artifact_op`, `icon_artifact_op`, `palette_artifact_op` or `logo_artifact_op` with the same project and artifact throughout. Domain operations persist their own results. Use `upsert_typed_artifact` only for an intentional full JSON replacement after reading the latest state. Send `expectedUpdatedAt` and preserve locked items.
   - Use `duplicate_artifact` to clone an entire artifact directory within a project (preserving outbound `refs`), and `move_artifact` to move across projects (`409 ARTIFACT_HAS_REFERENCES` blocks moving artifacts that have outbound or inbound refs; `409 ARTIFACT_REFERENCED_BY_OTHERS` blocks deleting or archiving any artifact referenced by active or archived artifacts).
 
 ## 4. Workflow Routing
@@ -65,9 +65,9 @@ Each `kind: "design"` Artifact is **one complete single-layer canvas** (`upsert_
 | **Specific single screen or interactive flow** | Activate **`frontend-prototype`**, call `set_canvas_activity` (`phase: "working"`), write full-resolution `[data-ae-frame]` HTML via `upsert_artifact`, then call `open_artifact` |
 | **Follow-up revision on an existing canvas** ("tweak Option C", "add a detail state") | Call `get_artifact` first; check `meta.locked`, `locks` (`frames`, `elements`), `styleOverrides`, `/*EDITMODE-BEGIN*/`, and whether `meta.refs` already includes a `design-system` ref (if so, honor that bound DS). Call `set_canvas_activity` (`phase: "working"`), update unlocked targets via `patch_artifact_frame` (preferred for single-frame edits/appends) or `upsert_artifact`, then call `open_artifact` |
 | **Color ramps, semantic light/dark tokens, or WCAG / APCA contrast audit** | Activate **`custom-palette`** (`kind: "palette"` Tier 0 artifact via `upsert_typed_artifact` + `open_artifact`) |
-| **Custom copyright-clean AI display typeface or imported font specimen** | Activate **`custom-font`** (`kind: "font"` Tier 1 artifact + `prepare_font_grid` / `compile_font_from_grid` + `open_artifact`) |
-| **Bespoke icon set generation, candidate review, or `@alias/name` canvas sync** | Activate **`custom-icons`** (`kind: "icon"` Tier 1 artifact + grid forge + `open_artifact`) |
-| **Brand logomark / wordmark / lockup matrix & Brand Kit (`.svg`/`.ico`/`.png`)** | Activate **`custom-logo`** (`kind: "logo"` Tier 2 artifact + multi-color vector forge + `open_artifact`) |
+| **Custom copyright-clean AI display typeface or imported font specimen** | Activate **`custom-font`** (`kind: "font"` Tier 1 artifact + `font_artifact_op` + `open_artifact`) |
+| **Bespoke icon set generation, candidate review, or `@alias/name` canvas sync** | Activate **`custom-icons`** (`kind: "icon"` Tier 1 artifact + `icon_artifact_op` + `open_artifact`) |
+| **Brand logomark / wordmark / lockup matrix & Brand Kit (`.svg`/`.ico`/`.png`)** | Activate **`custom-logo`** (`kind: "logo"` Tier 2 artifact + `logo_artifact_op` + `open_artifact`) |
 | **Pinned comments across HTML canvases or custom workbenches (`/design-comments` · `$design-comments`)** | Activate **`design-comments`** (polymorphic `element`, `glyph`, `icon`, `swatch`, and `logo-variant` comment resolution) |
 | **Open host side pane / thread tab (Antigravity & Codex)** | Call `open_studio_pane` with `{ projectId, artifactId }` |
 

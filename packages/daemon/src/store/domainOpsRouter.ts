@@ -3,9 +3,7 @@ import path from 'node:path';
 import {
   getArtifactDir,
   getArtifactFontsDir,
-  type ArtifactRef,
   type DaemonWsEvent,
-  type TypedArtifactKind,
 } from '@antielement/shared';
 import {
   handleFontArtifactOp,
@@ -16,11 +14,9 @@ import {
   type LinkedAssetsBundle,
 } from '../artifacts/index.js';
 import { getArtifact, getProjectManifest, upsertArtifact } from '../store.js';
-import { upsertArtifactPayload } from './payloadStore.js';
 import {
   isHtmlArtifactKind,
   resolveEffectiveArtifactRefs,
-  updateArtifactRefs,
 } from './refsValidator.js';
 import {
   StoreError,
@@ -31,13 +27,6 @@ import {
 
 export const DOMAIN_OPS_SEGMENTS = ['icon-ops', 'font-ops', 'palette-ops', 'logo-ops'] as const;
 export type DomainOpsRouteSegment = (typeof DOMAIN_OPS_SEGMENTS)[number];
-
-const DOMAIN_KIND_BY_SEGMENT: Record<DomainOpsRouteSegment, TypedArtifactKind> = {
-  'icon-ops': 'icon',
-  'font-ops': 'font',
-  'palette-ops': 'palette',
-  'logo-ops': 'logo',
-};
 
 const ARTIFACT_FILE_MIME_BY_EXT: Record<string, string> = {
   '.woff2': 'font/woff2',
@@ -199,26 +188,21 @@ async function executePersistedCanvasSync(params: {
       : await handleLogoArtifactOp(projectId, sourceArtifactId, 'sync-canvas', opInput, homeDir)
   ) as { html: string; updatedCount: number; syncedRevision: number };
 
-  const expectedUpdatedAt = pickStr(body.expectedUpdatedAt) ?? undefined;
-  const savedCanvas = await upsertArtifact(
+  const complete = matchingRef?.alias === resolvedAlias && syncResult.updatedCount > 0 &&
+    (upstreamKind === 'icon' ? body.names === undefined : body.lockups === undefined);
+  const { manifest: latestManifest, meta: latestMeta } = await upsertArtifact(
     projectId,
     targetCanvasId,
-    { html: syncResult.html, ...(expectedUpdatedAt ? { expectedUpdatedAt } : {}) },
+    {
+      html: syncResult.html,
+      expectedUpdatedAt: pickStr(body.expectedUpdatedAt) ?? targetDetail.meta.updatedAt,
+      ...(complete ? { syncedRefs: [{
+        kind: upstreamKind, artifactId: sourceArtifactId, alias: resolvedAlias,
+        lastSyncedRevision: syncResult.syncedRevision,
+      }] } : {}),
+    },
     homeDir,
   );
-
-  let latestManifest = savedCanvas.manifest;
-  let latestMeta = savedCanvas.meta;
-  if (latestMeta.refs?.some((r) => r.artifactId === sourceArtifactId && r.kind === upstreamKind)) {
-    const nextDirectRefs: ArtifactRef[] = latestMeta.refs.map((r) =>
-      r.artifactId === sourceArtifactId && r.kind === upstreamKind
-        ? { ...r, lastSyncedRevision: syncResult.syncedRevision }
-        : r,
-    );
-    const refUpdate = await updateArtifactRefs(projectId, targetCanvasId, nextDirectRefs, homeDir);
-    latestManifest = refUpdate.manifest;
-    latestMeta = refUpdate.meta;
-  }
 
   return {
     response: {
@@ -295,23 +279,8 @@ export async function executeArtifactDomainOp(params: {
   } as const;
   const rawResult = await handlers[domain](projectId, artifactId, op, body, homeDir);
 
-  let afterManifest = await getProjectManifest(projectId, homeDir);
-  let afterMeta = afterManifest.artifacts.find((a) => a.id === artifactId);
-  if (!afterMeta && op === 'prepare') {
-    const created = await upsertArtifactPayload(
-      projectId,
-      artifactId,
-      {
-        kind: DOMAIN_KIND_BY_SEGMENT[domain],
-        title: pickStr(body.title) ?? artifactId,
-        payload: { schemaVersion: 1 },
-      },
-      homeDir,
-    );
-    afterManifest = created.manifest;
-    afterMeta = created.meta;
-  }
-
+  const afterManifest = await getProjectManifest(projectId, homeDir);
+  const afterMeta = afterManifest.artifacts.find((a) => a.id === artifactId);
   const broadcasts: DaemonWsEvent[] =
     afterMeta && afterMeta.updatedAt !== beforeUpdatedAt
       ? [

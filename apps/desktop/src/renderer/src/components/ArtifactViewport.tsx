@@ -74,6 +74,7 @@ const DEFAULT_COMMENT_VISIBILITY: CommentVisibility = {
 
 interface ArtifactViewportProps {
   artifactId: string;
+  initialViewport?: CanvasViewportSnapshot;
   html: string;
   isDesignSystem?: boolean;
   artifactLocked: boolean;
@@ -105,6 +106,7 @@ interface ArtifactViewportProps {
   canDeleteContextTarget: (menu: CanvasContextMenuState) => boolean;
   registerIframe: (iframe: HTMLIFrameElement | null) => void;
   onViewportStateChange: (state: {
+    viewport?: CanvasViewportSnapshot;
     zoom: number;
     focusedFrameId: string | null;
     viewMode: CanvasViewMode;
@@ -152,6 +154,7 @@ interface ArtifactViewportProps {
 
 export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
   artifactId,
+  initialViewport,
   html,
   isDesignSystem = false,
   artifactLocked,
@@ -209,8 +212,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
   tRef.current = t;
   const stageRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
-  const latestViewportRef = useRef<CanvasViewportSnapshot | null>(null);
-  const lastInjectedArtifactIdRef = useRef<string | null>(null);
+  const latestViewportRef = useRef<CanvasViewportSnapshot | null>(initialViewport ?? null);
   const agentActivityRef = useRef<AgentActivityState | null>(agentActivity);
   agentActivityRef.current = agentActivity;
   const [draft, setDraft] = useState<PendingCommentDraft | null>(null);
@@ -306,21 +308,13 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
     if (!html) {
       return '';
     }
-    const isSameArtifactReload =
-      lastInjectedArtifactIdRef.current !== null &&
-      lastInjectedArtifactIdRef.current === artifactId;
-    const initialViewport = isSameArtifactReload ? latestViewportRef.current : null;
-    if (!isSameArtifactReload) {
-      latestViewportRef.current = null;
-    }
-    lastInjectedArtifactIdRef.current = artifactId;
     return injectSingleCanvasRuntime(html, {
       fontFaceCss,
       workspaceFontCss: workspaceFontCssRef.current,
       stylesheetUrls: effectiveStylesheetUrlsRef.current,
       isDesignSystem,
       i18n: runtimeI18nRef.current,
-      initialViewport,
+      initialViewport: latestViewportRef.current,
     });
   }, [artifactId, html, fontFaceCss, isDesignSystem]);
 
@@ -524,6 +518,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
           };
         }
         cbs.onViewportStateChange({
+          viewport: latestViewportRef.current ?? undefined,
           zoom: nextZoom,
           focusedFrameId: nextFocusedFrameId,
           viewMode: nextViewMode,

@@ -1,5 +1,6 @@
 import {
-  ARTIFACT_KIND_TIER,
+  ARTIFACT_KIND_TIER, ALLOWED_REF_LIMITS, directArtifactRefs,
+  isArtifactKind, isHtmlArtifactKind, isTypedArtifactKind,
   type ArtifactKind,
   type ArtifactMeta,
   type ArtifactRef,
@@ -17,35 +18,10 @@ import {
   writeManifest,
 } from './shared.js';
 
-export const ALL_ARTIFACT_KINDS: readonly ArtifactKind[] = [
-  'design',
-  'design-system',
-  'icon',
-  'font',
-  'palette',
-  'logo',
-];
-
-export const HTML_ARTIFACT_KINDS: readonly HtmlArtifactKind[] = ['design', 'design-system'];
-
-export const TYPED_ARTIFACT_KINDS: readonly TypedArtifactKind[] = [
-  'icon',
-  'font',
-  'palette',
-  'logo',
-];
-
-export function isArtifactKind(value: unknown): value is ArtifactKind {
-  return typeof value === 'string' && (ALL_ARTIFACT_KINDS as readonly string[]).includes(value);
-}
-
-export function isHtmlArtifactKind(value: unknown): value is HtmlArtifactKind {
-  return typeof value === 'string' && (HTML_ARTIFACT_KINDS as readonly string[]).includes(value);
-}
-
-export function isTypedArtifactKind(value: unknown): value is TypedArtifactKind {
-  return typeof value === 'string' && (TYPED_ARTIFACT_KINDS as readonly string[]).includes(value);
-}
+export {
+  ALL_ARTIFACT_KINDS, HTML_ARTIFACT_KINDS, TYPED_ARTIFACT_KINDS,
+  isArtifactKind, isHtmlArtifactKind, isTypedArtifactKind,
+} from '@antielement/shared';
 
 export function assertHtmlArtifactKind(
   kind: ArtifactKind | undefined,
@@ -79,42 +55,6 @@ export function assertTypedArtifactKind(
 }
 
 /**
- * Per-sourceKind outbound reference cardinality limits enforcing O(1) acyclic Tier rules:
- * - `palette` (Tier 0) & `font` (Tier 1): no outbound refs
- * - `icon` (Tier 1): at most 1 `palette`
- * - `logo` (Tier 2): at most 1 `palette` + at most 1 `font`
- * - `design-system` (Tier 3): up to 1 `palette`, N `font`, N `icon`, 1 `logo`
- * - `design` (Tier 4): at most 1 `design-system` + N `palette` / `font` / `icon` / `logo`
- */
-const ALLOWED_REF_LIMITS_BY_SOURCE: Record<
-  ArtifactKind,
-  Partial<Record<ArtifactKind, number>>
-> = {
-  palette: {},
-  font: {},
-  icon: {
-    palette: 1,
-  },
-  logo: {
-    palette: 1,
-    font: 1,
-  },
-  'design-system': {
-    palette: 1,
-    font: Number.POSITIVE_INFINITY,
-    icon: Number.POSITIVE_INFINITY,
-    logo: 1,
-  },
-  design: {
-    'design-system': 1,
-    palette: Number.POSITIVE_INFINITY,
-    font: Number.POSITIVE_INFINITY,
-    icon: Number.POSITIVE_INFINITY,
-    logo: Number.POSITIVE_INFINITY,
-  },
-};
-
-/**
  * Validates outbound `refs` for `sourceMeta` against strict O(1) Tier rules, target existence,
  * non-archived target status, and per-artifact `alias` uniqueness.
  * Throws `StoreError(400, ..., 'INVALID_ARTIFACT_REFERENCE')` on any violation.
@@ -142,7 +82,7 @@ export function validateArtifactRefs(
   }
 
   const sourceTier = ARTIFACT_KIND_TIER[sourceKind];
-  const allowedLimits = ALLOWED_REF_LIMITS_BY_SOURCE[sourceKind];
+  const allowedLimits = ALLOWED_REF_LIMITS[sourceKind];
   const counts: Record<ArtifactKind, number> = {
     palette: 0,
     font: 0,
@@ -292,6 +232,7 @@ export function validateArtifactRefs(
  * so legacy callers and Protocol v5 `refs[]` never diverge.
  */
 export function applyDesignSystemIdInputToMeta(
+  manifest: ProjectManifest,
   meta: ArtifactMeta,
   designSystemIdInput: string | null | undefined,
 ): void {
@@ -303,8 +244,12 @@ export function applyDesignSystemIdInputToMeta(
     designSystemIdInput === null ? '' : designSystemIdInput.trim();
   const otherRefs = (meta.refs ?? []).filter((r) => r.kind !== 'design-system');
 
-  if (!trimmed || kind !== 'design') {
+  if (trimmed && kind !== 'design') {
+    throw new StoreError(400, 'Only design canvases can link a design system.', 'INVALID_ARTIFACT_REFERENCE');
+  }
+  if (!trimmed) {
     delete meta.designSystemId;
+    delete meta.inheritedSync;
     if (otherRefs.length > 0) {
       meta.refs = otherRefs;
     } else {
@@ -314,22 +259,12 @@ export function applyDesignSystemIdInputToMeta(
   }
 
   meta.designSystemId = trimmed;
-  const prevDsRef = (meta.refs ?? []).find((r) => r.kind === 'design-system');
-  const usedAliases = new Set(otherRefs.map((r) => r.alias));
-  const alias =
-    prevDsRef && !usedAliases.has(prevDsRef.alias)
-      ? prevDsRef.alias
-      : usedAliases.has('design-system')
-        ? trimmed
-        : 'design-system';
-  meta.refs = [
-    ...otherRefs,
-    {
-      artifactId: trimmed,
-      kind: 'design-system',
-      alias,
-    },
-  ];
+  const bound = meta.refs?.find(r => r.kind === 'design-system' && r.artifactId === trimmed);
+  if (!bound) {
+    meta.refs = otherRefs;
+    delete meta.inheritedSync;
+  }
+  meta.refs = validateArtifactRefs(manifest, meta, directArtifactRefs(meta));
 }
 
 export interface ResolvedEffectiveRef extends ArtifactRef {
@@ -363,20 +298,7 @@ export function resolveEffectiveArtifactRefs(
   artifactMeta: ArtifactMeta,
 ): EffectiveArtifactRefsResolution {
   const byId = new Map<string, ArtifactMeta>(manifest.artifacts.map((a) => [a.id, a]));
-  const rawDirect = [...(artifactMeta.refs ?? [])];
-  if (
-    (artifactMeta.kind ?? 'design') === 'design' &&
-    artifactMeta.designSystemId &&
-    !rawDirect.some((r) => r.kind === 'design-system')
-  ) {
-    const usedAliases = new Set(rawDirect.map((r) => r.alias));
-    rawDirect.push({
-      artifactId: artifactMeta.designSystemId,
-      kind: 'design-system',
-      alias: usedAliases.has('design-system') ? artifactMeta.designSystemId : 'design-system',
-    });
-  }
-
+  const rawDirect = directArtifactRefs(artifactMeta);
   const directRefs: ResolvedEffectiveRef[] = [];
   const directAliases = new Set<string>();
   const directTargetIds = new Set<string>();
@@ -419,8 +341,13 @@ export function resolveEffectiveArtifactRefs(
         if (childKind === 'palette' && hasDirectPalette) {
           continue;
         }
+        // The system's HTML and each consumer have independent inline snapshots.
+        const applied = artifactMeta.inheritedSync?.find(r =>
+          r.artifactId === dsChildRef.artifactId && r.alias === dsChildRef.alias && r.kind === childKind);
         transitiveRefs.push({
-          ...dsChildRef,
+          artifactId: dsChildRef.artifactId,
+          alias: dsChildRef.alias,
+          ...(applied ? { lastSyncedRevision: applied.lastSyncedRevision } : {}),
           kind: childKind,
           source: 'design-system',
           viaDesignSystemId: dsMeta.id,
@@ -448,6 +375,40 @@ export function resolveEffectiveArtifactRefs(
     icons,
     fallback: 'builtin',
   };
+}
+
+/** Called under the same project lock as the HTML write. Never advance the parent system. */
+export function applySnapshotSync(
+  manifest: ProjectManifest, meta: ArtifactMeta, updates: ArtifactRef[],
+): void {
+  if (!Array.isArray(updates)) throw new StoreError(400, 'syncedRefs must be an array.');
+  const effective = resolveEffectiveArtifactRefs(manifest, meta);
+  const inherited = new Map(effective.transitiveRefs
+    .filter(r => r.lastSyncedRevision !== undefined)
+    .map(r => [r.artifactId, r.lastSyncedRevision!]));
+  for (const update of updates) {
+    const match = effective.refs.find(r => r.artifactId === update?.artifactId &&
+      r.alias === update.alias && r.kind === update.kind);
+    if (!match || (match.kind !== 'icon' && match.kind !== 'logo')) {
+      throw new StoreError(409, 'The linked assets changed during sync.', 'VERSION_CONFLICT');
+    }
+    const revision = update.lastSyncedRevision;
+    if (revision === undefined || !Number.isSafeInteger(revision) || revision < 0) {
+      throw new StoreError(400, 'Missing or invalid snapshot revision.');
+    }
+    if (match.source === 'direct') {
+      meta.refs = meta.refs?.map(r => r.artifactId === match.artifactId
+        ? { ...r, lastSyncedRevision: revision } : r);
+    } else {
+      inherited.set(match.artifactId, revision);
+    }
+  }
+  meta.inheritedSync = effective.transitiveRefs
+    .filter(r => inherited.has(r.artifactId))
+    .map(({ artifactId, alias, kind }) => ({
+      artifactId, alias, kind, lastSyncedRevision: inherited.get(artifactId)!,
+    }));
+  if (!meta.inheritedSync.length) delete meta.inheritedSync;
 }
 
 export async function updateArtifactRefs(
@@ -493,6 +454,7 @@ export async function updateArtifactRefs(
 
     if ((updated.kind ?? 'design') === 'design') {
       const dsRef = validatedRefs.find((r) => r.kind === 'design-system');
+      if (dsRef?.artifactId !== existing.designSystemId) delete updated.inheritedSync;
       if (dsRef) {
         updated.designSystemId = dsRef.artifactId;
       } else {

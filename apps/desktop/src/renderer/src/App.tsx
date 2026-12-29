@@ -1,3 +1,4 @@
+import { isDesignSystemArtifactLocked, isProjectDesignSystemLocked } from '@antielement/shared';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '@iconify/react';
 import type {
@@ -74,7 +75,7 @@ import {
   type TabKey,
   type TabSessionState,
 } from './shell/useTabManager';
-import { useWorkbenchController } from './shell/useWorkbenchController';
+import { useWorkbenchController, type HtmlMutationOptions } from './shell/useWorkbenchController';
 import { getWorkbenchComponent } from './workbenches/registry';
 import {
   createStarterTypedPayload,
@@ -173,6 +174,8 @@ export const App: React.FC = () => {
   const [isFullWindow, setIsFullWindow] = useState(false);
   const {
     tabState,
+    artifactDetail,
+    setArtifactDetail,
     tabStateRef,
     dirtyTabKeys,
     openOrFocus,
@@ -203,9 +206,10 @@ export const App: React.FC = () => {
   const [wsConnected, setWsConnected] = useState(false);
 
   const [projects, setProjects] = useState<ProjectManifest[]>([]);
-  const [artifactDetail, setArtifactDetail] = useState<ArtifactDetail | null>(null);
   const [artifactLoading, setArtifactLoading] = useState(false);
-  const [linkedAssets, setLinkedAssets] = useState<LinkedAssetsBundle | null>(null);
+  const [bundle, setLinkedAssets] = useState<LinkedAssetsBundle | null>(null);
+  const linkedAssets = bundle?.projectId === selectedProjectId && bundle?.artifactId === selectedArtifactId
+    ? bundle : null;
 
   const [toolMode, setToolMode] = useState<CanvasToolMode>('interact');
   const [zoom, setZoom] = useState(1);
@@ -944,7 +948,6 @@ export const App: React.FC = () => {
           historyRef.current = createEmptyHistory();
           setHistoryCounts({ undo: 0, redo: 0 });
         }
-        setArtifactDetail(detail);
         lastSyncedDiskRef.current = {
           projectId: selectedProjectId,
           artifactId: selectedArtifactId,
@@ -1065,7 +1068,7 @@ export const App: React.FC = () => {
       [
         workspaceFontAssets.fontFaceCss,
         linkedAssets?.paletteCss,
-        linkedAssets?.liveFontCss ?? linkedAssets?.fontFaceCss,
+        linkedAssets?.liveFontCss,
       ]
         .filter(Boolean)
         .join('\n'),
@@ -1073,7 +1076,6 @@ export const App: React.FC = () => {
       workspaceFontAssets.fontFaceCss,
       linkedAssets?.paletteCss,
       linkedAssets?.liveFontCss,
-      linkedAssets?.fontFaceCss,
     ],
   );
 
@@ -1157,7 +1159,6 @@ export const App: React.FC = () => {
           if (event.projectId === selectedProjectId && selectedArtifactId) {
             const nextMeta = event.manifest.artifacts.find((a) => a.id === selectedArtifactId);
             if (nextMeta && !nextMeta.archived) {
-              setArtifactDetail((prev) => (prev ? { ...prev, meta: nextMeta } : prev));
               if (nextMeta.kind === 'design-system') {
                 const isPrimaryOrLegacyDs =
                   !event.manifest.primaryDesignSystemId ||
@@ -1185,12 +1186,6 @@ export const App: React.FC = () => {
                 ? { ...s, detail: { ...s.detail, locks: event.locks as PolymorphicArtifactLocks } }
                 : s,
             );
-          }
-          if (
-            event.projectId === selectedProjectId &&
-            event.artifactId === selectedArtifactId
-          ) {
-            setArtifactDetail((prev) => (prev ? { ...prev, locks: event.locks } : prev));
           }
         } else if (event.type === 'artifact.updated') {
           const selfSaved = lastSelfSavedRef.current;
@@ -1281,12 +1276,6 @@ export const App: React.FC = () => {
             patchSession(targetKey, (s) =>
               s.detail ? { ...s, detail: { ...s.detail, comments: event.comments } } : s,
             );
-          }
-          if (
-            event.projectId === selectedProjectId &&
-            event.artifactId === selectedArtifactId
-          ) {
-            setArtifactDetail((prev) => (prev ? { ...prev, comments: event.comments } : prev));
           }
         } else if (event.type === 'mcp.connected') {
           const connectedHost: AiHostId = event.host ?? 'antigravity';
@@ -1509,7 +1498,6 @@ export const App: React.FC = () => {
           void persistLatestHtmlRef.current?.();
         }
         outgoingSnapshot = {
-          detail: artifactDetail as PolymorphicArtifactDetail | null,
           workingHtml: latestHtmlRef.current?.html ?? artifactDetail?.html ?? null,
           lastSyncedUpdatedAt:
             lastSyncedDiskRef.current?.updatedAt ?? artifactDetail?.meta.updatedAt ?? null,
@@ -2229,6 +2217,19 @@ export const App: React.FC = () => {
           artifactId: snap.artifactId,
           updatedAt: result.meta.updatedAt,
         };
+        const key = makeTabKey(snap.projectId, snap.artifactId);
+        if (tabStateRef.current.activeTab !== key || loadedArtifactKeyRef.current !== key) {
+          patchSession(key, s => {
+            if (!s.detail || s.workingHtml !== snap.html) return s;
+            return {
+              ...s, detail: { ...s.detail, meta: result.meta, html: result.finalHtml },
+              workingHtml: result.finalHtml, lastSyncedHtml: result.finalHtml,
+              lastSyncedUpdatedAt: result.meta.updatedAt, hasUnsavedEdits: false,
+              pendingStyleOps: [], unpersistedStyleOps: [],
+            };
+          });
+          return;
+        }
         lastSyncedDiskRef.current = {
           projectId: snap.projectId,
           artifactId: snap.artifactId,
@@ -2255,11 +2256,8 @@ export const App: React.FC = () => {
             artifactId: snap.artifactId,
             html: result.finalHtml,
           };
-          setArtifactDetail({
-            ...result.remoteDetail,
-            html: result.finalHtml,
-            meta: result.meta,
-          });
+          const detail = { ...result.remoteDetail, html: result.finalHtml, meta: result.meta };
+          patchSession(key, s => ({ ...s, detail }));
         }
         const stillCurrentAndClean =
           persistSeqRef.current === saveSeq &&
@@ -2285,7 +2283,7 @@ export const App: React.FC = () => {
         }
       }
     },
-    [flushPendingStyleOpsToLatestHtml, beginSelfMutation],
+    [flushPendingStyleOpsToLatestHtml, beginSelfMutation, tabStateRef, patchSession],
   );
   persistLatestHtmlRef.current = persistLatestHtml;
 
@@ -2360,10 +2358,9 @@ export const App: React.FC = () => {
               html: cached.lastSyncedHtml ?? cached.detail.html,
             }
           : null;
-        setArtifactDetail({
-          ...(cached.detail as ArtifactDetail),
-          html: restoredHtml,
-        });
+        if (restoredHtml !== cached.detail.html) {
+          setArtifactDetail({ ...cached.detail, html: restoredHtml });
+        }
         setZoom(cached.zoom);
         setFocusedFrameId(cached.focusedFrameId);
         setCanvasViewMode(cached.canvasViewMode);
@@ -2416,7 +2413,6 @@ export const App: React.FC = () => {
     }
     patchSession(activeKey, (prev) => ({
       ...prev,
-      detail: artifactDetail as PolymorphicArtifactDetail,
       workingHtml: latestHtmlRef.current?.html ?? artifactDetail.html,
       lastSyncedUpdatedAt:
         lastSyncedDiskRef.current?.updatedAt ?? artifactDetail.meta.updatedAt,
@@ -2721,7 +2717,6 @@ export const App: React.FC = () => {
       void persistLatestHtml();
     }
     return {
-      detail: artifactDetail as PolymorphicArtifactDetail | null,
       workingHtml: latestHtmlRef.current?.html ?? artifactDetail?.html ?? null,
       lastSyncedUpdatedAt:
         lastSyncedDiskRef.current?.updatedAt ?? artifactDetail?.meta.updatedAt ?? null,
@@ -2847,11 +2842,8 @@ export const App: React.FC = () => {
       }
       const rawHtml = latestHtmlRef.current?.html ?? artifactDetail.html;
       const offlineLinkedCss = [
-        linkedAssets?.embeddedPaletteCss ?? linkedAssets?.paletteCss,
-        linkedAssets?.offlineFontCss ??
-          linkedAssets?.embeddedFontFaceCss ??
-          linkedAssets?.liveFontCss ??
-          linkedAssets?.fontFaceCss,
+        linkedAssets?.paletteCss,
+        linkedAssets?.offlineFontCss,
       ]
         .filter(Boolean)
         .join('\n');
@@ -3056,6 +3048,7 @@ export const App: React.FC = () => {
 
   const handleViewportStateChange = useCallback(
     (state: {
+      viewport?: TabSessionState['viewport'];
       zoom: number;
       focusedFrameId: string | null;
       viewMode: CanvasViewMode;
@@ -3063,6 +3056,9 @@ export const App: React.FC = () => {
       playingFrameId: string | null;
       frames?: CanvasFrameInfo[];
     }) => {
+      const key = tabState.activeTab;
+      if (key === HOME_TAB_KEY || key !== tabStateRef.current.activeTab) return;
+      if (state.viewport) patchSession(key, s => ({ ...s, viewport: state.viewport }));
       setZoom((prev) => (Math.round(prev * 100) === Math.round(state.zoom * 100) ? prev : state.zoom));
       setFocusedFrameId(state.focusedFrameId);
       setCanvasViewMode(state.viewMode);
@@ -3086,7 +3082,7 @@ export const App: React.FC = () => {
         }
       }
     },
-    [sendCanvasCommand],
+    [sendCanvasCommand, tabState.activeTab, tabStateRef, patchSession],
   );
 
   const handlePinSelect = useCallback((commentId: string) => {
@@ -3193,17 +3189,18 @@ export const App: React.FC = () => {
     async (
       nextHtml: string,
       successNotice?: string,
-      opts?: { clearSelection?: boolean; recordHistory?: boolean; beforeHtml?: string },
+      opts?: HtmlMutationOptions,
     ): Promise<boolean> => {
       const activeClient = clientRef.current;
       if (!activeClient || !currentProject || !artifactDetail) return false;
+      const key = makeTabKey(currentProject.id, artifactDetail.meta.id);
+      if (tabStateRef.current.activeTab !== key || loadedArtifactKeyRef.current !== key) return false;
+      if (opts?.syncedRefs && getWorkingArtifactHtml() !== opts.beforeHtml) return false;
+      const editVersion = styleEditSeqRef.current;
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
       }
-      pendingStyleOpsRef.current.clear();
-      unpersistedStyleOpsRef.current.clear();
-      styleUndoBaselineRef.current = null;
       persistSeqRef.current += 1;
       setSaveState('saving');
       setSaveError(null);
@@ -3214,9 +3211,25 @@ export const App: React.FC = () => {
           artifactDetail.meta.id,
           {
             html: nextHtml,
+            syncedRefs: opts?.syncedRefs,
+            expectedUpdatedAt: opts?.expectedUpdatedAt,
           },
           { mutationId },
         );
+        if (tabStateRef.current.activeTab !== key || loadedArtifactKeyRef.current !== key) {
+          patchSession(key, s => ({
+            ...s,
+            detail: s.detail ? { ...s.detail, html: nextHtml, meta: saved.meta } : null,
+            workingHtml: nextHtml, lastSyncedHtml: nextHtml, lastSyncedUpdatedAt: saved.meta.updatedAt,
+            history: opts?.beforeHtml && opts.beforeHtml !== nextHtml
+              ? pushHistory(s.history, opts.beforeHtml) : s.history,
+          }));
+          return true;
+        }
+        if (editVersion !== styleEditSeqRef.current) return true;
+        pendingStyleOpsRef.current.clear();
+        unpersistedStyleOpsRef.current.clear();
+        styleUndoBaselineRef.current = null;
         hasUnsavedStyleEditsRef.current = false;
         lastSyncedDiskRef.current = {
           projectId: currentProject.id,
@@ -3258,6 +3271,7 @@ export const App: React.FC = () => {
         }
         return true;
       } catch (err) {
+        if (tabStateRef.current.activeTab !== key) return false;
         const msg = err instanceof Error ? err.message : String(err);
         if (/locked/i.test(msg)) {
           showCanvasNotice(msg);
@@ -3268,7 +3282,8 @@ export const App: React.FC = () => {
         return false;
       }
     },
-    [client, currentProject, artifactDetail, showCanvasNotice, beginSelfMutation],
+    [client, currentProject, artifactDetail, showCanvasNotice, beginSelfMutation, getWorkingArtifactHtml,
+      tabStateRef, patchSession, setArtifactDetail],
   );
 
   const canPasteForTarget = useCallback(
@@ -3868,17 +3883,9 @@ export const App: React.FC = () => {
     artifactDetail?.meta.locked ?? currentArtifactMeta?.locked,
   );
 
-  const isPrimaryOrLegacyDsArtifact = Boolean(
-    isDesignSystemArtifact &&
-      (!currentProject?.primaryDesignSystemId ||
-        currentProject.primaryDesignSystemId === selectedArtifactId ||
-        currentArtifactMeta?.primaryDesignSystem),
-  );
-
+  const activeMeta = artifactDetail?.meta ?? currentArtifactMeta;
   const isDesignSystemLocked = Boolean(
-    isArtifactLocked ||
-      dsState?.locked ||
-      (isPrimaryOrLegacyDsArtifact && currentProject?.designSystemLocked),
+    dsState?.locked || (currentProject && activeMeta && isDesignSystemArtifactLocked(currentProject, activeMeta)),
   );
 
   const lockedPrimaryDsMeta = useMemo(
@@ -3892,7 +3899,7 @@ export const App: React.FC = () => {
   );
 
   const isProjectRootDesignMdLocked = Boolean(
-    currentProject?.designSystemLocked || lockedPrimaryDsMeta?.locked,
+    currentProject && isProjectDesignSystemLocked(currentProject),
   );
 
   const handleSelectDsCanvasFrame = useCallback(
@@ -4099,10 +4106,11 @@ export const App: React.FC = () => {
   );
 
   const onHighlightNewComment = useCallback((commentId: string) => {
+    if (tabState.activeTab !== tabStateRef.current.activeTab) return;
     setShowOpenComments(true);
     setHighlightedCommentId(commentId);
     setNotesOpen(true);
-  }, []);
+  }, [tabState.activeTab, tabStateRef]);
 
   const {
     syncingRefs,
@@ -4374,6 +4382,7 @@ export const App: React.FC = () => {
                   />
                 ) : artifactDetail && ActiveCustomWorkbench ? (
                   <ActiveCustomWorkbench
+                    key={tabState.activeTab}
                     project={currentProject}
                     detail={
                       artifactDetail as ArtifactDetail & {
@@ -4394,6 +4403,8 @@ export const App: React.FC = () => {
                   />
                 ) : artifactDetail ? (
                   <ArtifactViewport
+                    key={tabState.activeTab}
+                    initialViewport={tabState.sessions[tabState.activeTab]?.viewport}
                     artifactId={`${currentProject.id}/${artifactDetail.meta.id}`}
                     html={artifactDetail.html}
                     isDesignSystem={isDesignSystemArtifact}

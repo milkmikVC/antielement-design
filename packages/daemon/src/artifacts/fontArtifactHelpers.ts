@@ -1,3 +1,6 @@
+import { createDefaultFontPayload as initialFont } from '@antielement/shared';
+import { buildFontArtifactSummary } from '@antielement/shared';
+import { buildLockedGlyphChecker } from '@antielement/shared';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -16,14 +19,11 @@ import {
 import { StoreError, writeFileAtomic } from '../store.js';
 import { sha256Hex } from './artifactStorage.js';
 import type {
-  ArtifactSummary,
   ExtendedArtifactLocks,
   FontArtifactPayload,
   FontStyleEntry,
 } from './contractTypes.js';
 
-export const DEFAULT_WATERFALL_SIZES = [72, 48, 32, 24, 18, 14];
-export const DEFAULT_SAMPLE_TEXT = 'Sphinx of black quartz, judge my vow. 0123456789';
 const MAX_STORED_COVERED_CHARS = 2048;
 
 export function fontCheck(
@@ -35,18 +35,7 @@ export function fontCheck(
 }
 
 export function createDefaultFontPayload(defaultFamily = 'Custom Display'): FontArtifactPayload {
-  return {
-    schemaVersion: 1,
-    family: defaultFamily,
-    fallback: 'sans-serif',
-    specimen: {
-      sampleText: DEFAULT_SAMPLE_TEXT,
-      waterfallSizes: [...DEFAULT_WATERFALL_SIZES],
-      letterSpacing: 0,
-      lineHeight: 1.2,
-    },
-    styles: [],
-  };
+  return initialFont(defaultFamily);
 }
 
 export function slugifyFontStem(familyName: string, styleName?: string): string {
@@ -85,53 +74,7 @@ export function inferMimeAndExt(
   return { ext: '.ttf', mimeType: 'font/ttf' };
 }
 
-export function buildFontArtifactSummary(payload: FontArtifactPayload): ArtifactSummary {
-  const uniqueChars = new Set<string>();
-  let maxGlyphCount = 0;
-  for (const st of payload.styles) {
-    for (const ch of st.coveredChars) uniqueChars.add(ch);
-    if (st.totalGlyphCount && st.totalGlyphCount > maxGlyphCount) {
-      maxGlyphCount = st.totalGlyphCount;
-    }
-  }
-  return {
-    kind: 'font',
-    family: payload.family,
-    styles: payload.styles.map((s) => s.styleName),
-    glyphCount: Math.max(uniqueChars.size, maxGlyphCount),
-    ...(payload.specimen.sampleText ? { sampleText: payload.specimen.sampleText } : {}),
-  };
-}
-
-export function buildLockedGlyphChecker(
-  lockedItems: string[] | undefined,
-  styleName: string,
-): {
-  isStyleLocked: boolean;
-  isCharLocked: (ch: string) => boolean;
-} {
-  const items = lockedItems ?? [];
-  const exactSet = new Set(items);
-  const lowerStyle = styleName.trim().toLowerCase();
-  const isStyleLocked = items.some((item) => item.toLowerCase() === `style:${lowerStyle}`);
-
-  const scopedChars = new Set<string>();
-  for (const item of items) {
-    const colonIdx = item.indexOf(':');
-    if (colonIdx > 0) {
-      const prefix = item.slice(0, colonIdx).trim().toLowerCase();
-      const ch = item.slice(colonIdx + 1);
-      if (prefix === lowerStyle && ch) {
-        scopedChars.add(ch);
-      }
-    }
-  }
-
-  return {
-    isStyleLocked,
-    isCharLocked: (ch: string) => exactSet.has(ch) || scopedChars.has(ch),
-  };
-}
+export { buildFontArtifactSummary };
 
 /**
  * Masks out the interior pixels of locked character cells in a font grid image while keeping

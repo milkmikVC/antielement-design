@@ -1,3 +1,4 @@
+import { isLogoVariantLocked } from '@antielement/shared';
 import React, { useRef, useState } from 'react';
 import { Icon } from '@iconify/react';
 import type { CommentItem } from '@antielement/shared';
@@ -136,11 +137,11 @@ export const LogoMatrixAndInspector: React.FC<LogoMatrixAndInspectorProps> = ({
     wt(`wb.logo.colorway.${c}` as WorkbenchMessageKey);
 
   const selectedLabel = `${lockupLabel(selectedCell.lockup)} · ${colorwayLabel(selectedCell.colorway)}`;
-  const isSelectedLocked = lockedItems.has(selectedCell.key);
+  const isSelectedLocked = isLogoVariantLocked(selectedCell.lockup, selectedCell.colorway, lockedItems);
   const selectedComments = getItemComments(comments, 'logo-variant', selectedCell.key);
 
   const triggerCellPicker = (lockup: LogoLockupKind, colorway: LogoColorwayKind) => {
-    if (locked || busy || lockedItems.has(makeLogoCellKey(lockup, colorway))) return;
+    if (locked || busy || isLogoVariantLocked(lockup, colorway, lockedItems)) return;
     setUploadTarget({ lockup, colorway });
     cellFileInputRef.current?.click();
   };
@@ -173,7 +174,7 @@ export const LogoMatrixAndInspector: React.FC<LogoMatrixAndInspectorProps> = ({
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {candidates.map((cand) => {
               const targetKey = makeLogoCellKey(cand.lockup, cand.colorway);
-              const isTargetLocked = lockedItems.has(targetKey);
+              const isTargetLocked = isLogoVariantLocked(cand.lockup, cand.colorway, lockedItems);
               return (
                 <div
                   key={cand.versionId}
@@ -253,7 +254,7 @@ export const LogoMatrixAndInspector: React.FC<LogoMatrixAndInspectorProps> = ({
                     const key = makeLogoCellKey(lockup, colorway);
                     const cell = cells[key]!;
                     const isSelected = selectedCell.key === key;
-                    const isCellLocked = lockedItems.has(key);
+                    const isCellLocked = isLogoVariantLocked(lockup, colorway, lockedItems);
                     const openComments = countOpenItemComments(comments, 'logo-variant', key);
                     const isDragOver = dragOverCellKey === key;
 

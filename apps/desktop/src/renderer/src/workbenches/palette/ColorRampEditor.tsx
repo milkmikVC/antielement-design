@@ -1,3 +1,4 @@
+import { isRampLocked as isRampItemLocked, itemLockKeys } from '@antielement/shared';
 import React, { useState } from 'react';
 import { Icon } from '@iconify/react';
 import type { CommentItem } from '@antielement/shared';
@@ -126,7 +127,8 @@ export const ColorRampEditor: React.FC<ColorRampEditorProps> = ({
       <div className="space-y-4">
         {ramps.map((ramp) => {
           const rampLockKey = `ramp:${ramp.id}`;
-          const isRampLocked = lockedItems.has(rampLockKey);
+          const keys = itemLockKeys(lockedItems);
+          const isRampLocked = isRampItemLocked(keys, ramp.id);
           const seedDraft = seedDraftByRamp[ramp.id] ?? ramp.seed;
 
           return (
@@ -228,7 +230,7 @@ export const ColorRampEditor: React.FC<ColorRampEditorProps> = ({
                   const textColor = pickReadableTextOn(hex);
                   const displayVal = colorFormat === 'oklch' ? formatOklchCss(hex) : hex;
                   const openComments = countOpenItemComments(comments, 'swatch', itemKey);
-                  const isSwatchLocked = lockedItems.has(itemKey);
+                  const isSwatchLocked = isRampItemLocked(keys, ramp.id, step);
 
                   return (
                     <button

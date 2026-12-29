@@ -4,7 +4,11 @@ import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import type { ArtifactDetail, ProjectManifest } from '@antielement/shared';
+import {
+  buildPaletteArtifactSummary, computeApcaContrast as sharedApca,
+  exportPaletteTokensCss, generateColorRamp, normalizePaletteArtifactPayload,
+  type ArtifactDetail, type ProjectManifest,
+} from '@antielement/shared';
 import { I18nProvider } from '../i18n';
 import { TooltipProvider } from '../components/ui/tooltip';
 import {
@@ -63,7 +67,7 @@ import {
   serializeLogoPayload,
 } from './logo/logoHelpers';
 import { LogoWorkbench } from './logo/LogoWorkbench';
-import { getWorkbenchComponent, getWorkbenchDescriptor } from './registry';
+import { formatArtifactSummaryLine, getWorkbenchComponent, getWorkbenchDescriptor } from './registry';
 import { createStarterTypedPayload } from './types';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -620,5 +624,38 @@ describe('workbenches file-size and desktop-overlay guardrails', () => {
     expect(daemonLogoNorm.cells['mark:full']?.svg).toContain('<circle');
     const reserializedLogo = serializeLogoPayload(daemonLogoNorm);
     expect(reserializedLogo).toHaveProperty('variants.mark.full.current', 'ver-uuid-1');
+  });
+});
+
+describe('workbench and daemon rule parity', () => {
+  it('keeps stored icon version IDs restorable before previews load', () => {
+    const { icons, candidates } = normalizeIconPayload({
+      icons: { 'custom:one': {
+        current: 'c', previous: 'b', history: ['a', 'b', 'c'], svg: '<svg><path d="M1 2"/></svg>',
+      } },
+    });
+    expect(icons[0]?.history.map(v => v.versionId)).toEqual(['a', 'b', 'c']);
+    expect(candidates).toHaveLength(0);
+  });
+
+  it('uses the same swatches, custom tokens, summary and accessibility results on both sides', () => {
+    const seed = '#c86446';
+    const canonical = normalizePaletteArtifactPayload({
+      ramps: [{ id: 'brand', seed, swatches: generateColorRamp(seed, [100, 500, 700]) }],
+      customTokens: { borderFocus: { light: '#ffffff', dark: '#bbbbbb' } },
+    });
+    const ui = normalizePalettePayload({ ...canonical });
+    expect(buildPaletteSummary(ui)).toEqual(buildPaletteArtifactSummary(canonical));
+    const starter = normalizePalettePayload(createStarterPalettePayload());
+    expect(formatArtifactSummaryLine(buildPaletteSummary(starter))).toContain('3 ramps');
+    expect(formatArtifactSummaryLine({ kind: 'palette', primaryColors: ['#fff'], tokenCount: 8 }))
+      .not.toContain('ramp');
+    expect(exportPaletteAsCssVariables(ui)).toEqual(exportPaletteTokensCss(canonical));
+    expect(generateClientColorRamp(seed)).toEqual(
+      Object.fromEntries(generateColorRamp(seed).map(({ step, hex }) => [step, hex])),
+    );
+    for (const fg of ['#667788', '#777777', '#d97757']) {
+      expect(computeApcaContrast(fg, '#ffffff').passBody).toBe(sharedApca(fg, '#ffffff').bodyPass);
+    }
   });
 });

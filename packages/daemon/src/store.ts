@@ -103,6 +103,8 @@ import {
   StoreError,
   assertArtifactNotArchived,
   assertSafeIdOrThrow,
+  assertArtifactIdAvailable,
+  assertArtifactWritable,
   isDesignSystemArtifactLocked,
   isProjectDesignSystemLocked,
   normalizeArtifactLocks,
@@ -120,6 +122,7 @@ import {
 } from './store/shared.js';
 import {
   applyDesignSystemIdInputToMeta,
+  applySnapshotSync,
   assertHtmlArtifactKind,
   isHtmlArtifactKind,
   isTypedArtifactKind,
@@ -575,10 +578,7 @@ export async function upsertArtifact(
     const existingIndex = manifest.artifacts.findIndex((a) => a.id === artifactId);
     const existing = existingIndex >= 0 ? manifest.artifacts[existingIndex] : undefined;
 
-    if (existing?.archived) {
-      assertArtifactNotArchived(existing, 'edit');
-    }
-
+    if (!existing) assertArtifactIdAvailable(manifest, artifactId);
     if (existing) {
       assertHtmlArtifactKind(existing.kind, artifactId, 'upsertArtifact');
     }
@@ -588,25 +588,7 @@ export async function upsertArtifact(
       'upsertArtifact',
     );
 
-    if (existing && isDesignSystemArtifactLocked(manifest, existing)) {
-      throw new StoreError(
-        423,
-        `Artifact "${artifactId}" is locked by the user. Ask the user to unlock it in vibit before editing.`,
-      );
-    }
-
-    if (
-      typeof input.expectedUpdatedAt === 'string' &&
-      input.expectedUpdatedAt.trim() &&
-      existing &&
-      existing.updatedAt !== input.expectedUpdatedAt.trim()
-    ) {
-      throw new StoreError(
-        409,
-        `Artifact "${artifactId}" was modified concurrently on disk (version conflict).`,
-        'VERSION_CONFLICT',
-      );
-    }
+    if (existing) assertArtifactWritable(manifest, existing, input.expectedUpdatedAt);
 
     // Resolve icon slots against one project revision before checking frame/element locks.
     let finalHtml = transformHtml ? await transformHtml(input.html, existing) : input.html;
@@ -695,7 +677,10 @@ export async function upsertArtifact(
     }
 
     if (input.designSystemId !== undefined) {
-      applyDesignSystemIdInputToMeta(meta, input.designSystemId);
+      applyDesignSystemIdInputToMeta(manifest, meta, input.designSystemId);
+    }
+    if (input.syncedRefs !== undefined) {
+      applySnapshotSync(manifest, meta, input.syncedRefs);
     }
 
     const effectiveWorkspaceDirs = await resolveEffectiveWorkspaceDirs(manifest);
@@ -800,10 +785,10 @@ export async function updateArtifactMeta(
     const prevKind = existing.kind ?? 'design';
     const nextKind = input.kind ?? prevKind;
     if (input.kind !== undefined && input.kind !== prevKind) {
-      if (isHtmlArtifactKind(prevKind) !== isHtmlArtifactKind(nextKind)) {
+      if (!isHtmlArtifactKind(prevKind) || !isHtmlArtifactKind(nextKind)) {
         throw new StoreError(
           400,
-          `Cannot convert artifact "${artifactId}" between HTML canvas kind "${prevKind}" and typed payload kind "${nextKind}".`,
+          `Cannot convert artifact "${artifactId}" from kind "${prevKind}" to kind "${nextKind}".`,
           'UNSUPPORTED_ARTIFACT_KIND',
         );
       }
@@ -849,12 +834,13 @@ export async function updateArtifactMeta(
       }
     }
     if (input.designSystemId !== undefined) {
-      applyDesignSystemIdInputToMeta(updated, input.designSystemId);
+      applyDesignSystemIdInputToMeta(manifest, updated, input.designSystemId);
     }
     if (input.summary !== undefined) {
       if (input.summary === null) {
         delete updated.summary;
       } else {
+        if (input.summary.kind !== nextKind) throw new StoreError(400, 'Summary kind must match artifact kind.');
         updated.summary = input.summary;
       }
     }
@@ -1315,6 +1301,7 @@ async function persistCapturedBundleToArtifact(options: {
     if (existing?.archived) {
       assertArtifactNotArchived(existing, 'capture into');
     }
+    if (!existing) assertArtifactIdAvailable(manifest, artifactId);
     if (existing) {
       assertHtmlArtifactKind(existing.kind, artifactId, 'capture');
     }
@@ -2203,6 +2190,8 @@ export async function upsertDesignSystemPackage(
     if (generateArtifact) {
       assertSafeIdOrThrow(targetArtifactId, 'artifactId');
       const targetExisting = manifest.artifacts.find((a) => a.id === targetArtifactId);
+      if (!targetExisting) assertArtifactIdAvailable(manifest, targetArtifactId);
+      if (targetExisting) assertHtmlArtifactKind(targetExisting.kind, targetArtifactId, 'update design system');
       if (targetExisting?.archived) {
         assertArtifactNotArchived(targetExisting, 'update design system');
       }

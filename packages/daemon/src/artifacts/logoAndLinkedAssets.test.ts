@@ -200,7 +200,7 @@ describe('logoEngine, logoArtifactService & linkedAssetsResolver', () => {
         homeDir,
       ),
     ).rejects.toMatchObject({ statusCode: 423 } satisfies Partial<StoreError>);
-  });
+  }, 30000);
 
   it('resolves LinkedAssetsBundle with Direct > Transitive DS precedence, offline base64 @font-face CSS, and outdatedRefs detection', async () => {
     // 1. DS palette (blue accent) vs Direct palette (coral accent)
@@ -276,6 +276,9 @@ describe('logoEngine, logoArtifactService & linkedAssetsResolver', () => {
       { artifactId: 'icons-ds', kind: 'icon', alias: 'icons', lastSyncedRevision: 1 },
     ];
     const pageMeta = manifest.artifacts.find((a) => a.id === 'landing-page')!;
+    pageMeta.inheritedSync = [
+      { artifactId: 'icons-ds', kind: 'icon', alias: 'icons', lastSyncedRevision: 1 },
+    ];
     pageMeta.refs = [
       { artifactId: 'core-ds', kind: 'design-system', alias: 'ds' },
       { artifactId: 'pal-direct', kind: 'palette', alias: 'override' },

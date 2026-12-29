@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Icon } from '@iconify/react';
-import type { ProjectManifest } from '@antielement/shared';
+import { directArtifactRefs as normalizeEffectiveArtifactRefs, type ProjectManifest } from '@antielement/shared';
 import { Button } from '../components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popover';
 import { useI18n } from '../i18n';
@@ -28,22 +28,7 @@ export interface LinkedArtifactsPopoverProps {
   onOpenArtifactTab: (projectId: string, artifactId: string) => void;
 }
 
-export function normalizeEffectiveArtifactRefs(
-  artifact: PolymorphicArtifactMeta,
-): ArtifactRef[] {
-  const explicit = Array.isArray(artifact.refs) ? [...artifact.refs] : [];
-  if (
-    artifact.designSystemId &&
-    !explicit.some((r) => r.kind === 'design-system')
-  ) {
-    explicit.unshift({
-      artifactId: artifact.designSystemId,
-      kind: 'design-system',
-      alias: artifact.designSystemId,
-    });
-  }
-  return explicit;
-}
+export { normalizeEffectiveArtifactRefs };
 
 export function generateUniqueRefAlias(
   targetId: string,
@@ -87,14 +72,10 @@ export function toggleArtifactReference(
       ? currentRefs.filter((r) => r.kind !== targetKind)
       : [...currentRefs];
 
-  const revision =
-    target.summary && 'revision' in target.summary ? target.summary.revision : undefined;
-
   const nextRef: ArtifactRef = {
     artifactId: target.id,
     kind: targetKind,
     alias: generateUniqueRefAlias(target.id, baseRefs),
-    ...(typeof revision === 'number' ? { lastSyncedRevision: revision } : {}),
   };
 
   return [...baseRefs, nextRef];

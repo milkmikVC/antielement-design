@@ -1,3 +1,4 @@
+import { ICON_STYLES } from '@antielement/shared';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
@@ -76,8 +77,10 @@ export function registerPolymorphicDomainTools(
           'sync-canvas',
           'export',
           'list',
+          'history',
         ]),
-        style: z.enum(['outline', 'chunky', 'solid', 'duotone', 'clay']).optional(),
+        name: z.string().optional().describe('Icon name for op="history"'),
+        style: z.enum(ICON_STYLES).optional(),
         brief: z.string().optional(),
         cells: z
           .array(
@@ -172,6 +175,8 @@ export function registerPolymorphicDomainTools(
         fileName: z.string().optional(),
         fileBase64: z.string().optional(),
         sampleText: z.string().optional(),
+        fontSize: z.number().optional(),
+        waterfallSizes: z.array(z.number()).optional(),
         letterSpacing: z.number().optional(),
         lineHeight: z.number().optional(),
         includeBase64: z.boolean().optional(),

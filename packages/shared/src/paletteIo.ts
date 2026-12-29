@@ -1,4 +1,4 @@
-import { StoreError } from '../store.js';
+import { StoreError } from './storeError.js';
 import {
   SEMANTIC_TOKEN_KEYS,
   type PaletteArtifactPayload,
@@ -6,7 +6,7 @@ import {
   type PaletteThemes,
   type SemanticTokenKey,
   type SemanticTokenMap,
-} from './contractTypes.js';
+} from './paletteTypes.js';
 import {
   createDefaultPalettePayload,
   formatCssOklch,

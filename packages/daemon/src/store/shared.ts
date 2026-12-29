@@ -3,6 +3,10 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
   assertSafeId,
+  directArtifactRefs,
+  isDesignSystemArtifactLocked,
+  isProjectDesignSystemLocked,
+  StoreError,
   getArtifactCommentsPath,
   getArtifactLocksPath,
   getProjectManifestPath,
@@ -15,23 +19,36 @@ import {
   type ProjectManifest,
 } from '@antielement/shared';
 
-export class StoreError extends Error {
-  readonly statusCode: 400 | 404 | 409 | 423;
-  readonly code?: string;
-
-  constructor(statusCode: 400 | 404 | 409 | 423, message: string, code?: string) {
-    super(message);
-    this.name = 'StoreError';
-    this.statusCode = statusCode;
-    if (code) {
-      this.code = code;
-    }
-  }
-}
+export { StoreError, isDesignSystemArtifactLocked, isProjectDesignSystemLocked };
 
 const projectLocks = new Map<string, Promise<void>>();
 
-export function assertSafeIdOrThrow(id: string, label: string): void {
+export function assertArtifactWritable(
+  manifest: ProjectManifest, artifact: ArtifactMeta, expectedUpdatedAt?: string,
+): void {
+  assertArtifactNotArchived(artifact, 'edit');
+  if (isDesignSystemArtifactLocked(manifest, artifact)) {
+    throw new StoreError(423, 'Artifact "' + artifact.id + '" is locked. Unlock it before editing.', 'ARTIFACT_LOCKED');
+  }
+  if (typeof expectedUpdatedAt === 'string' && expectedUpdatedAt.trim() &&
+      artifact.updatedAt !== expectedUpdatedAt.trim()) {
+    throw new StoreError(409, 'Artifact "' + artifact.id +
+      '" was modified concurrently on disk (version conflict).', 'VERSION_CONFLICT');
+  }
+}
+
+export function findArtifactIdConflict(manifest: ProjectManifest, id: string): ArtifactMeta | undefined {
+  const normalized = id.toLowerCase();
+  return manifest.artifacts.find(a => a.id.toLowerCase() === normalized);
+}
+
+export function assertArtifactIdAvailable(manifest: ProjectManifest, id: string): void {
+  const conflict = findArtifactIdConflict(manifest, id);
+  if (conflict) throw new StoreError(409, 'Artifact ID already in use: ' + conflict.id);
+}
+
+export function assertSafeIdOrThrow(id: unknown, label: string): asserts id is string {
+  if (typeof id !== 'string' || !id.trim()) throw new StoreError(400, label + ' is required.');
   try {
     assertSafeId(id, label);
   } catch (error) {
@@ -240,27 +257,8 @@ export function normalizeManifestInPlace(manifest: ProjectManifest): ProjectMani
     if (!meta || typeof meta !== 'object') {
       continue;
     }
-    const kind = meta.kind ?? 'design';
-    if (
-      kind === 'design' &&
-      typeof meta.designSystemId === 'string' &&
-      meta.designSystemId.trim().length > 0
-    ) {
-      const dsId = meta.designSystemId.trim();
-      const existingRefs = Array.isArray(meta.refs) ? meta.refs : [];
-      if (!existingRefs.some((r) => r && r.kind === 'design-system')) {
-        const usedAliases = new Set(existingRefs.map((r) => r?.alias).filter(Boolean));
-        const alias = usedAliases.has('design-system') ? dsId : 'design-system';
-        meta.refs = [
-          ...existingRefs,
-          {
-            artifactId: dsId,
-            kind: 'design-system',
-            alias,
-          },
-        ];
-      }
-    }
+    const refs = directArtifactRefs(meta);
+    if (refs.length) meta.refs = refs;
   }
   return manifest;
 }
@@ -274,6 +272,9 @@ export async function readManifestOrThrow(
   try {
     const raw = await fs.readFile(manifestPath, 'utf8');
     const parsed = JSON.parse(raw) as ProjectManifest;
+    if (parsed.id !== projectId) {
+      throw new StoreError(404, 'Project ID does not match the stored project.');
+    }
     return normalizeManifestInPlace(parsed);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
@@ -316,44 +317,6 @@ export async function pruneArtifactThumbnailCache(
   } catch {
     // Best-effort cache cleanup; ignore ENOENT when thumbnail cache dir does not exist yet.
   }
-}
-
-/**
- * Returns true ONLY when the project-root Design System (`DESIGN.md` / `projects/<id>/design-system/`)
- * is locked: either via explicit `manifest.designSystemLocked`, or because the designated
- * `manifest.primaryDesignSystemId` artifact is locked.
- * Locking a non-primary Design System artifact NEVER locks the project root or sibling artifacts.
- */
-export function isProjectDesignSystemLocked(manifest: ProjectManifest): boolean {
-  if (manifest.designSystemLocked) {
-    return true;
-  }
-  if (manifest.primaryDesignSystemId) {
-    const primary = manifest.artifacts.find(
-      (a) => a.id === manifest.primaryDesignSystemId && a.kind === 'design-system',
-    );
-    return Boolean(primary?.locked);
-  }
-  return false;
-}
-
-/**
- * Returns true when a specific artifact is locked (either directly via `meta.locked`, or for
- * the primary/legacy unbound Design System artifact when explicit project-level `designSystemLocked` is set).
- */
-export function isDesignSystemArtifactLocked(
-  manifest: ProjectManifest,
-  meta: ArtifactMeta,
-): boolean {
-  if (meta.locked) {
-    return true;
-  }
-  if (meta.kind === 'design-system' && manifest.designSystemLocked) {
-    if (!manifest.primaryDesignSystemId || manifest.primaryDesignSystemId === meta.id) {
-      return true;
-    }
-  }
-  return false;
 }
 
 export async function readArtifactComments(

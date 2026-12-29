@@ -102,10 +102,10 @@ export function formatArtifactSummaryLine(summary?: ArtifactSummary | null): str
         .join(' · ');
     case 'palette':
       return [
-        `${summary.primaryColors.length} ramps`,
-        `${summary.tokenCount} tokens`,
+        summary.rampCount === undefined ? '' : summary.rampCount + (summary.rampCount === 1 ? ' ramp' : ' ramps'),
+        summary.tokenCount + ' tokens',
         summary.hasDarkTheme ? 'Light + Dark' : 'Light',
-      ].join(' · ');
+      ].filter(Boolean).join(' · ');
     case 'logo':
       return [
         `${summary.lockups.length} lockups`,

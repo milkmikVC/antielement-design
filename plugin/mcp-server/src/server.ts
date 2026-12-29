@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  ALL_ARTIFACT_KINDS, HTML_ARTIFACT_KINDS, TYPED_ARTIFACT_KINDS, ICON_STYLES,
   APP_VERSION,
   BUILTIN_CURATED_FONTS,
   type AiHostId,
@@ -554,7 +555,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
         html: z.string().min(1),
         title: z.string().optional(),
         description: z.string().optional(),
-        kind: z.enum(['design', 'design-system']).optional(),
+        kind: z.enum(HTML_ARTIFACT_KINDS).optional(),
         pinned: z.boolean().optional(),
         designSystemId: z.string().optional(),
         preserveStyleOverrides: z
@@ -878,7 +879,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
 
   const artifactRefSchema = z.object({
     artifactId: z.string().min(1),
-    kind: z.enum(['design', 'design-system', 'icon', 'font', 'palette', 'logo']),
+    kind: z.enum(ALL_ARTIFACT_KINDS),
     alias: z.string().min(1),
     lastSyncedRevision: z.number().int().nonnegative().optional(),
   });
@@ -893,7 +894,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
         projectId: z.string().min(1),
         artifactId: z.string().min(1),
         kind: z
-          .enum(['icon', 'font', 'palette', 'logo'])
+          .enum(TYPED_ARTIFACT_KINDS)
           .optional()
           .describe('Required when creating a new typed artifact; must match existing kind on updates'),
         title: z.string().optional(),
@@ -1216,7 +1217,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
         sourcePath: z.string().min(1).describe('Absolute path to .html, .zip, or extracted bundle directory'),
         artifactId: z.string().optional(),
         title: z.string().optional(),
-        kind: z.enum(['design', 'design-system']).optional(),
+        kind: z.enum(HTML_ARTIFACT_KINDS).optional(),
         syncDesignSystem: z.boolean().optional(),
       },
     },
@@ -1424,7 +1425,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
         'Render a square PNG and editing prompt. Use the host image tool on gridPath. Repeat a name for alternatives. Version IDs can seed further edits. Reference cells are never compiled into candidates.',
       inputSchema: {
         projectId: iconProject,
-        style: z.enum(['outline', 'chunky', 'solid', 'duotone', 'clay']),
+        style: z.enum(ICON_STYLES),
         brief: z.string().max(2000).optional(),
         cells: z
           .array(

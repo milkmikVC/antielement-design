@@ -1,6 +1,7 @@
+import { buildFontArtifactSummary, DEFAULT_WATERFALL_SIZES } from '@antielement/shared';
 import { isRecord, type ArtifactSummary } from '../sharedWorkbenchTypes';
 
-export const WATERFALL_DEFAULT_SIZES = [72, 48, 32, 24, 18, 14] as const;
+export const WATERFALL_DEFAULT_SIZES = DEFAULT_WATERFALL_SIZES;
 
 export type GlyphCategoryTab = 'upper' | 'lower' | 'digits-punct' | 'cjk';
 
@@ -34,6 +35,7 @@ export interface NormalizedFontStyle {
   glyphsFile?: string;
   licenseFile?: string;
   coveredChars: string[];
+  totalGlyphCount?: number;
   forgeJobId?: string;
   revision?: string;
   skeletonFamily?: string;
@@ -213,6 +215,7 @@ export function normalizeFontPayload(
       ...(typeof item.glyphsFile === 'string' ? { glyphsFile: item.glyphsFile } : {}),
       ...(typeof item.licenseFile === 'string' ? { licenseFile: item.licenseFile } : {}),
       coveredChars,
+      ...(typeof item.totalGlyphCount === 'number' ? { totalGlyphCount: item.totalGlyphCount } : {}),
       ...(typeof item.forgeJobId === 'string'
         ? { forgeJobId: item.forgeJobId }
         : typeof forgeObj.jobId === 'string'
@@ -429,19 +432,7 @@ export function formatUnicodeHex(ch: string): string {
 }
 
 export function buildFontSummary(payload: NormalizedFontPayload): ArtifactSummary {
-  const allChars = new Set<string>();
-  for (const style of payload.styles) {
-    for (const ch of style.coveredChars) {
-      allChars.add(ch);
-    }
-  }
-  return {
-    kind: 'font',
-    family: payload.family,
-    styles: payload.styles.map((s) => s.styleName),
-    glyphCount: allChars.size,
-    sampleText: payload.sampleText.slice(0, 96),
-  };
+  return buildFontArtifactSummary({ ...payload, specimen: { sampleText: payload.sampleText } });
 }
 
 export function buildFontStarterPrompt(
@@ -452,6 +443,7 @@ export function buildFontStarterPrompt(
 ): string {
   return [
     `Use /custom-font to forge a custom SIL OFL typeface "${family}" in project "${projectName}" (projectId="${projectId}", artifactId="${artifactId}").`,
+    'Use font_artifact_op for prepare and compile with the same projectId and artifactId, passing the returned jobId to compile.',
     'Compile A-Z, a-z, and digits/punctuation batches with clean optical alignment and open the font artifact in Studio for specimen & glyph inspection.',
   ].join('\n');
 }

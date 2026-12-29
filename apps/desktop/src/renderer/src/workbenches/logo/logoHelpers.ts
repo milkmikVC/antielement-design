@@ -1,14 +1,14 @@
+import { buildLogoArtifactSummary } from '@antielement/shared';
 import {
   isRecord,
   sanitizeSvgMarkup,
   type ArtifactSummary,
 } from '../sharedWorkbenchTypes';
 
-export const LOGO_LOCKUPS = ['mark', 'wordmark', 'horizontal', 'stacked', 'favicon'] as const;
-export type LogoLockupKind = (typeof LOGO_LOCKUPS)[number];
-
-export const LOGO_COLORWAYS = ['full', 'mono-dark', 'mono-light'] as const;
-export type LogoColorwayKind = (typeof LOGO_COLORWAYS)[number];
+import {
+  LOGO_LOCKUPS, LOGO_COLORWAYS, type LogoLockup as LogoLockupKind, type LogoColorway as LogoColorwayKind,
+} from '@antielement/shared';
+export { LOGO_LOCKUPS, LOGO_COLORWAYS, type LogoLockupKind, type LogoColorwayKind };
 
 export interface NormalizedLogoCell {
   key: string;
@@ -326,27 +326,13 @@ export function serializeLogoPayload(payload: NormalizedLogoPayload): Record<str
 }
 
 export function buildLogoSummary(payload: NormalizedLogoPayload): ArtifactSummary {
-  const usedLockups = new Set<string>();
-  const usedColorways = new Set<string>();
+  const variants: Parameters<typeof buildLogoArtifactSummary>[0]['variants'] = {};
   for (const cell of Object.values(payload.cells)) {
-    if (cell.svg) {
-      usedLockups.add(cell.lockup);
-      usedColorways.add(cell.colorway);
-    }
+    if (!cell.svg) continue;
+    const row = (variants[cell.lockup] ??= {});
+    row[cell.colorway] = { current: cell.versionId ?? cell.key, svg: cell.svg };
   }
-  const primarySvg = pickBestMockupSvg(
-    payload,
-    ['mark', 'horizontal', 'favicon', 'wordmark', 'stacked'],
-    ['full', 'mono-dark', 'mono-light'],
-  );
-
-  return {
-    kind: 'logo',
-    lockups: [...usedLockups],
-    colorways: [...usedColorways],
-    ...(primarySvg ? { primarySvg } : {}),
-    revision: payload.revision,
-  };
+  return buildLogoArtifactSummary({ revision: payload.revision, variants });
 }
 
 export function buildLogoStarterPrompt(

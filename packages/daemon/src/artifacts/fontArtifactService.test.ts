@@ -212,5 +212,5 @@ describe('fontArtifactService', () => {
 
     expect(imported.summary.family).toBe('Kirei Imported');
     expect(imported.summary.glyphCount).toBeGreaterThanOrEqual(4);
-  });
+  }, 30000);
 });

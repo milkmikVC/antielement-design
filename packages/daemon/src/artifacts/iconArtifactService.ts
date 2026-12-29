@@ -1,3 +1,4 @@
+import { isIconLocked } from '@antielement/shared';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -33,8 +34,8 @@ import {
   createDefaultIconPayload,
   exportIconArtifactZip,
   iconCheck,
+  ICON_UUID_RE,
   importLegacyProjectIconsToArtifact,
-  isIconLocked,
   loadIconVersion,
   matchCanvasIconSlot,
   normalizeIconKey,
@@ -64,9 +65,10 @@ export async function handleIconArtifactOp(
 
   return withProjectLock(projectId, homeDir, async () => {
     const isReadOrSyncOnly =
-      resolvedOp === 'export' || resolvedOp === 'sync-canvas' || resolvedOp === 'list';
+      resolvedOp === 'history' || resolvedOp === 'export' || resolvedOp === 'sync-canvas' || resolvedOp === 'list';
     const manifestCtx = await loadOrInitDomainArtifactMeta(projectId, artifactId, 'icon', {
       homeDir,
+      defaultTitle: typeof body.title === 'string' ? body.title : undefined,
       requireUnlocked: !isReadOrSyncOnly,
       createIfMissing: !isReadOrSyncOnly,
     });
@@ -162,18 +164,10 @@ export async function handleIconArtifactOp(
         await writeFileAtomic(gridPath, pngBuffer);
         await writeFileAtomic(path.join(jobFolder, 'job.json'), JSON.stringify(job, null, 2) + '\n');
 
-        if (Object.keys(payload.icons).length === 0 && payload.style !== style) {
+        if (manifestCtx.isNew || (Object.keys(payload.icons).length === 0 && payload.style !== style)) {
           payload.style = style;
           const summary = buildIconArtifactSummary(payload);
-          await saveDomainPayloadAndMeta(
-            projectId,
-            artifactId,
-            'icon',
-            payload,
-            summary,
-            manifestCtx,
-            homeDir,
-          );
+          await saveDomainPayloadAndMeta(manifestCtx, payload, summary, homeDir);
         }
 
         return {
@@ -281,15 +275,7 @@ export async function handleIconArtifactOp(
         payload.style = job.style;
 
         const summary = buildIconArtifactSummary(payload);
-        await saveDomainPayloadAndMeta(
-          projectId,
-          artifactId,
-          'icon',
-          payload,
-          summary,
-          manifestCtx,
-          homeDir,
-        );
+        await saveDomainPayloadAndMeta(manifestCtx, payload, summary, homeDir);
 
         const output = {
           jobId,
@@ -388,15 +374,7 @@ export async function handleIconArtifactOp(
         payload.revision += 1;
 
         const summary = buildIconArtifactSummary(payload);
-        await saveDomainPayloadAndMeta(
-          projectId,
-          artifactId,
-          'icon',
-          payload,
-          summary,
-          manifestCtx,
-          homeDir,
-        );
+        await saveDomainPayloadAndMeta(manifestCtx, payload, summary, homeDir);
         return { revision: payload.revision, changed: [...seen], summary, payload };
       }
 
@@ -465,15 +443,7 @@ export async function handleIconArtifactOp(
         payload.revision += 1;
 
         const summary = buildIconArtifactSummary(payload);
-        await saveDomainPayloadAndMeta(
-          projectId,
-          artifactId,
-          'icon',
-          payload,
-          summary,
-          manifestCtx,
-          homeDir,
-        );
+        await saveDomainPayloadAndMeta(manifestCtx, payload, summary, homeDir);
         return { revision: payload.revision, imported, summary, payload };
       }
 
@@ -536,6 +506,19 @@ export async function handleIconArtifactOp(
 
       case 'export':
         return exportIconArtifactZip(artifactId, artifactDir, payload, body);
+
+      case 'history': {
+        const name = normalizeIconKey(body.name);
+        const entry = payload.icons[name];
+        if (!entry) throw new StoreError(404, 'No such icon: ' + name);
+        const versions = [];
+        for (const id of new Set(entry.history)) {
+          if (!ICON_UUID_RE.test(id)) continue;
+          const { meta, content } = await loadIconVersion(artifactDir, name, id);
+          versions.push({ ...meta, content });
+        }
+        return { name, revision: payload.revision, versions };
+      }
 
       case 'list':
         return {

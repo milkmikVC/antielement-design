@@ -1,3 +1,4 @@
+import { buildLockedGlyphChecker } from '@antielement/shared';
 import React, { useMemo, useState } from 'react';
 import { Icon } from '@iconify/react';
 import type { CommentItem } from '@antielement/shared';
@@ -81,7 +82,8 @@ export const GlyphMatrixAndInspector: React.FC<GlyphMatrixAndInspectorProps> = (
           : cjkStats;
 
   const isSelectedCovered = currentStats.coveredSet.has(selectedChar);
-  const isSelectedLocked = lockedItems.has(selectedChar);
+  const { isStyleLocked, isCharLocked } = buildLockedGlyphChecker([...lockedItems], activeStyleName);
+  const isSelectedLocked = isStyleLocked || isCharLocked(selectedChar);
   const selectedComments = getItemComments(comments, 'glyph', selectedChar);
 
   const handleSubmitComment = async (e: React.FormEvent) => {
@@ -101,7 +103,7 @@ export const GlyphMatrixAndInspector: React.FC<GlyphMatrixAndInspectorProps> = (
     <div className="grid grid-cols-4 gap-2 pt-3 sm:grid-cols-6 md:grid-cols-8 xl:grid-cols-10">
       {chars.map((ch) => {
         const covered = coveredSet.has(ch);
-        const isLocked = lockedItems.has(ch);
+        const isLocked = isStyleLocked || isCharLocked(ch);
         const isSelected = selectedChar === ch;
         const openComments = countOpenItemComments(comments, 'glyph', ch);
 

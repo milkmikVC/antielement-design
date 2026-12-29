@@ -1,3 +1,4 @@
+import { buildLockedGlyphChecker } from '@antielement/shared';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -24,7 +25,6 @@ import {
 import type { FontSpecimenConfig, FontStyleEntry } from './contractTypes.js';
 import {
   buildFontArtifactSummary,
-  buildLockedGlyphChecker,
   createDefaultFontPayload,
   exportFontPackZip,
   importFontBinaryToPayload,
@@ -50,6 +50,7 @@ export async function handleFontArtifactOp(
     const isReadOnly = resolvedOp === 'export' || resolvedOp === 'get';
     const manifestCtx = await loadOrInitDomainArtifactMeta(projectId, artifactId, 'font', {
       homeDir,
+      defaultTitle: typeof body.title === 'string' ? body.title : undefined,
       requireUnlocked: !isReadOnly,
       createIfMissing: !isReadOnly,
     });
@@ -105,6 +106,9 @@ export async function handleFontArtifactOp(
           writeFileAtomic(promptPath, prepared.promptTemplate + '\n'),
         ]);
 
+        if (manifestCtx.isNew) {
+          await saveDomainPayloadAndMeta(manifestCtx, payload, buildFontArtifactSummary(payload), homeDir);
+        }
         return {
           projectId,
           artifactId,
@@ -375,15 +379,7 @@ export async function handleFontArtifactOp(
         }
 
         const summary = buildFontArtifactSummary(payload);
-        await saveDomainPayloadAndMeta(
-          projectId,
-          artifactId,
-          'font',
-          payload,
-          summary,
-          manifestCtx,
-          homeDir,
-        );
+        await saveDomainPayloadAndMeta(manifestCtx, payload, summary, homeDir, 'verified-font-merge');
 
         return {
           projectId,
@@ -407,15 +403,7 @@ export async function handleFontArtifactOp(
           body,
         });
         const summary = buildFontArtifactSummary(payload);
-        await saveDomainPayloadAndMeta(
-          projectId,
-          artifactId,
-          'font',
-          payload,
-          summary,
-          manifestCtx,
-          homeDir,
-        );
+        await saveDomainPayloadAndMeta(manifestCtx, payload, summary, homeDir);
         return { style, licenseAudit, summary, payload };
       }
 
@@ -435,6 +423,9 @@ export async function handleFontArtifactOp(
           body.specimen && typeof body.specimen === 'object' ? body.specimen : body
         ) as Partial<FontSpecimenConfig>;
 
+        if (typeof patch.fontSize === 'number' && Number.isFinite(patch.fontSize)) {
+          payload.specimen.fontSize = Math.max(18, Math.min(108, Math.round(patch.fontSize)));
+        }
         if (typeof patch.sampleText === 'string') {
           payload.specimen.sampleText = patch.sampleText.slice(0, 1000);
         }
@@ -452,15 +443,7 @@ export async function handleFontArtifactOp(
         }
 
         const summary = buildFontArtifactSummary(payload);
-        await saveDomainPayloadAndMeta(
-          projectId,
-          artifactId,
-          'font',
-          payload,
-          summary,
-          manifestCtx,
-          homeDir,
-        );
+        await saveDomainPayloadAndMeta(manifestCtx, payload, summary, homeDir);
         return { specimen: payload.specimen, summary, payload };
       }
 

@@ -13,7 +13,6 @@ import {
 import { useWorkbenchText } from '../workbenchMessages';
 import {
   buildFontStarterPrompt,
-  buildFontSummary,
   detectTabForGlyph,
   normalizeFontPayload,
   type GlyphCategoryTab,
@@ -32,7 +31,6 @@ export const FontWorkbench: React.FC<CustomWorkbenchProps> = ({
   locked,
   busy = false,
   highlightedCommentId,
-  onSavePayload,
   onInvokeDomainOp,
   onToggleItemLock,
   onCreateItemComment,

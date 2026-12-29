@@ -1,3 +1,4 @@
+import { isSemanticLocked, itemLockKeys } from '@antielement/shared';
 import React, { useMemo, useState } from 'react';
 import { Icon } from '@iconify/react';
 import { Input } from '../../components/ui/input';
@@ -275,7 +276,7 @@ export const SemanticContrastAndPreview: React.FC<SemanticContrastAndPreviewProp
                     hex={hex}
                     ramps={ramps}
                     selected={selectedSwatchKey === itemKey}
-                    disabled={locked || busy || lockedItems.has(itemKey)}
+                    disabled={locked || busy || isSemanticLocked(itemLockKeys(lockedItems), 'light', key)}
                     onSelect={() => onSelectToken(itemKey, `Light · ${key}`, hex)}
                     onChange={(nextHex) => void onUpdateSemanticToken('light', key, nextHex)}
                   />
@@ -298,7 +299,7 @@ export const SemanticContrastAndPreview: React.FC<SemanticContrastAndPreviewProp
                     hex={hex}
                     ramps={ramps}
                     selected={selectedSwatchKey === itemKey}
-                    disabled={locked || busy || lockedItems.has(itemKey)}
+                    disabled={locked || busy || isSemanticLocked(itemLockKeys(lockedItems), 'dark', key)}
                     onSelect={() => onSelectToken(itemKey, `Dark · ${key}`, hex)}
                     onChange={(nextHex) => void onUpdateSemanticToken('dark', key, nextHex)}
                   />

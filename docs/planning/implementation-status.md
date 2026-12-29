@@ -8,6 +8,11 @@
 
 对照项目文档中的既定设计与阶段规划，如实记录仓库当前代码实现状态，避免将规划或草案误认为已落地功能。
 
+## 多态产物回归
+
+- 桌面端与 Daemon 已共用素材默认值、摘要、色阶、对比度和引用规则。整份保存、单项操作和标签切换的验证入口见[跨端规则与回归验证](../architecture/artifact-and-protocol.md#13-跨端规则与回归验证)。
+- `packages/daemon/src/store/artifactConsistency.test.ts` 覆盖文件冲突、移动清理失败、类型与引用校验、锁定项和独立画布同步。`plugin/mcp-server/src/server.test.ts` 覆盖字体在同一产物内准备、编译与重新读取，以及图标历史读取。
+
 ## 状态定义
 
 - `Matches`：仓库实现与文档描述一致并已验证。

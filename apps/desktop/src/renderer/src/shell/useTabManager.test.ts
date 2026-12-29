@@ -19,6 +19,7 @@ import {
   serializeTabsForStorage,
   switchToTab,
   updateTabSession,
+  updateSessionDetail,
 } from './useTabManager.js';
 
 function makeMockDetail(
@@ -67,6 +68,7 @@ describe('useTabManager state engine & 3 Core Tab Guarantees', () => {
       workingHtml: detailA.html,
       history: historyA,
       zoom: 1.35,
+      viewport: { x: 205, y: -14, zoom: 1.35, viewMode: 'single', singleFitMode: 'fit', focusedFrameId: 'hero' },
       focusedFrameId: 'hero',
       canvasViewMode: 'single',
     });
@@ -97,8 +99,26 @@ describe('useTabManager state engine & 3 Core Tab Guarantees', () => {
       '<main data-ae-frame="hero">v1</main>',
     ]);
     expect(restoredA.zoom).toBe(1.35);
+    expect(restoredA.viewport).toMatchObject({ x: 205, y: -14, zoom: 1.35, singleFitMode: 'fit' });
     expect(restoredA.focusedFrameId).toBe('hero');
     expect(restoredA.canvasViewMode).toBe('single');
+  });
+
+  it('routes late writes by project and artifact, including matching IDs and a closed tab', () => {
+    let state = createInitialTabManagerState();
+    for (const projectId of ['one', 'two']) {
+      state = openOrFocusArtifactTab(state, { projectId, artifactId: 'same', title: 'same', kind: 'icon' }).state;
+      state = updateTabSession(state, makeTabKey(projectId, 'same'), s =>
+        updateSessionDetail(s, makeMockDetail('same', '', undefined, 'icon')));
+    }
+    const save = () => updateTabSession(state, 'one/same', s => updateSessionDetail(s,
+      prev => prev && { ...prev, payload: { revision: 4 } }));
+    state = save();
+    expect(state.activeTab).toBe('two/same');
+    expect(state.sessions['two/same']?.detail?.payload).toEqual({ icons: {} });
+    expect(state.sessions['one/same']?.detail?.payload).toEqual({ revision: 4 });
+    state = closeArtifactTab(state, 'one/same');
+    expect(save()).toBe(state);
   });
 
   it('Guarantee #2: rebases a background non-active tab session safely on WS artifact.updated while preserving pending style ops', () => {

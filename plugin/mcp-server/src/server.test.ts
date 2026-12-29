@@ -886,6 +886,25 @@ describe('studio MCP server end-to-end', () => {
     ).toBe(true);
   }, 30000);
 
+  it('keeps prepare and compile in the same typed font workbench through MCP', async () => {
+    const { client } = await setupMcpAndDaemon();
+    const ids = { projectId: 'type-workbench', artifactId: 'display' };
+    await client.callTool({ name: 'create_project', arguments: { id: ids.projectId, name: 'Type' } });
+    const run = (op: string, args: Record<string, unknown>) =>
+      client.callTool({ name: 'font_artifact_op', arguments: { ...ids, op, ...args } });
+    const prep = await run('prepare', { skeletonPreset: 'inter-bold', customText: 'ABC' });
+    expect(prep.isError).toBeFalsy();
+    const { jobId, gridInputPath } = prep.structuredContent as { jobId: string; gridInputPath: string };
+    const compiled = await run('compile', {
+      jobId, familyName: 'Workbench', styleName: 'Regular', gridImagePath: gridInputPath,
+    });
+    expect(compiled.isError).toBeFalsy();
+    const reopened = await client.callTool({ name: 'get_artifact', arguments: ids });
+    expect(reopened.structuredContent).toMatchObject({
+      payload: { family: 'Workbench', styles: [{ coveredChars: ['A', 'B', 'C'], woff2File: expect.any(String) }] },
+    });
+  }, 30000);
+
   it('forges a custom display font end-to-end (prepare -> compile -> auto-inject -> export zip)', async () => {
     const { client, baseUrl } = await setupMcpAndDaemon();
 
@@ -1509,6 +1528,13 @@ describe('studio MCP server end-to-end', () => {
       },
     });
     expect(iconImp.isError).toBeFalsy();
+    const history = await client.callTool({
+      name: 'icon_artifact_op',
+      arguments: { projectId: 'mcp-domain-ops', artifactId: 'nav-icons', op: 'history', name: 'custom:bolt' },
+    });
+    expect(history.structuredContent).toMatchObject({
+      versions: [{ versionId: expect.any(String), content: expect.stringContaining('<svg') }],
+    });
 
     const logoImp = await client.callTool({
       name: 'logo_artifact_op',
@@ -1596,5 +1622,17 @@ describe('studio MCP server end-to-end', () => {
     expect(
       (linkedAfter.structuredContent as { outdatedRefs: unknown[] }).outdatedRefs,
     ).toHaveLength(0);
+  });
+});
+
+describe('typed workbench skill routing', () => {
+  it.each([
+    ['custom-font', 'font_artifact_op', /prepare_font_grid|compile_font_from_grid/],
+    ['custom-icons', 'icon_artifact_op', /prepare_icon_grid|compile_icon_grid|apply_artifact_icons/],
+  ] as const)('keeps %s jobs in the selected artifact', async (skill, tool, legacy) => {
+    const instructions = await fs.readFile(path.resolve(__dirname, '../../skills', skill, 'SKILL.md'), 'utf8');
+    expect(instructions).toContain(tool);
+    expect(instructions).toContain('artifactId');
+    expect(instructions).not.toMatch(legacy);
   });
 });

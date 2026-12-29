@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from 'fflate';
@@ -20,13 +19,13 @@ import {
 import {
   StoreError,
   assertSafeIdOrThrow,
+  findArtifactIdConflict,
   isDesignSystemArtifactLocked,
   normalizeSafeRelPath,
   pruneArtifactThumbnailCache,
   readManifestOrThrow,
   withProjectLock,
   withSortedProjectLocks,
-  writeBufferAtomic,
   writeFileAtomic,
   writeManifest,
 } from './shared.js';
@@ -141,20 +140,70 @@ async function copyArchiveWithRewrittenArtifactId(
   }
   const zipped = zipSync(outEntries);
   const outBuf = Buffer.from(zipped.buffer, zipped.byteOffset, zipped.byteLength);
-  await writeBufferAtomic(targetArchivePath, outBuf);
+  await fs.writeFile(targetArchivePath, outBuf, { flag: 'wx' });
   return { compressedBytes: outBuf.byteLength };
 }
 
-function allocateDuplicateArtifactId(baseId: string, existingIds: Set<string>): string {
-  const firstCandidate = `${baseId}-copy`;
-  if (!existingIds.has(firstCandidate)) {
-    return firstCandidate;
+// IDs travel between case-sensitive and case-insensitive volumes. Never delete an
+// existing destination, even if it is missing from the manifest.
+async function allocateDestination(
+  manifest: ProjectManifest, base: string, requested?: string, homeDir?: string,
+): Promise<string> {
+  const explicit = requested?.trim();
+  if (explicit) assertSafeIdOrThrow(explicit, 'targetArtifactId');
+  const exists = (file: string) => fs.lstat(file).then(() => true, error => {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  });
+  for (let n = 1; ; n++) {
+    const id = explicit || (n === 1 ? base : `${base}-${n}`);
+    if (!findArtifactIdConflict(manifest, id) &&
+        !(await exists(getArtifactDir(manifest.id, id, homeDir))) &&
+        !(await exists(getArtifactArchivePath(manifest.id, id, homeDir)))) return id;
+    if (explicit) throw new StoreError(409, `Artifact "${id}" already exists in "${manifest.id}".`);
   }
-  let suffix = 2;
-  while (existingIds.has(`${baseId}-copy-${suffix}`)) {
-    suffix += 1;
+}
+
+async function stageArtifact(
+  projectId: string, source: ArtifactMeta, targetProject: string, id: string, homeDir?: string,
+) {
+  if (source.archived) {
+    const sourcePath = getArtifactArchivePath(projectId, source.id, homeDir);
+    const dest = getArtifactArchivePath(targetProject, id, homeDir);
+    await fs.mkdir(getProjectArchivesDir(targetProject, homeDir), { recursive: true });
+    const { compressedBytes } = await copyArchiveWithRewrittenArtifactId(sourcePath, dest, id);
+    return { dest, compressedBytes };
   }
-  return `${baseId}-copy-${suffix}`;
+  const root = getProjectArtifactsDir(targetProject, homeDir);
+  await fs.mkdir(root, { recursive: true });
+  const temp = await fs.mkdtemp(path.join(root, '.copy-'));
+  const dest = getArtifactDir(targetProject, id, homeDir);
+  try {
+    await copyDirectoryRecursive(getArtifactDir(projectId, source.id, homeDir), temp);
+    await rewriteCopiedArtifactMetadataFiles(temp, id);
+    await fs.rename(temp, dest);
+    return { dest, compressedBytes: undefined };
+  } catch (error) {
+    await fs.rm(temp, { recursive: true, force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+async function publishCopy(
+  manifest: ProjectManifest, meta: ArtifactMeta, sourceProjectId: string,
+  source: ArtifactMeta, homeDir?: string,
+) {
+  const { dest, compressedBytes } = await stageArtifact(sourceProjectId, source, manifest.id, meta.id, homeDir);
+  if (compressedBytes !== undefined) meta.archiveCompressedBytes = compressedBytes;
+  manifest.artifacts.push(meta);
+  manifest.updatedAt = meta.updatedAt;
+  try {
+    await writeManifest(manifest, homeDir);
+  } catch (error) {
+    // Roll back only our unpublished copy. After publication it can be the sole copy.
+    await fs.rm(dest, { recursive: true, force: true }).catch(() => {});
+    throw error;
+  }
 }
 
 export async function duplicateArtifact(
@@ -172,79 +221,22 @@ export async function duplicateArtifact(
       throw new StoreError(404, `Artifact "${artifactId}" not found in project "${projectId}".`);
     }
 
-    const existingIds = new Set(manifest.artifacts.map((a) => a.id));
-    let newArtifactId: string;
-    if (input.targetArtifactId !== undefined && input.targetArtifactId.trim().length > 0) {
-      newArtifactId = input.targetArtifactId.trim();
-      assertSafeIdOrThrow(newArtifactId, 'targetArtifactId');
-      if (existingIds.has(newArtifactId)) {
-        throw new StoreError(
-          409,
-          `Artifact "${newArtifactId}" already exists in project "${projectId}".`,
-        );
-      }
-    } else {
-      newArtifactId = allocateDuplicateArtifactId(artifactId, existingIds);
-    }
-
+    const newArtifactId = await allocateDestination(
+      manifest, artifactId + '-copy', input.targetArtifactId, homeDir,
+    );
     const now = new Date().toISOString();
-    const newTitle = input.title?.trim() || `${sourceMeta.title} (Copy)`;
-    let nextCompressedBytes = sourceMeta.archiveCompressedBytes;
-
-    if (sourceMeta.archived) {
-      const sourceArchivePath = getArtifactArchivePath(projectId, artifactId, homeDir);
-      const stat = await fs.stat(sourceArchivePath).catch(() => null);
-      if (!stat || !stat.isFile()) {
-        throw new StoreError(404, `Archive file for "${artifactId}" is missing on disk.`);
-      }
-      const targetArchivePath = getArtifactArchivePath(projectId, newArtifactId, homeDir);
-      await fs.mkdir(getProjectArchivesDir(projectId, homeDir), { recursive: true });
-      const copied = await copyArchiveWithRewrittenArtifactId(
-        sourceArchivePath,
-        targetArchivePath,
-        newArtifactId,
-      );
-      nextCompressedBytes = copied.compressedBytes;
-    } else {
-      const sourceDir = getArtifactDir(projectId, artifactId, homeDir);
-      const stat = await fs.stat(sourceDir).catch(() => null);
-      if (!stat || !stat.isDirectory()) {
-        throw new StoreError(404, `Artifact directory for "${artifactId}" is missing.`);
-      }
-      const artifactsRoot = getProjectArtifactsDir(projectId, homeDir);
-      const targetDir = getArtifactDir(projectId, newArtifactId, homeDir);
-      const tempDir = path.join(
-        artifactsRoot,
-        `.dup-${newArtifactId}-${process.pid}-${crypto.randomUUID().slice(0, 8)}`,
-      );
-      try {
-        await copyDirectoryRecursive(sourceDir, tempDir);
-        await rewriteCopiedArtifactMetadataFiles(tempDir, newArtifactId);
-        await fs.rm(targetDir, { recursive: true, force: true });
-        await fs.rename(tempDir, targetDir);
-      } catch (error) {
-        await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
-        throw error;
-      }
-    }
-
+    const newTitle = input.title?.trim() || sourceMeta.title + ' (Copy)';
     const duplicatedMeta: ArtifactMeta = {
       ...structuredClone(sourceMeta),
       id: newArtifactId,
       title: newTitle,
-      ...(nextCompressedBytes !== undefined
-        ? { archiveCompressedBytes: nextCompressedBytes }
-        : {}),
       createdAt: now,
       updatedAt: now,
     };
     delete duplicatedMeta.locked;
     delete duplicatedMeta.primaryDesignSystem;
 
-    manifest.artifacts.push(duplicatedMeta);
-    manifest.updatedAt = now;
-    await writeManifest(manifest, homeDir);
-
+    await publishCopy(manifest, duplicatedMeta, projectId, sourceMeta, homeDir);
     return { meta: duplicatedMeta, manifest };
   });
 }
@@ -316,113 +308,27 @@ export async function moveArtifact(
       );
     }
 
-    const targetIds = new Set(targetManifest.artifacts.map((a) => a.id));
-    let destArtifactId: string;
-    if (input.targetArtifactId !== undefined && input.targetArtifactId.trim().length > 0) {
-      destArtifactId = input.targetArtifactId.trim();
-      assertSafeIdOrThrow(destArtifactId, 'targetArtifactId');
-      if (targetIds.has(destArtifactId)) {
-        throw new StoreError(
-          409,
-          `Artifact "${destArtifactId}" already exists in target project "${targetProjectId}".`,
-        );
-      }
-    } else if (!targetIds.has(artifactId)) {
-      destArtifactId = artifactId;
-    } else {
-      let suffix = 2;
-      while (targetIds.has(`${artifactId}-${suffix}`)) {
-        suffix += 1;
-      }
-      destArtifactId = `${artifactId}-${suffix}`;
-    }
-
+    const destArtifactId = await allocateDestination(
+      targetManifest, artifactId, input.targetArtifactId, homeDir,
+    );
     const now = new Date().toISOString();
-    let committedTargetPath: string | null = null;
-    let nextCompressedBytes = sourceMeta.archiveCompressedBytes;
+    const movedMeta = { ...structuredClone(sourceMeta), id: destArtifactId, updatedAt: now };
+    delete movedMeta.primaryDesignSystem;
+    await publishCopy(targetManifest, movedMeta, sourceProjectId, sourceMeta, homeDir);
 
-    try {
-      if (sourceMeta.archived) {
-        const sourceArchivePath = getArtifactArchivePath(sourceProjectId, artifactId, homeDir);
-        const stat = await fs.stat(sourceArchivePath).catch(() => null);
-        if (!stat || !stat.isFile()) {
-          throw new StoreError(404, `Archive file for "${artifactId}" is missing on disk.`);
-        }
-        await fs.mkdir(getProjectArchivesDir(targetProjectId, homeDir), { recursive: true });
-        const targetArchivePath = getArtifactArchivePath(targetProjectId, destArtifactId, homeDir);
-        const copied = await copyArchiveWithRewrittenArtifactId(
-          sourceArchivePath,
-          targetArchivePath,
-          destArtifactId,
-        );
-        committedTargetPath = targetArchivePath;
-        nextCompressedBytes = copied.compressedBytes;
-      } else {
-        const sourceDir = getArtifactDir(sourceProjectId, artifactId, homeDir);
-        const stat = await fs.stat(sourceDir).catch(() => null);
-        if (!stat || !stat.isDirectory()) {
-          throw new StoreError(404, `Artifact directory for "${artifactId}" is missing.`);
-        }
-        const targetArtifactsRoot = getProjectArtifactsDir(targetProjectId, homeDir);
-        await fs.mkdir(targetArtifactsRoot, { recursive: true });
-        const targetDir = getArtifactDir(targetProjectId, destArtifactId, homeDir);
-        const tempDir = path.join(
-          targetArtifactsRoot,
-          `.move-${destArtifactId}-${process.pid}-${crypto.randomUUID().slice(0, 8)}`,
-        );
-        try {
-          await copyDirectoryRecursive(sourceDir, tempDir);
-          await rewriteCopiedArtifactMetadataFiles(tempDir, destArtifactId);
-          await fs.rm(targetDir, { recursive: true, force: true });
-          await fs.rename(tempDir, targetDir);
-          committedTargetPath = targetDir;
-        } catch (error) {
-          await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
-          throw error;
-        }
-      }
+    sourceManifest.artifacts.splice(sourceIndex, 1);
+    if (sourceManifest.primaryDesignSystemId === artifactId) delete sourceManifest.primaryDesignSystemId;
+    sourceManifest.updatedAt = now;
+    await writeManifest(sourceManifest, homeDir);
 
-      const movedMeta: ArtifactMeta = {
-        ...structuredClone(sourceMeta),
-        id: destArtifactId,
-        ...(nextCompressedBytes !== undefined
-          ? { archiveCompressedBytes: nextCompressedBytes }
-          : {}),
-        updatedAt: now,
-      };
-      delete movedMeta.primaryDesignSystem;
-
-      targetManifest.artifacts.push(movedMeta);
-      targetManifest.updatedAt = now;
-      await writeManifest(targetManifest, homeDir);
-
-      // Commit target first, then remove from source manifest and source directory/archive.
-      sourceManifest.artifacts.splice(sourceIndex, 1);
-      if (sourceManifest.primaryDesignSystemId === artifactId) {
-        delete sourceManifest.primaryDesignSystemId;
-      }
-      sourceManifest.updatedAt = now;
-      await writeManifest(sourceManifest, homeDir);
-
-      await fs.rm(getArtifactDir(sourceProjectId, artifactId, homeDir), {
-        recursive: true,
-        force: true,
-      });
-      await fs.rm(getArtifactArchivePath(sourceProjectId, artifactId, homeDir), { force: true });
-      await pruneArtifactThumbnailCache(sourceProjectId, artifactId, homeDir);
-
-      return {
-        meta: movedMeta,
-        sourceProjectId,
-        targetProjectId,
-        sourceManifest,
-        targetManifest,
-      };
-    } catch (error) {
-      if (committedTargetPath) {
-        await fs.rm(committedTargetPath, { recursive: true, force: true }).catch(() => {});
-      }
-      throw error;
-    }
+    // Both manifests have committed. A cleanup failure must never undo the move.
+    const oldPath = sourceMeta.archived
+      ? getArtifactArchivePath(sourceProjectId, artifactId, homeDir)
+      : getArtifactDir(sourceProjectId, artifactId, homeDir);
+    await fs.rm(oldPath, { recursive: true, force: true }).catch(error => {
+      console.warn('Moved artifact retained its old files:', error);
+    });
+    await pruneArtifactThumbnailCache(sourceProjectId, artifactId, homeDir);
+    return { meta: movedMeta, sourceProjectId, targetProjectId, sourceManifest, targetManifest };
   });
 }

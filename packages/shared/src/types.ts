@@ -40,17 +40,12 @@ export interface DaemonDiagnostics {
   activeMcpClients: DaemonMcpClientEntry[];
 }
 
-export type ArtifactKind =
-  | 'design'
-  | 'design-system'
-  | 'icon'
-  | 'font'
-  | 'palette'
-  | 'logo';
-
-export type HtmlArtifactKind = 'design' | 'design-system';
-
-export type TypedArtifactKind = 'icon' | 'font' | 'palette' | 'logo';
+export const HTML_ARTIFACT_KINDS = ['design', 'design-system'] as const;
+export const TYPED_ARTIFACT_KINDS = ['icon', 'font', 'palette', 'logo'] as const;
+export const ALL_ARTIFACT_KINDS = [...HTML_ARTIFACT_KINDS, ...TYPED_ARTIFACT_KINDS] as const;
+export type HtmlArtifactKind = (typeof HTML_ARTIFACT_KINDS)[number];
+export type TypedArtifactKind = (typeof TYPED_ARTIFACT_KINDS)[number];
+export type ArtifactKind = (typeof ALL_ARTIFACT_KINDS)[number];
 
 export const ARTIFACT_KIND_TIER: Record<ArtifactKind, number> = {
   palette: 0,
@@ -87,6 +82,8 @@ export type ArtifactSummary =
   | {
       kind: 'palette';
       primaryColors: string[];
+      /** Preview colors may include accents, overlap, or be truncated. */
+      rampCount?: number;
       tokenCount: number;
       hasDarkTheme?: boolean;
     }
@@ -99,6 +96,8 @@ export type ArtifactSummary =
     };
 
 export interface ArtifactMeta {
+  /** Revisions actually applied to this canvas via its design system. */
+  inheritedSync?: ArtifactRef[];
   id: string;
   title: string;
   description?: string;
@@ -396,6 +395,8 @@ export interface UpdateProjectInput {
 }
 
 export interface UpsertArtifactInput {
+  /** Complete snapshot updates committed alongside this HTML. */
+  syncedRefs?: ArtifactRef[];
   title?: string;
   description?: string;
   kind?: ArtifactKind;

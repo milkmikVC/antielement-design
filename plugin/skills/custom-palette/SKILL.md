@@ -14,7 +14,7 @@ Author intentional, perceptually uniform **`kind: "palette"` Artifacts** (opened
 ## 1. Tier 0 Artifact Model & Live Injection
 
 - **Tier 0 Foundation (Zero Outbound Refs)**: A `palette` artifact sits at the root of the `ARTIFACT_KIND_TIER` DAG (`Tier 0`) and never carries outbound `refs`.
-- **Typed Persistence Only**: Save via `upsert_typed_artifact` (`kind: "palette"`, `payload` written to `palette-artifact.json`, plus `summary: { kind: "palette", primaryColors, tokenCount, hasDarkTheme }`). Never call HTML-only `upsert_artifact` on a `palette` artifact (`400 UNSUPPORTED_ARTIFACT_KIND`).
+- **Typed Persistence Only**: Save via `upsert_typed_artifact` (`kind: "palette"`, `payload` written to `palette-artifact.json`, plus `summary: { kind: "palette", primaryColors, rampCount, tokenCount, hasDarkTheme }`). Never call HTML-only `upsert_artifact` on a `palette` artifact (`400 UNSUPPORTED_ARTIFACT_KIND`).
 - **Live Dynamic Injection (`update_artifact_refs`)**:
   - Linking a `palette` artifact (`{ artifactId, kind: "palette", alias }`) into a `design` canvas or `design-system` dynamically injects `<style id="ae-linked-palettes">` CSS variables (`:root` + `[data-theme="dark"]`) on load and statically inlines them on HTML/ZIP export.
   - Precedence follows **`Direct Ref > Transitive Design-System Ref > Built-in`**: binding a direct `palette` ref to a `design` canvas lets users test an alternate color theme instantly without mutating their Design System.
@@ -40,7 +40,7 @@ Author intentional, perceptually uniform **`kind: "palette"` Artifacts** (opened
 2. **Author or Import**:
    - Call `set_canvas_activity` (`{ projectId, artifactId, phase: "working", message }`).
    - If extracting from an existing codebase CSS (`:root` / `@theme`) or JSON token file, preserve exact codebase hex/OKLCH values for existing tokens and fill missing ramp steps or dark-mode counterparts harmonically.
-   - Structure `payload` cleanly with `ramps` (`id`, `name`, `seed`, `steps: [{ step, hex, oklch }]`), `semanticTokens` (`light` & `dark` maps), and `contrastNotes`, paired with `summary: { kind: "palette", primaryColors: [...top 4-6 hexes], tokenCount, hasDarkTheme: true }`.
+   - Structure `payload` cleanly with `ramps` (`id`, `name`, `seed`, `steps: [{ step, hex, oklch }]`), `semanticTokens` (`light` & `dark` maps), and `contrastNotes`, paired with `summary: { kind: "palette", primaryColors: [...top 4-6 hexes], rampCount: ramps.length, tokenCount, hasDarkTheme: true }`.
 3. **Persist, Optionally Link & Open**:
    - Save via `upsert_typed_artifact` (`{ projectId, artifactId, kind: "palette", title, description, payload, summary }`).
    - If the user asked to apply this palette to an active `icon`, `logo`, `design-system`, or `design` artifact, bind it via `update_artifact_refs`.

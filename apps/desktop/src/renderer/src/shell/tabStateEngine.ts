@@ -1,3 +1,4 @@
+import type { CanvasViewportSnapshot } from '../lib/singleCanvasRuntime';
 import type { ProjectManifest, SetStudioContextInput, SupportedLocale } from '@antielement/shared';
 import type {
   CanvasFrameInfo,
@@ -51,6 +52,7 @@ export interface TabSessionState {
   pendingStyleOps: PendingStyleOp[];
   unpersistedStyleOps: PendingStyleOp[];
   hasUnsavedEdits: boolean;
+  viewport?: CanvasViewportSnapshot;
   zoom: number;
   focusedFrameId: string | null;
   canvasViewMode: CanvasViewMode;
@@ -311,12 +313,22 @@ export function updateTabSession(
   updater: (prev: TabSessionState) => TabSessionState,
 ): TabManagerState {
   const parsed = parseTabKey(key);
-  if (!parsed) return state;
+  // An async result from a closed tab must not recreate the discarded session.
+  if (!parsed || !state.tabs.some(tab => tab.key === key)) return state;
   const base = state.sessions[key] ?? createDefaultTabSession(parsed.projectId, parsed.artifactId);
   return {
     ...state,
     sessions: { ...state.sessions, [key]: updater(base) },
   };
+}
+
+export function updateSessionDetail(
+  session: TabSessionState,
+  update: TabSessionState['detail'] | ((previous: TabSessionState['detail']) => TabSessionState['detail']),
+): TabSessionState {
+  const detail = typeof update === 'function' ? update(session.detail) : update;
+  if (detail && detail.meta.id !== session.artifactId) return session;
+  return { ...session, detail };
 }
 
 export function applyExternalUpdateToTabSession(

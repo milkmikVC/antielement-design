@@ -70,6 +70,15 @@
 
 - **有效引用解析优先级（`resolveEffectiveArtifactRefs`）**：**`Direct Ref（画布直连引用） > Transitive Design-System Ref（经绑定 DS 传递引用） > Built-in（12 款内置中英精选字体与内置 Lucide/Heroicons）`**。
 
+### 1.3 跨端规则与回归验证
+
+- `packages/shared/src/types.ts` 和 `artifactRules.ts` 定义类型、引用数量、旧版 `designSystemId` 映射及锁键。`artifactDefaults.ts`、`artifactSummaries.ts`、`paletteEngine.ts` 和 `paletteIo.ts` 供工作台与 Daemon 共用。色板摘要的 `rampCount` 取自实际色阶数，`primaryColors` 仅供预览。旧摘要未记录数量时省略显示。界面只适配显示格式，最终校验在 Daemon 执行。
+- `store/payloadStore.ts` 的 `commitTypedPayload` 负责整份替换和领域操作的写入。持有项目锁时，对比保存前后的 `locks.items`，删除和间接改动同样返回 `423`。字体编译先在字形层保留锁定轮廓。整份编辑应传入加载时的 `expectedUpdatedAt`，版本冲突返回 `409`。类型变更不能把已有素材转换为另一种素材或画布。
+- `store/refsValidator.ts` 的 `resolveEffectiveArtifactRefs` 同时供引用查询、画布注入、导出和同步使用。绑定或局部同步不会确认整个库。完整同步将 HTML 与 `syncedRefs` 在同一次画布写入中处理。直接引用记录 `refs[].lastSyncedRevision`，继承引用记录在消费画布的 `inheritedSync` 下，按类型、目标 ID 与别名匹配。切换设计系统时清除旧记录。旧画布缺少记录时会提示重新同步。
+- 移动和复制按忽略大小写的 ID 及磁盘实际占用检查冲突。显式冲突返回 `409`，自动命名使用后缀。跨项目移动先发布目标副本，随后更新来源清单。清理失败可能留下旧文件，不会删除已发布的副本。
+- 标签内容按项目和产物 ID 存入 `TabSessionState`。切换标签时保留缩放、平移与焦点。异步结果写回发起操作的会话，已关闭的会话不再接收结果。
+- 在仓库根目录运行 `pnpm exec vitest run artifactConsistency useTabManager workbenches.test plugin/mcp-server/src/server.test.ts`，对照验证整份写入、领域操作、MCP 工具和桌面端使用的规则。
+
 ---
 
 ## 2. `/*EDITMODE-BEGIN*/` 与 `postMessage` 协议（HTML 类产物）
@@ -159,7 +168,9 @@
 
 ---
 
-### 4.3 四类基础资产领域引擎与关联资产解析（`packages/daemon/src/artifacts/`）
+### 4.3 四类基础资产领域引擎与关联资产解析
+
+字体和图标分别通过 `font_artifact_op` 和 `icon_artifact_op` 操作。`prepare` 和 `compile` 必须使用同一 `projectId`、`artifactId` 和返回的 `jobId`。编译会保存结果，图标候选经 `select` 才生效。`icon_artifact_op` 的 `history` 操作按 `name` 读取并核验版本文件，返回 `versions[]` 供预览和回退。字体 `update-specimen` 同时保存 `fontSize` 与 `waterfallSizes`。旧项目级工具保留兼容用途。
 
 1. **色板引擎（`palette`，Tier 0）**：纯 TypeScript `OKLCH <-> OKLab <-> Linear sRGB <-> Hex` 感知色彩转换，生成 `50..950` 平滑明度/色度曲线色阶，同步计算 WCAG 2.1（`1..21` 比值与 AA/AAA 判定）和 APCA（`Lc` 感知可读性分值），管理 Light / Dark 9 项核心语义 Token（`background`、`surface`、`foreground`、`muted`、`accent`、`border`、`success`、`warning`、`danger`），支持解析与导出 CSS `:root` / `[data-theme="dark"]`、Tailwind v4 `@theme` 及 `tokens.json`。
 2. **字体工坊服务（`font`，Tier 1）**：基于 `packages/font-forge` 管理 `font-artifact.json` 与 `files/`（`.woff2`、`.ttf`、`glyphs.json`、`LICENSE-OFL-DERIVED.txt`），支持多批次字形合并（`mergeMode: "auto" | "merge" | "replace"`）并严格保护 `locks.items` 中已锁定的字符（`replace` 触碰锁定字符返回 `423`，`auto`/`merge` 自动保留已锁定基础字形），支持本地字体审计导入与完整 Font Pack ZIP 导出。

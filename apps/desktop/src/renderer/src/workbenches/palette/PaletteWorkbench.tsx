@@ -1,3 +1,4 @@
+import { isRampLocked as isRampItemLocked, isSemanticLocked, itemLockKeys } from '@antielement/shared';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '@iconify/react';
 import { Button } from '../../components/ui/button';
@@ -8,13 +9,12 @@ import {
   getItemComments,
   getLockedItemSet,
   handleExportOpResult,
-  isRecord,
   readFileAsText,
   triggerBrowserDownload,
   type CustomWorkbenchProps,
 } from '../sharedWorkbenchTypes';
 import { useWorkbenchText } from '../workbenchMessages';
-import { generateClientColorRamp, RAMP_STEPS } from './paletteColorMath';
+import { RAMP_STEPS } from './paletteColorMath';
 import {
   buildPaletteStarterPrompt,
   buildPaletteSummary,
@@ -22,7 +22,6 @@ import {
   exportPaletteAsCssVariables,
   exportPaletteAsTailwindV4Theme,
   normalizePalettePayload,
-  parseImportedPaletteText,
   serializePalettePayload,
   type NormalizedPalettePayload,
   type PaletteRampRole,
@@ -110,41 +109,21 @@ export const PaletteWorkbench: React.FC<CustomWorkbenchProps> = ({
     });
   };
 
-  const isRampLocked = (rampId: string): boolean =>
-    lockedItems.has(rampId) ||
-    lockedItems.has(`ramp:${rampId}`) ||
-    RAMP_STEPS.some(
-      (s) =>
-        lockedItems.has(`${rampId}.${s}`) ||
-        lockedItems.has(`${rampId}-${s}`) ||
-        lockedItems.has(`${rampId}:${s}`),
-    );
+  const keys = itemLockKeys(lockedItems);
+  const isRampLocked = (rampId: string) =>
+    RAMP_STEPS.some(step => isRampItemLocked(keys, rampId, step));
 
   const handleRegenerateRamp = async (rampId: string, seedHex: string) => {
     if (locked || isRampLocked(rampId)) return;
     await runGuarded(async () => {
       const rampObj = payload.ramps.find((r) => r.id === rampId);
-      const res = await onInvokeDomainOp('palette-ops', {
+      await onInvokeDomainOp('palette-ops', {
         op: 'generate-ramp',
         rampId,
         name: rampObj?.name ?? rampId,
         role: rampObj?.role,
         seed: seedHex,
       });
-      if (isRecord(res) && (isRecord(res.payload) || isRecord(res.ramp) || Array.isArray(res.ramps))) {
-        onNotify?.(wt('wb.palette.rampGeneratedToast', { name: rampObj?.name ?? rampId }));
-        return;
-      }
-      const nextSwatches = generateClientColorRamp(seedHex);
-      const nextRamps = payload.ramps.map((r) =>
-        r.id === rampId ? { ...r, seed: seedHex, swatches: nextSwatches } : r,
-      );
-      const nextPayload: NormalizedPalettePayload = {
-        ...payload,
-        ramps: nextRamps,
-        hasExplicitContent: true,
-      };
-      await commitNormalizedPayload(nextPayload);
       onNotify?.(wt('wb.palette.rampGeneratedToast', { name: rampObj?.name ?? rampId }));
     });
   };
@@ -160,22 +139,9 @@ export const PaletteWorkbench: React.FC<CustomWorkbenchProps> = ({
       const id = payload.ramps.some((r) => r.id === baseSlug)
         ? `${baseSlug}-${payload.ramps.length + 1}`
         : baseSlug;
-      const nextSwatches = generateClientColorRamp(seedHex);
-      const nextPayload: NormalizedPalettePayload = {
-        ...payload,
-        ramps: [
-          ...payload.ramps,
-          {
-            id,
-            name,
-            role,
-            seed: seedHex,
-            swatches: nextSwatches,
-          },
-        ],
-        hasExplicitContent: true,
-      };
-      await commitNormalizedPayload(nextPayload);
+      await onInvokeDomainOp('palette-ops', {
+        op: 'generate-ramp', id, name, role, seed: seedHex, updateSemantic: false,
+      });
       onNotify?.(wt('wb.palette.rampGeneratedToast', { name }));
     });
   };
@@ -185,14 +151,7 @@ export const PaletteWorkbench: React.FC<CustomWorkbenchProps> = ({
     tokenKey: SemanticTokenKey,
     hex: string,
   ) => {
-    if (
-      locked ||
-      lockedItems.has(tokenKey) ||
-      lockedItems.has(`semantic.${theme}.${tokenKey}`) ||
-      lockedItems.has(`${theme}:${tokenKey}`)
-    ) {
-      return;
-    }
+    if (locked || isSemanticLocked(keys, theme, tokenKey)) return;
     await runGuarded(async () => {
       const nextPayload: NormalizedPalettePayload = {
         ...payload,

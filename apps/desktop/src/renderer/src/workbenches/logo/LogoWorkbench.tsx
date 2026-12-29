@@ -1,3 +1,4 @@
+import { isLogoVariantLocked } from '@antielement/shared';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '@iconify/react';
 import { Button } from '../../components/ui/button';
@@ -19,7 +20,6 @@ import {
   makeLogoCellKey,
   normalizeLogoPayload,
   parseLogoCellKey,
-  serializeLogoPayload,
   type LogoColorwayKind,
   type LogoLockupKind,
   type NormalizedLogoCandidate,
@@ -90,14 +90,8 @@ export const LogoWorkbench: React.FC<CustomWorkbenchProps> = ({
     }
   };
 
-  const isVariantLocked = (lockup: LogoLockupKind, colorway: LogoColorwayKind): boolean => {
-    const key = makeLogoCellKey(lockup, colorway);
-    return (
-      lockedItems.has(key) ||
-      lockedItems.has(lockup) ||
-      lockedItems.has(`${lockup}/${colorway}`)
-    );
-  };
+  const isVariantLocked = (lockup: LogoLockupKind, colorway: LogoColorwayKind) =>
+    isLogoVariantLocked(lockup, colorway, lockedItems);
 
   const handleUploadCellSvg = async (
     lockup: LogoLockupKind,
@@ -151,7 +145,7 @@ export const LogoWorkbench: React.FC<CustomWorkbenchProps> = ({
         ...payload,
         clearspaceRatio: ratio,
       };
-      await onSavePayload(serializeLogoPayload(nextPayload), buildLogoSummary(nextPayload));
+      await onSavePayload({ ...payload.raw, clearspaceRatio: ratio }, buildLogoSummary(nextPayload));
     });
   };
 

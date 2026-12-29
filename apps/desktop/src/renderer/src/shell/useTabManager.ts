@@ -19,6 +19,8 @@ import {
   switchToTab,
   TABS_STORAGE_KEY,
   updateTabSession,
+  updateSessionDetail,
+  HOME_TAB_KEY,
   type ActiveTabSelection,
   type OpenOrFocusTabInput,
   type OpenOrFocusTabResult,
@@ -98,6 +100,13 @@ export function useTabManager() {
     [],
   );
 
+  // Capture the originating tab at render time. A late save always writes back
+  // to that session, even if the user is now looking at another project.
+  const activeKey = tabState.activeTab;
+  const setArtifactDetail = useCallback((update: Parameters<typeof updateSessionDetail>[1]) => {
+    if (activeKey !== HOME_TAB_KEY) patchSession(activeKey, s => updateSessionDetail(s, update));
+  }, [activeKey, patchSession]);
+
   const applyBackgroundUpdate = useCallback(
     (projectId: string, artifactId: string, remoteDetail: PolymorphicArtifactDetail) => {
       const key = makeTabKey(projectId, artifactId);
@@ -155,6 +164,8 @@ export function useTabManager() {
 
   return {
     tabState,
+    artifactDetail: tabState.sessions[activeKey]?.detail ?? null,
+    setArtifactDetail,
     tabStateRef,
     dirtyTabKeys,
     openOrFocus,

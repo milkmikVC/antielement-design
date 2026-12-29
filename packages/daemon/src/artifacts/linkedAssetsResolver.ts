@@ -1,3 +1,4 @@
+import { readTypedArtifactPayload } from '../store/payloadStore.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
@@ -5,6 +6,7 @@ import {
   getArtifactDir,
   inferCssFontFormat,
 } from '@antielement/shared';
+import { resolveEffectiveArtifactRefs } from '../store/refsValidator.js';
 import { StoreError } from '../store.js';
 import {
   assertSafeIdOrBadRequest,
@@ -17,16 +19,13 @@ import {
   type ExtendedArtifactMeta,
   type ExtendedProjectManifest,
   type FontArtifactPayload,
-  type IconArtifactPayload,
   type LinkedAssetsBundle,
-  type LogoArtifactPayload,
   type OutdatedLinkedRef,
   type PaletteArtifactPayload,
   type ResolvedLinkedFontAsset,
 } from './contractTypes.js';
 import { createDefaultFontPayload } from './fontArtifactHelpers.js';
-import { createDefaultIconPayload } from './iconArtifactHelpers.js';
-import { createDefaultPalettePayload } from './paletteEngine.js';
+import { normalizePaletteArtifactPayload } from './paletteEngine.js';
 
 export interface ResolveLinkedAssetsOptions {
   homeDir?: string;
@@ -43,68 +42,15 @@ interface TaggedResolvedRef {
   origin: 'direct' | 'transitive';
 }
 
-function normalizeDirectRefs(meta: ExtendedArtifactMeta): ArtifactRef[] {
-  const direct = Array.isArray(meta.refs) ? [...meta.refs] : [];
-  if (
-    meta.designSystemId &&
-    !direct.some((r) => r.kind === 'design-system' && r.artifactId === meta.designSystemId)
-  ) {
-    direct.push({
-      artifactId: meta.designSystemId,
-      kind: 'design-system',
-      alias: 'ds',
-    });
-  }
-  return direct;
-}
-
-/**
- * Resolves effective outbound references for an artifact following `Direct > Transitive DS` precedence.
- * Direct references come first in `resolvedRefs` and supersede any transitive DS reference with
- * the same `artifactId` or `(kind, alias)`.
- */
 export function resolveEffectiveArtifactRefsForBundle(
   manifest: ExtendedProjectManifest,
   targetMeta: ExtendedArtifactMeta,
 ): { resolvedRefs: ArtifactRef[]; tagged: TaggedResolvedRef[] } {
-  const byId = new Map<string, ExtendedArtifactMeta>();
-  for (const a of manifest.artifacts) {
-    if (!a.archived) byId.set(a.id, a);
-  }
-
-  const directRefs = normalizeDirectRefs(targetMeta).filter((r) => byId.has(r.artifactId));
-  const seenIds = new Set<string>();
-  const seenKindAliases = new Set<string>();
-  const tagged: TaggedResolvedRef[] = [];
-
-  for (const ref of directRefs) {
-    const ka = `${ref.kind}::${ref.alias}`;
-    if (seenIds.has(ref.artifactId) || seenKindAliases.has(ka)) continue;
-    seenIds.add(ref.artifactId);
-    seenKindAliases.add(ka);
-    tagged.push({ ref, origin: 'direct' });
-  }
-
-  const dsRef = directRefs.find((r) => r.kind === 'design-system');
-  if (dsRef) {
-    const dsMeta = byId.get(dsRef.artifactId);
-    if (dsMeta && Array.isArray(dsMeta.refs)) {
-      for (const transRef of dsMeta.refs) {
-        if (transRef.kind === 'design-system' || transRef.kind === 'design') continue;
-        if (!byId.has(transRef.artifactId)) continue;
-        const ka = `${transRef.kind}::${transRef.alias}`;
-        if (seenIds.has(transRef.artifactId) || seenKindAliases.has(ka)) continue;
-        seenIds.add(transRef.artifactId);
-        seenKindAliases.add(ka);
-        tagged.push({ ref: transRef, origin: 'transitive' });
-      }
-    }
-  }
-
-  return {
-    resolvedRefs: tagged.map((t) => t.ref),
-    tagged,
-  };
+  const { refs } = resolveEffectiveArtifactRefs(manifest, targetMeta);
+  const tagged = refs.map<TaggedResolvedRef>(({ source, viaDesignSystemId: _, ...ref }) => ({
+    ref, origin: source === 'direct' ? 'direct' : 'transitive',
+  }));
+  return { resolvedRefs: tagged.map(t => t.ref), tagged };
 }
 
 function buildMergedPalettesCss(
@@ -117,18 +63,10 @@ function buildMergedPalettesCss(
   // Ordered from lowest precedence (transitive DS) to highest precedence (direct ref),
   // so direct palette variables cleanly override transitive DS variables.
   for (const { alias, payload } of orderedPalettes) {
-    const rawPayload = payload as unknown as Record<string, unknown>;
-    const semanticSrc = (
-      rawPayload.semanticTokens && typeof rawPayload.semanticTokens === 'object'
-        ? rawPayload.semanticTokens
-        : payload.semantic
-    ) as PaletteArtifactPayload['semantic'] | undefined;
-    const lightMap = semanticSrc?.light ?? payload.semantic.light;
-    const darkMap = semanticSrc?.dark ?? payload.semantic.dark;
-
+    const { light: lightMap, dark: darkMap } = payload.semantic;
     for (const key of SEMANTIC_TOKEN_KEYS) {
-      const lv = lightMap[key] ?? payload.semantic.light[key];
-      const dv = darkMap[key] ?? payload.semantic.dark[key];
+      const lv = lightMap[key];
+      const dv = darkMap[key];
       rootDecls.set(`--color-${key}`, lv);
       rootDecls.set(`--ae-color-${key}`, lv);
       rootDecls.set(`--ae-palette-${alias}-${key}`, lv);
@@ -136,36 +74,10 @@ function buildMergedPalettesCss(
       darkDecls.set(`--ae-color-${key}`, dv);
       darkDecls.set(`--ae-palette-${alias}-${key}`, dv);
     }
-    const rampsList = Array.isArray(payload.ramps) ? payload.ramps : [];
-    for (const ramp of rampsList) {
-      const rawRamp = ramp as unknown as {
-        id: string;
-        swatches?: unknown;
-        steps?: unknown;
-      };
-      const rawSwatches = rawRamp.swatches ?? rawRamp.steps;
-      if (Array.isArray(rawSwatches)) {
-        for (const sw of rawSwatches) {
-          if (sw && typeof sw === 'object' && 'step' in sw && 'hex' in sw) {
-            const step = String((sw as { step: unknown }).step);
-            const hex = String((sw as { hex: unknown }).hex);
-            rootDecls.set(`--color-${ramp.id}-${step}`, hex);
-            rootDecls.set(`--ae-palette-${alias}-${ramp.id}-${step}`, hex);
-          }
-        }
-      } else if (rawSwatches && typeof rawSwatches === 'object') {
-        for (const [step, val] of Object.entries(rawSwatches as Record<string, unknown>)) {
-          const hex =
-            typeof val === 'string'
-              ? val
-              : val && typeof val === 'object' && 'hex' in val
-                ? String((val as { hex: unknown }).hex)
-                : '';
-          if (hex) {
-            rootDecls.set(`--color-${ramp.id}-${step}`, hex);
-            rootDecls.set(`--ae-palette-${alias}-${ramp.id}-${step}`, hex);
-          }
-        }
+    for (const ramp of payload.ramps) {
+      for (const { step, hex } of ramp.swatches) {
+        rootDecls.set('--color-' + ramp.id + '-' + step, hex);
+        rootDecls.set('--ae-palette-' + alias + '-' + ramp.id + '-' + step, hex);
       }
     }
     for (const [customKey, val] of Object.entries(payload.customTokens ?? {})) {
@@ -229,12 +141,8 @@ export async function resolveLinkedAssetsBundle(
   const loadedPalettes: Array<{ alias: string; payload: PaletteArtifactPayload }> = [];
   for (const { ref } of cascadePaletteRefs) {
     if (!metaById.has(ref.artifactId)) continue;
-    const payload = await readDomainPayloadOrDefault(
-      projectId,
-      ref.artifactId,
-      'palette',
-      () => createDefaultPalettePayload(),
-      options.homeDir,
+    const payload = normalizePaletteArtifactPayload(
+      await readTypedArtifactPayload(projectId, ref.artifactId, 'palette', options.homeDir),
     );
     loadedPalettes.push({ alias: ref.alias, payload });
   }
@@ -354,32 +262,8 @@ export async function resolveLinkedAssetsBundle(
     const upstreamMeta = metaById.get(ref.artifactId);
     if (!upstreamMeta) continue;
 
-    let currentRevision = 0;
-    if (ref.kind === 'icon') {
-      const iconPayload = await readDomainPayloadOrDefault<IconArtifactPayload>(
-        projectId,
-        ref.artifactId,
-        'icon',
-        createDefaultIconPayload,
-        options.homeDir,
-      );
-      currentRevision = iconPayload.revision ?? 0;
-    } else {
-      const logoPayload = await readDomainPayloadOrDefault<LogoArtifactPayload>(
-        projectId,
-        ref.artifactId,
-        'logo',
-        () => ({
-          schemaVersion: 1,
-          revision: 0,
-          clearspaceRatio: 0.25,
-          variants: {},
-          candidates: [],
-        }),
-        options.homeDir,
-      );
-      currentRevision = logoPayload.revision ?? 0;
-    }
+    const payload = await readTypedArtifactPayload(projectId, ref.artifactId, ref.kind, options.homeDir);
+    const currentRevision = typeof payload?.revision === 'number' ? payload.revision : 0;
 
     if (
       currentRevision > 0 &&

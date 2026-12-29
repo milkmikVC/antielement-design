@@ -1,3 +1,4 @@
+import { assertLockedItemsPreserved } from './itemLocks.js';
 import fs from 'node:fs/promises';
 import {
   getArtifactCommentsPath,
@@ -15,7 +16,9 @@ import {
 } from './refsValidator.js';
 import {
   StoreError,
-  assertArtifactNotArchived,
+  assertArtifactWritable,
+  assertArtifactIdAvailable,
+  readArtifactLocks,
   assertSafeIdOrThrow,
   readManifestOrThrow,
   withProjectLock,
@@ -69,31 +72,10 @@ export async function upsertArtifactPayload(
 
   return withProjectLock(projectId, homeDir, async () => {
     const manifest = await readManifestOrThrow(projectId, homeDir);
-    const existingIndex = manifest.artifacts.findIndex((a) => a.id === artifactId);
-    const existing = existingIndex >= 0 ? manifest.artifacts[existingIndex] : undefined;
+    const existing = manifest.artifacts.find(a => a.id === artifactId);
 
-    if (existing?.archived) {
-      assertArtifactNotArchived(existing, 'edit');
-    }
-    if (existing?.locked) {
-      throw new StoreError(
-        423,
-        `Artifact "${artifactId}" is locked by the user. Ask the user to unlock it in vibit before editing.`,
-      );
-    }
-
-    if (
-      typeof input.expectedUpdatedAt === 'string' &&
-      input.expectedUpdatedAt.trim() &&
-      existing &&
-      existing.updatedAt !== input.expectedUpdatedAt.trim()
-    ) {
-      throw new StoreError(
-        409,
-        `Artifact "${artifactId}" was modified concurrently on disk (version conflict).`,
-        'VERSION_CONFLICT',
-      );
-    }
+    if (!existing) assertArtifactIdAvailable(manifest, artifactId);
+    if (existing) assertArtifactWritable(manifest, existing, input.expectedUpdatedAt);
 
     let targetKind: TypedArtifactKind;
     if (existing) {
@@ -176,32 +158,50 @@ export async function upsertArtifactPayload(
       }
     }
 
-    const artifactDir = getArtifactDir(projectId, artifactId, homeDir);
-    await fs.mkdir(artifactDir, { recursive: true });
-    await writeFileAtomic(
-      getArtifactPayloadPath(projectId, artifactId, targetKind, homeDir),
-      JSON.stringify(input.payload, null, 2) + '\n',
-    );
-
-    const commentsPath = getArtifactCommentsPath(projectId, artifactId, homeDir);
-    try {
-      await fs.access(commentsPath);
-    } catch {
-      await writeArtifactComments(projectId, artifactId, [], homeDir);
-    }
-
-    if (existingIndex >= 0) {
-      manifest.artifacts[existingIndex] = meta;
-    } else {
-      manifest.artifacts.push(meta);
-    }
-    manifest.updatedAt = now;
-    await writeManifest(manifest, homeDir);
-
+    await commitTypedPayload(manifest, meta, input.payload, homeDir);
     return {
       meta,
       payload: input.payload,
       manifest,
     };
   });
+}
+
+/** Single persistence boundary for PUT /payload and domain edits. Caller holds the project lock. */
+export async function commitTypedPayload(
+  manifest: ProjectManifest, meta: ArtifactMeta, payload: object, homeDir?: string,
+  mode: 'replace' | 'verified-font-merge' = 'replace',
+): Promise<void> {
+  const projectId = manifest.id;
+  const artifactId = meta.id;
+  const existingIndex = manifest.artifacts.findIndex(a => a.id === artifactId);
+  const targetKind = assertTypedArtifactKind(meta.kind, artifactId);
+  const { items } = await readArtifactLocks(projectId, artifactId, homeDir);
+  // Only the font compiler can preserve individual outlines inside a changed binary.
+  if (items?.length && !(targetKind === 'font' && mode === 'verified-font-merge')) {
+    const previous = await readTypedArtifactPayload(projectId, artifactId, targetKind, homeDir);
+    assertLockedItemsPreserved(targetKind, previous ?? {}, payload as Record<string, unknown>, items);
+  }
+
+  const artifactDir = getArtifactDir(projectId, artifactId, homeDir);
+  await fs.mkdir(artifactDir, { recursive: true });
+  await writeFileAtomic(
+    getArtifactPayloadPath(projectId, artifactId, targetKind, homeDir),
+    JSON.stringify(payload, null, 2) + '\n',
+  );
+
+  const commentsPath = getArtifactCommentsPath(projectId, artifactId, homeDir);
+  try {
+    await fs.access(commentsPath);
+  } catch {
+    await writeArtifactComments(projectId, artifactId, [], homeDir);
+  }
+
+  if (existingIndex >= 0) {
+    manifest.artifacts[existingIndex] = meta;
+  } else {
+    manifest.artifacts.push(meta);
+  }
+  manifest.updatedAt = meta.updatedAt;
+  await writeManifest(manifest, homeDir);
 }

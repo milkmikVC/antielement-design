@@ -1,3 +1,4 @@
+import { isIconLocked } from '@antielement/shared';
 import React, { useMemo, useState } from 'react';
 import { Icon } from '@iconify/react';
 import { Button } from '../../components/ui/button';
@@ -208,7 +209,7 @@ export const CandidateReviewStage: React.FC<CandidateReviewStageProps> = ({
     return cand.primaryOption;
   };
 
-  const approvableCandidates = candidates.filter((c) => !lockedItems.has(c.name));
+  const approvableCandidates = candidates.filter((c) => !isIconLocked(c.name, lockedItems));
 
   return (
     <section className="mb-4 overflow-hidden rounded-2xl border border-accent/35 bg-surface shadow-sm">
@@ -259,7 +260,7 @@ export const CandidateReviewStage: React.FC<CandidateReviewStageProps> = ({
       {!collapsed ? (
         <div className="divide-y divide-border">
           {candidates.map((cand) => {
-            const isItemLocked = lockedItems.has(cand.name);
+            const isItemLocked = isIconLocked(cand.name, lockedItems);
             const activeChoice =
               selectedVariantByIcon[cand.name] === 'heavier' && cand.heavierOption
                 ? 'heavier'

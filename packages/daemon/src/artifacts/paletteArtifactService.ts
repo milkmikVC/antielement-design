@@ -1,3 +1,5 @@
+import { buildPaletteArtifactSummary } from '@antielement/shared';
+import { readTypedArtifactPayload } from '../store/payloadStore.js';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { zipSync, strToU8 } from 'fflate';
@@ -5,16 +7,11 @@ import { getArtifactDir } from '@antielement/shared';
 import { StoreError, withProjectLock, writeFileAtomic } from '../store.js';
 import {
   loadOrInitDomainArtifactMeta,
-  readDomainPayloadOrDefault,
-  readExtendedArtifactLocks,
   saveDomainPayloadAndMeta,
 } from './artifactStorage.js';
 import {
   DEFAULT_COLOR_RAMP_STEPS,
-  SEMANTIC_TOKEN_KEYS,
-  type ArtifactSummary,
   type OklchColor,
-  type PaletteArtifactPayload,
   type PaletteColorRamp,
 } from './contractTypes.js';
 import {
@@ -43,55 +40,7 @@ function slugifyRampId(raw: string): string {
   return cleaned || 'brand';
 }
 
-export function buildPaletteArtifactSummary(rawPayload: PaletteArtifactPayload): ArtifactSummary {
-  const payload = normalizePaletteArtifactPayload(rawPayload);
-  const primaryColors: string[] = [];
-  for (const ramp of payload.ramps) {
-    const mid =
-      ramp.swatches.find((s) => s.step === 500) ??
-      ramp.swatches.find((s) => s.step === 600) ??
-      ramp.swatches[Math.floor(ramp.swatches.length / 2)];
-    if (mid && !primaryColors.includes(mid.hex) && primaryColors.length < 6) {
-      primaryColors.push(mid.hex);
-    }
-  }
-  if (primaryColors.length < 4 && payload.semantic?.light?.accent) {
-    if (!primaryColors.includes(payload.semantic.light.accent)) {
-      primaryColors.unshift(payload.semantic.light.accent);
-    }
-  }
-
-  const rampSwatchCount = payload.ramps.reduce((sum, r) => sum + r.swatches.length, 0);
-  const customCount = Object.keys(payload.customTokens ?? {}).length;
-  const hasDarkTheme = Boolean(
-    payload.semantic?.dark &&
-      payload.semantic.dark.background !== payload.semantic.light.background,
-  );
-
-  return {
-    kind: 'palette',
-    primaryColors: primaryColors.slice(0, 6),
-    tokenCount: rampSwatchCount + SEMANTIC_TOKEN_KEYS.length * 2 + customCount,
-    hasDarkTheme,
-  };
-}
-
-function assertPaletteItemsUnlocked(
-  lockedItems: string[] | undefined,
-  candidateKeys: string[],
-): void {
-  if (!lockedItems || lockedItems.length === 0) return;
-  const lockedSet = new Set(lockedItems.map((s) => s.trim().toLowerCase()));
-  for (const key of candidateKeys) {
-    if (lockedSet.has(key.toLowerCase())) {
-      throw new StoreError(
-        423,
-        `Palette item "${key}" is locked and cannot be overwritten.`,
-        'ITEM_LOCKED',
-      );
-    }
-  }
-}
+export { buildPaletteArtifactSummary };
 
 export async function handlePaletteArtifactOp(
   projectId: string,
@@ -107,28 +56,14 @@ export async function handlePaletteArtifactOp(
       resolvedOp === 'export' || resolvedOp === 'contrast' || resolvedOp === 'get';
     const manifestCtx = await loadOrInitDomainArtifactMeta(projectId, artifactId, 'palette', {
       homeDir,
+      defaultTitle: typeof body.title === 'string' ? body.title : undefined,
       requireUnlocked: !isReadOnly,
       createIfMissing: !isReadOnly,
     });
     const artifactDir = getArtifactDir(projectId, artifactId, homeDir);
-    const rawFilePath = path.join(artifactDir, 'palette-artifact.json');
-    const rawDiskPayload = await import('node:fs/promises')
-      .then((m) => m.readFile(rawFilePath, 'utf8'))
-      .then((txt) => JSON.parse(txt) as unknown)
-      .catch((err) => {
-        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
-        throw err;
-      });
-    const payload =
-      rawDiskPayload && typeof rawDiskPayload === 'object' && Object.keys(rawDiskPayload).length > 0
-        ? normalizePaletteArtifactPayload(rawDiskPayload)
-        : await readDomainPayloadOrDefault(
-            projectId,
-            artifactId,
-            'palette',
-            () => createDefaultPalettePayload(),
-            homeDir,
-          );
+    const payload = normalizePaletteArtifactPayload(
+      await readTypedArtifactPayload(projectId, artifactId, 'palette', homeDir),
+    );
 
     switch (resolvedOp) {
       case 'generate-ramp': {
@@ -160,15 +95,6 @@ export async function handlePaletteArtifactOp(
                 .map((n) => Math.max(0, Math.min(1000, Math.round(n))))
             : [...DEFAULT_COLOR_RAMP_STEPS];
 
-        const locks = await readExtendedArtifactLocks(projectId, artifactId, homeDir);
-        assertPaletteItemsUnlocked(locks.items, [
-          rampId,
-          `ramp:${rampId}`,
-          ...steps.map((s) => `${rampId}.${s}`),
-          ...steps.map((s) => `${rampId}-${s}`),
-          ...steps.map((s) => `${rampId}:${s}`),
-        ]);
-
         const swatches = generateColorRamp(seedInput, steps);
         const seedHex = normalizeColorToHex(seedInput);
         const nextRamp: PaletteColorRamp = {
@@ -187,28 +113,12 @@ export async function handlePaletteArtifactOp(
         }
 
         if (body.updateSemantic !== false && (role === 'primary' || role === 'neutral')) {
-          assertPaletteItemsUnlocked(locks.items, [
-            'semantic',
-            'accent',
-            'light:accent',
-            'dark:accent',
-            'semantic.light.accent',
-            'semantic.dark.accent',
-          ]);
           payload.semantic = deriveSemanticThemesFromRamps(payload.ramps);
         }
         payload.revision += 1;
 
         const summary = buildPaletteArtifactSummary(payload);
-        await saveDomainPayloadAndMeta(
-          projectId,
-          artifactId,
-          'palette',
-          payload,
-          summary,
-          manifestCtx,
-          homeDir,
-        );
+        await saveDomainPayloadAndMeta(manifestCtx, payload, summary, homeDir);
         return {
           ramp: nextRamp,
           revision: payload.revision,
@@ -225,36 +135,6 @@ export async function handlePaletteArtifactOp(
         const base = merge ? payload : createDefaultPalettePayload();
         const parsed = parsePaletteTokensInput(body.source, base);
 
-        const locks = await readExtendedArtifactLocks(projectId, artifactId, homeDir);
-        if (locks.items && locks.items.length > 0) {
-          const touchedKeys: string[] = [];
-          for (const key of SEMANTIC_TOKEN_KEYS) {
-            if (parsed.semantic.light[key] !== payload.semantic.light[key]) {
-              touchedKeys.push(key, `light:${key}`, `semantic.light.${key}`);
-            }
-            if (parsed.semantic.dark[key] !== payload.semantic.dark[key]) {
-              touchedKeys.push(key, `dark:${key}`, `semantic.dark.${key}`);
-            }
-          }
-          for (const r of parsed.ramps) {
-            const oldR = payload.ramps.find((x) => x.id === r.id);
-            if (!oldR || JSON.stringify(oldR.swatches) !== JSON.stringify(r.swatches)) {
-              touchedKeys.push(r.id, `ramp:${r.id}`);
-              for (const sw of r.swatches) {
-                const oldHex = oldR?.swatches.find((o) => o.step === sw.step)?.hex;
-                if (!oldR || oldHex !== sw.hex) {
-                  touchedKeys.push(
-                    `${r.id}.${sw.step}`,
-                    `${r.id}-${sw.step}`,
-                    `${r.id}:${sw.step}`,
-                  );
-                }
-              }
-            }
-          }
-          assertPaletteItemsUnlocked(locks.items, touchedKeys);
-        }
-
         payload.ramps = parsed.ramps;
         payload.semantic = parsed.semantic;
         if (Object.keys(parsed.customTokens).length > 0) {
@@ -263,15 +143,7 @@ export async function handlePaletteArtifactOp(
         payload.revision += 1;
 
         const summary = buildPaletteArtifactSummary(payload);
-        await saveDomainPayloadAndMeta(
-          projectId,
-          artifactId,
-          'palette',
-          payload,
-          summary,
-          manifestCtx,
-          homeDir,
-        );
+        await saveDomainPayloadAndMeta(manifestCtx, payload, summary, homeDir);
         return {
           revision: payload.revision,
           summary,

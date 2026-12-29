@@ -1,76 +1,29 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs/promises';
-import path from 'node:path';
 import {
-  assertSafeId,
-  getArtifactCommentsPath,
-  getArtifactDir,
-  getArtifactLocksPath,
-  getProjectManifestPath,
-  type LockedElementEntry,
-} from '@antielement/shared';
-import { StoreError, writeFileAtomic } from '../store.js';
+  StoreError,
+  assertArtifactWritable,
+  assertArtifactNotArchived,
+  assertArtifactIdAvailable,
+  assertSafeIdOrThrow as assertSafeIdOrBadRequest,
+  readManifestOrThrow as readExtendedManifestOrThrow,
+} from '../store/shared.js';
+import { commitTypedPayload, readTypedArtifactPayload } from '../store/payloadStore.js';
+
+export { getArtifactPayloadPath, payloadFileName } from '@antielement/shared';
+export { assertSafeIdOrBadRequest, readExtendedManifestOrThrow };
+export {
+  normalizeArtifactLocks as normalizeExtendedArtifactLocks,
+  readArtifactLocks as readExtendedArtifactLocks,
+} from '../store/shared.js';
 import type {
   ArtifactSummary,
-  ExtendedArtifactLocks,
   ExtendedArtifactMeta,
   ExtendedProjectManifest,
   NonWebArtifactKind,
 } from './contractTypes.js';
 
-export function assertSafeIdOrBadRequest(id: unknown, label: string): asserts id is string {
-  if (typeof id !== 'string' || !id.trim()) {
-    throw new StoreError(400, `${label} is required.`);
-  }
-  try {
-    assertSafeId(id, label);
-  } catch (err) {
-    throw new StoreError(400, err instanceof Error ? err.message : `Invalid ${label}`);
-  }
-}
-
 export function sha256Hex(data: Buffer | string): string {
   return crypto.createHash('sha256').update(data).digest('hex');
-}
-
-export function payloadFileName(kind: NonWebArtifactKind): string {
-  return `${kind}-artifact.json`;
-}
-
-export function getArtifactPayloadPath(
-  projectId: string,
-  artifactId: string,
-  kind: NonWebArtifactKind,
-  homeDir?: string,
-): string {
-  return path.join(getArtifactDir(projectId, artifactId, homeDir), payloadFileName(kind));
-}
-
-export async function readExtendedManifestOrThrow(
-  projectId: string,
-  homeDir?: string,
-): Promise<ExtendedProjectManifest> {
-  assertSafeIdOrBadRequest(projectId, 'projectId');
-  const manifestPath = getProjectManifestPath(projectId, homeDir);
-  try {
-    const raw = await fs.readFile(manifestPath, 'utf8');
-    return JSON.parse(raw) as ExtendedProjectManifest;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      throw new StoreError(404, `Project "${projectId}" not found.`);
-    }
-    throw err;
-  }
-}
-
-export async function writeExtendedManifest(
-  manifest: ExtendedProjectManifest,
-  homeDir?: string,
-): Promise<void> {
-  await writeFileAtomic(
-    getProjectManifestPath(manifest.id, homeDir),
-    JSON.stringify(manifest, null, 2) + '\n',
-  );
 }
 
 export async function loadOrInitDomainArtifactMeta(
@@ -83,16 +36,17 @@ export async function loadOrInitDomainArtifactMeta(
     createIfMissing?: boolean;
     defaultTitle?: string;
   } = {},
-): Promise<{ manifest: ExtendedProjectManifest; meta: ExtendedArtifactMeta; index: number }> {
+): Promise<{ manifest: ExtendedProjectManifest; meta: ExtendedArtifactMeta; isNew: boolean }> {
   assertSafeIdOrBadRequest(artifactId, 'artifactId');
   const manifest = await readExtendedManifestOrThrow(projectId, options.homeDir);
-  let index = manifest.artifacts.findIndex((a) => a.id === artifactId);
-  let meta = index >= 0 ? manifest.artifacts[index] : undefined;
+  let meta = manifest.artifacts.find(a => a.id === artifactId);
+  const isNew = !meta;
 
   if (!meta) {
     if (!options.createIfMissing) {
       throw new StoreError(404, `Artifact "${artifactId}" not found in project "${projectId}".`);
     }
+    assertArtifactIdAvailable(manifest, artifactId);
     const now = new Date().toISOString();
     meta = {
       id: artifactId,
@@ -101,26 +55,12 @@ export async function loadOrInitDomainArtifactMeta(
       createdAt: now,
       updatedAt: now,
     };
-    manifest.artifacts.push(meta);
-    index = manifest.artifacts.length - 1;
-    const artifactDir = getArtifactDir(projectId, artifactId, options.homeDir);
-    await fs.mkdir(artifactDir, { recursive: true });
-    const commentsPath = getArtifactCommentsPath(projectId, artifactId, options.homeDir);
-    try {
-      await fs.access(commentsPath);
-    } catch {
-      await writeFileAtomic(commentsPath, '[]\n');
-    }
   }
 
-  if (meta.archived) {
-    throw new StoreError(
-      400,
-      `Artifact "${artifactId}" is archived. Unarchive it before performing ${expectedKind} operations.`,
-    );
-  }
+  if (options.requireUnlocked) assertArtifactWritable(manifest, meta);
+  else assertArtifactNotArchived(meta, 'read');
 
-  if (meta.kind && meta.kind !== expectedKind) {
+  if ((meta.kind ?? 'design') !== expectedKind) {
     throw new StoreError(
       400,
       `Artifact "${artifactId}" has kind "${meta.kind}", expected "${expectedKind}".`,
@@ -128,15 +68,7 @@ export async function loadOrInitDomainArtifactMeta(
     );
   }
 
-  if (options.requireUnlocked && meta.locked) {
-    throw new StoreError(
-      423,
-      `Artifact "${artifactId}" is locked. Unlock it before editing.`,
-      'ARTIFACT_LOCKED',
-    );
-  }
-
-  return { manifest, meta, index };
+  return { manifest, meta, isNew };
 }
 
 export async function readDomainPayloadOrDefault<T>(
@@ -146,97 +78,19 @@ export async function readDomainPayloadOrDefault<T>(
   createDefault: () => T,
   homeDir?: string,
 ): Promise<T> {
-  const filePath = getArtifactPayloadPath(projectId, artifactId, kind, homeDir);
-  try {
-    const raw = await fs.readFile(filePath, 'utf8');
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    if (!parsed || typeof parsed !== 'object' || Object.keys(parsed).length === 0) {
-      return createDefault();
-    }
-    return { ...createDefault(), ...(parsed as T) };
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      return createDefault();
-    }
-    throw err;
-  }
+  const parsed = await readTypedArtifactPayload(projectId, artifactId, kind, homeDir);
+  return { ...createDefault(), ...parsed };
 }
 
-export async function saveDomainPayloadAndMeta<T>(
-  projectId: string,
-  artifactId: string,
-  kind: NonWebArtifactKind,
-  payload: T,
+export async function saveDomainPayloadAndMeta(
+  ctx: Awaited<ReturnType<typeof loadOrInitDomainArtifactMeta>>,
+  payload: object,
   summary: ArtifactSummary,
-  manifestCtx: { manifest: ExtendedProjectManifest; meta: ExtendedArtifactMeta; index: number },
   homeDir?: string,
-): Promise<ExtendedArtifactMeta> {
-  const now = new Date().toISOString();
-  const payloadPath = getArtifactPayloadPath(projectId, artifactId, kind, homeDir);
-  await writeFileAtomic(payloadPath, JSON.stringify(payload, null, 2) + '\n');
-
-  const updatedMeta: ExtendedArtifactMeta = {
-    ...manifestCtx.meta,
-    kind,
-    summary,
-    updatedAt: now,
-  };
-  manifestCtx.manifest.artifacts[manifestCtx.index] = updatedMeta;
-  manifestCtx.manifest.updatedAt = now;
-  await writeExtendedManifest(manifestCtx.manifest, homeDir);
-  return updatedMeta;
-}
-
-export function normalizeExtendedArtifactLocks(raw: unknown): ExtendedArtifactLocks {
-  const input = (raw && typeof raw === 'object' ? raw : {}) as Partial<ExtendedArtifactLocks>;
-  const frames = Array.isArray(input.frames)
-    ? Array.from(
-        new Set(
-          input.frames
-            .filter((f): f is string => typeof f === 'string')
-            .map((f) => f.trim())
-            .filter(Boolean),
-        ),
-      )
-    : [];
-  const elements: LockedElementEntry[] = Array.isArray(input.elements)
-    ? input.elements.filter(
-        (e): e is LockedElementEntry =>
-          Boolean(e && typeof e === 'object' && typeof e.frameId === 'string'),
-      )
-    : [];
-  const items = Array.isArray(input.items)
-    ? Array.from(
-        new Set(
-          input.items
-            .filter((item): item is string => typeof item === 'string')
-            .map((item) => item.trim())
-            .filter(Boolean),
-        ),
-      )
-    : [];
-  return {
-    frames,
-    elements,
-    ...(items.length > 0 ? { items } : {}),
-  };
-}
-
-export async function readExtendedArtifactLocks(
-  projectId: string,
-  artifactId: string,
-  homeDir?: string,
-): Promise<ExtendedArtifactLocks> {
-  const locksPath = getArtifactLocksPath(projectId, artifactId, homeDir);
-  try {
-    const raw = await fs.readFile(locksPath, 'utf8');
-    return normalizeExtendedArtifactLocks(JSON.parse(raw));
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      return { frames: [], elements: [] };
-    }
-    throw err;
-  }
+  mode?: 'verified-font-merge',
+): Promise<void> {
+  const meta = { ...ctx.meta, summary, updatedAt: new Date().toISOString() };
+  await commitTypedPayload(ctx.manifest, meta, payload, homeDir, mode);
 }
 
 export function sanitizeAndValidateSvg(rawSvg: unknown, label = 'SVG'): string {

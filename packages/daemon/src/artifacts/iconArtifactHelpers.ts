@@ -2,7 +2,10 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { zipSync, strToU8 } from 'fflate';
-import { getArtifactDir, getProjectDir } from '@antielement/shared';
+import {
+  buildIconArtifactSummary, createDefaultIconPayload as initialIcon, getArtifactDir, getProjectDir,
+  ICON_STYLES, isIconLocked,
+} from '@antielement/shared';
 import { builtinIcon, iconName, notices, type IconStyle } from '@antielement/icon-forge';
 import { inlineIcon } from '../iconBindings.js';
 import { StoreError, withProjectLock, writeFileAtomic } from '../store.js';
@@ -19,13 +22,7 @@ import type {
   IconVersionMeta,
 } from './contractTypes.js';
 
-export const VALID_ICON_STYLES: ReadonlySet<IconStyle> = new Set([
-  'outline',
-  'solid',
-  'chunky',
-  'duotone',
-  'clay',
-]);
+export const VALID_ICON_STYLES: ReadonlySet<IconStyle> = new Set(ICON_STYLES);
 export const ICON_UUID_RE = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 export const ICON_BARE_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
@@ -69,34 +66,10 @@ export function validateIconUuid(id: unknown, label = 'ID'): asserts id is strin
 }
 
 export function createDefaultIconPayload(): IconArtifactPayload {
-  return {
-    schemaVersion: 1,
-    style: 'outline',
-    revision: 0,
-    icons: {},
-    candidates: [],
-  };
+  return initialIcon();
 }
 
-export function buildIconArtifactSummary(payload: IconArtifactPayload): ArtifactSummary {
-  const approvedEntries = Object.entries(payload.icons).filter(([, entry]) =>
-    Boolean(entry.current),
-  );
-  const previewSvgs: string[] = [];
-  for (const [, entry] of approvedEntries) {
-    if (entry.svg && previewSvgs.length < 8) {
-      previewSvgs.push(entry.svg);
-    }
-  }
-  return {
-    kind: 'icon',
-    style: payload.style || 'outline',
-    count: approvedEntries.length,
-    revision: payload.revision,
-    ...(payload.candidates.length > 0 ? { pendingCandidates: payload.candidates.length } : {}),
-    ...(previewSvgs.length > 0 ? { previewSvgs } : {}),
-  };
-}
+export { buildIconArtifactSummary };
 
 export function assertExpectedIconRevision(payload: IconArtifactPayload, expected: unknown): void {
   if (expected !== undefined && expected !== payload.revision) {
@@ -106,14 +79,6 @@ export function assertExpectedIconRevision(payload: IconArtifactPayload, expecte
       'VERSION_CONFLICT',
     );
   }
-}
-
-export function isIconLocked(name: string, lockedItems?: string[]): boolean {
-  if (!lockedItems || lockedItems.length === 0) return false;
-  const set = new Set(lockedItems.map((s) => s.trim().toLowerCase()));
-  const lower = name.toLowerCase();
-  const bare = lower.includes(':') ? lower.split(':')[1]! : lower;
-  return set.has(lower) || set.has(bare) || set.has(`custom:${bare}`);
 }
 
 export async function readIconJsonFile<T>(filePath: string, notFoundMessage: string): Promise<T> {
@@ -349,15 +314,7 @@ export async function importLegacyProjectIconsToArtifact(
     }
 
     const summary = buildIconArtifactSummary(payload);
-    await saveDomainPayloadAndMeta(
-      projectId,
-      artifactId,
-      'icon',
-      payload,
-      summary,
-      manifestCtx,
-      homeDir,
-    );
+    await saveDomainPayloadAndMeta(manifestCtx, payload, summary, homeDir);
     return { importedCount, revision: payload.revision, payload, summary };
   });
 }

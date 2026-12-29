@@ -1,3 +1,4 @@
+import { isIconLocked } from '@antielement/shared';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '@iconify/react';
 import { Button } from '../../components/ui/button';
@@ -15,7 +16,8 @@ import {
 import { useWorkbenchText } from '../workbenchMessages';
 import {
   buildIconStarterPrompt,
-  buildIconSummary,
+  parseVersionObject,
+  type NormalizedIconVersion,
   deriveIconNameFromFilename,
   normalizeIconPayload,
   type IconPreviewSize,
@@ -36,7 +38,6 @@ export const IconWorkbench: React.FC<CustomWorkbenchProps> = ({
   locked,
   busy = false,
   highlightedCommentId,
-  onSavePayload,
   onInvokeDomainOp,
   onToggleItemLock,
   onCreateItemComment,
@@ -97,6 +98,26 @@ export const IconWorkbench: React.FC<CustomWorkbenchProps> = ({
     }
     return filteredIcons[0] ?? payload.icons[0] ?? null;
   }, [selectedIconName, iconsByName, filteredIcons, payload.icons]);
+
+  const [previews, setPreviews] = useState<Map<string, NormalizedIconVersion>>(new Map());
+  useEffect(() => {
+    if (!activeIcon?.history.some(v => !v.svg)) return;
+    let cancelled = false;
+    void onInvokeDomainOp<{ versions: unknown[] }>('icon-ops', {
+      op: 'history', name: activeIcon.name,
+    }).then(({ versions }) => {
+      if (cancelled) return;
+      const byId = new Map<string, NormalizedIconVersion>();
+      for (const raw of versions) {
+        const version = parseVersionObject(raw, activeIcon.name, activeIcon.style, '');
+        if (version) byId.set(version.versionId, version);
+      }
+      setPreviews(byId);
+    }).catch(err => {
+      if (!cancelled) setErrorState({ message: formatWorkbenchError(err) });
+    });
+    return () => { cancelled = true; };
+  }, [activeIcon, onInvokeDomainOp]);
 
   const runGuarded = async (action: () => Promise<void>) => {
     if (effectiveBusy) return;
@@ -162,7 +183,7 @@ export const IconWorkbench: React.FC<CustomWorkbenchProps> = ({
   };
 
   const handleRestoreVersion = async (iconName: string, versionId: string) => {
-    if (locked || lockedItems.has(iconName)) return;
+    if (locked || isIconLocked(iconName, lockedItems)) return;
     await runGuarded(async () => {
       await onInvokeDomainOp('icon-ops', {
         op: 'select',
@@ -367,7 +388,7 @@ export const IconWorkbench: React.FC<CustomWorkbenchProps> = ({
             >
               {filteredIcons.map((item) => {
                 const isSelected = activeIcon?.name === item.name;
-                const isItemLocked = lockedItems.has(item.name);
+                const isItemLocked = isIconLocked(item.name, lockedItems);
                 const openComments = countOpenItemComments(detail.comments, 'icon', item.name);
 
                 return (
@@ -422,8 +443,8 @@ export const IconWorkbench: React.FC<CustomWorkbenchProps> = ({
 
         {activeIcon ? (
           <IconInspectorDrawer
-            icon={activeIcon}
-            isItemLocked={lockedItems.has(activeIcon.name)}
+            icon={{ ...activeIcon, history: activeIcon.history.map(v => previews.get(v.versionId) ?? v) }}
+            isItemLocked={isIconLocked(activeIcon.name, lockedItems)}
             locked={locked}
             busy={effectiveBusy}
             primaryColor={primaryColor}
