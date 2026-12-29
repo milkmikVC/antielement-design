@@ -1,6 +1,17 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
+import {
+  createProject,
+  getMotionArtifactState,
+  patchMotionArtifact,
+  resolveMotionCommentAnchor,
+  updateMotionArtifactLocks,
+  upsertMotionArtifact,
+} from '@antielement/daemon';
 import type {
   ArtifactDetail,
   CommentItem,
@@ -20,6 +31,7 @@ import {
   getWorkbenchDescriptor,
 } from '../registry';
 import type { CustomWorkbenchProps } from '../types';
+import { MotionStageTransportBar } from './MotionStageTransportBar';
 import {
   MotionApiError,
   MotionInspectorPanel,
@@ -30,21 +42,30 @@ import {
   ToolchainInstallDialog,
   buildMotionTimelineLanes,
   buildSpatiotemporalCommentAnchor,
+  buildStageMovePatchPair,
+  buildStageNoteCommentAnchor,
+  buildStageTextPatchPair,
   classifyClipEditabilityUi,
   computeNormalizedWaveformPeaks,
   createMotionApiClient,
   deriveThreeVersionRenderModel,
   detectMotionImportFileKind,
+  findClipAcrossOutline,
   formatMotionTimecode,
   importMediaWithNativeProbe,
+  isStageTargetLocked,
   parseCaptionsToStudioSegments,
   popMotionRedo,
   popMotionUndo,
   pushMotionUndoEntry,
+  readElementInlineStyleValue,
+  resolveCompositionHtmlFromState,
   resolveCompositionSceneStartSec,
   resolveMotionCommentPins,
+  resolveStageTargetAcrossOutline,
   resolveTimingEditIntent,
   stepFrameTime,
+  syncOutlineWithMotionLocks,
 } from './index';
 
 function renderWithProviders(el: React.ReactElement): string {
@@ -960,5 +981,784 @@ describe('Zero-FFmpeg Native Media Probe & 3-Version Render Model', () => {
     expect(overlayLanes[1]?.id).toBe('lane-overlays-3');
     expect(overlayLanes[1]?.trackIndex).toBe(3);
     expect(overlayLanes[1]?.locked).toBe(false);
+  });
+});
+
+describe('P1-3 Root Stage Sub-Composition Picking, Inline Text Edit & 6 Associated Operations', () => {
+  const DEFAULT_6S_STARTER_OUTLINE: MotionCompositionOutline[] = [
+    {
+      compositionId: 'root',
+      filePath: 'index.html',
+      isRoot: true,
+      title: 'Vibit Test',
+      width: 1920,
+      height: 1080,
+      fps: 30,
+      durationSec: 6,
+      trackCount: 1,
+      clips: [
+        {
+          clipId: 'clip-scene-01',
+          hfId: 'clip-scene-01',
+          compositionId: 'root',
+          label: 'compositions/scene-01-intro.html',
+          tagName: 'div',
+          trackIndex: 0,
+          startSec: 0,
+          durationSec: 6,
+          endSec: 6,
+          subCompositionSrc: 'compositions/scene-01-intro.html',
+          editability: 'direct',
+        },
+      ],
+    },
+    {
+      compositionId: 'scene-01-intro',
+      filePath: 'compositions/scene-01-intro.html',
+      isRoot: false,
+      width: 1920,
+      height: 1080,
+      fps: 30,
+      durationSec: 6,
+      trackCount: 3,
+      clips: [
+        {
+          clipId: 's1-eyebrow',
+          hfId: 's1-eyebrow',
+          compositionId: 'scene-01-intro',
+          label: 'VIBIT MOTION',
+          tagName: 'span',
+          trackIndex: 0,
+          startSec: 0,
+          durationSec: 6,
+          endSec: 6,
+          textContent: 'VIBIT MOTION',
+          editability: 'direct',
+        },
+        {
+          clipId: 's1-title',
+          hfId: 's1-title',
+          compositionId: 'scene-01-intro',
+          label: 'Vibit Test',
+          tagName: 'h1',
+          trackIndex: 1,
+          startSec: 0.2,
+          durationSec: 5.8,
+          endSec: 6,
+          textContent: 'Vibit Test',
+          editability: 'direct',
+        },
+        {
+          clipId: 's1-subtitle',
+          hfId: 's1-subtitle',
+          compositionId: 'scene-01-intro',
+          label: 'Ready for frame-accurate timeline editing and visual',
+          tagName: 'p',
+          trackIndex: 2,
+          startSec: 0.5,
+          durationSec: 5.5,
+          endSec: 6,
+          textContent: 'Ready for frame-accurate timeline editing and visual choreography.',
+          editability: 'direct',
+        },
+      ],
+    },
+  ];
+
+  it('resolves "clip-scene-01/s1-title", "scene-01-intro/s1-title", and "s1-title" from Root to owning "scene-01-intro"', () => {
+    for (const rawHitId of [
+      'clip-scene-01/s1-title',
+      'scene-01-intro/s1-title',
+      's1-title',
+    ]) {
+      const resolved = resolveStageTargetAcrossOutline({
+        rawHitId,
+        activeCompositionId: 'root',
+        outline: DEFAULT_6S_STARTER_OUTLINE,
+        currentTimeSec: 1.4,
+      });
+      expect(resolved).not.toBeNull();
+      expect(resolved).toMatchObject({
+        owningCompositionId: 'scene-01-intro',
+        owningFilePath: 'compositions/scene-01-intro.html',
+        sceneStartSec: 0,
+        previewSelectId: rawHitId,
+      });
+      expect(resolved?.clip.hfId).toBe('s1-title');
+      expect(resolved?.clip.compositionId).toBe('scene-01-intro');
+      expect(resolved?.clip.textContent).toBe('Vibit Test');
+    }
+
+    // Non-editable layout container divs inside the sub-composition return null rather than opening a broken editor
+    expect(
+      resolveStageTargetAcrossOutline({
+        rawHitId: 's1-content',
+        activeCompositionId: 'root',
+        outline: DEFAULT_6S_STARTER_OUTLINE,
+        currentTimeSec: 1.4,
+      }),
+    ).toBeNull();
+
+    // Unambiguous vs disambiguated multi-scene findClipAcrossOutline
+    const foundByUnambiguous = findClipAcrossOutline({
+      outline: DEFAULT_6S_STARTER_OUTLINE,
+      hfId: 's1-title',
+    });
+    expect(foundByUnambiguous?.owningComposition.compositionId).toBe('scene-01-intro');
+    expect(foundByUnambiguous?.clip.textContent).toBe('Vibit Test');
+
+    const duplicateOutline: MotionCompositionOutline[] = [
+      {
+        ...DEFAULT_6S_STARTER_OUTLINE[0]!,
+        durationSec: 12,
+        clips: [
+          { ...DEFAULT_6S_STARTER_OUTLINE[0]!.clips[0]!, startSec: 0, durationSec: 6, endSec: 6 },
+          {
+            clipId: 'clip-scene-02',
+            hfId: 'clip-scene-02',
+            compositionId: 'root',
+            label: 'Scene 2',
+            subCompositionSrc: 'compositions/scene-02-outro.html',
+            trackIndex: 0,
+            startSec: 6,
+            durationSec: 6,
+            endSec: 12,
+            editability: 'direct',
+          },
+        ],
+      },
+      {
+        ...DEFAULT_6S_STARTER_OUTLINE[1]!,
+        clips: [
+          {
+            clipId: 'shared-title',
+            hfId: 'shared-title',
+            compositionId: 'scene-01-intro',
+            label: 'Intro Shared Title',
+            tagName: 'h1',
+            trackIndex: 0,
+            startSec: 0,
+            durationSec: 6,
+            endSec: 6,
+            textContent: 'Intro Shared Title',
+            editability: 'direct',
+          },
+        ],
+      },
+      {
+        compositionId: 'scene-02-outro',
+        filePath: 'compositions/scene-02-outro.html',
+        isRoot: false,
+        width: 1920,
+        height: 1080,
+        fps: 30,
+        durationSec: 6,
+        trackCount: 1,
+        clips: [
+          {
+            clipId: 'shared-title',
+            hfId: 'shared-title',
+            compositionId: 'scene-02-outro',
+            label: 'Outro Shared Title',
+            tagName: 'h1',
+            trackIndex: 0,
+            startSec: 0,
+            durationSec: 6,
+            endSec: 6,
+            textContent: 'Outro Shared Title',
+            editability: 'direct',
+          },
+        ],
+      },
+    ];
+
+    expect(findClipAcrossOutline({ outline: duplicateOutline, hfId: 'shared-title' })).toBeNull();
+    expect(
+      findClipAcrossOutline({
+        outline: duplicateOutline,
+        compositionId: 'scene-02-outro',
+        hfId: 'shared-title',
+      })?.clip.textContent,
+    ).toBe('Outro Shared Title');
+    expect(
+      resolveStageTargetAcrossOutline({
+        rawHitId: 'shared-title',
+        activeCompositionId: 'root',
+        outline: duplicateOutline,
+        currentTimeSec: 8.2,
+      }),
+    ).toMatchObject({
+      owningCompositionId: 'scene-02-outro',
+      sceneStartSec: 6,
+    });
+  });
+
+  it('pre-populates "Vibit Test" in inline editor and targets "scene-01-intro" across text edit, drag move, style, lock, Undo/Redo, and stage note', () => {
+    const resolved = resolveStageTargetAcrossOutline({
+      rawHitId: 'clip-scene-01/s1-title',
+      activeCompositionId: 'root',
+      outline: DEFAULT_6S_STARTER_OUTLINE,
+      currentTimeSec: 1.4,
+    })!;
+    const prefilledText = resolved.clip.textContent ?? resolved.clip.label ?? '';
+    expect(prefilledText).toBe('Vibit Test');
+
+    // (a) Inline stage editor SSR renders pre-populated "Vibit Test" inside FloatingDismissLayer
+    const transportHtml = renderWithProviders(
+      React.createElement(MotionStageTransportBar, {
+        isPlaying: false,
+        currentTimeSec: 1.4,
+        safeDuration: 6,
+        fps: 30,
+        safeWidth: 1920,
+        safeHeight: 1080,
+        playbackRate: 1,
+        muted: false,
+        volume: 1,
+        checkerboard: false,
+        showSafeArea: false,
+        addNoteMode: false,
+        locked: false,
+        busy: false,
+        inlineEditor: {
+          hfId: resolved.clip.hfId,
+          compositionId: resolved.owningCompositionId,
+          text: prefilledText,
+          clientX: 480,
+          clientY: 320,
+        },
+        noteComposer: null,
+        onTogglePlayPause: () => {},
+        onSeekTo: () => {},
+        onChangePlaybackRate: () => {},
+        onToggleMute: () => {},
+        onChangeVolume: () => {},
+        onToggleCheckerboard: () => {},
+        onToggleSafeArea: () => {},
+        onToggleAddNoteMode: () => {},
+        onChangeInlineEditor: () => {},
+        onCommitInlineText: async () => {},
+        onChangeNoteComposer: () => {},
+        onSubmitStageNote: () => {},
+      }),
+    );
+    expect(transportHtml).toContain('Vibit Test</textarea>');
+    expect(transportHtml).toContain('ae-no-drag');
+
+    // Commit inline text -> forward & inverse set-text both target "scene-01-intro" with real previous text "Vibit Test"
+    const textPair = buildStageTextPatchPair({
+      rawTargetId: 'clip-scene-01/s1-title',
+      nextText: 'New Title',
+      activeCompositionId: 'root',
+      outline: DEFAULT_6S_STARTER_OUTLINE,
+      currentTimeSec: 1.4,
+    });
+    expect(textPair.forwardPatch).toEqual({
+      op: 'set-text',
+      compositionId: 'scene-01-intro',
+      hfId: 's1-title',
+      text: 'New Title',
+    });
+    expect(textPair.inversePatch).toEqual({
+      op: 'set-text',
+      compositionId: 'scene-01-intro',
+      hfId: 's1-title',
+      text: 'Vibit Test',
+    });
+
+    // (b) Stage drag move -> targets "scene-01-intro" and records accurate previous translate style in Undo
+    const initialSceneHtml =
+      '<template><div id="scene-01-root" data-composition-id="scene-01-intro"><h1 id="s1-title" data-hf-id="s1-title">Vibit Test</h1></div></template>';
+    const move1 = buildStageMovePatchPair({
+      rawTargetId: 'clip-scene-01/s1-title',
+      dx: 48,
+      dy: -24,
+      activeCompositionId: 'root',
+      outline: DEFAULT_6S_STARTER_OUTLINE,
+      currentTimeSec: 1.4,
+      previousHtml: initialSceneHtml,
+    });
+    expect(move1.forwardPatch).toEqual({
+      op: 'set-style',
+      compositionId: 'scene-01-intro',
+      hfId: 's1-title',
+      styles: { translate: '48px -24px' },
+    });
+    expect(move1.inversePatch).toEqual({
+      op: 'set-style',
+      compositionId: 'scene-01-intro',
+      hfId: 's1-title',
+      styles: { translate: null },
+    });
+
+    const movedSceneHtml =
+      '<template><div id="scene-01-root" data-composition-id="scene-01-intro"><h1 style="translate: 48px -24px; color: #ff5500" id="s1-title" data-hf-id="s1-title">Vibit Test</h1></div></template>';
+    expect(readElementInlineStyleValue(movedSceneHtml, 's1-title', 'translate')).toBe('48px -24px');
+    expect(
+      resolveCompositionHtmlFromState(
+        {
+          html: '<div>root</div>',
+          compositionHtmlMap: { 'scene-01-intro': movedSceneHtml },
+        } as unknown as { html?: string; preparedPreviewHtml?: string },
+        'scene-01-intro',
+        'root',
+      ),
+    ).toBe(movedSceneHtml);
+
+    const move2 = buildStageMovePatchPair({
+      rawTargetId: 's1-title',
+      dx: 12,
+      dy: 14,
+      activeCompositionId: 'root',
+      outline: DEFAULT_6S_STARTER_OUTLINE,
+      currentTimeSec: 1.4,
+      previousHtml: movedSceneHtml,
+    });
+    expect(move2.forwardPatch).toEqual({
+      op: 'set-style',
+      compositionId: 'scene-01-intro',
+      hfId: 's1-title',
+      styles: { translate: '60px -10px' },
+    });
+    expect(move2.inversePatch).toEqual({
+      op: 'set-style',
+      compositionId: 'scene-01-intro',
+      hfId: 's1-title',
+      styles: { translate: '48px -24px' },
+    });
+
+    // (c) & (e) Inspector from Root displays "scene-01-intro · #s1-title" and respects "scene-01-intro:s1-title" & owningComposition locks
+    const inspectorFromRootHtml = renderWithProviders(
+      React.createElement(MotionInspectorPanel, {
+        activeTab: 'inspector',
+        composition: DEFAULT_6S_STARTER_OUTLINE[0]!,
+        outline: DEFAULT_6S_STARTER_OUTLINE,
+        selectedClip: resolved.clip,
+        selectedClipHtml: movedSceneHtml,
+        motionLocks: { compositions: [], elements: [], tracks: [] },
+        artifactLocked: false,
+        brandDiffPreview: null,
+        pins: [],
+        currentTimeSec: 1.4,
+        fps: 30,
+        busy: false,
+        onApplyPatch: async () => {},
+        onUpdateMotionLocks: async () => {},
+        onPreviewBrandSync: async () => {},
+        onApplyBrandSync: async () => {},
+        onSeek: () => {},
+        onAddNoteAtPlayhead: async () => {},
+      }),
+    );
+    expect(inspectorFromRootHtml).toContain('scene-01-intro · #s1-title');
+    expect(inspectorFromRootHtml).toContain('value="Vibit Test"');
+    expect(inspectorFromRootHtml).toContain('value="#ff5500"');
+
+    const elementLocks: MotionLocks = {
+      compositions: [],
+      elements: ['scene-01-intro:s1-title'],
+      tracks: [],
+    };
+    expect(
+      isStageTargetLocked({
+        clip: resolved.clip,
+        owningCompositionId: resolved.owningCompositionId,
+        owningFilePath: resolved.owningFilePath,
+        outline: DEFAULT_6S_STARTER_OUTLINE,
+        locks: elementLocks,
+      }),
+    ).toBe(true);
+
+    const subCompLocks: MotionLocks = {
+      compositions: ['scene-01-intro'],
+      elements: [],
+      tracks: [],
+    };
+    expect(
+      isStageTargetLocked({
+        clip: resolved.clip,
+        owningCompositionId: resolved.owningCompositionId,
+        owningFilePath: resolved.owningFilePath,
+        outline: DEFAULT_6S_STARTER_OUTLINE,
+        locks: subCompLocks,
+      }),
+    ).toBe(true);
+
+    const lockedSynced = syncOutlineWithMotionLocks(DEFAULT_6S_STARTER_OUTLINE, elementLocks);
+    expect(lockedSynced[1]?.clips.find((c) => c.hfId === 's1-title')?.locked).toBe(true);
+    const unlockedSynced = syncOutlineWithMotionLocks(lockedSynced, {
+      compositions: [],
+      elements: [],
+      tracks: [],
+    });
+    expect(unlockedSynced[1]?.clips.find((c) => c.hfId === 's1-title')?.locked).toBe(false);
+
+    // (f) Stage spatiotemporal comment from Root at 1.4s targets "scene-01-intro" & "compositions/scene-01-intro.html"
+    const stageNoteAnchor = buildStageNoteCommentAnchor({
+      xRatio: 0.42,
+      yRatio: 0.36,
+      hfId: 'clip-scene-01/s1-title',
+      timeSec: 1.4,
+      activeCompositionId: 'root',
+      outline: DEFAULT_6S_STARTER_OUTLINE,
+    });
+    expect(stageNoteAnchor).toMatchObject({
+      kind: 'motion',
+      itemKey: 'scene-01-intro:s1-title',
+      label: 'Vibit Test',
+      motion: {
+        compositionId: 'scene-01-intro',
+        compositionSrc: 'compositions/scene-01-intro.html',
+        clipId: 's1-title',
+        hfId: 's1-title',
+        trackIndex: 1,
+        createdGlobalTimeSec: 1.4,
+        localOffsetSec: 1.2,
+      },
+    });
+    const [resolvedPin] = resolveMotionCommentPins({
+      comments: [
+        {
+          id: 'cmt-root-s1-title',
+          artifactId: 'demo',
+          body: 'Make hero title bolder',
+          status: 'open',
+          createdAt: '2026-12-29T00:00:00Z',
+          updatedAt: '2026-12-29T00:00:00Z',
+          anchor: stageNoteAnchor,
+        },
+      ],
+      resolvedComments: [],
+      outline: DEFAULT_6S_STARTER_OUTLINE,
+    });
+    expect(resolvedPin).toMatchObject({
+      resolutionStatus: 'resolved-live',
+      compositionId: 'scene-01-intro',
+      hfId: 's1-title',
+      pinTimeSec: 1.4,
+      driftSec: 0,
+    });
+  });
+
+  it('executes end-to-end Root stage text edit, drag move, style edit, lock guard, Undo/Redo, and reopen against real Daemon starter files in tmpdir', async () => {
+    const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'vibit-p1-3-stage-'));
+    try {
+      await createProject({ id: 'proj-p1-3', name: 'P1-3 Stage Verification' }, tmpHome);
+      await upsertMotionArtifact({
+        projectId: 'proj-p1-3',
+        artifactId: 'demo',
+        input: { title: 'Vibit Test' },
+        driver: {
+          inspectProject: async () => ({
+            ok: true,
+            revision: 1,
+            issues: [],
+            editabilitySummary: { directCount: 0, splittableCount: 0, scriptBoundCount: 0 },
+          }),
+        } as never,
+        homeDir: tmpHome,
+      });
+
+      const initial = await getMotionArtifactState({
+        projectId: 'proj-p1-3',
+        artifactId: 'demo',
+        baseUrl: 'http://127.0.0.1:29315',
+        compositionId: 'root',
+        includeHtml: true,
+        homeDir: tmpHome,
+        resolveAnchorFn: resolveMotionCommentAnchor,
+      });
+
+      // Viewing Root: root.clips only contains clip-scene-01, while s1-title lives in scene-01-intro
+      const rootOutline = initial.outline.find((c) => c.isRoot)!;
+      expect(rootOutline.compositionId).toBe('root');
+      expect(rootOutline.clips.map((c) => c.hfId)).toEqual(['clip-scene-01']);
+
+      const hitFromRoot = resolveStageTargetAcrossOutline({
+        rawHitId: 's1-title',
+        activeCompositionId: 'root',
+        outline: initial.outline,
+        currentTimeSec: 1.4,
+      });
+      expect(hitFromRoot?.owningCompositionId).toBe('scene-01-intro');
+      expect(hitFromRoot?.clip.textContent).toBe('Vibit Test');
+
+      // 1. Commit double-click inline text edit from Root ("Vibit Test" -> "New Title")
+      let undoStack = { past: [] as ReturnType<typeof pushMotionUndoEntry>['past'], future: [] as ReturnType<typeof pushMotionUndoEntry>['future'] };
+      const textEdit = buildStageTextPatchPair({
+        rawTargetId: 's1-title',
+        nextText: 'New Title',
+        activeCompositionId: 'root',
+        outline: initial.outline,
+        currentTimeSec: 1.4,
+      });
+      const afterText = await patchMotionArtifact({
+        projectId: 'proj-p1-3',
+        artifactId: 'demo',
+        input: { patches: [textEdit.forwardPatch], expectedRevision: initial.revision, author: 'user' },
+        defaultAuthor: 'user',
+        homeDir: tmpHome,
+      });
+      undoStack = pushMotionUndoEntry(undoStack, {
+        label: 'Edit text s1-title',
+        forwardPatches: [textEdit.forwardPatch],
+        inversePatches: [textEdit.inversePatch],
+      });
+      expect(afterText.revision).toBe(initial.revision + 1);
+      expect(afterText.touchedFiles).toEqual(['compositions/scene-01-intro.html']);
+
+      // Reopen from Root and verify persisted title is "New Title"
+      const reopenedAfterText = await getMotionArtifactState({
+        projectId: 'proj-p1-3',
+        artifactId: 'demo',
+        baseUrl: 'http://127.0.0.1:29315',
+        compositionId: 'root',
+        includeHtml: true,
+        homeDir: tmpHome,
+        resolveAnchorFn: resolveMotionCommentAnchor,
+      });
+      expect(
+        findClipAcrossOutline({
+          outline: reopenedAfterText.outline,
+          compositionId: 'scene-01-intro',
+          hfId: 's1-title',
+        })?.clip.textContent,
+      ).toBe('New Title');
+
+      // 2. Commit two sequential stage drag moves from Root + verify Undo restores intermediate translate
+      const move1 = buildStageMovePatchPair({
+        rawTargetId: 'clip-scene-01/s1-title',
+        dx: 40,
+        dy: 24,
+        activeCompositionId: 'root',
+        outline: reopenedAfterText.outline,
+        currentTimeSec: 1.4,
+        previousHtml: resolveCompositionHtmlFromState(reopenedAfterText, 'scene-01-intro', 'root'),
+      });
+      const afterMove1 = await patchMotionArtifact({
+        projectId: 'proj-p1-3',
+        artifactId: 'demo',
+        input: { patches: [move1.forwardPatch], expectedRevision: reopenedAfterText.revision, author: 'user' },
+        defaultAuthor: 'user',
+        homeDir: tmpHome,
+      });
+      undoStack = pushMotionUndoEntry(undoStack, {
+        label: 'Move s1-title #1',
+        forwardPatches: [move1.forwardPatch],
+        inversePatches: [move1.inversePatch],
+      });
+
+      const stateAfterMove1 = await getMotionArtifactState({
+        projectId: 'proj-p1-3',
+        artifactId: 'demo',
+        baseUrl: 'http://127.0.0.1:29315',
+        compositionId: 'root',
+        includeHtml: true,
+        homeDir: tmpHome,
+        resolveAnchorFn: resolveMotionCommentAnchor,
+      });
+      const move2 = buildStageMovePatchPair({
+        rawTargetId: 's1-title',
+        dx: 10,
+        dy: -4,
+        activeCompositionId: 'root',
+        outline: stateAfterMove1.outline,
+        currentTimeSec: 1.4,
+        previousHtml: resolveCompositionHtmlFromState(stateAfterMove1, 'scene-01-intro', 'root'),
+      });
+      expect(move2.forwardPatch).toEqual({
+        op: 'set-style',
+        compositionId: 'scene-01-intro',
+        hfId: 's1-title',
+        styles: { translate: '50px 20px' },
+      });
+      expect(move2.inversePatch).toEqual({
+        op: 'set-style',
+        compositionId: 'scene-01-intro',
+        hfId: 's1-title',
+        styles: { translate: '40px 24px' },
+      });
+      const afterMove2 = await patchMotionArtifact({
+        projectId: 'proj-p1-3',
+        artifactId: 'demo',
+        input: { patches: [move2.forwardPatch], expectedRevision: afterMove1.revision, author: 'user' },
+        defaultAuthor: 'user',
+        homeDir: tmpHome,
+      });
+      undoStack = pushMotionUndoEntry(undoStack, {
+        label: 'Move s1-title #2',
+        forwardPatches: [move2.forwardPatch],
+        inversePatches: [move2.inversePatch],
+      });
+
+      // 3. Undo move #2 -> move #1 -> text edit, then Redo text edit
+      const u1 = popMotionUndo(undoStack);
+      undoStack = u1.nextStack;
+      const revU1 = await patchMotionArtifact({
+        projectId: 'proj-p1-3',
+        artifactId: 'demo',
+        input: { patches: u1.entry!.inversePatches, expectedRevision: afterMove2.revision, author: 'user' },
+        defaultAuthor: 'user',
+        homeDir: tmpHome,
+      });
+      const stateAfterU1 = await getMotionArtifactState({
+        projectId: 'proj-p1-3',
+        artifactId: 'demo',
+        baseUrl: 'http://127.0.0.1:29315',
+        compositionId: 'root',
+        includeHtml: true,
+        homeDir: tmpHome,
+        resolveAnchorFn: resolveMotionCommentAnchor,
+      });
+      expect(
+        readElementInlineStyleValue(
+          resolveCompositionHtmlFromState(stateAfterU1, 'scene-01-intro', 'root'),
+          's1-title',
+          'translate',
+        ),
+      ).toBe('40px 24px');
+
+      const u2 = popMotionUndo(undoStack);
+      undoStack = u2.nextStack;
+      const revU2 = await patchMotionArtifact({
+        projectId: 'proj-p1-3',
+        artifactId: 'demo',
+        input: { patches: u2.entry!.inversePatches, expectedRevision: revU1.revision, author: 'user' },
+        defaultAuthor: 'user',
+        homeDir: tmpHome,
+      });
+      const u3 = popMotionUndo(undoStack);
+      undoStack = u3.nextStack;
+      const revU3 = await patchMotionArtifact({
+        projectId: 'proj-p1-3',
+        artifactId: 'demo',
+        input: { patches: u3.entry!.inversePatches, expectedRevision: revU2.revision, author: 'user' },
+        defaultAuthor: 'user',
+        homeDir: tmpHome,
+      });
+      expect(
+        findClipAcrossOutline({
+          outline: revU3.outline,
+          compositionId: 'scene-01-intro',
+          hfId: 's1-title',
+        })?.clip.textContent,
+      ).toBe('Vibit Test');
+
+      const r1 = popMotionRedo(undoStack);
+      const revR1 = await patchMotionArtifact({
+        projectId: 'proj-p1-3',
+        artifactId: 'demo',
+        input: { patches: r1.entry!.forwardPatches, expectedRevision: revU3.revision, author: 'user' },
+        defaultAuthor: 'user',
+        homeDir: tmpHome,
+      });
+      expect(
+        findClipAcrossOutline({
+          outline: revR1.outline,
+          compositionId: 'scene-01-intro',
+          hfId: 's1-title',
+        })?.clip.textContent,
+      ).toBe('New Title');
+
+      // 4. Inspector style edit from Root ("scene-01-intro", "s1-title") + Daemon spatiotemporal comment resolution
+      const afterColor = await patchMotionArtifact({
+        projectId: 'proj-p1-3',
+        artifactId: 'demo',
+        input: {
+          patches: [
+            {
+              op: 'set-style',
+              compositionId: 'scene-01-intro',
+              hfId: 's1-title',
+              styles: { color: '#ff5500' },
+            },
+          ],
+          expectedRevision: revR1.revision,
+          author: 'user',
+        },
+        defaultAuthor: 'user',
+        homeDir: tmpHome,
+      });
+      const stateAfterColor = await getMotionArtifactState({
+        projectId: 'proj-p1-3',
+        artifactId: 'demo',
+        baseUrl: 'http://127.0.0.1:29315',
+        compositionId: 'root',
+        includeHtml: true,
+        homeDir: tmpHome,
+        resolveAnchorFn: resolveMotionCommentAnchor,
+      });
+      expect(
+        readElementInlineStyleValue(
+          resolveCompositionHtmlFromState(stateAfterColor, 'scene-01-intro', 'root'),
+          's1-title',
+          'color',
+        ),
+      ).toBe('#ff5500');
+
+      const rootStageAnchor = buildStageNoteCommentAnchor({
+        xRatio: 0.5,
+        yRatio: 0.35,
+        hfId: 's1-title',
+        timeSec: 1.4,
+        activeCompositionId: 'root',
+        outline: stateAfterColor.outline,
+      });
+      expect(
+        resolveMotionCommentAnchor('cmt-live-root', rootStageAnchor.motion!, stateAfterColor.outline),
+      ).toMatchObject({
+        status: 'resolved-live',
+        effectiveGlobalTimeSec: 1.4,
+      });
+
+      // 5. Lock "scene-01-intro:s1-title" -> blocks stage & Daemon rejects with 423 ELEMENT_LOCKED
+      const lockRes = await updateMotionArtifactLocks({
+        projectId: 'proj-p1-3',
+        artifactId: 'demo',
+        input: { compositions: [], elements: ['scene-01-intro:s1-title'], tracks: [] },
+        homeDir: tmpHome,
+      });
+      const syncedLockedOutline = syncOutlineWithMotionLocks(
+        stateAfterColor.outline,
+        lockRes.motionLocks,
+      );
+      const lockedResolved = resolveStageTargetAcrossOutline({
+        rawHitId: 's1-title',
+        activeCompositionId: 'root',
+        outline: syncedLockedOutline,
+        currentTimeSec: 1.4,
+      })!;
+      expect(
+        isStageTargetLocked({
+          clip: lockedResolved.clip,
+          owningCompositionId: lockedResolved.owningCompositionId,
+          owningFilePath: lockedResolved.owningFilePath,
+          outline: syncedLockedOutline,
+          locks: lockRes.motionLocks,
+        }),
+      ).toBe(true);
+      await expect(
+        patchMotionArtifact({
+          projectId: 'proj-p1-3',
+          artifactId: 'demo',
+          input: {
+            patches: [
+              {
+                op: 'set-text',
+                compositionId: 'scene-01-intro',
+                hfId: 's1-title',
+                text: 'Blocked',
+              },
+            ],
+            expectedRevision: afterColor.revision,
+            author: 'user',
+          },
+          defaultAuthor: 'user',
+          homeDir: tmpHome,
+        }),
+      ).rejects.toMatchObject({ statusCode: 423, code: 'ELEMENT_LOCKED' });
+    } finally {
+      await fs.rm(tmpHome, { recursive: true, force: true });
+    }
   });
 });

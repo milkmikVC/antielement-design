@@ -12,7 +12,12 @@ import { MotionTimeline } from './MotionTimeline';
 import { ToolchainInstallDialog } from './ToolchainInstallDialog';
 import {
   buildSpatiotemporalCommentAnchor,
+  buildStageMovePatchPair,
+  buildStageNoteCommentAnchor,
+  buildStageTextPatchPair,
+  resolveCompositionHtmlFromState,
   resolveCompositionSceneStartSec,
+  syncOutlineWithMotionLocks,
 } from './motionModelHelpers';
 import {
   STARTER_MOTION_ROOT_HTML,
@@ -206,45 +211,73 @@ export const MotionWorkbench: React.FC<CustomWorkbenchProps> = (props) => {
               durationSec={ctrl.durationVal}
               currentTimeSec={ctrl.currentTimeSec}
               selectedClip={ctrl.selectedClip}
+              selectedTarget={ctrl.selectedTarget}
               clips={ctrl.allClips}
+              outline={ctrl.compositions}
+              motionLocks={ctrl.motionLocks}
               locked={ctrl.effectiveLocked}
               busy={ctrl.effectiveBusy}
               addNoteMode={ctrl.addNoteMode}
               onToggleAddNoteMode={ctrl.setAddNoteMode}
               onTimeChange={ctrl.setCurrentTimeSec}
               onSelectHfId={ctrl.setSelectedHfId}
-              onCommitMoveElement={async (hfId, dx, dy) => {
-                const compId = ctrl.activeComposition?.compositionId ?? 'root';
+              onSelectTarget={ctrl.setSelectedTarget}
+              onCommitMoveElement={async (hfId, dx, dy, explicitCompId) => {
+                const activeId = ctrl.activeComposition?.compositionId ?? 'root';
+                const resolvedPreview = buildStageMovePatchPair({
+                  rawTargetId: hfId,
+                  explicitCompositionId: explicitCompId,
+                  dx,
+                  dy,
+                  activeCompositionId: activeId,
+                  outline: ctrl.compositions,
+                  currentTimeSec: ctrl.currentTimeSec,
+                });
+                const previousHtml = resolveCompositionHtmlFromState(
+                  ctrl.motionState,
+                  resolvedPreview.owningCompositionId,
+                  activeId,
+                );
+                const pair = buildStageMovePatchPair({
+                  rawTargetId: hfId,
+                  explicitCompositionId: resolvedPreview.owningCompositionId,
+                  dx,
+                  dy,
+                  activeCompositionId: activeId,
+                  outline: ctrl.compositions,
+                  currentTimeSec: ctrl.currentTimeSec,
+                  previousHtml,
+                });
                 await ctrl.applyPatchWithHistory(
-                  { op: 'set-style', compositionId: compId, hfId, styles: { translate: `${Math.round(dx)}px ${Math.round(dy)}px` } },
-                  { op: 'set-style', compositionId: compId, hfId, styles: { translate: null } },
-                  `Move ${hfId}`,
+                  pair.forwardPatch,
+                  pair.inversePatch,
+                  `Move ${pair.hfId}`,
                 );
               }}
-              onCommitInlineText={async (hfId, nextText) => {
-                const compId = ctrl.activeComposition?.compositionId ?? 'root';
-                const prev = ctrl.allClips.find((c) => c.hfId === hfId);
+              onCommitInlineText={async (hfId, nextText, explicitCompId) => {
+                const pair = buildStageTextPatchPair({
+                  rawTargetId: hfId,
+                  explicitCompositionId: explicitCompId,
+                  nextText,
+                  activeCompositionId: ctrl.activeComposition?.compositionId ?? 'root',
+                  outline: ctrl.compositions,
+                  currentTimeSec: ctrl.currentTimeSec,
+                });
                 await ctrl.applyPatchWithHistory(
-                  { op: 'set-text', compositionId: compId, hfId, text: nextText },
-                  { op: 'set-text', compositionId: compId, hfId, text: prev?.textContent ?? prev?.label ?? '' },
-                  `Edit text ${hfId}`,
+                  pair.forwardPatch,
+                  pair.inversePatch,
+                  `Edit text ${pair.hfId}`,
                 );
               }}
-              onCreateStageNote={async ({ xRatio, yRatio, hfId, timeSec, body }) => {
-                const compId = ctrl.activeComposition?.compositionId ?? 'root';
-                const sceneStartSec = resolveCompositionSceneStartSec(ctrl.compositions, compId);
-                const targetClip = hfId ? ctrl.allClips.find((c) => c.hfId === hfId) : ctrl.selectedClip;
-                const anchor = buildSpatiotemporalCommentAnchor({
+              onCreateStageNote={async ({ xRatio, yRatio, hfId, compositionId, timeSec, body }) => {
+                const anchor = buildStageNoteCommentAnchor({
                   xRatio,
                   yRatio,
-                  compositionId: compId,
-                  ...(ctrl.activeComposition && !ctrl.activeComposition.isRoot
-                    ? { compositionSrc: ctrl.activeComposition.filePath }
-                    : {}),
-                  clip: targetClip,
                   hfId,
-                  currentTimeSec: timeSec,
-                  sceneStartSec,
+                  explicitCompositionId: compositionId,
+                  timeSec,
+                  activeCompositionId: ctrl.activeComposition?.compositionId ?? 'root',
+                  outline: ctrl.compositions,
                 });
                 await ctrl.runGuarded(() => onCreateItemComment(anchor, body));
               }}
@@ -276,14 +309,28 @@ export const MotionWorkbench: React.FC<CustomWorkbenchProps> = (props) => {
               artifactLocked={ctrl.effectiveLocked}
               busy={ctrl.effectiveBusy}
               onSeek={ctrl.setCurrentTimeSec}
-              onSelectClip={(clip: MotionClipOutline) => ctrl.setSelectedHfId(clip.hfId)}
+              onSelectClip={(clip: MotionClipOutline) =>
+                ctrl.setSelectedTarget({
+                  compositionId: clip.compositionId,
+                  hfId: clip.hfId,
+                  previewSelectId: clip.hfId,
+                })
+              }
               onToggleTrackLock={async (trackIndex) => {
                 const nextTracks = ctrl.motionLocks.tracks.includes(trackIndex)
                   ? ctrl.motionLocks.tracks.filter((tr) => tr !== trackIndex)
                   : [...ctrl.motionLocks.tracks, trackIndex];
                 await ctrl.runGuarded(async () => {
                   const res = await ctrl.apiClient.putMotionLocks({ ...ctrl.motionLocks, tracks: nextTracks });
-                  ctrl.setMotionState((prev) => (prev ? { ...prev, motionLocks: res.motionLocks } : prev));
+                  ctrl.setMotionState((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          motionLocks: res.motionLocks,
+                          outline: syncOutlineWithMotionLocks(prev.outline, res.motionLocks),
+                        }
+                      : prev,
+                  );
                 });
               }}
               onApplyTimingPatch={ctrl.applyPatchWithHistory}
@@ -367,7 +414,17 @@ export const MotionWorkbench: React.FC<CustomWorkbenchProps> = (props) => {
               <MotionInspectorPanel
                 activeTab={ctrl.drawerTab}
                 composition={ctrl.activeComposition}
+                outline={ctrl.compositions}
                 selectedClip={ctrl.selectedClip}
+                selectedClipHtml={
+                  ctrl.selectedClip
+                    ? resolveCompositionHtmlFromState(
+                        ctrl.motionState,
+                        ctrl.selectedClip.compositionId,
+                        ctrl.activeComposition?.compositionId,
+                      )
+                    : undefined
+                }
                 motionLocks={ctrl.motionLocks}
                 artifactLocked={ctrl.effectiveLocked}
                 brandOutdated={ctrl.motionState?.brandOutdated}
@@ -380,7 +437,15 @@ export const MotionWorkbench: React.FC<CustomWorkbenchProps> = (props) => {
                 onUpdateMotionLocks={async (nextLocks) => {
                   await ctrl.runGuarded(async () => {
                     const res = await ctrl.apiClient.putMotionLocks(nextLocks);
-                    ctrl.setMotionState((prev) => (prev ? { ...prev, motionLocks: res.motionLocks } : prev));
+                    ctrl.setMotionState((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            motionLocks: res.motionLocks,
+                            outline: syncOutlineWithMotionLocks(prev.outline, res.motionLocks),
+                          }
+                        : prev,
+                    );
                   });
                 }}
                 onPreviewBrandSync={async () => {

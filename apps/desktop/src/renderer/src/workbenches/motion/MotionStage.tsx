@@ -1,19 +1,18 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '@iconify/react';
 import type { HyperframesPlayer } from '@hyperframes/player';
-import {
-  createSealedIframePreviewAdapter,
-  type EditOp,
-  type SealedPreviewAdapter,
-} from '@hyperframes/sdk';
-import type { MotionClipOutline } from '@antielement/shared';
+import { createSealedIframePreviewAdapter, type EditOp, type SealedPreviewAdapter } from '@hyperframes/sdk';
+import type { MotionClipOutline, MotionCompositionOutline, MotionLocks } from '@antielement/shared';
 import { useI18n } from '../../i18n';
+import { MotionStageTransportBar, type InlineStageEditorState, type StageNoteComposerState } from './MotionStageTransportBar';
 import {
-  MotionStageTransportBar,
-  type InlineStageEditorState,
-  type StageNoteComposerState,
-} from './MotionStageTransportBar';
-import { clampMotionTime, formatMotionTimecode, stepFrameTime } from './motionModelHelpers';
+  clampMotionTime,
+  formatMotionTimecode,
+  isStageTargetLocked,
+  resolveStageTargetAcrossOutline,
+  stepFrameTime,
+  type MotionSelectedTarget,
+} from './motionModelHelpers';
 import type { MotionAspectPresetOption } from './motionTypes';
 
 let hyperframesPlayerImportPromise: Promise<void> | null = null;
@@ -31,24 +30,15 @@ function waitForPlayerReadyAndPainted(player: HyperframesPlayer, timeoutMs = 800
   return new Promise((resolve) => {
     let readySeen = Boolean(player.ready);
     let paintedSeen = Boolean(player.painted);
-    if (readySeen && paintedSeen) {
-      resolve();
-      return;
-    }
+    if (readySeen && paintedSeen) return resolve();
     const finish = () => {
       clearTimeout(timer);
       player.removeEventListener('ready', onReady);
       player.removeEventListener('painted', onPainted);
       resolve();
     };
-    const onReady = () => {
-      readySeen = true;
-      if (readySeen && paintedSeen) finish();
-    };
-    const onPainted = () => {
-      paintedSeen = true;
-      if (readySeen && paintedSeen) finish();
-    };
+    const onReady = () => { readySeen = true; if (readySeen && paintedSeen) finish(); };
+    const onPainted = () => { paintedSeen = true; if (readySeen && paintedSeen) finish(); };
     const timer = setTimeout(finish, timeoutMs);
     player.addEventListener('ready', onReady);
     player.addEventListener('painted', onPainted);
@@ -65,7 +55,10 @@ export interface MotionStageProps {
   durationSec: number;
   currentTimeSec: number;
   selectedClip: MotionClipOutline | null;
+  selectedTarget?: MotionSelectedTarget | null;
   clips: readonly MotionClipOutline[];
+  outline?: readonly MotionCompositionOutline[];
+  motionLocks?: MotionLocks;
   locked: boolean;
   busy: boolean;
   addNoteMode: boolean;
@@ -73,52 +66,68 @@ export interface MotionStageProps {
   onTimeChange: (timeSec: number) => void;
   onPlayingChange?: (playing: boolean) => void;
   onSelectHfId: (hfId: string | null) => void;
-  onCommitMoveElement: (hfId: string, dx: number, dy: number) => Promise<void>;
-  onCommitInlineText: (hfId: string, nextText: string) => Promise<void>;
-  onCreateStageNote: (params: {
-    xRatio: number;
-    yRatio: number;
-    hfId?: string;
-    timeSec: number;
-    body: string;
-  }) => Promise<void>;
+  onSelectTarget?: (target: MotionSelectedTarget | null) => void;
+  onCommitMoveElement: (hfId: string, dx: number, dy: number, compositionId?: string) => Promise<void>;
+  onCommitInlineText: (hfId: string, nextText: string, compositionId?: string) => Promise<void>;
+  onCreateStageNote: (params: { xRatio: number; yRatio: number; hfId?: string; compositionId?: string; timeSec: number; body: string }) => Promise<void>;
   onSelectAspectPreset?: (preset: MotionAspectPresetOption) => Promise<void>;
 }
 
-export const MotionStage: React.FC<MotionStageProps> = ({
-  preparedPreviewHtml,
-  runtimeUrl,
-  width,
-  height,
-  fps,
-  durationSec,
-  currentTimeSec,
-  selectedClip,
-  clips,
-  locked,
-  busy,
-  addNoteMode,
-  onToggleAddNoteMode,
-  onTimeChange,
-  onPlayingChange,
-  onSelectHfId,
-  onCommitMoveElement,
-  onCommitInlineText,
-  onCreateStageNote,
-  onSelectAspectPreset,
-}) => {
+export const MotionStage: React.FC<MotionStageProps> = (props) => {
+  const {
+    preparedPreviewHtml, runtimeUrl, compositionId, width, height, fps, durationSec,
+    currentTimeSec, selectedClip, selectedTarget, clips, outline, motionLocks,
+    locked, busy, addNoteMode, onToggleAddNoteMode, onTimeChange, onPlayingChange,
+    onSelectHfId, onSelectTarget, onCommitMoveElement, onCommitInlineText,
+    onCreateStageNote, onSelectAspectPreset,
+  } = props;
   const { t } = useI18n();
   const stageMountRef = useRef<HTMLDivElement | null>(null);
   const frameBoxRef = useRef<HTMLDivElement | null>(null);
   const playerRef = useRef<HyperframesPlayer | null>(null);
   const adapterRef = useRef<SealedPreviewAdapter | null>(null);
 
-  const currentTimeRef = useRef(currentTimeSec);
-  currentTimeRef.current = currentTimeSec;
-  const selectedHfIdRef = useRef<string | null>(selectedClip?.hfId ?? null);
-  selectedHfIdRef.current = selectedClip?.hfId ?? null;
-  const moveCallbackRef = useRef(onCommitMoveElement);
-  moveCallbackRef.current = onCommitMoveElement;
+  const safeWidth = Math.max(160, width || 1920);
+  const safeHeight = Math.max(160, height || 1080);
+  const safeDuration = Math.max(0.5, durationSec || 6);
+
+  const effectiveOutline = useMemo<readonly MotionCompositionOutline[]>(
+    () =>
+      outline && outline.length > 0
+        ? outline
+        : [{
+            compositionId,
+            filePath: compositionId === 'root' ? 'index.html' : `compositions/${compositionId}.html`,
+            isRoot: compositionId === 'root',
+            width: safeWidth,
+            height: safeHeight,
+            fps,
+            durationSec: safeDuration,
+            trackCount: 1,
+            clips: [...clips],
+          }],
+    [clips, compositionId, fps, outline, safeDuration, safeHeight, safeWidth],
+  );
+
+  const previewSelectId = selectedTarget?.previewSelectId ?? selectedClip?.hfId ?? null;
+  const liveRef = useRef({
+    currentTimeSec,
+    previewSelectId,
+    compositionId,
+    effectiveOutline,
+    motionLocks,
+    locked,
+    onCommitMoveElement,
+  });
+  liveRef.current = {
+    currentTimeSec,
+    previewSelectId,
+    compositionId,
+    effectiveOutline,
+    motionLocks,
+    locked,
+    onCommitMoveElement,
+  };
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
@@ -126,19 +135,9 @@ export const MotionStage: React.FC<MotionStageProps> = ({
   const [volume, setVolume] = useState(1);
   const [checkerboard, setCheckerboard] = useState(false);
   const [showSafeArea, setShowSafeArea] = useState(height > width);
-
-  const [dragTarget, setDragTarget] = useState<{
-    hfId: string;
-    startCompX: number;
-    startCompY: number;
-    moved: boolean;
-  } | null>(null);
+  const [dragTarget, setDragTarget] = useState<{ hfId: string; startCompX: number; startCompY: number; moved: boolean } | null>(null);
   const [inlineEditor, setInlineEditor] = useState<InlineStageEditorState | null>(null);
   const [noteComposer, setNoteComposer] = useState<StageNoteComposerState | null>(null);
-
-  const safeWidth = Math.max(160, width || 1920);
-  const safeHeight = Math.max(160, height || 1080);
-  const safeDuration = Math.max(0.5, durationSec || 6);
 
   const seekTo = useCallback(
     (targetSec: number) => {
@@ -193,12 +192,24 @@ export const MotionStage: React.FC<MotionStageProps> = ({
       const adapter = createSealedIframePreviewAdapter(player.iframeElement, {
         runtimeUrl,
         dispatch: (op: EditOp) => {
-          if (op.type === 'moveElement') {
-            const targetId = Array.isArray(op.target) ? op.target[0] : op.target;
-            if (targetId && (op.x !== 0 || op.y !== 0)) {
-              void moveCallbackRef.current(targetId, op.x, op.y);
-            }
+          if (op.type !== 'moveElement') return;
+          const targetId = Array.isArray(op.target) ? op.target[0] : op.target;
+          if (!targetId || (op.x === 0 && op.y === 0)) return;
+          const cur = liveRef.current;
+          const resolved = resolveStageTargetAcrossOutline({
+            rawHitId: targetId,
+            activeCompositionId: cur.compositionId,
+            outline: cur.effectiveOutline,
+            currentTimeSec: cur.currentTimeSec,
+          });
+          if (!resolved) {
+            void cur.onCommitMoveElement(targetId, op.x, op.y);
+            return;
           }
+          if (isStageTargetLocked({ clip: resolved.clip, owningCompositionId: resolved.owningCompositionId, owningFilePath: resolved.owningFilePath, outline: cur.effectiveOutline, locks: cur.motionLocks, artifactLocked: cur.locked })) {
+            return;
+          }
+          void cur.onCommitMoveElement(resolved.clip.hfId, op.x, op.y, resolved.owningCompositionId);
         },
       });
 
@@ -224,14 +235,14 @@ export const MotionStage: React.FC<MotionStageProps> = ({
       adapterRef.current = adapter;
 
       if (preparedPreviewHtml) {
-        const savedTime = currentTimeRef.current;
+        const savedTime = liveRef.current.currentTimeSec;
         const settled = waitForPlayerReadyAndPainted(player);
         await adapter.load(preparedPreviewHtml).catch(() => {});
         await settled;
         if (!cancelled) {
           player.pause();
           player.seek(savedTime);
-          if (selectedHfIdRef.current) adapter.select([selectedHfIdRef.current]);
+          if (liveRef.current.previewSelectId) adapter.select([liveRef.current.previewSelectId]);
         }
       }
     })();
@@ -251,23 +262,19 @@ export const MotionStage: React.FC<MotionStageProps> = ({
     let cancelled = false;
 
     void (async () => {
-      const savedTime = Number.isFinite(player.currentTime)
-        ? player.currentTime
-        : currentTimeRef.current;
+      const savedTime = Number.isFinite(player.currentTime) ? player.currentTime : liveRef.current.currentTimeSec;
       const wasPlaying = !player.paused;
       const settled = waitForPlayerReadyAndPainted(player);
       await adapter.load(preparedPreviewHtml).catch(() => {});
       await settled;
       if (cancelled) return;
       player.seek(clampMotionTime(savedTime, player.duration || safeDuration));
-      if (selectedHfIdRef.current) adapter.select([selectedHfIdRef.current]);
+      if (liveRef.current.previewSelectId) adapter.select([liveRef.current.previewSelectId]);
       if (wasPlaying) player.play();
       else player.pause();
     })();
 
-    return () => {
-      cancelled = true;
-    };
+    return () => { cancelled = true; };
   }, [preparedPreviewHtml, safeDuration]);
 
   useEffect(() => {
@@ -283,8 +290,8 @@ export const MotionStage: React.FC<MotionStageProps> = ({
   }, [currentTimeSec]);
 
   useEffect(() => {
-    adapterRef.current?.select(selectedClip?.hfId ? [selectedClip.hfId] : []);
-  }, [selectedClip?.hfId]);
+    adapterRef.current?.select(previewSelectId ? [previewSelectId] : []);
+  }, [previewSelectId]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -304,11 +311,11 @@ export const MotionStage: React.FC<MotionStageProps> = ({
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
         playerRef.current?.pause();
-        seekTo(stepFrameTime(currentTimeRef.current, e.shiftKey ? -10 : -1, fps, safeDuration));
+        seekTo(stepFrameTime(liveRef.current.currentTimeSec, e.shiftKey ? -10 : -1, fps, safeDuration));
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
         playerRef.current?.pause();
-        seekTo(stepFrameTime(currentTimeRef.current, e.shiftKey ? 10 : 1, fps, safeDuration));
+        seekTo(stepFrameTime(liveRef.current.currentTimeSec, e.shiftKey ? 10 : 1, fps, safeDuration));
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -330,11 +337,6 @@ export const MotionStage: React.FC<MotionStageProps> = ({
     };
   };
 
-  const normalizePickedHfId = (rawId: string): string => {
-    const slashIdx = rawId.lastIndexOf('/');
-    return slashIdx >= 0 ? rawId.slice(slashIdx + 1) : rawId;
-  };
-
   const handleStagePointerDown = async (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     if (playerRef.current && !playerRef.current.paused) {
@@ -344,15 +346,21 @@ export const MotionStage: React.FC<MotionStageProps> = ({
 
     const pt = toCompositionPoint(e.clientX, e.clientY);
     const hit = await adapterRef.current?.pickAt(pt.compX, pt.compY).catch(() => null);
-    const hitHfId = hit?.id ? normalizePickedHfId(hit.id) : undefined;
+    const curTime = liveRef.current.currentTimeSec;
+    const resolved = hit?.id
+      ? resolveStageTargetAcrossOutline({ rawHitId: hit.id, activeCompositionId: compositionId, outline: effectiveOutline, currentTimeSec: curTime })
+      : null;
 
     if (addNoteMode) {
-      if (hitHfId) onSelectHfId(hitHfId);
+      if (resolved) {
+        onSelectTarget?.({ compositionId: resolved.owningCompositionId, hfId: resolved.clip.hfId, previewSelectId: resolved.previewSelectId });
+        onSelectHfId(resolved.clip.hfId);
+      }
       setNoteComposer({
         xRatio: pt.xRatio,
         yRatio: pt.yRatio,
-        ...(hitHfId ? { hfId: hitHfId } : {}),
-        timeSec: currentTimeRef.current,
+        ...(resolved ? { hfId: resolved.clip.hfId, compositionId: resolved.owningCompositionId } : {}),
+        timeSec: curTime,
         body: '',
         clientX: e.clientX,
         clientY: e.clientY,
@@ -360,25 +368,26 @@ export const MotionStage: React.FC<MotionStageProps> = ({
       return;
     }
 
-    if (!hitHfId) {
+    if (!resolved) {
+      onSelectTarget?.(null);
       onSelectHfId(null);
       return;
     }
 
-    onSelectHfId(hitHfId);
-    const matchedClip = clips.find((c) => c.hfId === hitHfId);
-    if (!locked && !busy && !matchedClip?.locked && hit) {
-      try {
-        e.currentTarget.setPointerCapture(e.pointerId);
-      } catch {
-        // Ignore in synthetic tests.
-      }
-      setDragTarget({
-        hfId: hit.id,
-        startCompX: pt.compX,
-        startCompY: pt.compY,
-        moved: false,
-      });
+    onSelectTarget?.({ compositionId: resolved.owningCompositionId, hfId: resolved.clip.hfId, previewSelectId: resolved.previewSelectId });
+    onSelectHfId(resolved.clip.hfId);
+
+    const targetLocked = isStageTargetLocked({
+      clip: resolved.clip,
+      owningCompositionId: resolved.owningCompositionId,
+      owningFilePath: resolved.owningFilePath,
+      outline: effectiveOutline,
+      locks: motionLocks,
+      artifactLocked: locked,
+    });
+    if (!targetLocked && !busy && hit) {
+      try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* Ignore in synthetic tests. */ }
+      setDragTarget({ hfId: resolved.previewSelectId, startCompX: pt.compX, startCompY: pt.compY, moved: false });
     }
   };
 
@@ -450,13 +459,23 @@ export const MotionStage: React.FC<MotionStageProps> = ({
                 if (locked || busy || addNoteMode) return;
                 const pt = toCompositionPoint(e.clientX, e.clientY);
                 const hit = await adapterRef.current?.pickAt(pt.compX, pt.compY).catch(() => null);
-                const hfId = hit?.id ? normalizePickedHfId(hit.id) : selectedClip?.hfId;
-                if (!hfId) return;
-                const clip = clips.find((c) => c.hfId === hfId) ?? selectedClip;
-                if (clip?.locked) return;
+                const fallbackId = selectedTarget
+                  ? `${selectedTarget.compositionId}/${selectedTarget.hfId}`
+                  : selectedClip ? `${selectedClip.compositionId}/${selectedClip.hfId}` : undefined;
+                const rawHitId = hit?.id ?? fallbackId;
+                const resolved = rawHitId
+                  ? resolveStageTargetAcrossOutline({ rawHitId, activeCompositionId: compositionId, outline: effectiveOutline, currentTimeSec: liveRef.current.currentTimeSec })
+                  : null;
+                if (!resolved || resolved.clip.subCompositionSrc) return;
+                if (isStageTargetLocked({ clip: resolved.clip, owningCompositionId: resolved.owningCompositionId, owningFilePath: resolved.owningFilePath, outline: effectiveOutline, locks: motionLocks, artifactLocked: locked })) {
+                  return;
+                }
+                onSelectTarget?.({ compositionId: resolved.owningCompositionId, hfId: resolved.clip.hfId, previewSelectId: resolved.previewSelectId });
+                onSelectHfId(resolved.clip.hfId);
                 setInlineEditor({
-                  hfId,
-                  text: clip?.textContent ?? clip?.label ?? '',
+                  hfId: resolved.clip.hfId,
+                  compositionId: resolved.owningCompositionId,
+                  text: resolved.clip.textContent ?? resolved.clip.label ?? '',
                   clientX: e.clientX,
                   clientY: e.clientY,
                 });
@@ -530,6 +549,7 @@ export const MotionStage: React.FC<MotionStageProps> = ({
             xRatio: draft.xRatio,
             yRatio: draft.yRatio,
             ...(draft.hfId ? { hfId: draft.hfId } : {}),
+            ...(draft.compositionId ? { compositionId: draft.compositionId } : {}),
             timeSec: draft.timeSec,
             body: draft.body.trim(),
           });

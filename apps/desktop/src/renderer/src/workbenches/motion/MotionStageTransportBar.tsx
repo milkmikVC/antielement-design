@@ -13,6 +13,7 @@ import {
 
 export interface InlineStageEditorState {
   hfId: string;
+  compositionId?: string;
   text: string;
   clientX: number;
   clientY: number;
@@ -22,6 +23,7 @@ export interface StageNoteComposerState {
   xRatio: number;
   yRatio: number;
   hfId?: string;
+  compositionId?: string;
   timeSec: number;
   body: string;
   clientX: number;
@@ -55,7 +57,7 @@ export interface MotionStageTransportBarProps {
   onToggleAddNoteMode: (next: boolean) => void;
   onSelectAspectPreset?: (preset: MotionAspectPresetOption) => Promise<void>;
   onChangeInlineEditor: (next: InlineStageEditorState | null) => void;
-  onCommitInlineText: (hfId: string, text: string) => Promise<void>;
+  onCommitInlineText: (hfId: string, text: string, compositionId?: string) => Promise<void>;
   onChangeNoteComposer: (next: StageNoteComposerState | null) => void;
   onSubmitStageNote: (draft: StageNoteComposerState) => void;
 }
@@ -123,7 +125,7 @@ export const MotionStageTransportBar: React.FC<MotionStageTransportBarProps> = (
                 e.preventDefault();
                 const target = inlineEditor;
                 onChangeInlineEditor(null);
-                void onCommitInlineText(target.hfId, target.text);
+                void onCommitInlineText(target.hfId, target.text, target.compositionId);
               }
             }}
             className="w-full rounded-lg border border-border-strong bg-background px-2.5 py-1.5 text-[12.5px] text-foreground outline-none focus:border-accent"
@@ -138,7 +140,7 @@ export const MotionStageTransportBar: React.FC<MotionStageTransportBarProps> = (
               onClick={() => {
                 const target = inlineEditor;
                 onChangeInlineEditor(null);
-                void onCommitInlineText(target.hfId, target.text);
+                void onCommitInlineText(target.hfId, target.text, target.compositionId);
               }}
             >
               {t('motion.stageSaveText')}
