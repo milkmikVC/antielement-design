@@ -62,7 +62,22 @@ const TRANSIENT_RUNTIME_ATTRS = new Set([
   'data-ae-thumb-style',
   'data-ae-child-bridge-style',
   'data-ae-tailwind',
+  'data-ae-lib',
+  'data-ae-canvas-bridge',
+  'data-ae-canvas-bridge-style',
+  'data-ae-static-flag',
+  'data-ae-context',
+  'data-ae-frame-context',
+  'data-ae-in-viewport',
+  'data-ae-canvas-interacting',
 ]);
+
+const TRANSIENT_RUNTIME_SCRIPT_OR_STYLE_ATTRS = [
+  'data-ae-lib',
+  'data-ae-canvas-bridge',
+  'data-ae-canvas-bridge-style',
+  'data-ae-static-flag',
+];
 
 const TRANSIENT_RUNTIME_TAG_ATTRS = [
   'data-ae-runtime',
@@ -343,6 +358,13 @@ function isTransientRuntimeElement(node: HtmlElementNode): boolean {
   for (const attr of TRANSIENT_RUNTIME_TAG_ATTRS) {
     if (attr in node.attrs) {
       return true;
+    }
+  }
+  if (node.tag === 'script' || node.tag === 'style' || node.tag === 'link') {
+    for (const attr of TRANSIENT_RUNTIME_SCRIPT_OR_STYLE_ATTRS) {
+      if (attr in node.attrs) {
+        return true;
+      }
     }
   }
   return false;

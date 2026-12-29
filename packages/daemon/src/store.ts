@@ -33,6 +33,7 @@ import {
   type ArtifactLocks,
   type ArtifactMeta,
   type ArtifactOutlineResponse,
+  type ArtifactTweakState,
   type CaptureLivePageInput,
   type CaptureLivePageResult,
   type CaptureSnapshotInput,
@@ -55,6 +56,8 @@ import {
   type LockedElementEntry,
   type PatchArtifactElementInput,
   type PatchArtifactFrameInput,
+  type PatchEditModeInput,
+  type PatchEditModeResult,
   type ProjectManifest,
   type ProjectSnapshot,
   type StudioSettings,
@@ -65,6 +68,7 @@ import {
   type UpsertArtifactInput,
   type UpsertDesignSystemPackageInput,
   type UpsertDesignSystemPackageResult,
+  type VendorLibStatus,
   type WorkspaceFontEntry,
   type WorkspaceFontFallback,
   type WorkspaceFontScope,
@@ -93,6 +97,20 @@ import {
   patchElementInArtifactHtml,
   replaceOrAppendFrameInHtml,
 } from './lockGuard.js';
+import {
+  applyArtifactEditModePatch,
+  readArtifactTweakState,
+  reconcileArtifactTweaksOnHtmlWrite,
+  removeStoredTweakLayerState,
+  syncArtifactTweaksOnFramePatch,
+  writeStoredTweakLayerState,
+} from './motion/tweaksStore.js';
+import {
+  normalizeArtifactMotionHtml,
+  resolveArtifactVendorLibStatuses,
+  syncArtifactVendorFiles,
+} from './motion/vendorLibs.js';
+import { probeWorkspaceMotionProfile } from './motion/workspaceMotionProbe.js';
 import {
   compileAndInlineWorkspaceTailwind,
   discoverWorkspaceTailwindAcrossDirs,
@@ -369,8 +387,12 @@ export async function getProjectSnapshot(
   homeDir?: string,
 ): Promise<ProjectSnapshot> {
   const project = await readManifestOrThrow(projectId, homeDir);
-  const designSystem = await getDesignSystem(projectId, homeDir);
-  return { project, designSystem };
+  const effectiveWorkspaceDirs = await resolveEffectiveWorkspaceDirs(project);
+  const [designSystem, workspaceMotionProfile] = await Promise.all([
+    getDesignSystem(projectId, homeDir),
+    probeWorkspaceMotionProfile(effectiveWorkspaceDirs),
+  ]);
+  return { project, designSystem, workspaceMotionProfile };
 }
 
 export async function updateProject(
@@ -539,19 +561,24 @@ export async function getArtifact(
     throw error;
   }
 
-  let editModeDefaults: Record<string, unknown> | null = null;
-  try {
-    editModeDefaults = extractEditModeDefaults(html);
-  } catch {
-    editModeDefaults = null;
-  }
-
-  const [comments, locks] = await Promise.all([
+  const [tweakState, vendorLibs, comments, locks] = await Promise.all([
+    readArtifactTweakState(projectId, artifactId, html, meta.updatedAt, homeDir),
+    resolveArtifactVendorLibStatuses(html, homeDir),
     readArtifactComments(projectId, artifactId, homeDir),
     readArtifactLocks(projectId, artifactId, homeDir),
   ]);
+  const editModeDefaults = tweakState ? tweakState.effectiveValues : null;
   const styleOverrides = extractStyleOverridesFromHtml(html);
-  return { meta, html, editModeDefaults, comments, locks, styleOverrides };
+  return {
+    meta,
+    html,
+    editModeDefaults,
+    tweakState,
+    vendorLibs,
+    comments,
+    locks,
+    styleOverrides,
+  };
 }
 
 export async function upsertArtifact(
@@ -563,6 +590,8 @@ export async function upsertArtifact(
 ): Promise<{
   meta: ArtifactMeta;
   editModeDefaults: Record<string, unknown> | null;
+  tweakState: ArtifactTweakState | null;
+  vendorLibs: VendorLibStatus[];
   manifest: ProjectManifest;
   preservedStyleOverridesCount: number;
   tailwindCompiled: boolean;
@@ -602,28 +631,24 @@ export async function upsertArtifact(
       existingLockedFrameIds = locks.frames;
       existingLockedElements = locks.elements;
       const shouldPreserveOverrides = input.preserveStyleOverrides === true;
-      const needsOldHtml =
-        shouldPreserveOverrides || locks.frames.length > 0 || locks.elements.length > 0;
-      if (needsOldHtml) {
-        const htmlPath = getArtifactHtmlPath(projectId, artifactId, homeDir);
-        const oldHtml = await fs.readFile(htmlPath, 'utf8').catch(() => '');
-        if (oldHtml) {
-          existingHtmlOnDisk = oldHtml;
-          if (shouldPreserveOverrides) {
-            const merged = preserveStyleOverridesInHtml(oldHtml, finalHtml);
-            finalHtml = merged.html;
-            preservedStyleOverridesCount = merged.preservedCount;
+      const htmlPath = getArtifactHtmlPath(projectId, artifactId, homeDir);
+      const oldHtml = await fs.readFile(htmlPath, 'utf8').catch(() => '');
+      if (oldHtml) {
+        existingHtmlOnDisk = oldHtml;
+        if (shouldPreserveOverrides) {
+          const merged = preserveStyleOverridesInHtml(oldHtml, finalHtml);
+          finalHtml = merged.html;
+          preservedStyleOverridesCount = merged.preservedCount;
+        }
+        if (locks.frames.length > 0 || locks.elements.length > 0) {
+          const check = assertLocksPreserved(oldHtml, finalHtml, locks);
+          if (!check.ok) {
+            throw new StoreError(
+              423,
+              `Cannot update artifact "${artifactId}": ${check.violations.join('; ')}. Ask the user to unlock in vibit or use patch_artifact_frame on an unlocked frame.`,
+            );
           }
-          if (locks.frames.length > 0 || locks.elements.length > 0) {
-            const check = assertLocksPreserved(oldHtml, finalHtml, locks);
-            if (!check.ok) {
-              throw new StoreError(
-                423,
-                `Cannot update artifact "${artifactId}": ${check.violations.join('; ')}. Ask the user to unlock in vibit or use patch_artifact_frame on an unlocked frame.`,
-              );
-            }
-            finalHtml = preserveFrozenTailwindStylesInHtml(oldHtml, finalHtml, locks);
-          }
+          finalHtml = preserveFrozenTailwindStylesInHtml(oldHtml, finalHtml, locks);
         }
       }
     }
@@ -700,11 +725,32 @@ export async function upsertArtifact(
       excludeFrameIds: existingLockedFrameIds,
       lockedElements: existingLockedElements,
     });
-    finalHtml = twResult.html;
+    const reconciledTweaks = await reconcileArtifactTweaksOnHtmlWrite({
+      projectId,
+      artifactId,
+      prevHtml: existingHtmlOnDisk,
+      nextHtml: twResult.html,
+      explicitDesignDefaults: input.explicitDesignDefaults,
+      preserveEditModeTweaks: input.preserveEditModeTweaks,
+      now,
+      homeDir,
+    });
+    finalHtml = normalizeArtifactMotionHtml(reconciledTweaks.html);
 
     const artifactDir = getArtifactDir(projectId, artifactId, homeDir);
     await fs.mkdir(artifactDir, { recursive: true });
     await writeFileAtomic(getArtifactHtmlPath(projectId, artifactId, homeDir), finalHtml);
+    if (reconciledTweaks.tweakLayerState) {
+      await writeStoredTweakLayerState(
+        projectId,
+        artifactId,
+        reconciledTweaks.tweakLayerState,
+        homeDir,
+      );
+    } else {
+      await removeStoredTweakLayerState(projectId, artifactId, homeDir);
+    }
+    const vendorLibs = await syncArtifactVendorFiles(projectId, artifactId, finalHtml, homeDir);
 
     const commentsPath = getArtifactCommentsPath(projectId, artifactId, homeDir);
     try {
@@ -722,16 +768,11 @@ export async function upsertArtifact(
     manifest.updatedAt = now;
     await writeManifest(manifest, homeDir);
 
-    let editModeDefaults: Record<string, unknown> | null = null;
-    try {
-      editModeDefaults = extractEditModeDefaults(finalHtml);
-    } catch {
-      editModeDefaults = null;
-    }
-
     return {
       meta,
-      editModeDefaults,
+      editModeDefaults: reconciledTweaks.editModeDefaults,
+      tweakState: reconciledTweaks.tweakState,
+      vendorLibs,
       manifest,
       preservedStyleOverridesCount,
       tailwindCompiled: twResult.compiled,
@@ -914,6 +955,8 @@ export async function patchArtifactFrame(
   frameId: string;
   created: boolean;
   editModeDefaults: Record<string, unknown> | null;
+  tweakState: ArtifactTweakState | null;
+  vendorLibs: VendorLibStatus[];
   manifest: ProjectManifest;
   preservedStyleOverridesCount: number;
   tailwindCompiled: boolean;
@@ -1011,26 +1054,33 @@ export async function patchArtifactFrame(
       excludeFrameIds: locks.frames,
       lockedElements: locks.elements,
     });
-    finalHtml = twResult.html;
+    const now = new Date().toISOString();
+    const syncedTweaks = await syncArtifactTweaksOnFramePatch({
+      projectId,
+      artifactId,
+      html: twResult.html,
+      now,
+      homeDir,
+    });
+    finalHtml = normalizeArtifactMotionHtml(syncedTweaks.html);
 
     await writeFileAtomic(htmlPath, finalHtml);
-    const now = new Date().toISOString();
+    if (syncedTweaks.tweakLayerState) {
+      await writeStoredTweakLayerState(projectId, artifactId, syncedTweaks.tweakLayerState, homeDir);
+    }
+    const vendorLibs = await syncArtifactVendorFiles(projectId, artifactId, finalHtml, homeDir);
+
     meta.updatedAt = now;
     manifest.updatedAt = now;
     await writeManifest(manifest, homeDir);
-
-    let editModeDefaults: Record<string, unknown> | null = null;
-    try {
-      editModeDefaults = extractEditModeDefaults(finalHtml);
-    } catch {
-      editModeDefaults = null;
-    }
 
     return {
       meta,
       frameId: cleanFrameId,
       created: patched.created,
-      editModeDefaults,
+      editModeDefaults: syncedTweaks.editModeDefaults,
+      tweakState: syncedTweaks.tweakState,
+      vendorLibs,
       manifest,
       preservedStyleOverridesCount,
       tailwindCompiled: twResult.compiled,
@@ -1214,9 +1264,10 @@ export async function patchArtifactElement(
       excludeFrameIds: locks.frames,
       lockedElements: locks.elements,
     });
-    finalHtml = twResult.html;
+    finalHtml = normalizeArtifactMotionHtml(twResult.html);
 
     await writeFileAtomic(htmlPath, finalHtml);
+    await syncArtifactVendorFiles(projectId, artifactId, finalHtml, homeDir);
     const now = new Date().toISOString();
     meta.updatedAt = now;
     manifest.updatedAt = now;
@@ -1625,9 +1676,9 @@ export async function captureSnapshotIntoArtifact(
 export async function patchArtifactEditMode(
   projectId: string,
   artifactId: string,
-  edits: Record<string, unknown>,
+  input: PatchEditModeInput | Record<string, unknown>,
   homeDir?: string,
-): Promise<{ merged: Record<string, unknown>; updatedAt: string }> {
+): Promise<PatchEditModeResult> {
   assertSafeIdOrThrow(artifactId, 'artifactId');
 
   return withProjectLock(projectId, homeDir, async () => {
@@ -1656,20 +1707,23 @@ export async function patchArtifactEditMode(
       throw error;
     }
 
-    let patched: { html: string; merged: Record<string, unknown> };
-    try {
-      patched = patchEditModeDefaults(html, edits);
-    } catch (error) {
-      throw new StoreError(400, error instanceof Error ? error.message : 'Invalid EDITMODE patch.');
-    }
-
-    await writeFileAtomic(htmlPath, patched.html);
     const now = new Date().toISOString();
+    const applied = await applyArtifactEditModePatch({
+      projectId,
+      artifactId,
+      html,
+      metaUpdatedAt: meta.updatedAt,
+      rawInput: input,
+      now,
+      homeDir,
+    });
+
+    await writeFileAtomic(htmlPath, applied.html);
     meta.updatedAt = now;
     manifest.updatedAt = now;
     await writeManifest(manifest, homeDir);
 
-    return { merged: patched.merged, updatedAt: now };
+    return applied.result;
   });
 }
 
@@ -2271,8 +2325,23 @@ export async function upsertDesignSystemPackage(
       }
 
       const artifactDir = getArtifactDir(projectId, targetArtifactId, homeDir);
+      const dsHtmlPath = getArtifactHtmlPath(projectId, targetArtifactId, homeDir);
+      const prevDsHtml = existing ? await fs.readFile(dsHtmlPath, 'utf8').catch(() => undefined) : undefined;
+      const dsTweaks = await reconcileArtifactTweaksOnHtmlWrite({
+        projectId,
+        artifactId: targetArtifactId,
+        prevHtml: prevDsHtml,
+        nextHtml: built.html,
+        now,
+        homeDir,
+      });
+      const finalDsHtml = normalizeArtifactMotionHtml(dsTweaks.html);
       await fs.mkdir(artifactDir, { recursive: true });
-      await writeFileAtomic(getArtifactHtmlPath(projectId, targetArtifactId, homeDir), built.html);
+      await writeFileAtomic(dsHtmlPath, finalDsHtml);
+      if (dsTweaks.tweakLayerState) {
+        await writeStoredTweakLayerState(projectId, targetArtifactId, dsTweaks.tweakLayerState, homeDir);
+      }
+      await syncArtifactVendorFiles(projectId, targetArtifactId, finalDsHtml, homeDir);
       await writeDesignSystemPackageFiles(
         getArtifactDesignSystemDir(projectId, targetArtifactId, homeDir),
         built.pkg,
@@ -2481,7 +2550,22 @@ export async function patchDesignSystemToken(
     });
 
     const now = new Date().toISOString();
-    await writeFileAtomic(getArtifactHtmlPath(projectId, artifactId, homeDir), rebuilt.html);
+    const dsHtmlPath = getArtifactHtmlPath(projectId, artifactId, homeDir);
+    const prevDsHtml = await fs.readFile(dsHtmlPath, 'utf8').catch(() => undefined);
+    const dsTweaks = await reconcileArtifactTweaksOnHtmlWrite({
+      projectId,
+      artifactId,
+      prevHtml: prevDsHtml,
+      nextHtml: rebuilt.html,
+      now,
+      homeDir,
+    });
+    const finalDsHtml = normalizeArtifactMotionHtml(dsTweaks.html);
+    await writeFileAtomic(dsHtmlPath, finalDsHtml);
+    if (dsTweaks.tweakLayerState) {
+      await writeStoredTweakLayerState(projectId, artifactId, dsTweaks.tweakLayerState, homeDir);
+    }
+    await syncArtifactVendorFiles(projectId, artifactId, finalDsHtml, homeDir);
     await writeDesignSystemPackageFiles(artDsDir, rebuilt.pkg, rebuilt.filesToWrite);
 
     const shouldSyncProject =
