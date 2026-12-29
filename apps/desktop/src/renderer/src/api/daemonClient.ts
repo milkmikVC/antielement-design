@@ -130,6 +130,7 @@ export class DaemonTweakConflictError extends DaemonHttpError {
   readonly conflicts: TweakConflictItem[];
   readonly tweakState: ArtifactTweakState;
   readonly updatedAt: string;
+  readonly appliedKeys: string[];
 
   constructor(payload: TweakConflictErrorPayload) {
     super(409, payload.error || 'Tweak conflict detected', 'TWEAK_CONFLICT');
@@ -138,6 +139,7 @@ export class DaemonTweakConflictError extends DaemonHttpError {
     this.conflicts = payload.conflicts;
     this.tweakState = payload.tweakState;
     this.updatedAt = payload.updatedAt;
+    this.appliedKeys = Array.isArray(payload.appliedKeys) ? [...payload.appliedKeys] : [];
   }
 }
 
@@ -157,7 +159,7 @@ export function normalizePatchEditModeInput(
   input: PatchEditModeInput | Record<string, unknown>,
 ): PatchEditModeInput {
   if (isPlainRecord(input)) {
-    if (input.op === 'set' || input.op === 'reset') {
+    if (input.op === 'set' || input.op === 'reset' || input.op === 'dismiss-incompatible') {
       return input as PatchEditModeInput;
     }
     const keys = Object.keys(input);
@@ -197,12 +199,16 @@ async function throwForFailedResponse(response: Response): Promise<never> {
           effectiveValues: {},
           updatedAt: fallbackUpdatedAt,
         };
+    const appliedKeys = Array.isArray(parsedBody.appliedKeys)
+      ? parsedBody.appliedKeys.filter((k): k is string => typeof k === 'string')
+      : undefined;
     throw new DaemonTweakConflictError({
       code: 'TWEAK_CONFLICT',
       error: message,
       conflicts,
       tweakState,
       updatedAt: fallbackUpdatedAt,
+      ...(appliedKeys ? { appliedKeys } : {}),
     });
   }
 

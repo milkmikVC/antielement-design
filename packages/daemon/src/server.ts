@@ -2669,12 +2669,26 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
 
       if (parts.length === 6 && parts[5] === 'editmode' && method === 'PATCH') {
         const body = await readJsonBody(req);
-        const result = await patchArtifactEditMode(
-          projectId,
-          artifactId,
-          body as PatchEditModeInput | Record<string, unknown>,
-          homeDir,
-        );
+        let result: Awaited<ReturnType<typeof patchArtifactEditMode>>;
+        try {
+          result = await patchArtifactEditMode(
+            projectId,
+            artifactId,
+            body as PatchEditModeInput | Record<string, unknown>,
+            homeDir,
+          );
+        } catch (err) {
+          if (err instanceof TweakConflictError && err.appliedKeys.length > 0) {
+            broadcast({
+              type: 'artifact.updated',
+              projectId,
+              artifactId,
+              updatedAt: err.updatedAt,
+              ...(mutationId ? { mutationId } : {}),
+            });
+          }
+          throw err;
+        }
         broadcast({
           type: 'artifact.updated',
           projectId,

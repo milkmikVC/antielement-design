@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import {
   StoreError,
+  applyUserTweakDismissIncompatible,
   applyUserTweakReset,
   applyUserTweakSet,
   areTweakValuesEqual,
@@ -26,20 +27,30 @@ export class TweakConflictError extends StoreError {
   readonly conflicts: TweakConflictItem[];
   readonly tweakState: ArtifactTweakState;
   readonly updatedAt: string;
+  readonly appliedKeys: string[];
+  readonly partialHtml?: string;
   readonly payload: TweakConflictErrorPayload;
 
-  constructor(payload: TweakConflictErrorPayload) {
+  constructor(payload: TweakConflictErrorPayload, partialHtml?: string) {
     super(409, payload.error, 'TWEAK_CONFLICT');
     this.name = 'TweakConflictError';
     this.conflicts = payload.conflicts;
     this.tweakState = payload.tweakState;
     this.updatedAt = payload.updatedAt;
+    this.appliedKeys = payload.appliedKeys ? [...payload.appliedKeys] : [];
+    if (partialHtml !== undefined) {
+      this.partialHtml = partialHtml;
+    }
     this.payload = payload;
   }
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function hasOwnDefined(obj: Record<string, unknown>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key) && obj[key] !== undefined;
 }
 
 export function safeExtractEditModeDefaults(html: string): Record<string, unknown> | null {
@@ -61,11 +72,14 @@ function parseStoredTweakLayerState(
     return null;
   }
   const userOverrides = isPlainRecord(raw.userOverrides) ? raw.userOverrides : {};
+  const incompatibleOverrides = isPlainRecord(raw.incompatibleOverrides)
+    ? raw.incompatibleOverrides
+    : undefined;
   const updatedAt =
     typeof raw.updatedAt === 'string' && raw.updatedAt.trim().length > 0
       ? raw.updatedAt.trim()
       : fallbackUpdatedAt;
-  return createTweakLayerState(raw.designDefaults, userOverrides, updatedAt);
+  return createTweakLayerState(raw.designDefaults, userOverrides, updatedAt, incompatibleOverrides);
 }
 
 export async function readStoredTweakLayerState(
@@ -285,6 +299,7 @@ export function normalizePatchEditModeInput(
     rawRecord.op === 'set' ||
     rawRecord.op === 'reset' ||
     rawRecord.op === 'reset-all' ||
+    rawRecord.op === 'dismiss-incompatible' ||
     'edits' in rawRecord ||
     'baseUpdatedAt' in rawRecord ||
     'baseDesignDefaults' in rawRecord ||
@@ -298,10 +313,24 @@ export function normalizePatchEditModeInput(
   }
 
   const rawOp = rawRecord.op;
-  if (rawOp !== undefined && rawOp !== 'set' && rawOp !== 'reset' && rawOp !== 'reset-all') {
-    throw new StoreError(400, `Invalid editmode patch op "${String(rawOp)}": expected "set" or "reset".`);
+  if (
+    rawOp !== undefined &&
+    rawOp !== 'set' &&
+    rawOp !== 'reset' &&
+    rawOp !== 'reset-all' &&
+    rawOp !== 'dismiss-incompatible'
+  ) {
+    throw new StoreError(
+      400,
+      `Invalid editmode patch op "${String(rawOp)}": expected "set", "reset", or "dismiss-incompatible".`,
+    );
   }
-  const op: TweakPatchOp = rawOp === 'reset' || rawOp === 'reset-all' ? 'reset' : 'set';
+  const op: TweakPatchOp =
+    rawOp === 'dismiss-incompatible'
+      ? 'dismiss-incompatible'
+      : rawOp === 'reset' || rawOp === 'reset-all'
+        ? 'reset'
+        : 'set';
   const normalizedKeys =
     rawOp === 'reset-all'
       ? undefined
@@ -315,7 +344,7 @@ export function normalizePatchEditModeInput(
     }
   } else if (rawRecord.keys !== undefined) {
     if (!Array.isArray(rawRecord.keys) || !rawRecord.keys.every((k) => typeof k === 'string')) {
-      throw new StoreError(400, '"keys" must be an array of strings when op is "reset".');
+      throw new StoreError(400, `"keys" must be an array of strings when op is "${op}".`);
     }
   }
 
@@ -397,10 +426,14 @@ export async function applyArtifactEditModePatch(options: {
   const hasVersionMismatch = Boolean(
     input.baseUpdatedAt && input.baseUpdatedAt !== options.metaUpdatedAt,
   );
+  const hasBaseDivergence = Boolean(
+    baseState &&
+      (!areTweakValuesEqual(baseState.designDefaults, currentState.designDefaults) ||
+        !areTweakValuesEqual(baseState.userOverrides, currentState.userOverrides)),
+  );
 
-  // Run field-level 3-way conflict check whenever disk updatedAt diverged from client baseUpdatedAt,
-  // or when caller explicitly supplied baseDesignDefaults/baseUserOverrides without a matching timestamp.
-  if (hasVersionMismatch || (!input.baseUpdatedAt && hasBaseState)) {
+  // Run field-level 3-way conflict check whenever disk updatedAt or base layer state diverged.
+  if (input.op !== 'dismiss-incompatible' && (hasVersionMismatch || (!input.baseUpdatedAt && hasBaseState) || hasBaseDivergence)) {
     const conflictEval = evaluateTweakPatchConflict({
       baseState,
       baseUpdatedAt: input.baseUpdatedAt ?? null,
@@ -412,8 +445,80 @@ export async function applyArtifactEditModePatch(options: {
     });
 
     if (!conflictEval.canAutoMerge) {
-      const currentTweakState = toArtifactTweakState(currentState);
+      const conflictKeySet = new Set(conflictEval.conflicts.map((c) => c.key));
+      let partialCandidate: TweakLayerState | null = null;
+      let appliedKeys: string[] = [];
+
+      if (input.op === 'set') {
+        const safeEdits: Record<string, unknown> = {};
+        for (const [key, val] of Object.entries(input.edits ?? {})) {
+          if (val !== undefined && !conflictKeySet.has(key) && hasOwnDefined(currentState.designDefaults, key)) {
+            safeEdits[key] = val;
+            appliedKeys.push(key);
+          }
+        }
+        if (appliedKeys.length > 0) {
+          partialCandidate = applyUserTweakSet(currentState, safeEdits, options.now);
+        }
+      } else if (input.op === 'reset') {
+        const targetKeys =
+          input.keys && input.keys.length > 0
+            ? Array.from(new Set(input.keys))
+            : Array.from(
+                new Set([
+                  ...Object.keys(baseState?.userOverrides ?? {}),
+                  ...Object.keys(currentState.userOverrides),
+                  ...Object.keys(currentState.incompatibleOverrides ?? {}),
+                ]),
+              );
+        const safeResetKeys = targetKeys.filter(
+          (key) => !conflictKeySet.has(key) && hasOwnDefined(currentState.designDefaults, key),
+        );
+        if (safeResetKeys.length > 0) {
+          appliedKeys = safeResetKeys;
+          partialCandidate = applyUserTweakReset(currentState, safeResetKeys, options.now);
+        }
+      }
+
       const conflictKeys = conflictEval.conflicts.map((c) => c.key).join(', ');
+      if (partialCandidate) {
+        const candidateTweakState = toArtifactTweakState(partialCandidate);
+        const stateChanged =
+          !areTweakValuesEqual(currentState.userOverrides, partialCandidate.userOverrides) ||
+          !areTweakValuesEqual(
+            currentState.incompatibleOverrides ?? {},
+            partialCandidate.incompatibleOverrides ?? {},
+          ) ||
+          !areTweakValuesEqual(htmlDefaults, candidateTweakState.effectiveValues);
+
+        if (stateChanged) {
+          let partialHtml: string;
+          try {
+            partialHtml = replaceEditModeDefaults(options.html, candidateTweakState.effectiveValues).html;
+          } catch (err) {
+            throw new StoreError(400, err instanceof Error ? err.message : 'Invalid EDITMODE patch.');
+          }
+          await writeStoredTweakLayerState(
+            options.projectId,
+            options.artifactId,
+            partialCandidate,
+            options.homeDir,
+          );
+          throw new TweakConflictError(
+            {
+              code: 'TWEAK_CONFLICT',
+              error: `Concurrent modification conflict on tweak parameter(s): ${conflictKeys}.`,
+              conflicts: conflictEval.conflicts,
+              tweakState: candidateTweakState,
+              updatedAt: options.now,
+              appliedKeys,
+            },
+            partialHtml,
+          );
+        }
+      }
+
+      const currentTweakState = toArtifactTweakState(currentState);
       throw new TweakConflictError({
         code: 'TWEAK_CONFLICT',
         error: `Concurrent modification conflict on tweak parameter(s): ${conflictKeys}.`,
@@ -425,9 +530,11 @@ export async function applyArtifactEditModePatch(options: {
   }
 
   const nextLayerState =
-    input.op === 'reset'
-      ? applyUserTweakReset(currentState, input.keys, options.now)
-      : applyUserTweakSet(currentState, input.edits ?? {}, options.now);
+    input.op === 'dismiss-incompatible'
+      ? applyUserTweakDismissIncompatible(currentState, input.keys, options.now)
+      : input.op === 'reset'
+        ? applyUserTweakReset(currentState, input.keys, options.now)
+        : applyUserTweakSet(currentState, input.edits ?? {}, options.now);
 
   const nextTweakState = toArtifactTweakState(nextLayerState);
   let replacedHtml: string;

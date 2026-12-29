@@ -701,9 +701,9 @@ export function createDaemonProxy(homeDirOrOptions?: string | DaemonProxyOptions
       let payload: Record<string, unknown>;
       if (rawOp === 'reset-all') {
         payload = { op: 'reset', ...baseFields };
-      } else if (rawOp === 'reset') {
+      } else if (rawOp === 'reset' || rawOp === 'dismiss-incompatible') {
         payload = {
-          op: 'reset',
+          op: rawOp,
           ...(input.keys && input.keys.length > 0 ? { keys: input.keys } : {}),
           ...baseFields,
         };

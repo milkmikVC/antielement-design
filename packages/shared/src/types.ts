@@ -20,6 +20,7 @@ import type {
   TweakLayerState,
   TweakPatchOp,
   TweakSchemaMap,
+  TweakValueBasicKind,
 } from './tweaksState.js';
 
 export type {
@@ -35,6 +36,7 @@ export type {
   TweakLayerState,
   TweakPatchOp,
   TweakSchemaMap,
+  TweakValueBasicKind,
   VendorLibCatalogEntry,
   VendorLibStatus,
   VendorLibTier,
@@ -786,6 +788,7 @@ export interface TweakConflictErrorPayload {
   conflicts: TweakConflictItem[];
   tweakState: ArtifactTweakState;
   updatedAt: string;
+  appliedKeys?: string[];
 }
 
 export interface ProjectSnapshot {

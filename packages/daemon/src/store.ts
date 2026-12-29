@@ -98,6 +98,7 @@ import {
   replaceOrAppendFrameInHtml,
 } from './lockGuard.js';
 import {
+  TweakConflictError,
   applyArtifactEditModePatch,
   readArtifactTweakState,
   reconcileArtifactTweaksOnHtmlWrite,
@@ -1707,16 +1708,32 @@ export async function patchArtifactEditMode(
       throw error;
     }
 
-    const now = new Date().toISOString();
-    const applied = await applyArtifactEditModePatch({
-      projectId,
-      artifactId,
-      html,
-      metaUpdatedAt: meta.updatedAt,
-      rawInput: input,
-      now,
-      homeDir,
-    });
+    const nowMs = Date.now();
+    const prevMs = Date.parse(meta.updatedAt);
+    const now =
+      Number.isFinite(prevMs) && nowMs <= prevMs
+        ? new Date(prevMs + 1).toISOString()
+        : new Date(nowMs).toISOString();
+    let applied: Awaited<ReturnType<typeof applyArtifactEditModePatch>>;
+    try {
+      applied = await applyArtifactEditModePatch({
+        projectId,
+        artifactId,
+        html,
+        metaUpdatedAt: meta.updatedAt,
+        rawInput: input,
+        now,
+        homeDir,
+      });
+    } catch (error) {
+      if (error instanceof TweakConflictError && error.partialHtml !== undefined) {
+        await writeFileAtomic(htmlPath, error.partialHtml);
+        meta.updatedAt = error.updatedAt;
+        manifest.updatedAt = error.updatedAt;
+        await writeManifest(manifest, homeDir);
+      }
+      throw error;
+    }
 
     await writeFileAtomic(htmlPath, applied.html);
     meta.updatedAt = now;

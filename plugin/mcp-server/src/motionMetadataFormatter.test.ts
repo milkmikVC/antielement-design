@@ -169,12 +169,14 @@ describe('motionMetadataFormatter', () => {
 
     const tweakText = formatArtifactTweakStateSection({
       schemaVersion: 1,
-      designDefaults: { duration: 200, radius: 12 },
-      userOverrides: { duration: 240 },
-      effectiveValues: { duration: 240, radius: 12 },
+      designDefaults: { duration: 'slow', radius: 12 },
+      userOverrides: { radius: 18 },
+      incompatibleOverrides: { duration: 460 },
+      effectiveValues: { duration: 'slow', radius: 18 },
       updatedAt: '2026-12-29T01:00:00.000Z',
     });
-    expect(tweakText).toContain('duration: userOverride=240 (designDefault=200)');
+    expect(tweakText).toContain('radius: userOverride=18 (designDefault=12)');
+    expect(tweakText).toContain('duration: previousUserValue=460 -> activeDesignDefault="slow"');
     expect(tweakText).toContain('preserveEditModeTweaks defaults to true');
 
     const vendorText = formatArtifactVendorLibsSection([

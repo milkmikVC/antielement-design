@@ -4639,6 +4639,7 @@ export const App: React.FC = () => {
                       onResetTweaks: tweaksController.resetTweaks,
                       onResolveConflict: tweaksController.resolveConflict,
                       onDismissDeletedConflict: tweaksController.dismissDeletedConflict,
+                      onDismissIncompatibleOverride: tweaksController.dismissIncompatibleOverride,
                       onReplay: () =>
                         sendCanvasCommand({
                           cmd: 'replay-frame',

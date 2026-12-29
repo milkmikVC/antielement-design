@@ -1,5 +1,6 @@
 export type EffectiveTweaks = Record<string, unknown>;
-export type TweakPatchOp = 'set' | 'reset';
+export type TweakPatchOp = 'set' | 'reset' | 'dismiss-incompatible';
+export type TweakValueBasicKind = 'boolean' | 'number' | 'string' | 'array' | 'object' | 'null';
 export type TweakFieldControlKind = 'number' | 'range' | 'boolean' | 'color' | 'select' | 'text';
 
 export interface TweakFieldOption {
@@ -25,6 +26,7 @@ export interface TweakLayerState {
   schemaVersion: 1;
   designDefaults: Record<string, unknown>;
   userOverrides: Record<string, unknown>;
+  incompatibleOverrides?: Record<string, unknown>;
   updatedAt: string;
 }
 
@@ -108,6 +110,23 @@ export function areTweakValuesEqual(a: unknown, b: unknown): boolean {
   return false;
 }
 
+export function getTweakValueKind(val: unknown): TweakValueBasicKind {
+  if (val === null || val === undefined) return 'null';
+  if (typeof val === 'boolean') return 'boolean';
+  if (typeof val === 'number') return 'number';
+  if (typeof val === 'string') return 'string';
+  if (Array.isArray(val)) return 'array';
+  if (typeof val === 'object') return 'object';
+  return 'null';
+}
+
+export function areTweakTypesCompatible(designDefault: unknown, overrideValue: unknown): boolean {
+  if (designDefault === null || designDefault === undefined) {
+    return true;
+  }
+  return getTweakValueKind(designDefault) === getTweakValueKind(overrideValue);
+}
+
 export function computeEffectiveTweaks(
   designDefaults: Record<string, unknown>,
   userOverrides?: Record<string, unknown> | null,
@@ -115,7 +134,11 @@ export function computeEffectiveTweaks(
   const effective = cloneRecord(designDefaults);
   if (isPlainRecord(userOverrides)) {
     for (const [key, value] of Object.entries(userOverrides)) {
-      if (value !== undefined) effective[key] = cloneTweakValue(value);
+      if (value === undefined) continue;
+      if (hasOwn(designDefaults, key) && !areTweakTypesCompatible(designDefaults[key], value)) {
+        continue;
+      }
+      effective[key] = cloneTweakValue(value);
     }
   }
   return effective;
@@ -125,29 +148,53 @@ export function createTweakLayerState(
   designDefaults: Record<string, unknown>,
   userOverrides?: Record<string, unknown> | null,
   now = new Date().toISOString(),
+  incompatibleOverrides?: Record<string, unknown> | null,
 ): TweakLayerState {
   const cleanDefaults = cloneRecord(designDefaults);
   const cleanOverrides: Record<string, unknown> = {};
+  const cleanIncompatible: Record<string, unknown> = {};
+  if (isPlainRecord(incompatibleOverrides)) {
+    for (const [key, value] of Object.entries(incompatibleOverrides)) {
+      if (value === undefined || !hasOwn(cleanDefaults, key)) continue;
+      if (!areTweakTypesCompatible(cleanDefaults[key], value)) {
+        cleanIncompatible[key] = cloneTweakValue(value);
+      }
+    }
+  }
   if (isPlainRecord(userOverrides)) {
     for (const [key, value] of Object.entries(userOverrides)) {
       if (value === undefined) continue;
+      if (hasOwn(cleanDefaults, key) && !areTweakTypesCompatible(cleanDefaults[key], value)) {
+        cleanIncompatible[key] = cloneTweakValue(value);
+        continue;
+      }
       if (hasOwn(cleanDefaults, key) && areTweakValuesEqual(cleanDefaults[key], value)) continue;
+      delete cleanIncompatible[key];
       cleanOverrides[key] = cloneTweakValue(value);
     }
   }
-  return { schemaVersion: 1, designDefaults: cleanDefaults, userOverrides: cleanOverrides, updatedAt: now };
+  return {
+    schemaVersion: 1,
+    designDefaults: cleanDefaults,
+    userOverrides: cleanOverrides,
+    ...(Object.keys(cleanIncompatible).length > 0
+      ? { incompatibleOverrides: cleanIncompatible }
+      : {}),
+    updatedAt: now,
+  };
 }
 
 export function toArtifactTweakState(state: TweakLayerState, schema?: TweakSchemaMap): ArtifactTweakState {
-  const designDefaults = cloneRecord(state.designDefaults);
-  const userOverrides = cloneRecord(state.userOverrides);
+  const normalized = createTweakLayerState(
+    state.designDefaults,
+    state.userOverrides,
+    state.updatedAt,
+    state.incompatibleOverrides,
+  );
   return {
-    schemaVersion: 1,
-    designDefaults,
-    userOverrides,
-    effectiveValues: computeEffectiveTweaks(designDefaults, userOverrides),
+    ...normalized,
+    effectiveValues: computeEffectiveTweaks(normalized.designDefaults, normalized.userOverrides),
     ...(schema ? { schema } : {}),
-    updatedAt: state.updatedAt,
   };
 }
 
@@ -158,9 +205,11 @@ export function applyUserTweakSet(
 ): TweakLayerState {
   const designDefaults = cloneRecord(state.designDefaults);
   const userOverrides = cloneRecord(state.userOverrides);
+  const incompatibleOverrides = cloneRecord(state.incompatibleOverrides);
   if (isPlainRecord(edits)) {
     for (const [key, value] of Object.entries(edits)) {
       if (value === undefined) continue;
+      delete incompatibleOverrides[key];
       if (hasOwn(designDefaults, key) && areTweakValuesEqual(designDefaults[key], value)) {
         delete userOverrides[key];
       } else {
@@ -168,7 +217,7 @@ export function applyUserTweakSet(
       }
     }
   }
-  return { schemaVersion: 1, designDefaults, userOverrides, updatedAt: now };
+  return createTweakLayerState(designDefaults, userOverrides, now, incompatibleOverrides);
 }
 
 export function applyUserTweakReset(
@@ -177,11 +226,31 @@ export function applyUserTweakReset(
   now = new Date().toISOString(),
 ): TweakLayerState {
   const designDefaults = cloneRecord(state.designDefaults);
-  const userOverrides = !keys || keys.length === 0 ? {} : cloneRecord(state.userOverrides);
-  if (keys && keys.length > 0) {
-    for (const key of keys) delete userOverrides[key];
+  const isAll = !keys || keys.length === 0;
+  const userOverrides = isAll ? {} : cloneRecord(state.userOverrides);
+  const incompatibleOverrides = isAll ? {} : cloneRecord(state.incompatibleOverrides);
+  if (!isAll) {
+    for (const key of keys) {
+      delete userOverrides[key];
+      delete incompatibleOverrides[key];
+    }
   }
-  return { schemaVersion: 1, designDefaults, userOverrides, updatedAt: now };
+  return createTweakLayerState(designDefaults, userOverrides, now, incompatibleOverrides);
+}
+
+export function applyUserTweakDismissIncompatible(
+  state: TweakLayerState,
+  keys?: readonly string[],
+  now = new Date().toISOString(),
+): TweakLayerState {
+  const designDefaults = cloneRecord(state.designDefaults);
+  const userOverrides = cloneRecord(state.userOverrides);
+  const isAll = !keys || keys.length === 0;
+  const incompatibleOverrides = isAll ? {} : cloneRecord(state.incompatibleOverrides);
+  if (!isAll) {
+    for (const key of keys) delete incompatibleOverrides[key];
+  }
+  return createTweakLayerState(designDefaults, userOverrides, now, incompatibleOverrides);
 }
 
 export function reconcileAgentTweakUpdate(
@@ -208,6 +277,7 @@ export function reconcileAgentTweakUpdate(
 
   const prevDesign = prevState ? cloneRecord(prevState.designDefaults) : cloneRecord(prevEffectiveInHtml);
   const prevOverrides = prevState ? cloneRecord(prevState.userOverrides) : {};
+  const prevIncompatible = prevState ? cloneRecord(prevState.incompatibleOverrides) : {};
   const prevEffective = isPlainRecord(prevEffectiveInHtml)
     ? cloneRecord(prevEffectiveInHtml)
     : computeEffectiveTweaks(prevDesign, prevOverrides);
@@ -215,11 +285,13 @@ export function reconcileAgentTweakUpdate(
   const survivingSource = isPlainRecord(incomingHtmlEditMode) ? incomingHtmlEditMode : explicitDesignDefaults!;
   const nextDesignDefaults: Record<string, unknown> = {};
   const nextUserOverrides: Record<string, unknown> = {};
+  const nextIncompatibleOverrides: Record<string, unknown> = {};
 
   for (const [key, rawIncoming] of Object.entries(survivingSource)) {
     if (rawIncoming === undefined) continue;
     const hasExplicit = isPlainRecord(explicitDesignDefaults) && hasOwn(explicitDesignDefaults, key);
     const hadOverride = hasOwn(prevOverrides, key);
+    const hadIncompatible = hasOwn(prevIncompatible, key);
     const hadPrevDesign = hasOwn(prevDesign, key);
     const hadPrevEffective = hasOwn(prevEffective, key);
 
@@ -231,18 +303,26 @@ export function reconcileAgentTweakUpdate(
       nextDesignDefaults[key] = cloneTweakValue(rawIncoming);
     }
 
-    if (preserveUserTweaks && hadOverride && !areTweakValuesEqual(prevOverrides[key], nextDesignDefaults[key])) {
-      nextUserOverrides[key] = cloneTweakValue(prevOverrides[key]);
+    if (preserveUserTweaks && hadOverride) {
+      if (!areTweakTypesCompatible(nextDesignDefaults[key], prevOverrides[key])) {
+        nextIncompatibleOverrides[key] = cloneTweakValue(prevOverrides[key]);
+      } else if (!areTweakValuesEqual(prevOverrides[key], nextDesignDefaults[key])) {
+        nextUserOverrides[key] = cloneTweakValue(prevOverrides[key]);
+      }
+    } else if (preserveUserTweaks && hadIncompatible) {
+      if (!areTweakTypesCompatible(nextDesignDefaults[key], prevIncompatible[key])) {
+        nextIncompatibleOverrides[key] = cloneTweakValue(prevIncompatible[key]);
+      }
     }
   }
 
-  const state: TweakLayerState = {
-    schemaVersion: 1,
-    designDefaults: nextDesignDefaults,
-    userOverrides: nextUserOverrides,
-    updatedAt: now,
-  };
-  return { state, effectiveValues: computeEffectiveTweaks(nextDesignDefaults, nextUserOverrides) };
+  const state = createTweakLayerState(
+    nextDesignDefaults,
+    nextUserOverrides,
+    now,
+    nextIncompatibleOverrides,
+  );
+  return { state, effectiveValues: computeEffectiveTweaks(state.designDefaults, state.userOverrides) };
 }
 
 export function evaluateTweakPatchConflict(
@@ -257,6 +337,10 @@ export function evaluateTweakPatchConflict(
     edits,
     keys,
   } = input;
+
+  if (op === 'dismiss-incompatible') {
+    return { canAutoMerge: true, conflicts: [] };
+  }
 
   if (!baseState && (!baseUpdatedAt || baseUpdatedAt === currentUpdatedAt)) {
     return { canAutoMerge: true, conflicts: [] };

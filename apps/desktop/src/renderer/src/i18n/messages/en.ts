@@ -860,6 +860,10 @@ export const enMessages = {
     'Removed in the latest design update (your value was {value}).',
   'tweaks.dismissConflict': 'Dismiss',
   'tweaks.dismissConflictAria': 'Dismiss notice for {key}',
+  'tweaks.incompatibleTypeTitle': 'Parameter type changed',
+  'tweaks.incompatibleTypeDesc':
+    'New default ({defaultValue}) is active because your previous value ({previousValue}) has a different type.',
+  'tweaks.dismissIncompatibleAria': 'Dismiss type-change notice for {key}',
   'tweaks.savingChanges': 'Saving tweaks...',
   'tweaks.failedToSave': 'Failed to save tweaks',
   'tweaks.savedToArtifact': 'Saved to tweaks & HTML',

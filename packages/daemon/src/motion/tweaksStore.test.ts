@@ -370,4 +370,164 @@ describe('tweaksStore 3-layer persistence & 409 conflict checks', () => {
       fs.access(getArtifactVendorDir('proj-typed', 'brand-palette', homeDir)),
     ).rejects.toThrow();
   });
+
+  it('partially persists non-conflicting fields (radius=18) on 409 mixed-field conflicts without resurrecting deleted keys', async () => {
+    const homeDir = await makeTempHome();
+    await createProject({ id: 'proj-mixed', name: 'Mixed Conflict Project' }, homeDir);
+
+    await upsertArtifact(
+      'proj-mixed',
+      'hero-card',
+      { html: buildDesignHtml({ duration: 160, radius: 8, obsolete: 'v1' }) },
+      homeDir,
+    );
+
+    const t0Snap = await getArtifact('proj-mixed', 'hero-card', homeDir);
+
+    // Agent concurrently updates duration -> 360, keeps radius -> 8, and deletes obsolete
+    await new Promise((r) => setTimeout(r, 5));
+    await upsertArtifact(
+      'proj-mixed',
+      'hero-card',
+      { html: buildDesignHtml({ duration: 360, radius: 8 }) },
+      homeDir,
+    );
+
+    // User submits mixed batch { duration: 240, radius: 18, obsolete: 'v2' } against T0 snapshot
+    let caught: unknown;
+    try {
+      await patchArtifactEditMode(
+        'proj-mixed',
+        'hero-card',
+        {
+          op: 'set',
+          edits: { duration: 240, radius: 18, obsolete: 'v2' },
+          baseUpdatedAt: t0Snap.meta.updatedAt,
+          baseDesignDefaults: t0Snap.tweakState!.designDefaults,
+          baseUserOverrides: t0Snap.tweakState!.userOverrides,
+        },
+        homeDir,
+      );
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(TweakConflictError);
+    const conflictErr = caught as TweakConflictError;
+    expect(conflictErr.appliedKeys).toEqual(['radius']);
+    expect(conflictErr.tweakState).toMatchObject({
+      designDefaults: { duration: 360, radius: 8 },
+      userOverrides: { radius: 18 },
+      effectiveValues: { duration: 360, radius: 18 },
+    });
+    expect(conflictErr.conflicts).toEqual([
+      {
+        key: 'duration',
+        localValue: 240,
+        remoteEffectiveValue: 360,
+        remoteDesignDefault: 360,
+        deleted: false,
+      },
+      {
+        key: 'obsolete',
+        localValue: 'v2',
+        remoteEffectiveValue: undefined,
+        remoteDesignDefault: undefined,
+        deleted: true,
+      },
+    ]);
+
+    // Case A (accept-remote): disk tweaks.json, index.html, and reopened getArtifact ALREADY preserve radius: 18 and duration: 360 (zero obsolete)!
+    const htmlAfter409 = await fs.readFile(
+      getArtifactHtmlPath('proj-mixed', 'hero-card', homeDir),
+      'utf8',
+    );
+    expect(extractEditModeDefaults(htmlAfter409)).toEqual({ duration: 360, radius: 18 });
+    const reopenedAcceptRemote = await getArtifact('proj-mixed', 'hero-card', homeDir);
+    expect(reopenedAcceptRemote.tweakState).toMatchObject({
+      designDefaults: { duration: 360, radius: 8 },
+      userOverrides: { radius: 18 },
+      effectiveValues: { duration: 360, radius: 18 },
+    });
+
+    // Case B (keep-local): resolving duration -> 240 against the 409 snapshot preserves BOTH duration: 240 AND radius: 18!
+    const keptLocal = await patchArtifactEditMode(
+      'proj-mixed',
+      'hero-card',
+      {
+        op: 'set',
+        edits: { duration: 240 },
+        baseUpdatedAt: conflictErr.updatedAt,
+        baseDesignDefaults: conflictErr.tweakState.designDefaults,
+        baseUserOverrides: conflictErr.tweakState.userOverrides,
+      },
+      homeDir,
+    );
+    expect(keptLocal.tweakState).toMatchObject({
+      designDefaults: { duration: 360, radius: 8 },
+      userOverrides: { radius: 18, duration: 240 },
+      effectiveValues: { duration: 240, radius: 18 },
+    });
+
+    const reopenedKeepLocal = await getArtifact('proj-mixed', 'hero-card', homeDir);
+    expect(reopenedKeepLocal.tweakState).toMatchObject({
+      designDefaults: { duration: 360, radius: 8 },
+      userOverrides: { radius: 18, duration: 240 },
+      effectiveValues: { duration: 240, radius: 18 },
+    });
+  });
+
+  it('adopts new designDefaults when basic parameter types change (460 -> "slow") and persists incompatibleOverrides', async () => {
+    const homeDir = await makeTempHome();
+    await createProject({ id: 'proj-typechange', name: 'Type Change Project' }, homeDir);
+
+    await upsertArtifact(
+      'proj-typechange',
+      'speed-card',
+      { html: buildDesignHtml({ duration: 160, radius: 8 }) },
+      homeDir,
+    );
+    await patchArtifactEditMode(
+      'proj-typechange',
+      'speed-card',
+      { op: 'set', edits: { duration: 460 } },
+      homeDir,
+    );
+
+    // Agent changes duration from number to string preset "slow"
+    const updated = await upsertArtifact(
+      'proj-typechange',
+      'speed-card',
+      { html: buildDesignHtml({ duration: 'slow', radius: 8 }) },
+      homeDir,
+    );
+    expect(updated.tweakState).toMatchObject({
+      designDefaults: { duration: 'slow', radius: 8 },
+      userOverrides: {},
+      incompatibleOverrides: { duration: 460 },
+      effectiveValues: { duration: 'slow', radius: 8 },
+    });
+
+    const htmlOnDisk = await fs.readFile(
+      getArtifactHtmlPath('proj-typechange', 'speed-card', homeDir),
+      'utf8',
+    );
+    expect(extractEditModeDefaults(htmlOnDisk)).toEqual({ duration: 'slow', radius: 8 });
+
+    const reopened = await getArtifact('proj-typechange', 'speed-card', homeDir);
+    expect(reopened.tweakState?.incompatibleOverrides).toEqual({ duration: 460 });
+    expect(reopened.tweakState?.effectiveValues).toEqual({ duration: 'slow', radius: 8 });
+
+    // One-click dismiss clears incompatibleOverrides on disk
+    const dismissed = await patchArtifactEditMode(
+      'proj-typechange',
+      'speed-card',
+      { op: 'dismiss-incompatible', keys: ['duration'] },
+      homeDir,
+    );
+    expect(dismissed.tweakState.incompatibleOverrides).toBeUndefined();
+
+    const reopenedAfterDismiss = await getArtifact('proj-typechange', 'speed-card', homeDir);
+    expect(reopenedAfterDismiss.tweakState?.incompatibleOverrides).toBeUndefined();
+  });
 });

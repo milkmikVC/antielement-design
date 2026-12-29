@@ -1,8 +1,10 @@
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  applyUserTweakDismissIncompatible,
   applyUserTweakReset,
   applyUserTweakSet,
+  areTweakTypesCompatible,
   areTweakValuesEqual,
   computeEffectiveTweaks,
   createTweakLayerState,
@@ -10,6 +12,7 @@ import {
   extractEditModeDefaults,
   getArtifactTweaksPath,
   getArtifactVendorDir,
+  getTweakValueKind,
   getVendorLibCacheDir,
   reconcileAgentTweakUpdate,
   replaceEditModeDefaults,
@@ -273,5 +276,99 @@ describe('3-layer Tweaks state model & conflict evaluation', () => {
     );
     expect(() => getVendorLibCacheDir('../evil', '1.0.0', home)).toThrow();
     expect(() => getVendorLibCacheDir('three', '../1.0.0', home)).toThrow();
+  });
+
+  it('guards against basic type changes (460 -> "slow", true -> "auto", [1,2] -> 10) while retaining incompatibleOverrides until dismissed/edited/reset', () => {
+    expect(getTweakValueKind(460)).toBe('number');
+    expect(getTweakValueKind('slow')).toBe('string');
+    expect(getTweakValueKind(true)).toBe('boolean');
+    expect(getTweakValueKind([1, 2])).toBe('array');
+    expect(getTweakValueKind({ a: 1 })).toBe('object');
+    expect(getTweakValueKind(null)).toBe('null');
+
+    expect(areTweakTypesCompatible(160, 460)).toBe(true);
+    expect(areTweakTypesCompatible('slow', 460)).toBe(false);
+    expect(areTweakTypesCompatible('auto', true)).toBe(false);
+    expect(areTweakTypesCompatible(10, [1, 2])).toBe(false);
+    expect(areTweakTypesCompatible([1], { a: 1 })).toBe(false);
+    expect(areTweakTypesCompatible(null, 460)).toBe(true);
+
+    // T1: User overrides duration = 460 (number), autoPlay = true (boolean), stops = [1, 2] (array), radius = 18 (number)
+    const t1 = createTweakLayerState(
+      { duration: 160, autoPlay: false, stops: [0, 1], radius: 8 },
+      { duration: 460, autoPlay: true, stops: [1, 2], radius: 18 },
+      '2026-12-29T14:00:00.000Z',
+    );
+
+    // T2: Agent changes duration -> "slow", autoPlay -> "auto", stops -> 10, keeps radius -> 12
+    const t2 = reconcileAgentTweakUpdate({
+      prevState: t1,
+      prevEffectiveInHtml: computeEffectiveTweaks(t1.designDefaults, t1.userOverrides),
+      incomingHtmlEditMode: { duration: 'slow', autoPlay: 'auto', stops: 10, radius: 12 },
+      preserveUserTweaks: true,
+      now: '2026-12-29T14:01:00.000Z',
+    });
+
+    // Incompatible overrides do NOT pollute effectiveValues; compatible radius: 18 survives!
+    expect(t2.effectiveValues).toEqual({
+      duration: 'slow',
+      autoPlay: 'auto',
+      stops: 10,
+      radius: 18,
+    });
+    expect(t2.state.userOverrides).toEqual({ radius: 18 });
+    expect(t2.state.incompatibleOverrides).toEqual({
+      duration: 460,
+      autoPlay: true,
+      stops: [1, 2],
+    });
+
+    // T3: Follow-up Agent update ("slow" -> "medium") preserves un-dismissed incompatibleOverrides.duration
+    const t3 = reconcileAgentTweakUpdate({
+      prevState: t2.state,
+      prevEffectiveInHtml: t2.effectiveValues,
+      incomingHtmlEditMode: { duration: 'medium', autoPlay: 'auto', stops: 10, radius: 12 },
+      preserveUserTweaks: true,
+      now: '2026-12-29T14:02:00.000Z',
+    });
+    expect(t3.effectiveValues).toEqual({
+      duration: 'medium',
+      autoPlay: 'auto',
+      stops: 10,
+      radius: 18,
+    });
+    expect(t3.state.incompatibleOverrides).toEqual({
+      duration: 460,
+      autoPlay: true,
+      stops: [1, 2],
+    });
+
+    // Dismissing duration clears only incompatibleOverrides.duration (preserving userOverrides.radius)
+    const afterDismiss = applyUserTweakDismissIncompatible(
+      t3.state,
+      ['duration'],
+      '2026-12-29T14:03:00.000Z',
+    );
+    expect(afterDismiss.incompatibleOverrides).toEqual({ autoPlay: true, stops: [1, 2] });
+    expect(afterDismiss.userOverrides).toEqual({ radius: 18 });
+
+    // Editing autoPlay to "manual" sets userOverrides.autoPlay and clears incompatibleOverrides.autoPlay
+    const afterEdit = applyUserTweakSet(
+      afterDismiss,
+      { autoPlay: 'manual' },
+      '2026-12-29T14:04:00.000Z',
+    );
+    expect(afterEdit.userOverrides).toEqual({ radius: 18, autoPlay: 'manual' });
+    expect(afterEdit.incompatibleOverrides).toEqual({ stops: [1, 2] });
+
+    // Resetting stops clears incompatibleOverrides.stops cleanly (omitting empty incompatibleOverrides)
+    const afterReset = applyUserTweakReset(afterEdit, ['stops'], '2026-12-29T14:05:00.000Z');
+    expect(afterReset.incompatibleOverrides).toBeUndefined();
+    expect(toArtifactTweakState(afterReset).effectiveValues).toEqual({
+      duration: 'medium',
+      autoPlay: 'manual',
+      stops: 10,
+      radius: 18,
+    });
   });
 });

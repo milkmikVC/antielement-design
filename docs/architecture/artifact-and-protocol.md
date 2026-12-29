@@ -92,8 +92,8 @@
 ### 2.1 三层 Tweaks 参数真值（`designDefaults` + `userOverrides` → `effectiveValues`）与三路冲突裁决
 
 1. **源码内嵌生效值与旁路分层文件协同**：
-   - `artifacts/<id>/tweaks.json` 记录分层真值：`{ schemaVersion: 1, designDefaults, userOverrides, updatedAt }`（无此文件的旧稿首次读取时将 HTML 内 `EDITMODE` 对象作为初始 `designDefaults`，`userOverrides = {}`）。
-   - `artifacts/<id>/index.html` 中的可控参数块始终同步写入 **`effectiveValues = computeEffectiveTweaks(designDefaults, userOverrides)`**，确保脱离 vibit 直接双击打开 `index.html` 无需读取 `tweaks.json` 即可按最终生效值运行：
+   - `artifacts/<id>/tweaks.json` 记录分层真值：`{ schemaVersion: 1, designDefaults, userOverrides, incompatibleOverrides?, updatedAt }`（无此文件的旧稿首次读取时将 HTML 内 `EDITMODE` 对象作为初始 `designDefaults`，`userOverrides = {}`）。
+   - `artifacts/<id>/index.html` 中的可控参数块始终同步写入 **`effectiveValues = computeEffectiveTweaks(designDefaults, userOverrides)`**（仅在 `areTweakTypesCompatible(designDefaults[k], userOverrides[k])` 基本类型一致时应用覆盖值），确保脱离 vibit 直接双击打开 `index.html` 无需读取 `tweaks.json` 即可按最终生效值安全运行：
 
 ```html
 <script>
@@ -110,10 +110,12 @@
    - **Agent 更新设计（`upsert_artifact`，默认 `preserveEditModeTweaks: true`）**：
      - 新 `EDITMODE` 中已删除的键从 `designDefaults` 与 `userOverrides` 同步清理；
      - 无 `userOverrides` 的键直接跟随新稿更新 `designDefaults` 与 `effectiveValues`；
-     - 存在 `userOverrides` 的键：若 Agent 仅原样带回此前读到的 `prevEffectiveInHtml[k]` 且未传 `explicitDesignDefaults`，保持原 `designDefaults[k]` 与 `userOverrides[k]` 不变；若 Agent 写入了不同于 `prevEffectiveInHtml[k]` 的新默认设计值（或通过 `explicitDesignDefaults` 显式传入），则更新底层 `designDefaults[k]`（如 `160ms → 200ms`）并继续保留 `userOverrides[k]`（`240ms`）；仅当用户显式要求重置且传入 `preserveEditModeTweaks: false` 时清空 `userOverrides`。
-   - **单键或全局恢复默认（`PATCH .../editmode` `{ op: 'reset', keys?: string[] }`，MCP 亦支持 `op: 'reset-all'`）**：从 `userOverrides` 移除指定键（或全部键），HTML `effectiveValues` 精确回退至最新 `designDefaults`（`200ms`）。
-3. **字段级三路并发冲突保护（`409 TWEAK_CONFLICT`）**：
-   - `PATCH .../editmode` 可携带 `{ baseUpdatedAt, baseDesignDefaults, baseUserOverrides }`。当磁盘 `updatedAt` 已变化时执行 `evaluateTweakPatchConflict`：修改不同且存续的参数自动合并；同一参数被并发修改或目标参数已被新设计删除时返回 HTTP `409` `{ code: 'TWEAK_CONFLICT', conflicts: [{ key, localValue, remoteEffectiveValue, remoteDesignDefault, deleted }], tweakState, updatedAt }`，由右侧 `TweaksPanel` 显式提示「保留我的值 / 采用最新值」或清理已删除参数。
+     - 存在 `userOverrides` 的键：若 Agent 仅原样带回此前读到的 `prevEffectiveInHtml[k]` 且未传 `explicitDesignDefaults`，保持原 `designDefaults[k]` 与 `userOverrides[k]` 不变；若 Agent 写入了不同于 `prevEffectiveInHtml[k]` 的新默认设计值（或通过 `explicitDesignDefaults` 显式传入），当新旧值基本类型兼容（`number` / `string` / `boolean` / `array` / `object`）时更新底层 `designDefaults[k]`（如 `160ms → 200ms`）并保留 `userOverrides[k]`（`240ms`），当同名参数基本类型改变（如 `460` → `"slow"`）时采用新默认设计值（使 `effectiveValues[k]` 与 HTML 保持类型安全）并将旧覆盖值暂存于 `incompatibleOverrides[k]` 供面板提示复核；仅当用户显式要求重置且传入 `preserveEditModeTweaks: false` 时清空 `userOverrides` 与 `incompatibleOverrides`。
+   - **单键、全局恢复默认或关闭类型变更提示（`PATCH .../editmode` `{ op: 'reset' | 'dismiss-incompatible', keys?: string[] }`，MCP 亦支持 `op: 'reset-all'`）**：`reset` 从 `userOverrides`（及 `incompatibleOverrides`）移除指定键或全部键，HTML `effectiveValues` 精确回退至最新 `designDefaults`；`dismiss-incompatible` 单独清理已复核的 `incompatibleOverrides` 提示而不影响其余有效 `userOverrides`。
+3. **字段级三路并发冲突保护与未冲突字段即时落盘（`409 TWEAK_CONFLICT`）**：
+   - `PATCH .../editmode` 可携带 `{ baseUpdatedAt, baseDesignDefaults, baseUserOverrides }`。当磁盘状态自客户端基线后发生变化时执行 `evaluateTweakPatchConflict`：
+     - 修改不同且存续的参数直接返回 `200` 自动合并；
+     - 同批请求若同时包含未冲突存续参数与冲突/已删除参数，服务端先将**未冲突且仍存在于 `designDefaults` 的安全子集立即持久化**至 `tweaks.json`、`index.html` 与 `manifest`（绝不复活已删除字段，并广播携带 `mutationId` 的 `artifact.updated`），再仅针对冲突/已删除参数返回 HTTP `409` `{ code: 'TWEAK_CONFLICT', conflicts: [{ key, localValue, remoteEffectiveValue, remoteDesignDefault, deleted }], tweakState, updatedAt, appliedKeys? }`；客户端同步保留在途连续拖动编辑并仅由右侧 `TweaksPanel` 针对冲突字段提示「保留我的值 / 采用最新值」或清理已删除参数，确保任一选择下同批未冲突修改均完整保留。
 
 ### 2.2 宿主与画板 `iframe` 通信消息
 

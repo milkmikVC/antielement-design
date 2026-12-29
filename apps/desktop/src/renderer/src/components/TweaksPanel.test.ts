@@ -321,6 +321,33 @@ describe('TweaksPanel 3-layer UX & 409 TWEAK_CONFLICT rendering', () => {
     expect(zhHtml).toContain('知道了');
     expect(formatTweakDisplayValue(240, 'ms')).toBe('240ms');
   });
+
+  it('renders compact non-blocking incompatibleOverrides review hint in both locales when basic type changes (460 -> "slow")', () => {
+    const typeChangedState = toArtifactTweakState(
+      createTweakLayerState(
+        { enterDuration: 'slow', cardRadius: 12 },
+        {},
+        '2026-12-29T13:00:00.000Z',
+        { enterDuration: 460 },
+      ),
+    );
+
+    const enHtml = renderWithLocale(
+      React.createElement(TweaksPanel, makePanelProps({ tweakState: typeChangedState })),
+      'en',
+    );
+    expect(enHtml).toContain('data-testid="tweak-incompatible-hint-enterDuration"');
+    expect(enHtml).toContain('Parameter type changed');
+    expect(enHtml).toContain('New default (slow) is active because your previous value (460) has a different type.');
+    expect(enHtml).toContain('value="slow"');
+
+    const zhHtml = renderWithLocale(
+      React.createElement(TweaksPanel, makePanelProps({ tweakState: typeChangedState })),
+      'zh-CN',
+    );
+    expect(zhHtml).toContain('参数类型已变更');
+    expect(zhHtml).toContain('新默认值（slow）已生效，原微调值（460）类型不兼容。');
+  });
 });
 
 describe('daemonClient.patchArtifactEditMode 3-layer & 409 TWEAK_CONFLICT protocol', () => {

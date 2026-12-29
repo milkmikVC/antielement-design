@@ -106,6 +106,10 @@ export function sanitizeTweakState(raw: unknown): ArtifactTweakState | null | un
   }
   const designDefaults = isPlainRecord(raw.designDefaults) ? { ...raw.designDefaults } : {};
   const userOverrides = isPlainRecord(raw.userOverrides) ? { ...raw.userOverrides } : {};
+  const incompatibleOverrides =
+    isPlainRecord(raw.incompatibleOverrides) && Object.keys(raw.incompatibleOverrides).length > 0
+      ? { ...raw.incompatibleOverrides }
+      : undefined;
   const effectiveValues = isPlainRecord(raw.effectiveValues)
     ? { ...raw.effectiveValues }
     : computeEffectiveTweaks(designDefaults, userOverrides);
@@ -116,6 +120,7 @@ export function sanitizeTweakState(raw: unknown): ArtifactTweakState | null | un
     schemaVersion: 1,
     designDefaults,
     userOverrides,
+    ...(incompatibleOverrides ? { incompatibleOverrides } : {}),
     effectiveValues,
     ...(schema ? { schema } : {}),
     updatedAt,
@@ -190,7 +195,8 @@ export function formatArtifactTweakStateSection(tweakState?: ArtifactTweakState 
   }
   const defaultKeys = Object.keys(tweakState.designDefaults);
   const overrideEntries = Object.entries(tweakState.userOverrides);
-  if (defaultKeys.length === 0 && overrideEntries.length === 0) {
+  const incompatibleEntries = Object.entries(tweakState.incompatibleOverrides ?? {});
+  if (defaultKeys.length === 0 && overrideEntries.length === 0 && incompatibleEntries.length === 0) {
     return '';
   }
   const overrideSummary =
@@ -202,10 +208,20 @@ export function formatArtifactTweakStateSection(tweakState?: ArtifactTweakState 
           )
           .join('\n')
       : '- (none — all parameters currently match designDefaults)';
+  const incompatibleSummary =
+    incompatibleEntries.length > 0
+      ? `\nincompatibleOverrides (previous user values bypassed due to basic type change; new designDefaults are active):\n` +
+        incompatibleEntries
+          .map(
+            ([k, v]) =>
+              `- ${k}: previousUserValue=${JSON.stringify(v)} -> activeDesignDefault=${JSON.stringify(tweakState.designDefaults[k])}`,
+          )
+          .join('\n')
+      : '';
   return (
     `\n\n[3-LAYER EDITMODE TWEAKS — ${defaultKeys.length} param(s), ${overrideEntries.length} user override(s)]\n` +
     `designDefaults: ${JSON.stringify(tweakState.designDefaults)}\n` +
-    `userOverrides:\n${overrideSummary}\n` +
+    `userOverrides:\n${overrideSummary}${incompatibleSummary}\n` +
     `effectiveValues (in HTML /*EDITMODE-BEGIN*/): ${JSON.stringify(tweakState.effectiveValues)}\n` +
     `(Preserve userOverrides across iterations: preserveEditModeTweaks defaults to true on upsert_artifact. Update untouched design defaults freely; pass explicitDesignDefaults when changing a default beneath an active userOverride, and set preserveEditModeTweaks: false ONLY when the user explicitly asks to reset their manual Tweaks.)`
   );

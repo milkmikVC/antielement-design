@@ -847,6 +847,10 @@ export const zhCNMessages: DesktopMessages = {
   'tweaks.conflictDeletedDesc': '该参数已在最新设计中移除（原本地值为 {value}）。',
   'tweaks.dismissConflict': '知道了',
   'tweaks.dismissConflictAria': '关闭 {key} 的移除提示',
+  'tweaks.incompatibleTypeTitle': '参数类型已变更',
+  'tweaks.incompatibleTypeDesc':
+    '新默认值（{defaultValue}）已生效，原微调值（{previousValue}）类型不兼容。',
+  'tweaks.dismissIncompatibleAria': '关闭 {key} 的类型变更提示',
   'tweaks.savingChanges': '正在保存参数...',
   'tweaks.failedToSave': '参数保存失败',
   'tweaks.savedToArtifact': '已同步保存至设计稿',

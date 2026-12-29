@@ -7,6 +7,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { startDaemon, type DaemonInstance } from '@antielement/daemon';
 import {
+  extractEditModeDefaults,
   getArtifactHtmlPath,
   getArtifactTweaksPath,
   getArtifactVendorDir,
@@ -14,6 +15,7 @@ import {
 import { buildStaticMotionSettleScript } from './main/staticMotionSettle';
 import { DaemonTweakConflictError, createDaemonClient } from './renderer/src/api/daemonClient';
 import { buildFullWindowHtml, buildThumbnailHtml } from './renderer/src/lib/singleCanvasRuntime';
+import { createArtifactTweaksSession } from './renderer/src/lib/useArtifactTweaksController';
 import {
   inlineVendorScriptsForStandaloneHtml,
   invalidateVendorScriptCache,
@@ -456,4 +458,142 @@ describe('Section 5 Motion Architecture End-to-End Verification', () => {
     },
     25_000,
   );
+
+  it('preserves unconflicted tweaks across real Daemon HTTP 409 (accept-remote & keep-local) and guards basic type changes (460 -> "slow")', async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ae-motion-conflict-e2e-'));
+    tempDirs.push(homeDir);
+    const daemon = await startDaemon({ homeDir, port: 0 });
+    daemons.push(daemon);
+    const client = createDaemonClient(daemon.info);
+    await client.createProject({ id: 'tweaks-e2e', name: 'Tweaks Conflict & Type E2E' });
+
+    const makeHtml = (defaults: Record<string, unknown>) =>
+      `<!doctype html><html><body><section data-ae-frame="main"><p>Card</p></section><script>const T = /*EDITMODE-BEGIN*/${JSON.stringify(defaults)}/*EDITMODE-END*/;</script></body></html>`;
+
+    for (const choice of ['accept-remote', 'keep-local'] as const) {
+      const artifactId = `card-${choice}`;
+      await client.upsertArtifact('tweaks-e2e', artifactId, {
+        title: artifactId,
+        html: makeHtml({ duration: 160, radius: 8, obsolete: 1 }),
+      });
+
+      const initial = await client.getArtifact('tweaks-e2e', artifactId);
+      const liveCalls: Array<Record<string, unknown>> = [];
+      const session = createArtifactTweaksSession({
+        getClient: () => client,
+        beginSelfMutation: () => `mut-${choice}`,
+        onApplyLiveTweaks: (edits) => liveCalls.push(edits),
+        debounceMs: 5,
+      });
+
+      session.syncContext({
+        projectId: 'tweaks-e2e',
+        artifactId,
+        artifactDetail: initial,
+        artifactLocked: false,
+      });
+
+      // Agent concurrently updates duration -> 360, keeps radius -> 8, deletes obsolete
+      await client.upsertArtifact('tweaks-e2e', artifactId, {
+        title: artifactId,
+        html: makeHtml({ duration: 360, radius: 8 }),
+      });
+
+      // User edits duration -> 240, radius -> 18, obsolete -> 2 in same debounced batch
+      session.setTweaks({ duration: 240 });
+      session.setTweaks({ radius: 18, obsolete: 2 });
+      await session.flushPendingTweaks();
+
+      expect(session.tweakConflicts.map((c) => c.key).sort()).toEqual(['duration', 'obsolete']);
+      expect(session.tweakState?.effectiveValues).toEqual({ duration: 360, radius: 18 });
+
+      session.dismissDeletedConflict('obsolete');
+      session.resolveConflict('duration', choice);
+      await session.flushPendingTweaks();
+
+      const expectedDuration = choice === 'accept-remote' ? 360 : 240;
+      const expectedOverrides =
+        choice === 'accept-remote' ? { radius: 18 } : { radius: 18, duration: 240 };
+
+      expect(session.tweakState?.effectiveValues).toEqual({
+        duration: expectedDuration,
+        radius: 18,
+      });
+      expect(liveCalls[liveCalls.length - 1]).toEqual({
+        duration: expectedDuration,
+        radius: 18,
+      });
+
+      const diskHtml = await fs.readFile(
+        getArtifactHtmlPath('tweaks-e2e', artifactId, homeDir),
+        'utf8',
+      );
+      expect(extractEditModeDefaults(diskHtml)).toEqual({
+        duration: expectedDuration,
+        radius: 18,
+      });
+
+      const diskTweaks = JSON.parse(
+        await fs.readFile(getArtifactTweaksPath('tweaks-e2e', artifactId, homeDir), 'utf8'),
+      );
+      expect(diskTweaks.designDefaults).toEqual({ duration: 360, radius: 8 });
+      expect(diskTweaks.userOverrides).toEqual(expectedOverrides);
+
+      const reopened = await client.getArtifact('tweaks-e2e', artifactId);
+      expect(reopened.tweakState).toMatchObject({
+        designDefaults: { duration: 360, radius: 8 },
+        userOverrides: expectedOverrides,
+        effectiveValues: { duration: expectedDuration, radius: 18 },
+      });
+
+      session.dispose();
+    }
+
+    // Basic parameter type change: user overrides duration = 460, Agent changes duration -> "slow"
+    await client.upsertArtifact('tweaks-e2e', 'type-change', {
+      title: 'Type Change',
+      html: makeHtml({ duration: 160, radius: 8 }),
+    });
+    await client.patchArtifactEditMode('tweaks-e2e', 'type-change', {
+      op: 'set',
+      edits: { duration: 460 },
+    });
+    await client.upsertArtifact('tweaks-e2e', 'type-change', {
+      title: 'Type Change',
+      html: makeHtml({ duration: 'slow', radius: 8 }),
+    });
+
+    const afterTypeChange = await client.getArtifact('tweaks-e2e', 'type-change');
+    expect(afterTypeChange.tweakState).toMatchObject({
+      designDefaults: { duration: 'slow', radius: 8 },
+      userOverrides: {},
+      incompatibleOverrides: { duration: 460 },
+      effectiveValues: { duration: 'slow', radius: 8 },
+    });
+    const typeHtml = await fs.readFile(
+      getArtifactHtmlPath('tweaks-e2e', 'type-change', homeDir),
+      'utf8',
+    );
+    expect(extractEditModeDefaults(typeHtml)).toEqual({ duration: 'slow', radius: 8 });
+
+    // Dismissing incompatible notice clears it on disk via real Daemon HTTP
+    const typeSession = createArtifactTweaksSession({
+      getClient: () => client,
+      beginSelfMutation: () => 'mut-dismiss-incompat',
+      onApplyLiveTweaks: () => {},
+    });
+    typeSession.syncContext({
+      projectId: 'tweaks-e2e',
+      artifactId: 'type-change',
+      artifactDetail: afterTypeChange,
+      artifactLocked: false,
+    });
+    typeSession.dismissIncompatibleOverride('duration');
+    await new Promise((r) => setTimeout(r, 30));
+
+    const afterDismiss = await client.getArtifact('tweaks-e2e', 'type-change');
+    expect(afterDismiss.tweakState?.incompatibleOverrides).toBeUndefined();
+    expect(afterDismiss.tweakState?.effectiveValues).toEqual({ duration: 'slow', radius: 8 });
+    typeSession.dispose();
+  });
 });

@@ -257,4 +257,257 @@ describe('ArtifactTweaksSession & buildArtifactExportPayload (Stage 2 integratio
     expect(standalonePayload.exportRawHtml).toContain('window.Motion = { animate: true };');
     expect(standalonePayload.exportRawHtml).not.toContain('src="./_vendor/motion.js"');
   });
+
+  it('preserves unconflicted fields (radius=18) across BOTH accept-remote (360, 18) and keep-local (240, 18) without resurrecting deleted keys', async () => {
+    for (const choice of ['accept-remote', 'keep-local'] as const) {
+      const liveCalls: Array<Record<string, unknown>> = [];
+      const persistedResults: PatchEditModeResult[] = [];
+      let serverState = makeTweakState(
+        { duration: 360, radius: 8 },
+        {},
+        '2026-12-29T10:05:00.000Z',
+      );
+      let firstCall = true;
+
+      const mockClient = {
+        patchArtifactEditMode: vi.fn(
+          async (_p: string, _a: string, input: PatchEditModeInput): Promise<PatchEditModeResult> => {
+            if (firstCall) {
+              firstCall = false;
+              // Simulate upgraded server partially applying radius: 18 while rejecting duration: 240 and deleted obsolete: 99
+              serverState = makeTweakState(
+                { duration: 360, radius: 8 },
+                { radius: 18 },
+                '2026-12-29T10:05:01.000Z',
+              );
+              throw new DaemonTweakConflictError({
+                code: 'TWEAK_CONFLICT',
+                error: 'Conflict on duration, obsolete',
+                updatedAt: serverState.updatedAt,
+                appliedKeys: ['radius'],
+                tweakState: serverState,
+                conflicts: [
+                  {
+                    key: 'duration',
+                    localValue: 240,
+                    remoteEffectiveValue: 360,
+                    remoteDesignDefault: 360,
+                    deleted: false,
+                  },
+                  {
+                    key: 'obsolete',
+                    localValue: 99,
+                    remoteEffectiveValue: undefined,
+                    remoteDesignDefault: undefined,
+                    deleted: true,
+                  },
+                ],
+              });
+            }
+            const nextOverrides = {
+              ...serverState.userOverrides,
+              ...(input.edits ?? {}),
+            };
+            serverState = makeTweakState(
+              serverState.designDefaults,
+              nextOverrides,
+              '2026-12-29T10:05:02.000Z',
+            );
+            return {
+              updatedAt: serverState.updatedAt,
+              merged: serverState.effectiveValues,
+              tweakState: serverState,
+            };
+          },
+        ),
+      } as unknown as DaemonClient;
+
+      const session = createArtifactTweaksSession({
+        getClient: () => mockClient,
+        beginSelfMutation: () => 'mut-mixed',
+        onApplyLiveTweaks: (edits) => liveCalls.push(edits),
+        onPersistedTweakResult: (_target, res) => persistedResults.push(res),
+      });
+
+      session.syncContext({
+        projectId: 'proj-1',
+        artifactId: 'hero-motion',
+        artifactDetail: makeArtifactDetail({ duration: 160, radius: 8, obsolete: 10 }),
+        artifactLocked: false,
+      });
+
+      session.setTweaks({ duration: 240 });
+      session.setTweaks({ radius: 18, obsolete: 99 });
+      await vi.advanceTimersByTimeAsync(TWEAK_SAVE_DEBOUNCE_MS);
+
+      // Immediately upon 409: radius = 18 is preserved in panel, live canvas, and persisted callback!
+      expect(session.tweakState?.effectiveValues).toEqual({ duration: 360, radius: 18 });
+      expect(liveCalls[liveCalls.length - 1]).toEqual({ duration: 360, radius: 18 });
+      expect(persistedResults).toHaveLength(1);
+      expect(persistedResults[0]?.merged).toEqual({ duration: 360, radius: 18 });
+
+      session.dismissDeletedConflict('obsolete');
+      session.resolveConflict('duration', choice);
+      await vi.advanceTimersByTimeAsync(0);
+
+      const expectedDuration = choice === 'accept-remote' ? 360 : 240;
+      expect(session.tweakState?.effectiveValues).toEqual({
+        duration: expectedDuration,
+        radius: 18,
+      });
+      expect(liveCalls[liveCalls.length - 1]).toEqual({
+        duration: expectedDuration,
+        radius: 18,
+      });
+      expect(serverState.effectiveValues).toEqual({
+        duration: expectedDuration,
+        radius: 18,
+      });
+      expect('obsolete' in (session.tweakState?.effectiveValues ?? {})).toBe(false);
+      session.dispose();
+    }
+  });
+
+  it('retains continuous slider edits made while an earlier patch is in flight and supports dismissIncompatibleOverride', async () => {
+    const liveCalls: Array<Record<string, unknown>> = [];
+    const patchInputs: PatchEditModeInput[] = [];
+    let resolveFirstPatch: ((res: PatchEditModeResult) => void) | null = null;
+
+    const mockClient = {
+      patchArtifactEditMode: vi.fn(
+        (_p: string, _a: string, input: PatchEditModeInput): Promise<PatchEditModeResult> => {
+          patchInputs.push(input);
+          if (patchInputs.length === 1) {
+            return new Promise<PatchEditModeResult>((resolve) => {
+              resolveFirstPatch = resolve;
+            });
+          }
+          if (input.op === 'dismiss-incompatible') {
+            const ts = makeTweakState({ duration: 'slow', radius: 8 }, { radius: 22 }, 't3');
+            return Promise.resolve({ updatedAt: 't3', merged: ts.effectiveValues, tweakState: ts });
+          }
+          const ts = makeTweakState(
+            { duration: 160, radius: 8 },
+            { duration: 260, radius: 22 },
+            't2',
+          );
+          return Promise.resolve({ updatedAt: 't2', merged: ts.effectiveValues, tweakState: ts });
+        },
+      ),
+    } as unknown as DaemonClient;
+
+    const session = createArtifactTweaksSession({
+      getClient: () => mockClient,
+      beginSelfMutation: () => 'mut-flight',
+      onApplyLiveTweaks: (edits) => liveCalls.push(edits),
+    });
+
+    session.syncContext({
+      projectId: 'proj-1',
+      artifactId: 'hero-motion',
+      artifactDetail: makeArtifactDetail({ duration: 160, radius: 8 }, {}, 't0'),
+      artifactLocked: false,
+    });
+
+    // 1. Trigger Patch #1 ({ duration: 200 })
+    session.setTweaks({ duration: 200 });
+    await vi.advanceTimersByTimeAsync(TWEAK_SAVE_DEBOUNCE_MS);
+    expect(patchInputs).toHaveLength(1);
+
+    // 2. While Patch #1 is still in flight, user drags duration -> 260 and radius -> 22
+    session.setTweaks({ duration: 260, radius: 22 });
+    expect(session.tweakState?.effectiveValues).toEqual({ duration: 260, radius: 22 });
+
+    // 3. Patch #1 completes with older { duration: 200, radius: 8 } -> MUST NOT clobber 260, 22!
+    const t1State = makeTweakState({ duration: 160, radius: 8 }, { duration: 200 }, 't1');
+    resolveFirstPatch!({ updatedAt: 't1', merged: t1State.effectiveValues, tweakState: t1State });
+    await vi.advanceTimersByTimeAsync(TWEAK_SAVE_DEBOUNCE_MS);
+
+    expect(session.tweakState?.effectiveValues).toEqual({ duration: 260, radius: 22 });
+    expect(patchInputs).toHaveLength(2);
+    expect(patchInputs[1]).toMatchObject({
+      op: 'set',
+      edits: { duration: 260, radius: 22 },
+      baseUpdatedAt: 't1',
+    });
+
+    // 4. Simulate Agent type change (duration -> "slow") with incompatibleOverrides: { duration: 260 }
+    const incompatibleState = toArtifactTweakState(
+      createTweakLayerState(
+        { duration: 'slow', radius: 8 },
+        { radius: 22 },
+        't2-agent',
+        { duration: 260 },
+      ),
+    );
+    session.syncContext({
+      projectId: 'proj-1',
+      artifactId: 'hero-motion',
+      artifactDetail: {
+        ...makeArtifactDetail({ duration: 'slow', radius: 8 }, { radius: 22 }, 't2-agent'),
+        tweakState: incompatibleState,
+      },
+      artifactLocked: false,
+    });
+    expect(session.tweakState?.incompatibleOverrides).toEqual({ duration: 260 });
+
+    session.dismissIncompatibleOverride('duration');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(session.tweakState?.incompatibleOverrides).toBeUndefined();
+    expect(patchInputs[2]).toMatchObject({
+      op: 'dismiss-incompatible',
+      keys: ['duration'],
+    });
+
+    session.dispose();
+  });
+
+  it('syncs external Agent tweakState updates even when project.updated advances meta.updatedAt before loadArtifact resolves', () => {
+    const session = createArtifactTweaksSession({
+      getClient: () => null,
+      beginSelfMutation: () => 'mut-sync',
+      onApplyLiveTweaks: () => {},
+    });
+
+    const initialDetail = makeArtifactDetail({ duration: 160, radius: 8 }, { duration: 240 }, 't1');
+    session.syncContext({
+      projectId: 'proj-1',
+      artifactId: 'hero-motion',
+      artifactDetail: initialDetail,
+      artifactLocked: false,
+    });
+    expect(session.tweakState?.effectiveValues).toEqual({ duration: 240, radius: 8 });
+
+    // 1. project.updated arrives first: meta.updatedAt advances to t2, while detail.tweakState is still t1
+    session.syncContext({
+      projectId: 'proj-1',
+      artifactId: 'hero-motion',
+      artifactDetail: {
+        ...initialDetail,
+        meta: { ...initialDetail.meta, updatedAt: 't2' },
+      },
+      artifactLocked: false,
+    });
+
+    // 2. loadArtifact resolves moments later with meta.updatedAt = t2 AND fresh tweakState = t2
+    const nextRemoteState = toArtifactTweakState(
+      createTweakLayerState({ duration: 'slow', radius: 8 }, {}, 't2', { duration: 240 }),
+    );
+    session.syncContext({
+      projectId: 'proj-1',
+      artifactId: 'hero-motion',
+      artifactDetail: {
+        ...initialDetail,
+        meta: { ...initialDetail.meta, updatedAt: 't2' },
+        editModeDefaults: { ...nextRemoteState.effectiveValues },
+        tweakState: nextRemoteState,
+      },
+      artifactLocked: false,
+    });
+
+    expect(session.tweakState?.designDefaults).toEqual({ duration: 'slow', radius: 8 });
+    expect(session.tweakState?.incompatibleOverrides).toEqual({ duration: 240 });
+    expect(session.tweakState?.effectiveValues).toEqual({ duration: 'slow', radius: 8 });
+    session.dispose();
+  });
 });
