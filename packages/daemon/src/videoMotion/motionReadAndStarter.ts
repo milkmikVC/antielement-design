@@ -40,6 +40,11 @@ import {
   parseMotionProjectOutline,
   type ParsedMotionProjectOutline,
 } from './outlineParser.js';
+import {
+  buildSignedMotionPreviewBaseUrl,
+  getDefaultMotionPreviewTokenSigner,
+  type MotionPreviewTokenSigner,
+} from './previewAuth.js';
 import { getActiveMotionRenderJob } from './renderQueueManager.js';
 import { buildMotionStarterFiles } from './starterTemplate.js';
 import {
@@ -66,6 +71,8 @@ export interface MotionArtifactStateResponse {
   files: string[];
   html?: string;
   compositionHtmlMap?: Record<string, string>;
+  previewToken: string;
+  previewBaseUrl: string;
   preparedPreviewHtml: string;
   brandOutdated: boolean;
   brandStatus: MotionBrandSnapshotInspection;
@@ -238,6 +245,7 @@ export async function getMotionArtifactState(params: {
   compositionId?: string;
   includeHtml?: boolean;
   homeDir?: string;
+  previewSigner?: MotionPreviewTokenSigner;
   resolveAnchorFn: (
     commentId: string,
     target: NonNullable<CommentItem['anchor']['motion']>,
@@ -294,10 +302,17 @@ export async function getMotionArtifactState(params: {
     });
     const files = await listMotionProjectFiles(artifactDir);
 
-    const previewBaseUrl = `${params.baseUrl}${getVideoMotionArtifactApiPrefix(
-      params.projectId,
-      params.artifactId,
-    )}/preview/`;
+    const signer = params.previewSigner ?? getDefaultMotionPreviewTokenSigner();
+    const { token: previewToken } = signer.mintToken({
+      projectId: params.projectId,
+      artifactId: params.artifactId,
+    });
+    const previewBaseUrl = buildSignedMotionPreviewBaseUrl({
+      baseUrl: params.baseUrl,
+      projectId: params.projectId,
+      artifactId: params.artifactId,
+      previewToken,
+    });
     const preparedPreviewHtml = await buildMotionPreparedPreviewHtml(
       artifactDir,
       previewBaseUrl,
@@ -385,6 +400,8 @@ export async function getMotionArtifactState(params: {
       files,
       ...(html !== undefined ? { html } : {}),
       ...(compositionHtmlMap ? { compositionHtmlMap } : {}),
+      previewToken,
+      previewBaseUrl,
       preparedPreviewHtml,
       brandOutdated: brandStatus.brandOutdated,
       brandStatus,

@@ -2,6 +2,10 @@ import fsSync from 'node:fs';
 import type http from 'node:http';
 import path from 'node:path';
 import { resolveHyperframesRuntimeSource } from './engineDriver.js';
+import {
+  sendMotionPreviewRejection,
+  type MotionPreviewCorsMode,
+} from './previewAuth.js';
 import { MOTION_RENDER_SNAPSHOTS_DIRNAME } from './storageAndLocks.js';
 
 const PREVIEW_MIME_TYPES: Record<string, string> = {
@@ -31,13 +35,143 @@ const PREVIEW_MIME_TYPES: Record<string, string> = {
   '.otf': 'font/otf',
   '.vtt': 'text/vtt; charset=utf-8',
   '.srt': 'text/plain; charset=utf-8',
-  '.md': 'text/markdown; charset=utf-8',
+  '.zip': 'application/zip',
 };
 
-export function setMotionPreviewCorsHeaders(res: http.ServerResponse): void {
+const ALLOWED_ROOT_PREVIEW_FILES = new Set<string>(['index.html', 'hyperframes.json']);
+
+const ALLOWED_COMPOSITIONS_EXTENSIONS = new Set<string>([
+  '.html',
+  '.htm',
+  '.css',
+  '.js',
+  '.mjs',
+  '.svg',
+  '.json',
+]);
+
+const ALLOWED_ASSETS_EXTENSIONS = new Set<string>([
+  '.mp4',
+  '.webm',
+  '.mov',
+  '.wav',
+  '.mp3',
+  '.m4a',
+  '.aac',
+  '.ogg',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.gif',
+  '.webp',
+  '.svg',
+  '.woff',
+  '.woff2',
+  '.ttf',
+  '.otf',
+  '.css',
+  '.js',
+  '.mjs',
+  '.json',
+  '.vtt',
+  '.srt',
+]);
+
+const ALLOWED_RENDERS_EXTENSIONS = new Set<string>([
+  '.mp4',
+  '.webm',
+  '.mov',
+  '.gif',
+  '.zip',
+]);
+
+const EXPLICITLY_FORBIDDEN_PREVIEW_FILENAMES = new Set<string>([
+  'comments.json',
+  'locks.json',
+  'motion.vibit.json',
+  'brief.md',
+  'script.md',
+  'storyboard.md',
+]);
+
+/**
+ * Deny-by-default Motion preview relative-path allowlist:
+ * - Root: `index.html`, `hyperframes.json` ONLY.
+ * - Subdirectories: `compositions/**`, `assets/**`, `renders/**` with strict extension sets.
+ * - Explicitly denies `comments.json`, `locks.json`, `motion.vibit.json`, `.render-snapshots/**`,
+ *   `releases/**`, `BRIEF.md`/`SCRIPT.md`/`STORYBOARD.md`, `*-artifact.json`, `design-system/**`,
+ *   traversal segments, and any hidden/dotfile segment.
+ */
+export function isAllowedMotionPreviewRelPath(
+  rawRelPath: string,
+): { allowed: true; segments: string[] } | { allowed: false } {
+  if (!rawRelPath || rawRelPath.includes('\0')) {
+    return { allowed: false };
+  }
+  const slashNorm = rawRelPath.replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!slashNorm || slashNorm.endsWith('/')) {
+    return { allowed: false };
+  }
+  const rawSegments = slashNorm.split('/');
+  if (rawSegments.length === 0) {
+    return { allowed: false };
+  }
+
+  for (const seg of rawSegments) {
+    if (
+      !seg ||
+      seg === '.' ||
+      seg === '..' ||
+      seg.startsWith('.') ||
+      seg === MOTION_RENDER_SNAPSHOTS_DIRNAME
+    ) {
+      return { allowed: false };
+    }
+  }
+
+  const fileName = rawSegments[rawSegments.length - 1]!;
+  const lowerFileName = fileName.toLowerCase();
+  if (
+    EXPLICITLY_FORBIDDEN_PREVIEW_FILENAMES.has(lowerFileName) ||
+    lowerFileName.endsWith('-artifact.json')
+  ) {
+    return { allowed: false };
+  }
+
+  if (rawSegments.length === 1) {
+    if (ALLOWED_ROOT_PREVIEW_FILES.has(fileName)) {
+      return { allowed: true, segments: rawSegments };
+    }
+    return { allowed: false };
+  }
+
+  const topDir = rawSegments[0]!;
+  const ext = path.posix.extname(lowerFileName);
+  if (!ext) {
+    return { allowed: false };
+  }
+
+  if (topDir === 'compositions' && ALLOWED_COMPOSITIONS_EXTENSIONS.has(ext)) {
+    return { allowed: true, segments: rawSegments };
+  }
+  if (topDir === 'assets' && ALLOWED_ASSETS_EXTENSIONS.has(ext)) {
+    return { allowed: true, segments: rawSegments };
+  }
+  if (topDir === 'renders' && ALLOWED_RENDERS_EXTENSIONS.has(ext)) {
+    return { allowed: true, segments: rawSegments };
+  }
+
+  return { allowed: false };
+}
+
+export function setMotionPreviewCorsHeaders(
+  res: http.ServerResponse,
+  allowOrigin = '*',
+): void {
   // Sealed preview iframes (sandbox="allow-scripts", no allow-same-origin) execute under
-  // opaque Origin: null and require wildcard CORS + exposed Range headers for media scrubbing.
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  // opaque Origin: null and require CORS + exposed Range headers for media scrubbing
+  // ONLY after capability-token or Desktop session authentication succeeds.
+  res.setHeader('Access-Control-Allow-Origin', allowOrigin);
   res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
   res.setHeader(
     'Access-Control-Allow-Headers',
@@ -47,6 +181,18 @@ export function setMotionPreviewCorsHeaders(res: http.ServerResponse): void {
     'Access-Control-Expose-Headers',
     'Accept-Ranges, Content-Range, Content-Length',
   );
+}
+
+function applyAuthorizedPreviewCors(
+  res: http.ServerResponse,
+  corsMode: MotionPreviewCorsMode,
+  allowOrigin?: string,
+): void {
+  if (corsMode === 'wildcard') {
+    setMotionPreviewCorsHeaders(res, '*');
+  } else if (corsMode === 'reflect-origin' && allowOrigin) {
+    setMotionPreviewCorsHeaders(res, allowOrigin);
+  }
 }
 
 /**
@@ -92,35 +238,46 @@ export function serveHyperframesRuntimeScript(
 }
 
 /**
- * Path-traversal-safe static file & RFC 9110 `206 Partial Content` byte-range streamer
- * for `GET /api/projects/:projectId/artifacts/:artifactId/video-motion/preview/*`.
+ * Path-traversal-safe, deny-by-default static file & RFC 9110 `206 Partial Content`
+ * byte-range streamer for authorized Motion preview requests.
  */
 export function serveMotionArtifactPreviewFile(params: {
   req: http.IncomingMessage;
   res: http.ServerResponse;
   artifactDir: string;
   rawRelPath: string;
+  corsMode?: MotionPreviewCorsMode;
+  allowOrigin?: string;
 }): void {
-  const { req, res, artifactDir, rawRelPath } = params;
-  setMotionPreviewCorsHeaders(res);
+  const {
+    req,
+    res,
+    artifactDir,
+    rawRelPath,
+    corsMode = 'none',
+    allowOrigin,
+  } = params;
   const method = (req.method ?? 'GET').toUpperCase();
 
-  if (!rawRelPath || rawRelPath.includes('\0')) {
-    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Not found');
+  const allowCheck = isAllowedMotionPreviewRelPath(rawRelPath);
+  if (!allowCheck.allowed) {
+    sendMotionPreviewRejection(
+      res,
+      403,
+      'Forbidden: file path is not permitted on motion preview.',
+      method,
+    );
     return;
   }
+  const { segments } = allowCheck;
 
-  // Reject pre-normalized traversal attempts explicitly with 403
-  const slashNorm = rawRelPath.replace(/\\/g, '/');
-  const segments = slashNorm.split('/').filter(Boolean);
-  if (
-    segments.length === 0 ||
-    segments.includes('..') ||
-    segments[0] === MOTION_RENDER_SNAPSHOTS_DIRNAME
-  ) {
-    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Forbidden');
+  if (method === 'OPTIONS') {
+    applyAuthorizedPreviewCors(res, corsMode, allowOrigin);
+    res.writeHead(204, {
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    res.end();
     return;
   }
 
@@ -128,21 +285,22 @@ export function serveMotionArtifactPreviewFile(params: {
   try {
     realBaseDir = fsSync.realpathSync(artifactDir);
   } catch {
+    applyAuthorizedPreviewCors(res, corsMode, allowOrigin);
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Not found');
+    res.end(method === 'HEAD' ? undefined : 'Not found');
     return;
   }
 
   const candidate = path.resolve(realBaseDir, ...segments);
   if (candidate !== realBaseDir && !candidate.startsWith(realBaseDir + path.sep)) {
-    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Forbidden');
+    sendMotionPreviewRejection(res, 403, 'Forbidden', method);
     return;
   }
 
   if (!fsSync.existsSync(candidate)) {
+    applyAuthorizedPreviewCors(res, corsMode, allowOrigin);
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Not found');
+    res.end(method === 'HEAD' ? undefined : 'Not found');
     return;
   }
 
@@ -150,22 +308,32 @@ export function serveMotionArtifactPreviewFile(params: {
   try {
     realCandidate = fsSync.realpathSync(candidate);
   } catch {
+    applyAuthorizedPreviewCors(res, corsMode, allowOrigin);
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Not found');
+    res.end(method === 'HEAD' ? undefined : 'Not found');
     return;
   }
   if (realCandidate !== realBaseDir && !realCandidate.startsWith(realBaseDir + path.sep)) {
-    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Forbidden');
+    sendMotionPreviewRejection(res, 403, 'Forbidden', method);
+    return;
+  }
+
+  // Re-validate realpath-resolved relative path to defeat intra-artifact symlinks to forbidden files
+  const resolvedRelPath = path.relative(realBaseDir, realCandidate).split(path.sep).join('/');
+  if (!isAllowedMotionPreviewRelPath(resolvedRelPath).allowed) {
+    sendMotionPreviewRejection(res, 403, 'Forbidden', method);
     return;
   }
 
   const stat = fsSync.statSync(realCandidate);
   if (!stat.isFile()) {
+    applyAuthorizedPreviewCors(res, corsMode, allowOrigin);
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Not found');
+    res.end(method === 'HEAD' ? undefined : 'Not found');
     return;
   }
+
+  applyAuthorizedPreviewCors(res, corsMode, allowOrigin);
 
   const total = stat.size;
   const ext = path.extname(realCandidate).toLowerCase();

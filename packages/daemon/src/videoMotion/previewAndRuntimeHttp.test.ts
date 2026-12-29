@@ -67,8 +67,12 @@ describe('Gate 6 — 206 Partial Content Range Streaming, Runtime IIFE & Sealed 
     expect(getRes.data.files).toContain('hyperframes.json');
     expect(getRes.data.files).toContain('compositions/scene-01-intro.html');
 
-    const expectedPreviewBase = `${harness.baseUrl}${prefix}/preview/`;
-    expect(getRes.data.preparedPreviewHtml).toContain(`<base href="${expectedPreviewBase}">`);
+    const expectedPreviewPrefix = `${harness.baseUrl}${prefix}/preview-s/`;
+    expect(getRes.data.previewToken).toBeTruthy();
+    expect(getRes.data.previewBaseUrl.startsWith(expectedPreviewPrefix)).toBe(true);
+    expect(getRes.data.preparedPreviewHtml).toContain(
+      `<base href="${getRes.data.previewBaseUrl}">`,
+    );
     expect(getRes.data.preparedPreviewHtml).toContain('scene-01-intro');
 
     // Verify @hyperframes/lint passes cleanly even through a symlink (Stage 0.5 realpathSync requirement)
@@ -110,10 +114,13 @@ describe('Gate 6 — 206 Partial Content Range Streaming, Runtime IIFE & Sealed 
       },
     );
     expect(importRes.status).toBe(200);
+    const stateRes = await apiJson<MotionArtifactStateResponse>(harness, 'GET', prefix);
+    expect(stateRes.status).toBe(200);
+    const signedMediaUrl = `${stateRes.data.previewBaseUrl}${importRes.data.assetRelPath}`;
     const mediaUrl = `${harness.baseUrl}${prefix}/preview/${importRes.data.assetRelPath}`;
 
-    // 1. Standard bytes=0-1023 from opaque Origin: null iframe (no session token!)
-    const r1 = await fetch(mediaUrl, {
+    // 1. Standard bytes=0-1023 from opaque Origin: null iframe via signed capability previewBaseUrl (no session token!)
+    const r1 = await fetch(signedMediaUrl, {
       headers: {
         Origin: 'null',
         Range: 'bytes=0-1023',

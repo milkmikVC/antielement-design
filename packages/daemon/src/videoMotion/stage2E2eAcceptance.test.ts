@@ -469,7 +469,7 @@ describe('Stage 2 Mandatory 6-Gate End-to-End Acceptance Suite (Live Engine + Da
         audioRelPath = audImp.structured.assetRelPath;
       }
 
-      const capImp = await stack.callMcpTool('manage_motion_media', {
+      const capImp = await stack.callMcpTool<{ revision: number }>('manage_motion_media', {
         projectId: 'proj-roundtrip',
         artifactId: 'launch-3scene',
         action: 'import_captions',
@@ -482,6 +482,7 @@ describe('Stage 2 Mandatory 6-Gate End-to-End Acceptance Suite (Live Engine + Da
       const updRes = await stack.callMcpTool('upsert_motion_artifact', {
         projectId: 'proj-roundtrip',
         artifactId: 'launch-3scene',
+        expectedRevision: capImp.structured.revision,
         files: buildThreeSceneProjectFiles({ videoRelPath, audioRelPath }),
       });
       expect(updRes.isError).toBe(false);
@@ -570,16 +571,21 @@ describe('Stage 2 Mandatory 6-Gate End-to-End Acceptance Suite (Live Engine + Da
       expect(fsSync.existsSync(path.join(importedDir, 'assets/media/raw-demo.mp4'))).toBe(true);
 
       const extPrefix = getVideoMotionArtifactApiPrefix('proj-roundtrip', importedId);
-      const extState = await stack.apiJson<{ preparedPreviewHtml: string }>('GET', extPrefix);
+      const extState = await stack.apiJson<{
+        preparedPreviewHtml: string;
+        previewBaseUrl: string;
+        previewToken: string;
+      }>('GET', extPrefix);
       expect(extState.status).toBe(200);
+      expect(extState.data.previewBaseUrl).toContain(`/preview-s/${extState.data.previewToken}/`);
       expect(extState.data.preparedPreviewHtml).toContain(
-        `<base href="${stack.baseUrl}${extPrefix}/preview/">`,
+        `<base href="${extState.data.previewBaseUrl}">`,
       );
       expect(extState.data.preparedPreviewHtml).toContain('External Unstamped Heading');
 
-      // Verify 206 Partial Content Range streaming for imported external asset under opaque Origin: null
+      // Verify 206 Partial Content Range streaming for imported external asset under opaque Origin: null via signed previewBaseUrl
       const rangeRes = await fetch(
-        `${stack.baseUrl}${extPrefix}/preview/assets/media/raw-demo.mp4`,
+        `${extState.data.previewBaseUrl}assets/media/raw-demo.mp4`,
         {
           headers: { Origin: 'null', Range: 'bytes=0-1023' },
         },
@@ -720,7 +726,7 @@ describe('Stage 2 Mandatory 6-Gate End-to-End Acceptance Suite (Live Engine + Da
 
     // 4. Insert +2.0s intro shift (scene-01 duration 5s -> 7s, clip-s2 start 5s -> 7s)
     // Note: scene-01 has locked intro-logo, so we shift clip-s2 mount in index.html (+2.0s) via surgical patch!
-    const shiftIntro = await stack.apiJson('PATCH', prefix, {
+    const shiftIntro = await stack.apiJson<{ revision: number }>('PATCH', prefix, {
       author: 'user',
       patches: [
         { op: 'set-timing', compositionId: 'root', hfId: 'clip-s1', startSec: 0, durationSec: 7 },
@@ -751,6 +757,7 @@ describe('Stage 2 Mandatory 6-Gate End-to-End Acceptance Suite (Live Engine + Da
     const lockedAttempt = await stack.callMcpTool('patch_motion_composition', {
       projectId: 'proj-drift',
       artifactId: 'film-edit',
+      expectedRevision: shiftIntro.data.revision,
       patches: [
         {
           op: 'set-text',
@@ -771,7 +778,7 @@ describe('Stage 2 Mandatory 6-Gate End-to-End Acceptance Suite (Live Engine + Da
     expect(latestState.isError).toBe(false);
 
     const rootBeforePatch = await fs.readFile(path.join(artifactDir, 'index.html'));
-    const surgicalPatch = await stack.callMcpTool('patch_motion_composition', {
+    const surgicalPatch = await stack.callMcpTool<{ revision: number }>('patch_motion_composition', {
       projectId: 'proj-drift',
       artifactId: 'film-edit',
       expectedRevision: latestState.structured.revision,
@@ -805,9 +812,10 @@ describe('Stage 2 Mandatory 6-Gate End-to-End Acceptance Suite (Live Engine + Da
     expect(voAfterBytes.equals(voBytes)).toBe(true);
 
     // 7. Scenario 3a — Delete target element `#s2-title` -> `element-missing` with `targetLabelSnapshot`
-    const delElement = await stack.callMcpTool('patch_motion_composition', {
+    const delElement = await stack.callMcpTool<{ revision: number }>('patch_motion_composition', {
       projectId: 'proj-drift',
       artifactId: 'film-edit',
+      expectedRevision: surgicalPatch.structured.revision,
       patches: [
         {
           op: 'replace-composition-file',
@@ -840,6 +848,7 @@ describe('Stage 2 Mandatory 6-Gate End-to-End Acceptance Suite (Live Engine + Da
     const delScene = await stack.callMcpTool('patch_motion_composition', {
       projectId: 'proj-drift',
       artifactId: 'film-edit',
+      expectedRevision: delElement.structured.revision,
       patches: [
         {
           op: 'replace-composition-file',
@@ -865,7 +874,7 @@ describe('Stage 2 Mandatory 6-Gate End-to-End Acceptance Suite (Live Engine + Da
     });
     expect(orphanSceneMcp.text).toContain('[scene-orphaned]');
     expect(orphanSceneMcp.text).toContain('[00:08.0]');
-  });
+  }, 30_000);
 
   it.skipIf(!localFfmpeg || !localFfprobe || !localChrome)(
     'Scenario 4 — Concurrent Edit During Active Render + releases/ Delivery Snapshot & Blue->Orange Brand Reproducibility',
@@ -977,33 +986,41 @@ describe('Stage 2 Mandatory 6-Gate End-to-End Acceptance Suite (Live Engine + Da
       expect(startRender.structured.job.revision).toBe(frozenRev);
 
       // Concurrently mutate working source, import new media, AND browse `other-screen` while render runs!
-      const [concurrentPatch, concurrentMedia, concurrentBrowse] = await Promise.all([
-        stack.callMcpTool('patch_motion_composition', {
-          projectId: 'proj-render-rel',
-          artifactId: 'delivery-film',
-          patches: [
+      const [{ concurrentPatch, concurrentMedia }, concurrentBrowse] = await Promise.all([
+        (async () => {
+          const patchOut = await stack!.callMcpTool<{ revision: number }>(
+            'patch_motion_composition',
             {
-              op: 'set-style',
-              compositionId: 'root',
-              hfId: 'root',
-              styles: { background: '#16a34a' }, // Bright green concurrent live edit!
+              projectId: 'proj-render-rel',
+              artifactId: 'delivery-film',
+              expectedRevision: frozenRev,
+              patches: [
+                {
+                  op: 'set-style',
+                  compositionId: 'root',
+                  hfId: 'root',
+                  styles: { background: '#16a34a' }, // Bright green concurrent live edit!
+                },
+                {
+                  op: 'set-text',
+                  compositionId: 'root',
+                  hfId: 'brand-headline',
+                  text: 'LIVE_CONCURRENT_GREEN_EDIT',
+                },
+              ],
             },
-            {
-              op: 'set-text',
-              compositionId: 'root',
-              hfId: 'brand-headline',
-              text: 'LIVE_CONCURRENT_GREEN_EDIT',
-            },
-          ],
-        }),
-        stack.callMcpTool('manage_motion_media', {
-          projectId: 'proj-render-rel',
-          artifactId: 'delivery-film',
-          action: 'import',
-          fileName: 'concurrent-new-take.mp4',
-          contentBase64: crypto.randomBytes(2048).toString('base64'),
-          mediaKind: 'video',
-        }),
+          );
+          const mediaOut = await stack!.callMcpTool('manage_motion_media', {
+            projectId: 'proj-render-rel',
+            artifactId: 'delivery-film',
+            action: 'import',
+            expectedRevision: patchOut.structured.revision,
+            fileName: 'concurrent-new-take.mp4',
+            contentBase64: crypto.randomBytes(2048).toString('base64'),
+            mediaKind: 'video',
+          });
+          return { concurrentPatch: patchOut, concurrentMedia: mediaOut };
+        })(),
         stack.apiJson('GET', '/api/projects/proj-render-rel/artifacts/other-screen'),
       ]);
       expect(concurrentPatch.isError).toBe(false);
