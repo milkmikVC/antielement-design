@@ -15,6 +15,7 @@ import type {
   MotionRenderActionResponse,
   PatchMotionCompositionInput,
   PutMotionArtifactInput,
+  UploadMotionMediaStreamInput,
 } from './motionTypes';
 
 export class MotionApiError extends Error {
@@ -101,6 +102,10 @@ export interface MotionApiClient {
     input: MotionMediaActionInput,
     mutationId?: string,
   ): Promise<MotionMediaActionResponse>;
+  uploadMotionMediaStream(
+    params: UploadMotionMediaStreamInput,
+    mutationId?: string,
+  ): Promise<MotionMediaActionResponse>;
   manageMotionRenders(
     input: MotionRenderActionInput,
     mutationId?: string,
@@ -146,6 +151,12 @@ function normalizeMotionStateResponse(raw: Partial<MotionArtifactStateResponse>)
     activeRenderJob: raw.activeRenderJob ?? null,
     lastSucceededRender: raw.lastSucceededRender ?? null,
     releases: Array.isArray(raw.releases) ? raw.releases : motionMeta.releases ?? [],
+    ...(typeof raw.previewToken === 'string' && raw.previewToken.trim()
+      ? { previewToken: raw.previewToken.trim() }
+      : {}),
+    ...(typeof raw.previewBaseUrl === 'string' && raw.previewBaseUrl.trim()
+      ? { previewBaseUrl: raw.previewBaseUrl.trim() }
+      : {}),
   };
 }
 
@@ -153,6 +164,109 @@ export function createMotionApiClient(options: MotionApiClientOptions): MotionAp
   const cleanBaseUrl = options.baseUrl.replace(/\/+$/, '');
   const artifactApiPrefix = getVideoMotionArtifactApiPrefix(options.projectId, options.artifactId);
   const fetchFn = options.fetchImpl ?? fetch;
+  let cachedPreviewToken: string | undefined;
+  let cachedPreviewBaseUrl: string | undefined;
+
+  const updatePreviewAuthCache = (
+    payload: { previewToken?: unknown; previewBaseUrl?: unknown } | null | undefined,
+  ): void => {
+    if (!payload || typeof payload !== 'object') return;
+    if (typeof payload.previewToken === 'string' && payload.previewToken.trim()) {
+      cachedPreviewToken = payload.previewToken.trim();
+    }
+    if (typeof payload.previewBaseUrl === 'string' && payload.previewBaseUrl.trim()) {
+      const rawBase = payload.previewBaseUrl.trim();
+      const resolvedBase =
+        rawBase.startsWith('http://') || rawBase.startsWith('https://')
+          ? rawBase
+          : `${cleanBaseUrl}${rawBase.startsWith('/') ? '' : '/'}${rawBase}`;
+      const [withoutQuery, queryPart] = resolvedBase.split('?', 2);
+      const normalizedPath = (withoutQuery ?? resolvedBase).endsWith('/')
+        ? (withoutQuery ?? resolvedBase)
+        : `${withoutQuery ?? resolvedBase}/`;
+      cachedPreviewBaseUrl = queryPart ? `${normalizedPath}?${queryPart}` : normalizedPath;
+    }
+  };
+
+  const buildPreviewBaseUrl = (): string =>
+    cachedPreviewBaseUrl ?? `${cleanBaseUrl}${artifactApiPrefix}/preview/`;
+
+  const buildPreviewAssetUrl = (relPath: string): string => {
+    const normalized = relPath
+      .replace(/^\/+/, '')
+      .split('/')
+      .filter(Boolean)
+      .map((segment) => encodeURIComponent(segment))
+      .join('/');
+
+    if (cachedPreviewBaseUrl) {
+      const [basePath, existingQuery] = cachedPreviewBaseUrl.split('?', 2);
+      const prefix = (basePath ?? cachedPreviewBaseUrl).endsWith('/')
+        ? (basePath ?? cachedPreviewBaseUrl)
+        : `${basePath ?? cachedPreviewBaseUrl}/`;
+      const joined = `${prefix}${normalized}`;
+      const hasEmbeddedTokenInPath = /\/preview-s\/[^/]+\//.test(prefix);
+      const hasQueryToken = Boolean(existingQuery && /(?:^|&)token=/.test(existingQuery));
+      if (hasEmbeddedTokenInPath || hasQueryToken || !cachedPreviewToken) {
+        return existingQuery ? `${joined}?${existingQuery}` : joined;
+      }
+      const extraToken = `token=${encodeURIComponent(cachedPreviewToken)}`;
+      return existingQuery ? `${joined}?${existingQuery}&${extraToken}` : `${joined}?${extraToken}`;
+    }
+
+    const baseAssetUrl = `${cleanBaseUrl}${artifactApiPrefix}/preview/${normalized}`;
+    if (cachedPreviewToken) {
+      return `${baseAssetUrl}?token=${encodeURIComponent(cachedPreviewToken)}`;
+    }
+    return baseAssetUrl;
+  };
+
+  const parseAndThrowMotionApiError = async (response: Response): Promise<never> => {
+    let message = `HTTP ${response.status}`;
+    let code: string | undefined;
+    let toolchainStatus: MotionToolchainStatus | undefined;
+    let animationsLeftBehind: string[] | undefined;
+    let currentRevision: number | undefined;
+
+    try {
+      const errBody = (await response.json()) as {
+        error?: string;
+        message?: string;
+        code?: string;
+        toolchainStatus?: MotionToolchainStatus;
+        animationsLeftBehind?: string[];
+        currentRevision?: number;
+      };
+      if (typeof errBody.error === 'string' && errBody.error.trim()) {
+        message = errBody.error.trim();
+      } else if (typeof errBody.message === 'string' && errBody.message.trim()) {
+        message = errBody.message.trim();
+      }
+      if (typeof errBody.code === 'string' && errBody.code.trim()) {
+        code = errBody.code.trim();
+      }
+      if (errBody.toolchainStatus && typeof errBody.toolchainStatus === 'object') {
+        toolchainStatus = errBody.toolchainStatus;
+      }
+      if (Array.isArray(errBody.animationsLeftBehind)) {
+        animationsLeftBehind = errBody.animationsLeftBehind;
+      }
+      if (typeof errBody.currentRevision === 'number') {
+        currentRevision = errBody.currentRevision;
+      }
+    } catch {
+      // Non-JSON error body.
+    }
+
+    throw new MotionApiError({
+      status: response.status,
+      message,
+      code,
+      toolchainStatus,
+      animationsLeftBehind,
+      currentRevision,
+    });
+  };
 
   const requestJson = async <T>(
     pathOrUrl: string,
@@ -177,50 +291,7 @@ export function createMotionApiClient(options: MotionApiClientOptions): MotionAp
     });
 
     if (!response.ok) {
-      let message = `HTTP ${response.status}`;
-      let code: string | undefined;
-      let toolchainStatus: MotionToolchainStatus | undefined;
-      let animationsLeftBehind: string[] | undefined;
-      let currentRevision: number | undefined;
-
-      try {
-        const errBody = (await response.json()) as {
-          error?: string;
-          message?: string;
-          code?: string;
-          toolchainStatus?: MotionToolchainStatus;
-          animationsLeftBehind?: string[];
-          currentRevision?: number;
-        };
-        if (typeof errBody.error === 'string' && errBody.error.trim()) {
-          message = errBody.error.trim();
-        } else if (typeof errBody.message === 'string' && errBody.message.trim()) {
-          message = errBody.message.trim();
-        }
-        if (typeof errBody.code === 'string' && errBody.code.trim()) {
-          code = errBody.code.trim();
-        }
-        if (errBody.toolchainStatus && typeof errBody.toolchainStatus === 'object') {
-          toolchainStatus = errBody.toolchainStatus;
-        }
-        if (Array.isArray(errBody.animationsLeftBehind)) {
-          animationsLeftBehind = errBody.animationsLeftBehind;
-        }
-        if (typeof errBody.currentRevision === 'number') {
-          currentRevision = errBody.currentRevision;
-        }
-      } catch {
-        // Non-JSON error body.
-      }
-
-      throw new MotionApiError({
-        status: response.status,
-        message,
-        code,
-        toolchainStatus,
-        animationsLeftBehind,
-        currentRevision,
-      });
+      return parseAndThrowMotionApiError(response);
     }
 
     return (await response.json()) as T;
@@ -235,17 +306,11 @@ export function createMotionApiClient(options: MotionApiClientOptions): MotionAp
     },
 
     getPreviewBaseUrl(): string {
-      return `${cleanBaseUrl}${artifactApiPrefix}/preview/`;
+      return buildPreviewBaseUrl();
     },
 
     getPreviewAssetUrl(relPath: string): string {
-      const normalized = relPath
-        .replace(/^\/+/, '')
-        .split('/')
-        .filter(Boolean)
-        .map((segment) => encodeURIComponent(segment))
-        .join('/');
-      return `${cleanBaseUrl}${artifactApiPrefix}/preview/${normalized}`;
+      return buildPreviewAssetUrl(relPath);
     },
 
     async getDoctor(): Promise<MotionToolchainStatus> {
@@ -270,6 +335,7 @@ export function createMotionApiClient(options: MotionApiClientOptions): MotionAp
       const raw = await requestJson<Partial<MotionArtifactStateResponse>>(
         `${artifactApiPrefix}?${params.toString()}`,
       );
+      updatePreviewAuthCache(raw);
       return normalizeMotionStateResponse(raw);
     },
 
@@ -282,11 +348,12 @@ export function createMotionApiClient(options: MotionApiClientOptions): MotionAp
         },
         mutationId,
       );
+      updatePreviewAuthCache(raw);
       return normalizeMotionStateResponse(raw);
     },
 
-    patchMotionComposition(input, mutationId): Promise<MotionPatchResponse> {
-      return requestJson<MotionPatchResponse>(
+    async patchMotionComposition(input, mutationId): Promise<MotionPatchResponse> {
+      const res = await requestJson<MotionPatchResponse>(
         artifactApiPrefix,
         {
           method: 'PATCH',
@@ -297,6 +364,8 @@ export function createMotionApiClient(options: MotionApiClientOptions): MotionAp
         },
         mutationId,
       );
+      updatePreviewAuthCache(res);
+      return res;
     },
 
     async putMotionLocks(locks, mutationId): Promise<{ motionLocks: MotionLocks }> {
@@ -331,6 +400,41 @@ export function createMotionApiClient(options: MotionApiClientOptions): MotionAp
       );
     },
 
+    async uploadMotionMediaStream(params, mutationId): Promise<MotionMediaActionResponse> {
+      const query = new URLSearchParams();
+      query.set('fileName', params.fileName);
+      query.set('mediaKind', params.mediaKind);
+      query.set('insertTrack', params.insertTrack ? 'true' : 'false');
+      if (params.compositionId) {
+        query.set('compositionId', params.compositionId);
+      }
+      if (
+        typeof params.expectedRevision === 'number' &&
+        Number.isInteger(params.expectedRevision)
+      ) {
+        query.set('expectedRevision', String(params.expectedRevision));
+      }
+
+      const uploadUrl = `${cleanBaseUrl}${artifactApiPrefix}/media/upload?${query.toString()}`;
+      const effectiveMutationId = mutationId ?? generateMotionMutationId();
+      options.onMutationId?.(effectiveMutationId);
+
+      const response = await fetchFn(uploadUrl, {
+        method: 'POST',
+        body: params.file,
+        headers: {
+          'Content-Type': params.file.type || 'application/octet-stream',
+          ...(options.sessionToken ? { 'X-Antielement-Token': options.sessionToken } : {}),
+          'X-Antielement-Mutation-Id': effectiveMutationId,
+        },
+      });
+
+      if (!response.ok) {
+        return parseAndThrowMotionApiError(response);
+      }
+      return (await response.json()) as MotionMediaActionResponse;
+    },
+
     manageMotionRenders(input, mutationId): Promise<MotionRenderActionResponse> {
       return requestJson<MotionRenderActionResponse>(
         `${artifactApiPrefix}/renders`,
@@ -344,7 +448,7 @@ export function createMotionApiClient(options: MotionApiClientOptions): MotionAp
 
     async fetchPreviewJson<T = unknown>(relPath: string): Promise<T | null> {
       try {
-        const res = await fetchFn(this.getPreviewAssetUrl(relPath), {
+        const res = await fetchFn(buildPreviewAssetUrl(relPath), {
           headers: options.sessionToken ? { 'X-Antielement-Token': options.sessionToken } : {},
         });
         if (!res.ok) return null;
