@@ -145,7 +145,6 @@ function sendJson(res: http.ServerResponse, statusCode: number, body: unknown): 
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': payload.byteLength,
-    ...(statusCode === 413 ? { Connection: 'close' } : {}),
   });
   res.end(payload);
 }
@@ -731,6 +730,7 @@ describe('P1-4 Daemon Streaming Binary Media Upload (>50 MiB WAV & >55 MiB MP4 w
     const oversizedBuf = Buffer.alloc(1024 * 1024, 0x33); // 1 MiB > 512 KiB
     const res413Header = await new Promise<{ status: number; body: { code?: string } }>(
       (resolve, reject) => {
+        let settled = false;
         let gotResponse = false;
         const req = http.request(
           `${baseUrl}${prefix}/media/upload?fileName=huge.mp4&mediaKind=video`,
@@ -746,6 +746,8 @@ describe('P1-4 Daemon Streaming Binary Media Upload (>50 MiB WAV & >55 MiB MP4 w
             const chunks: Buffer[] = [];
             res.on('data', (c: Buffer) => chunks.push(c));
             res.on('end', () => {
+              if (settled) return;
+              settled = true;
               const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
                 code?: string;
               };
@@ -754,8 +756,19 @@ describe('P1-4 Daemon Streaming Binary Media Upload (>50 MiB WAV & >55 MiB MP4 w
           },
         );
         req.on('error', (err: NodeJS.ErrnoException) => {
-          if (gotResponse && (err.code === 'ECONNRESET' || err.code === 'EPIPE')) return;
-          reject(err);
+          if (err.code === 'ECONNRESET' || err.code === 'EPIPE') {
+            setTimeout(() => {
+              if (!gotResponse && !settled) {
+                settled = true;
+                reject(err);
+              }
+            }, 40);
+            return;
+          }
+          if (!settled) {
+            settled = true;
+            reject(err);
+          }
         });
         req.end(oversizedBuf);
       },
@@ -765,6 +778,7 @@ describe('P1-4 Daemon Streaming Binary Media Upload (>50 MiB WAV & >55 MiB MP4 w
 
     // Also test chunked stream (no Content-Length) exceeding maxUploadBytes mid-stream
     const chunked413Status = await new Promise<number>((resolve, reject) => {
+      let settled = false;
       let gotResponse = false;
       const req = http.request(
         `${baseUrl}${prefix}/media/upload?fileName=huge-chunked.mp4&mediaKind=video`,
@@ -775,16 +789,34 @@ describe('P1-4 Daemon Streaming Binary Media Upload (>50 MiB WAV & >55 MiB MP4 w
         (res) => {
           gotResponse = true;
           res.resume();
-          res.on('end', () => resolve(res.statusCode ?? 0));
+          res.on('end', () => {
+            if (settled) return;
+            settled = true;
+            resolve(res.statusCode ?? 0);
+          });
         },
       );
       req.on('error', (err: NodeJS.ErrnoException) => {
-        if (gotResponse && (err.code === 'ECONNRESET' || err.code === 'EPIPE')) return;
-        reject(err);
+        if (err.code === 'ECONNRESET' || err.code === 'EPIPE') {
+          setTimeout(() => {
+            if (!gotResponse && !settled) {
+              settled = true;
+              reject(err);
+            }
+          }, 40);
+          return;
+        }
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
       });
-      req.write(Buffer.alloc(384 * 1024, 0x44));
-      req.write(Buffer.alloc(384 * 1024, 0x55));
-      req.end();
+      req.write(Buffer.alloc(384 * 1024, 0x44), () => {
+        if (!gotResponse && !req.destroyed) {
+          req.write(Buffer.alloc(384 * 1024, 0x55));
+          req.end();
+        }
+      });
     });
     expect(chunked413Status).toBe(413);
 

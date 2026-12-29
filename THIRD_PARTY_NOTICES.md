@@ -103,7 +103,7 @@ Tier B headless frame capture and `visualSweep` layout inspection use pinned **G
 - **`darwin-arm64` (`mac-arm64`)**: `105,866,992 B`, SHA-256 `8f64b835cbc04ab0a6f6cf014fcf5b1acd97bc386045e96d5e3d8fddc9714a54`
 - **`darwin-x64` (`mac-x64`)**: `112,225,692 B`, SHA-256 `07deeee4d25bd2e561f7c5c215dd777e0d691f2088956f73d473323a8d3075a8`
 - **`win32-x64` (`win64`)**: `130,120,919 B`, SHA-256 `7ad3b156ffc0c19e6cb6ecb2767c00b4d97496425d1792688e1a98bed58e8ccd`
-- **`linux-x64` (`linux64`)**: `131,970_436 B` (`131,970,436 B`), SHA-256 `698e182d4e1144476a76e1453057a7cd8b4a5532270ff8813942df620b02a802`
+- **`linux-x64` (`linux64`)**: `131,970,436 B`, SHA-256 `698e182d4e1144476a76e1453057a7cd8b4a5532270ff8813942df620b02a802`
 - Copyright The Chromium Authors. Licensed under the **BSD-3-Clause** license (`LICENSE.headless_shell` / `https://chromium.googlesource.com/chromium/src/+/main/LICENSE`, source tag `https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.112`), extracted and persisted in `~/.vibit/toolchains/motion/<version>/LICENSES/CHROMIUM-LICENSE.txt` and `~/.vibit/toolchains/motion/LICENSES/CHROMIUM-LICENSE.txt`.
 
 ---

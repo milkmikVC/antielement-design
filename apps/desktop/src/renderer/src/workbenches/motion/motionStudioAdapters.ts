@@ -37,8 +37,10 @@ function isManagedCaptionsMountClip(clip: {
   const src = (clip.subCompositionSrc ?? '').replace(/\\/g, '/').replace(/^\.\//, '');
   return (
     src === 'compositions/vibit-captions.html' ||
+    clip.hfId === 'clip-vibit-captions' ||
     clip.hfId === 'vibit-captions' ||
     clip.hfId === 'vibit-captions-mount' ||
+    clip.clipId === 'clip-vibit-captions' ||
     clip.clipId === 'vibit-captions' ||
     clip.clipId === 'vibit-captions-mount'
   );
