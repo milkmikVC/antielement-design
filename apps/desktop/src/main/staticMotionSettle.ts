@@ -85,8 +85,9 @@ function settleRunningAnimations(doc, win) {
       var parsedPoster = rawPoster !== null && rawPoster.trim() !== '' ? Number(rawPoster) : NaN;
       var dur = timing && typeof timing.duration === 'number' && isFinite(timing.duration) ? timing.duration : 0;
       try {
-        a.currentTime = isFinite(parsedPoster) && parsedPoster >= 0 ? parsedPoster : (dur > 0 ? Math.round(dur * 0.35) : 0);
+        var targetPosterTime = isFinite(parsedPoster) && parsedPoster >= 0 ? parsedPoster : (dur > 0 ? Math.round(dur * 0.35) : 0);
         if (typeof a.pause === 'function') a.pause();
+        a.currentTime = targetPosterTime;
         settledInfinite++;
       } catch (_e3) { skipped++; }
       continue;
