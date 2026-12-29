@@ -6,6 +6,7 @@ import {
   getDaemonInfoPath,
   getGlobalHomeDir,
   getStudioSettingsPath,
+  getVideoMotionArtifactApiPrefix,
   SUPPORTED_LOCALES,
   type ActiveStudioContext,
   type AgentActivityState,
@@ -38,6 +39,7 @@ import {
   type PrepareFontGridResult,
   type ProjectManifest,
   type ProjectSnapshot,
+  type ResolvedMotionCommentAnchor,
   type SetAgentActivityRequest,
   type StudioSettings,
   type StyleOverrideRule,
@@ -64,11 +66,23 @@ export class DaemonUnavailableError extends Error {
 
 export class DaemonHttpError extends Error {
   readonly statusCode: number;
+  readonly code?: string;
+  readonly payload?: Record<string, unknown>;
 
-  constructor(statusCode: number, message: string) {
+  constructor(
+    statusCode: number,
+    message: string,
+    options?: { code?: string; payload?: Record<string, unknown> },
+  ) {
     super(message);
     this.name = 'DaemonHttpError';
     this.statusCode = statusCode;
+    if (options?.code) {
+      this.code = options.code;
+    }
+    if (options?.payload) {
+      this.payload = options.payload;
+    }
   }
 }
 
@@ -293,15 +307,25 @@ export function createDaemonProxy(homeDirOrOptions?: string | DaemonProxyOptions
 
       if (!response.ok) {
         let message = `Daemon ${pathName} returned HTTP ${response.status}.`;
+        let code: string | undefined;
+        let payload: Record<string, unknown> | undefined;
         try {
-          const body = (await response.json()) as { error?: string };
-          if (body.error) {
-            message = body.error;
+          const body = (await response.json()) as Record<string, unknown>;
+          if (body && typeof body === 'object') {
+            payload = body;
+            if (typeof body.error === 'string' && body.error) {
+              message = body.error;
+            } else if (typeof body.message === 'string' && body.message) {
+              message = body.message;
+            }
+            if (typeof body.code === 'string' && body.code) {
+              code = body.code;
+            }
           }
         } catch {
           // Ignore non-JSON error payloads.
         }
-        throw new DaemonHttpError(response.status, message);
+        throw new DaemonHttpError(response.status, message, { code, payload });
       }
 
       return { info, data: (await response.json()) as T };
@@ -313,6 +337,17 @@ export function createDaemonProxy(homeDirOrOptions?: string | DaemonProxyOptions
   };
 
   return {
+    clientHost,
+
+    async requestMotionJson<T = Record<string, unknown>>(
+      pathName: string,
+      init?: RequestInit,
+      timeoutMs = 30000,
+    ): Promise<T> {
+      const { data } = await requestJson<T>(pathName, init, timeoutMs);
+      return data;
+    },
+
     async getHealth(opts?: { retryOnReconnect?: boolean }): Promise<{ info: DaemonInfo; health: DaemonHealth }> {
       const { info, data } = await requestJson<DaemonHealth>(
         '/healthz',
@@ -896,7 +931,35 @@ export function createDaemonProxy(homeDirOrOptions?: string | DaemonProxyOptions
       const { data } = await requestJson<{ comments: CommentItem[] }>(
         `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/comments${suffix}`,
       );
-      return data.comments;
+      const comments = data.comments;
+      const needsMotionEnrichment = comments.some(
+        (c) =>
+          (c.anchor?.kind === 'motion' || Boolean(c.anchor?.motion)) &&
+          !(c as CommentItem & { resolvedMotionAnchor?: ResolvedMotionCommentAnchor })
+            .resolvedMotionAnchor,
+      );
+      if (!needsMotionEnrichment) {
+        return comments;
+      }
+      try {
+        const motionRes = await requestJson<{ resolvedComments?: ResolvedMotionCommentAnchor[] }>(
+          `${getVideoMotionArtifactApiPrefix(projectId, artifactId)}?includeHtml=false`,
+          undefined,
+          4000,
+          false,
+        );
+        const resolvedList = motionRes.data.resolvedComments;
+        if (!Array.isArray(resolvedList) || resolvedList.length === 0) {
+          return comments;
+        }
+        const byId = new Map(resolvedList.map((entry) => [entry.commentId, entry]));
+        return comments.map((item) => {
+          const match = byId.get(item.id);
+          return match ? ({ ...item, resolvedMotionAnchor: match } as CommentItem) : item;
+        });
+      } catch {
+        return comments;
+      }
     },
 
     async updateCommentStatus(

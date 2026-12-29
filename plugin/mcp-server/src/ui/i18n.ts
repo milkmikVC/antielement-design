@@ -1,9 +1,21 @@
-import type { CommentAnchor, CommentItem, ProjectManifest } from '@antielement/shared';
+import type {
+  AiHostId,
+  CommentAnchor,
+  CommentItem,
+  ProjectManifest,
+  ResolvedMotionCommentAnchor,
+} from '@antielement/shared';
 import {
   createTranslator,
   type SupportedLocale,
   type Translator,
 } from '@antielement/shared/i18n';
+import {
+  formatMotionSpatiotemporalAnchor,
+  getHostCommandToken,
+  isMotionCommentAnchor,
+  type CommentWithMotionResolution,
+} from './motionAnchor.js';
 
 export const PANE_ARTIFACT_KINDS = [
   'design',
@@ -12,12 +24,13 @@ export const PANE_ARTIFACT_KINDS = [
   'font',
   'palette',
   'logo',
+  'motion',
 ] as const;
 
 export type PaneArtifactKind = (typeof PANE_ARTIFACT_KINDS)[number];
 
 export type PolymorphicCommentAnchor = CommentAnchor & {
-  kind?: 'element' | 'glyph' | 'icon' | 'swatch' | 'logo-variant';
+  kind?: 'element' | 'glyph' | 'icon' | 'swatch' | 'logo-variant' | 'motion';
   itemKey?: string;
   variantKey?: string;
   label?: string;
@@ -49,6 +62,10 @@ export const paneEnMessages = {
   'pane.kind.font': 'Font',
   'pane.kind.palette': 'Palette',
   'pane.kind.logo': 'Logo',
+  'pane.kind.motion': 'Motion Video',
+  'pane.motionStatus.resolved-live': 'resolved-live',
+  'pane.motionStatus.element-missing': 'element-missing',
+  'pane.motionStatus.scene-orphaned': 'scene-orphaned',
   'pane.artifactLockedBadge': 'Locked',
   'pane.artifactRefsBadge': '{count} linked',
   'pane.commentsHeading': 'Comments ({count} open)',
@@ -99,6 +116,12 @@ export const paneEnMessages = {
     'Use frontend-prototype to create or iterate a high-fidelity interactive HTML artifact with EDITMODE tweaks and data-dc-id anchors in project "{projectName}" ({projectId}), then open it in vibit.',
   'pane.cmdPrototypePromptGeneric':
     'Use frontend-prototype to create a high-fidelity interactive HTML artifact in vibit with EDITMODE tweaks and data-dc-id anchors.',
+  'pane.cmdMotionLabel': 'Motion Video',
+  'pane.cmdMotionHint': 'HyperFrames video',
+  'pane.cmdMotionPromptProject':
+    '{cmd} Create or iterate a HyperFrames Motion video artifact (kind="motion") with Level A standalone tweens in project "{projectName}" ({projectId}), then open it in vibit.',
+  'pane.cmdMotionPromptGeneric':
+    '{cmd} Create a HyperFrames Motion video artifact (kind="motion") in vibit with Level A standalone tweens.',
   'pane.promptHeader':
     'Apply the following open comments for "{projectName}" ({projectId}) / {kindLabel} artifact "{artifactId}" (preserving existing locks, EDITMODE tweaks, and item locks), persist the updated artifact, and mark each addressed comment resolved via resolve_comment:',
 } as const;
@@ -132,6 +155,10 @@ export const paneZhCNMessages: PaneMessages = {
   'pane.kind.font': '字体',
   'pane.kind.palette': '色板',
   'pane.kind.logo': '标志',
+  'pane.kind.motion': '动态视频',
+  'pane.motionStatus.resolved-live': 'resolved-live · 实时锚定',
+  'pane.motionStatus.element-missing': 'element-missing · 元素已删',
+  'pane.motionStatus.scene-orphaned': 'scene-orphaned · 场景已删',
   'pane.artifactLockedBadge': '已锁定',
   'pane.artifactRefsBadge': '{count} 个关联资产',
   'pane.commentsHeading': '批注（{count} 条未处理）',
@@ -182,6 +209,12 @@ export const paneZhCNMessages: PaneMessages = {
     '请使用 frontend-prototype 技能，在项目「{projectName}」({projectId}) 中创建或迭代包含 EDITMODE 微调参数与 data-dc-id 锚点的高保真可交互 HTML 原型，并在桌面端打开。',
   'pane.cmdPrototypePromptGeneric':
     '请使用 frontend-prototype 技能，在 vibit 中创建包含 EDITMODE 微调参数与 data-dc-id 批注锚点的高保真可交互 HTML 原型。',
+  'pane.cmdMotionLabel': '动态视频',
+  'pane.cmdMotionHint': 'HyperFrames 短片与动效',
+  'pane.cmdMotionPromptProject':
+    '{cmd} 在项目「{projectName}」({projectId}) 中创建或迭代具备 Level A 独立动画可编辑性的 HyperFrames 动态视频产物（kind="motion"），完成后在桌面端打开。',
+  'pane.cmdMotionPromptGeneric':
+    '{cmd} 在 vibit 中创建具备 Level A 独立动画可编辑性的 HyperFrames 动态视频产物（kind="motion"）。',
   'pane.promptHeader':
     '请为「{projectName}」({projectId}) / {kindLabel}产物 "{artifactId}" 处理以下待解决批注（保留现有锁定项、EDITMODE 微调参数或条目锁），保存更新后的产物，并通过 resolve_comment 将每条已处理的批注标记为 resolved：',
 };
@@ -202,6 +235,7 @@ const ARTIFACT_KIND_LABEL_KEYS: Record<PaneArtifactKind, PaneMessageKey> = {
   font: 'pane.kind.font',
   palette: 'pane.kind.palette',
   logo: 'pane.kind.logo',
+  motion: 'pane.kind.motion',
 };
 
 export function normalizePaneArtifactKind(kind?: string | null): PaneArtifactKind {
@@ -222,7 +256,13 @@ export function formatArtifactKindLabel(
   return t(getArtifactKindLabelKey(kind));
 }
 
-export function formatCommentAnchor(anchor: PolymorphicCommentAnchor): string {
+export function formatCommentAnchor(
+  anchor: PolymorphicCommentAnchor,
+  motionResolution?: Partial<ResolvedMotionCommentAnchor> | null,
+): string {
+  if (isMotionCommentAnchor(anchor)) {
+    return formatMotionSpatiotemporalAnchor(anchor.motion, motionResolution);
+  }
   const parts: string[] = [];
   if (anchor.kind && anchor.kind !== 'element') {
     const target = anchor.itemKey ?? anchor.label;
@@ -251,18 +291,22 @@ export function buildCommentsPrompt(
   artifactKind: string | undefined,
   comments: CommentItem[],
   t: Translator<PaneMessages>,
+  clientHost?: AiHostId | string,
 ): string {
+  const cmd = getHostCommandToken(clientHost, 'design-comments');
   const open = comments.filter((c) => c.status === 'open');
   const lines = open.map(
     (c, idx) =>
-      `${idx + 1}. [project="${project.id}" artifact="${artifactId}" kind="${normalizePaneArtifactKind(artifactKind)}" ${formatCommentAnchor(c.anchor as PolymorphicCommentAnchor)} commentId="${c.id}"]: ${c.body}`,
+      `${idx + 1}. [project="${project.id}" artifact="${artifactId}" kind="${normalizePaneArtifactKind(artifactKind)}" ${formatCommentAnchor(c.anchor as PolymorphicCommentAnchor, (c as CommentWithMotionResolution).resolvedMotionAnchor)} commentId="${c.id}"]: ${c.body}`,
   );
   return (
+    `${cmd} ` +
     t('pane.promptHeader', {
       projectName: project.name,
       projectId: project.id,
       kindLabel: formatArtifactKindLabel(t, artifactKind),
       artifactId,
-    }) + `\n\n${lines.join('\n')}`
+    }) +
+    `\n\n${lines.join('\n')}`
   );
 }

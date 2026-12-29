@@ -16,6 +16,12 @@ import { z } from 'zod';
 import STUDIO_ICON_SVG from '../../assets/logo.svg?raw';
 import { createDaemonProxy, DaemonUnavailableError } from './daemonProxy.js';
 import { registerPolymorphicDomainTools } from './polymorphicDomainTools.js';
+import {
+  formatMotionCommentLine,
+  getHostCommandToken,
+  type CommentWithMotionResolution,
+} from './ui/motionAnchor.js';
+import { registerVideoMotionTools } from './videoMotionTools.js';
 
 export const STUDIO_PANE_URI = 'ui://antielement/studio-pane.html';
 export const STUDIO_PANE_MIME = 'text/html;profile=mcp-app';
@@ -62,6 +68,20 @@ async function runTool(fn: () => Promise<CallToolResult>): Promise<CallToolResul
   } catch (error) {
     return toolError(error);
   }
+}
+
+function formatMotionCommentsBlock(
+  comments: readonly CommentWithMotionResolution[],
+  clientHost: string,
+): string {
+  const lines = comments
+    .map((c) => formatMotionCommentLine(c))
+    .filter((line): line is string => Boolean(line));
+  if (lines.length === 0) {
+    return '';
+  }
+  const cmd = getHostCommandToken(clientHost, 'design-comments');
+  return `\nSpatiotemporal Motion Comments (${lines.length} — resolve via ${cmd}):\n${lines.join('\n')}`;
 }
 
 export function createStudioMcpServer(options: StudioMcpServerOptions = {}): McpServer {
@@ -497,6 +517,13 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
         }
         if (detail.locks.items && detail.locks.items.length > 0) {
           lockParts.push(`Locked items: [${detail.locks.items.join(', ')}]`);
+        }
+        if (detail.locks.motion) {
+          const ml = detail.locks.motion;
+          if (ml.artifact) lockParts.push('Motion artifact locked');
+          if (ml.compositions.length > 0) lockParts.push(`Locked compositions: [${ml.compositions.join(', ')}]`);
+          if (ml.elements.length > 0) lockParts.push(`Locked motion elements: [${ml.elements.join(', ')}]`);
+          if (ml.tracks.length > 0) lockParts.push(`Locked motion tracks: [${ml.tracks.join(', ')}]`);
         }
         const lockSummary = lockParts.length > 0 ? ` — ${lockParts.join('; ')}` : '';
         const refsNote =
@@ -1022,6 +1049,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
   );
 
   registerPolymorphicDomainTools(server, proxy, { runTool, toolSuccess });
+  registerVideoMotionTools(server, proxy, { runTool, toolSuccess });
 
   server.registerTool(
     'delete_artifact',
@@ -1049,7 +1077,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     {
       title: 'Open Artifact in Desktop Canvas',
       description:
-        'Navigate the vibit Electron desktop app to open a specific artifact canvas (and optionally focus a [data-ae-frame]). Checks the currently open canvas first: if the desktop app is already viewing that artifact, navigation is skipped completely so canvas zoom, pan, view mode, and selection are never reset. Call this as the final step after creating or modifying an artifact.',
+        'Navigate the vibit Electron desktop app to open a specific artifact canvas or workbench (including Design canvases and MotionWorkbench for kind="motion", and optionally focus a [data-ae-frame]). Checks the currently open canvas first: if the desktop app is already viewing that artifact, navigation is skipped completely so canvas zoom, pan, view mode, playhead, and selection are never reset. Call this as the final step after creating or modifying an artifact.',
       inputSchema: {
         projectId: z.string().min(1),
         artifactId: z.string().min(1),
@@ -1065,12 +1093,21 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     },
     ({ projectId, artifactId, frameId, focusWindow }) =>
       runTool(async () => {
-        const result = await proxy.openArtifact({ projectId, artifactId, frameId, focusWindow });
-        const text = !result.opened
-          ? `Requested opening "${projectId}/${artifactId}", but no vibit desktop window is currently connected.`
-          : result.alreadyActive
-            ? `vibit is already showing "${projectId}/${artifactId}" ("${result.artifactTitle}"); skipped navigation to preserve canvas state.`
-            : `Opened "${projectId}/${artifactId}" ("${result.artifactTitle}") in vibit desktop canvas.`;
+        const [result, openComments] = await Promise.all([
+          proxy.openArtifact({ projectId, artifactId, frameId, focusWindow }),
+          proxy.listComments(projectId, artifactId, { status: 'open' }).catch(() => []),
+        ]);
+        const motionBlock = formatMotionCommentsBlock(
+          openComments as CommentWithMotionResolution[],
+          proxy.clientHost,
+        );
+        const text =
+          (!result.opened
+            ? `Requested opening "${projectId}/${artifactId}", but no vibit desktop window is currently connected.`
+            : result.alreadyActive
+              ? `vibit is already showing "${projectId}/${artifactId}" ("${result.artifactTitle}"); skipped navigation to preserve canvas state.`
+              : `Opened "${projectId}/${artifactId}" ("${result.artifactTitle}") in vibit desktop canvas.`) +
+          motionBlock;
         return toolSuccess(text, { ...result });
       }),
   );
@@ -1146,8 +1183,13 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
           resolved.styleOverrides && resolved.styleOverrides.length > 0
             ? `, ${resolved.styleOverrides.length} manual user style override(s)`
             : '';
+        const kindNote = resolved.artifact.kind ? `, kind=${resolved.artifact.kind}` : '';
+        const motionBlock = formatMotionCommentsBlock(
+          resolved.openComments as CommentWithMotionResolution[],
+          proxy.clientHost,
+        );
         return toolSuccess(
-          `Resolved "${resolved.projectId}/${resolved.artifact.id}" ("${resolved.artifact.title}", ${sourceLabel}${lockedNote}): ${resolved.openComments.length} open comment(s)${overridesNote}${extraNote}.`,
+          `Resolved "${resolved.projectId}/${resolved.artifact.id}" ("${resolved.artifact.title}", ${sourceLabel}${kindNote}${lockedNote}): ${resolved.openComments.length} open comment(s)${overridesNote}${extraNote}.${motionBlock}`,
           { ...resolved },
         );
       }),
@@ -1169,10 +1211,14 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     ({ projectId, artifactId, frameId, status }) =>
       runTool(async () => {
         const comments = await proxy.listComments(projectId, artifactId, { frameId, status });
+        const motionBlock = formatMotionCommentsBlock(
+          comments as CommentWithMotionResolution[],
+          proxy.clientHost,
+        );
         return toolSuccess(
-          comments.length === 0
+          (comments.length === 0
             ? 'No matching comments.'
-            : `Found ${comments.length} comment(s).`,
+            : `Found ${comments.length} comment(s).`) + motionBlock,
           { projectId, artifactId, comments },
         );
       }),

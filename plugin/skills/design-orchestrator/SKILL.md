@@ -45,6 +45,7 @@ vibit supports **6 first-class `ArtifactKind`s** organized into a strict O(1) ac
 | **Tier 2** | `logo` | `logo-artifact.json` + `versions/` (`LogoWorkbench`) | Up to `1` `palette` + `1` `font` | **Inline SVG snapshot** (`<span data-ae-logo="@alias/lockup">`) + **atomic `423`-guarded sync** (`lastSyncedRevision`) |
 | **Tier 3** | `design-system` | `index.html` + `design-system/` v2 package | Up to `1` `palette`, `N` `font`, `N` `icon`, `1` `logo` | Opt-in binding on `design` canvases via `meta.refs` |
 | **Tier 4** | `design` | `index.html` single-layer `[data-ae-frame]` canvas | Up to `1` `design-system` + `N` `palette`/`font`/`icon`/`logo` | Top-level interactive product screens & explorations |
+| **Tier 4** | `motion` | Standard HyperFrames HTML project + `motion.vibit.json` (`MotionWorkbench`) | Up to `1` `design-system` + `N` `palette`/`font`/`icon`/`logo` | Top-level video compositions, demos & exports (`assets/brand/` offline snapshot) |
 
 - **Effective Precedence (`resolveEffectiveArtifactRefs`)**: **`Direct Ref > Transitive Design-System Ref > Built-in`** — a `design` canvas's direct `palette`, `font`, `icon`, or `logo` ref overrides any same-kind/alias ref inherited through its bound `design-system`, which in turn overrides built-in defaults (12 curated EN/ZH fonts and built-in Lucide/Heroicons).
 - **Write & Lifecycle Guards**:
@@ -68,7 +69,8 @@ Each `kind: "design"` Artifact is **one complete single-layer canvas** (`upsert_
 | **Custom copyright-clean AI display typeface or imported font specimen** | Activate **`custom-font`** (`kind: "font"` Tier 1 artifact + `font_artifact_op` + `open_artifact`) |
 | **Bespoke icon set generation, candidate review, or `@alias/name` canvas sync** | Activate **`custom-icons`** (`kind: "icon"` Tier 1 artifact + `icon_artifact_op` + `open_artifact`) |
 | **Brand logomark / wordmark / lockup matrix & Brand Kit (`.svg`/`.ico`/`.png`)** | Activate **`custom-logo`** (`kind: "logo"` Tier 2 artifact + `logo_artifact_op` + `open_artifact`) |
-| **Pinned comments across HTML canvases or custom workbenches (`/design-comments` · `$design-comments`)** | Activate **`design-comments`** (polymorphic `element`, `glyph`, `icon`, `swatch`, and `logo-variant` comment resolution) |
+| **Video / motion composition, product promo, demo reel, dynamic title card, transparent WebM transition, caption-synced cut, or `/motion-video` (`$motion-video`)** ("让观众在 30 秒内看懂" — creator controls time, pacing, audio, transitions) | Activate **`motion-video`** (`kind: "motion"` Tier 4 artifact via `upsert_motion_artifact` / `patch_motion_composition` -> `inspect_motion_artifact` -> `open_artifact`; run `render_motion_artifact` only on explicit export requests) |
+| **Pinned comments across HTML canvases or custom workbenches (`/design-comments` · `$design-comments`)** | Activate **`design-comments`** (polymorphic `element`, `glyph`, `icon`, `swatch`, `logo-variant`, and spatiotemporal `motion` comment resolution) |
 | **Open host side pane / thread tab (Antigravity & Codex)** | Call `open_studio_pane` with `{ projectId, artifactId }` |
 
 ### 4.1 Existing UI Live Capture & Surgical Redesign (Large Codebase Workflow)
@@ -87,3 +89,12 @@ When redesigning or augmenting **part of an existing app** (React / Vue / Next.j
 - **Reuse existing `artifactId` directly (no question)** only for clear continuations: same-conversation iterations, `/design-comments`, an explicitly named artifact, or the currently active same-topic tab in Desktop (`get_active_artifact`).
 - **Create a new independent `artifactId` (leave existing artifacts untouched)** when starting a fresh page/stage in a new conversation, creating a separate `design-system` / `palette` / `font` / `icon` / `logo` artifact, or when existing canvases are external imports or large multi-frame collections.
 - **Ask one concise ownership question when ambiguous**: If Desktop is on `home` (or an unrelated tab) and existing related artifacts could plausibly be continued, briefly ask whether to **create a new artifact** or **continue on the existing one** with a dynamic, context-based recommendation — **never** ask whether to reference a Design System unless the user brought it up.
+
+### 4.3 Motion Video Workbench Routing (`kind: "motion"`, Tier 4)
+
+- **Time-ownership split (never conflate with `kind: "design"` interactive canvases)**:
+  - **`"让观众在 30 秒内看懂"` -> `kind: "motion"` (`motion-video`)**: Route product launch promos, feature walkthrough videos, screen-recording demos, kinetic title cards, transparent `webm-alpha` overlays/transitions, voiceover/caption-synced cuts, website-to-video builds, and `/motion-video` (`$motion-video`) to **`motion-video`**.
+  - **`"让我点一下试试"` -> `kind: "design"` (`frontend-prototype` / `design-options`)**: Keep interactive UI screens, clickable flows, hover/scroll prototypes, and `EDITMODE` tweakable canvases on `kind: "design"`.
+- **Dedicated Motion MCP tools & explicit opt-in brand snapshots**:
+  - Never call HTML canvas write tools (`upsert_artifact`, `patch_artifact_frame`, `patch_artifact_element`) on `kind: "motion"`; use `get_motion_artifact`, `upsert_motion_artifact`, `patch_motion_composition`, `inspect_motion_artifact`, `manage_motion_media`, `render_motion_artifact` (only when the user explicitly requests video export; on `428 RUNTIME_NOT_INSTALLED`, guide the user to click **Install** in **vibit** or confirm `motion_doctor({ install: true })`), and `motion_doctor`.
+  - Materialize linked Tier 0–3 brand assets into offline `assets/brand/` (`preview_brand_sync` -> `sync_brand_assets` only on explicit user opt-in so historical videos and pinned `releases/` never silently mutate), enforce Level A standalone tweens per `#id` / `data-hf-id`, and pass `expectedRevision` (`409`) while respecting multi-layer `motionLocks` (`423`).
