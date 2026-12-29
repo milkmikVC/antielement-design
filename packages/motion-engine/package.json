@@ -12,7 +12,13 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@antielement/shared": "workspace:*"
+    "@antielement/shared": "workspace:*",
+    "@hyperframes/core": "0.10.81",
+    "@hyperframes/engine": "0.10.81",
+    "@hyperframes/lint": "0.10.81",
+    "@hyperframes/parsers": "0.10.81",
+    "@hyperframes/producer": "0.10.81",
+    "@hyperframes/shader-transitions": "0.10.81"
   },
   "devDependencies": {
     "@types/node": "^22.15.3",

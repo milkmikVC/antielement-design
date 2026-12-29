@@ -18,6 +18,10 @@
     "@antielement/font-forge": "workspace:*",
     "@antielement/icon-forge": "workspace:*",
     "@antielement/shared": "workspace:*",
+    "@hyperframes/core": "0.10.81",
+    "@hyperframes/lint": "0.10.81",
+    "@hyperframes/parsers": "0.10.81",
+    "@hyperframes/sdk": "0.10.81",
     "fflate": "^0.8.2",
     "ws": "^8.18.2"
   },
