@@ -4,6 +4,7 @@ import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import zlib from 'node:zlib';
 import type { MotionRenderFormat } from '@antielement/shared';
 import type { RenderConfigInput } from '@hyperframes/producer';
 import { probeMediaWithFfprobe } from './mediaTools.js';
@@ -121,6 +122,135 @@ export async function computeOutputBytes(outputPath: string): Promise<number> {
   };
   await walk(outputPath);
   return total;
+}
+
+function toDosDateTime(date: Date): { dosTime: number; dosDate: number } {
+  const year = Math.max(1980, Math.min(2107, date.getFullYear()));
+  const dosDate = ((year - 1980) << 9) | ((date.getMonth() + 1) << 5) | date.getDate();
+  const dosTime =
+    (date.getHours() << 11) | (date.getMinutes() << 5) | Math.floor(date.getSeconds() / 2);
+  return { dosTime, dosDate };
+}
+
+/**
+ * Packs all files inside `sourceDir` into a standard PKZIP Store (`method = 0`) archive
+ * at `outputZipPath` via an atomic temporary file rename. Ideal for pre-compressed
+ * `png-sequence` outputs (`frame_000001.png`, ..., `audio.m4a`) expected as a single `.zip` file.
+ */
+export async function packDirectoryToStoreZip(
+  sourceDir: string,
+  outputZipPath: string,
+): Promise<void> {
+  const relFiles: string[] = [];
+  const walk = async (dir: string) => {
+    for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(full);
+      } else if (entry.isFile()) {
+        relFiles.push(path.relative(sourceDir, full).split(path.sep).join('/'));
+      }
+    }
+  };
+  await walk(sourceDir);
+  relFiles.sort();
+
+  await fs.mkdir(path.dirname(outputZipPath), { recursive: true });
+  const tempZipPath = path.join(
+    path.dirname(outputZipPath),
+    `.tmp-pngseq-${crypto.randomUUID()}.zip`,
+  );
+
+  const outStream = fsSync.createWriteStream(tempZipPath, { mode: 0o644 });
+  const writeChunk = (buf: Buffer) =>
+    new Promise<void>((resolve, reject) => {
+      if (!outStream.write(buf)) {
+        outStream.once('drain', resolve);
+        outStream.once('error', reject);
+      } else {
+        resolve();
+      }
+    });
+
+  try {
+    const centralDirHeaders: Buffer[] = [];
+    let offset = 0;
+
+    for (const relPosix of relFiles) {
+      const absFile = path.join(sourceDir, ...relPosix.split('/'));
+      const [stat, data] = await Promise.all([fs.stat(absFile), fs.readFile(absFile)]);
+      const nameBytes = Buffer.from(relPosix, 'utf8');
+      const crc = zlib.crc32(data) >>> 0;
+      const { dosTime, dosDate } = toDosDateTime(stat.mtime);
+
+      const localHeader = Buffer.alloc(30 + nameBytes.length);
+      localHeader.writeUInt32LE(0x04034b50, 0);
+      localHeader.writeUInt16LE(20, 4);
+      localHeader.writeUInt16LE(0x0800, 6);
+      localHeader.writeUInt16LE(0, 8);
+      localHeader.writeUInt16LE(dosTime, 10);
+      localHeader.writeUInt16LE(dosDate, 12);
+      localHeader.writeUInt32LE(crc, 14);
+      localHeader.writeUInt32LE(data.length, 18);
+      localHeader.writeUInt32LE(data.length, 22);
+      localHeader.writeUInt16LE(nameBytes.length, 26);
+      localHeader.writeUInt16LE(0, 28);
+      nameBytes.copy(localHeader, 30);
+
+      const centralHeader = Buffer.alloc(46 + nameBytes.length);
+      centralHeader.writeUInt32LE(0x02014b50, 0);
+      centralHeader.writeUInt16LE(20, 4);
+      centralHeader.writeUInt16LE(20, 6);
+      centralHeader.writeUInt16LE(0x0800, 8);
+      centralHeader.writeUInt16LE(0, 10);
+      centralHeader.writeUInt16LE(dosTime, 12);
+      centralHeader.writeUInt16LE(dosDate, 14);
+      centralHeader.writeUInt32LE(crc, 16);
+      centralHeader.writeUInt32LE(data.length, 20);
+      centralHeader.writeUInt32LE(data.length, 24);
+      centralHeader.writeUInt16LE(nameBytes.length, 28);
+      centralHeader.writeUInt16LE(0, 30);
+      centralHeader.writeUInt16LE(0, 32);
+      centralHeader.writeUInt16LE(0, 34);
+      centralHeader.writeUInt16LE(0, 36);
+      centralHeader.writeUInt32LE(0, 38);
+      centralHeader.writeUInt32LE(offset, 42);
+      nameBytes.copy(centralHeader, 46);
+      centralDirHeaders.push(centralHeader);
+
+      await writeChunk(localHeader);
+      await writeChunk(data);
+      offset += localHeader.length + data.length;
+    }
+
+    const centralDirOffset = offset;
+    let centralDirSize = 0;
+    for (const cd of centralDirHeaders) {
+      await writeChunk(cd);
+      centralDirSize += cd.length;
+    }
+
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(0, 4);
+    eocd.writeUInt16LE(0, 6);
+    eocd.writeUInt16LE(centralDirHeaders.length, 8);
+    eocd.writeUInt16LE(centralDirHeaders.length, 10);
+    eocd.writeUInt32LE(centralDirSize, 12);
+    eocd.writeUInt32LE(centralDirOffset, 16);
+    eocd.writeUInt16LE(0, 20);
+    await writeChunk(eocd);
+
+    await new Promise<void>((resolve, reject) => {
+      outStream.once('error', reject);
+      outStream.end(() => resolve());
+    });
+    await fs.rename(tempZipPath, outputZipPath);
+  } catch (err) {
+    outStream.destroy();
+    await fs.rm(tempZipPath, { force: true }).catch(() => {});
+    throw err;
+  }
 }
 
 export async function maybeRemuxAudioTrack(options: {

@@ -159,6 +159,7 @@ describe('inspectProject (realpath symlink normalization, remote scan & layout i
       const fallbackRes = await inspectProject({
         projectDir: tmpRoot,
         visualSweep: true,
+        timestamps: [0.5, 1.5],
         homeDir: path.join(tmpRoot, 'empty-home'),
       });
       expect(
@@ -167,15 +168,16 @@ describe('inspectProject (realpath symlink normalization, remote scan & layout i
       return;
     }
 
+    // Verify both `at` and Daemon/Plugin `timestamps` option parity
     const res = await inspectProject({
       projectDir: tmpRoot,
       visualSweep: true,
       chromePath: browsers[0],
-      at: [1.0],
+      timestamps: [1.0, 2.0],
     });
 
     expect(res.visualSweep).toBeDefined();
-    expect(res.visualSweep!.sampledTimesSec).toEqual([1.0]);
+    expect(res.visualSweep!.sampledTimesSec).toEqual([1.0, 2.0]);
     expect(
       res.visualSweep!.overflowDetections.some((d) => d.hfId === 'clipped-pill'),
     ).toBe(true);

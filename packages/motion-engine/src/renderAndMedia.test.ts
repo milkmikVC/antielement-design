@@ -15,6 +15,7 @@ import {
 import {
   mapRenderFormat,
   maybeRemuxAudioTrack,
+  packDirectoryToStoreZip,
   resolveCompositionEntryFile,
 } from './motionWorkerHelpers.js';
 import { isPidAlive } from './processTree.js';
@@ -71,6 +72,18 @@ describe('renderProject subprocess runner & process-tree cancellation', () => {
     await expect(
       resolveCompositionEntryFile(projDir, undefined, '../outside.html'),
     ).rejects.toThrow(/escapes project directory/);
+
+    // Verify png-sequence .zip file packaging helper creates a regular valid .zip file
+    const framesSrcDir = path.join(projDir, 'frames-src');
+    await fs.mkdir(framesSrcDir, { recursive: true });
+    await fs.writeFile(path.join(framesSrcDir, 'frame_000001.png'), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+    await fs.writeFile(path.join(framesSrcDir, 'frame_000002.png'), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+    const outZip = path.join(projDir, '__output.zip');
+    await packDirectoryToStoreZip(framesSrcDir, outZip);
+    expect(fsSync.statSync(outZip).isFile()).toBe(true);
+    const zipBytes = await fs.readFile(outZip);
+    // PK\x03\x04 local file header magic
+    expect(zipBytes.readUInt32LE(0)).toBe(0x04034b50);
   });
 
   it('terminates worker AND all nested grandchild subprocesses cleanly with zero leaked PIDs on AbortSignal', async () => {
@@ -398,6 +411,24 @@ describe('FFmpeg media tools, deterministic waveform peaks & libvpx-vp9 RGBA alp
       });
       expect(subRes.outputBytes).toBeGreaterThan(500);
       expect(subRes.renderedFrames).toBe(24);
+
+      // png-sequence -> .zip regular file output parity with worker-daemon (__output.zip -> fs.copyFile)
+      const pngZipOut = path.join(tmpRoot, 'renders', '__output.zip');
+      const pngZipRes = await renderProject({
+        projectDir,
+        outputFilePath: pngZipOut,
+        format: 'png-sequence',
+        quality: 'draft',
+        fps: 24,
+        width: 320,
+        height: 180,
+        ffmpegPath: localFfmpeg,
+        ffprobePath: localFfprobe,
+        chromePath: localChrome,
+      });
+      expect(fsSync.statSync(pngZipOut).isFile()).toBe(true);
+      expect(pngZipRes.outputBytes).toBe(fsSync.statSync(pngZipOut).size);
+      expect(pngZipRes.renderedFrames).toBe(24);
     },
     45_000,
   );

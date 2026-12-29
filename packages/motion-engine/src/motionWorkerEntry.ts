@@ -1,5 +1,6 @@
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { MotionRenderFormat, MotionRenderQuality } from '@antielement/shared';
@@ -15,6 +16,7 @@ import {
   computeOutputBytes,
   mapRenderFormat,
   maybeRemuxAudioTrack,
+  packDirectoryToStoreZip,
   resolveCompositionEntryFile,
   toEngineConfigFps,
 } from './motionWorkerHelpers.js';
@@ -180,7 +182,16 @@ async function runMotionWorker(): Promise<void> {
 
   const { producerFormat, proresProfile } = mapRenderFormat(req.format);
   const outputFilePath = path.resolve(req.outputFilePath);
-  if (req.format === 'png-sequence') {
+  const isZipPngSequence =
+    req.format === 'png-sequence' && outputFilePath.toLowerCase().endsWith('.zip');
+  let tempPngSeqStagingDir: string | null = null;
+  let renderTargetPath = outputFilePath;
+
+  if (isZipPngSequence) {
+    await fs.mkdir(path.dirname(outputFilePath), { recursive: true });
+    tempPngSeqStagingDir = await fs.mkdtemp(path.join(os.tmpdir(), 'vibit-pngseq-stage-'));
+    renderTargetPath = tempPngSeqStagingDir;
+  } else if (req.format === 'png-sequence') {
     await fs.mkdir(outputFilePath, { recursive: true });
   } else {
     await fs.mkdir(path.dirname(outputFilePath), { recursive: true });
@@ -210,43 +221,53 @@ async function runMotionWorker(): Promise<void> {
 
   let lastProgressPct = -1;
   let lastStage = '';
-  await executeRenderJob(
-    job,
-    realProjectDir,
-    outputFilePath,
-    (updatedJob, message) => {
-      const pct = updatedJob.progress;
-      const renderedFrames =
-        updatedJob.framesRendered ??
-        (updatedJob.stageProgress?.code === 'capture' ? updatedJob.stageProgress.done : undefined);
-      const totalFrames =
-        updatedJob.totalFrames ??
-        (updatedJob.stageProgress?.code === 'capture' ? updatedJob.stageProgress.total : undefined);
+  try {
+    await executeRenderJob(
+      job,
+      realProjectDir,
+      renderTargetPath,
+      (updatedJob, message) => {
+        const pct = updatedJob.progress;
+        const renderedFrames =
+          updatedJob.framesRendered ??
+          (updatedJob.stageProgress?.code === 'capture' ? updatedJob.stageProgress.done : undefined);
+        const totalFrames =
+          updatedJob.totalFrames ??
+          (updatedJob.stageProgress?.code === 'capture' ? updatedJob.stageProgress.total : undefined);
 
-      if (pct !== lastProgressPct || updatedJob.currentStage !== lastStage) {
-        lastProgressPct = pct;
-        lastStage = updatedJob.currentStage;
-        sendWorkerEvent({
-          type: 'progress',
-          progressRatio: Math.max(0, Math.min(1, pct / 100)),
-          ...(renderedFrames !== undefined ? { renderedFrames } : {}),
-          ...(totalFrames !== undefined ? { totalFrames } : {}),
-          stage: updatedJob.currentStage,
-          message,
-        });
-      }
-    },
-    abortController.signal,
-  );
+        if (pct !== lastProgressPct || updatedJob.currentStage !== lastStage) {
+          lastProgressPct = pct;
+          lastStage = updatedJob.currentStage;
+          sendWorkerEvent({
+            type: 'progress',
+            progressRatio: Math.max(0, Math.min(1, pct / 100)),
+            ...(renderedFrames !== undefined ? { renderedFrames } : {}),
+            ...(totalFrames !== undefined ? { totalFrames } : {}),
+            stage: updatedJob.currentStage,
+            message,
+          });
+        }
+      },
+      abortController.signal,
+    );
 
-  await maybeRemuxAudioTrack({
-    outputFilePath,
-    format: req.format,
-    audioCodec: req.audioCodec,
-    ffmpegPath: req.ffmpegPath,
-    ffprobePath: req.ffprobePath,
-    signal: abortController.signal,
-  });
+    if (isZipPngSequence && tempPngSeqStagingDir) {
+      await packDirectoryToStoreZip(tempPngSeqStagingDir, outputFilePath);
+    } else {
+      await maybeRemuxAudioTrack({
+        outputFilePath,
+        format: req.format,
+        audioCodec: req.audioCodec,
+        ffmpegPath: req.ffmpegPath,
+        ffprobePath: req.ffprobePath,
+        signal: abortController.signal,
+      });
+    }
+  } finally {
+    if (tempPngSeqStagingDir) {
+      await fs.rm(tempPngSeqStagingDir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
 
   const outputBytes = await computeOutputBytes(outputFilePath);
   const renderedFrames =

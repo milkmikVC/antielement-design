@@ -17,6 +17,7 @@ export interface MotionProjectInspectInput {
   visualSweep?: boolean;
   sampleCount?: number;
   at?: number[];
+  timestamps?: number[];
   chromePath?: string;
   homeDir?: string;
   signal?: AbortSignal;
@@ -286,7 +287,7 @@ export async function inspectProject(
         entryFile,
         chromePath,
         sampleCount: options.sampleCount,
-        at: options.at,
+        at: options.at ?? options.timestamps,
         signal: options.signal,
       });
       for (const overflow of visualSweep.overflowDetections) {

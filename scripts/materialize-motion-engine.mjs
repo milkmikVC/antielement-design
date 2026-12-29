@@ -116,13 +116,8 @@ export async function materializeMotionEngine(options = {}) {
   fs.rmSync(targetDir, { recursive: true, force: true });
   fs.mkdirSync(path.dirname(targetDir), { recursive: true });
 
-  // pnpm@11 `deploy --prod --legacy` mutates root `node_modules/.modules.yaml` (`devDependencies: false`);
-  // snapshot and restore `.modules.yaml` so local workspace devDependencies remain untouched.
-  const modulesYamlPath = path.join(repoRoot, 'node_modules', '.modules.yaml');
-  const savedModulesYaml = fs.existsSync(modulesYamlPath)
-    ? fs.readFileSync(modulesYamlPath)
-    : null;
-
+  // pnpm@11 `deploy --prod --legacy` prunes devDependencies in workspace `node_modules`;
+  // re-link frozen lockfile silently in `finally` so local dev/test state stays 100% intact.
   try {
     execFileSync(
       pnpmBin,
@@ -134,9 +129,11 @@ export async function materializeMotionEngine(options = {}) {
       },
     );
   } finally {
-    if (savedModulesYaml && fs.existsSync(path.dirname(modulesYamlPath))) {
-      fs.writeFileSync(modulesYamlPath, savedModulesYaml);
-    }
+    execFileSync(pnpmBin, ['install', '--frozen-lockfile', '--offline'], {
+      cwd: repoRoot,
+      env: { ...process.env, CI: 'true' },
+      stdio: 'pipe',
+    });
   }
 
   const unprunedStats = sumDirectoryStats(targetDir);
