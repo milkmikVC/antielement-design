@@ -4,6 +4,7 @@ import { useI18n, type DesktopMessageKey } from '../i18n';
 import { FontWorkbench } from './font';
 import { IconWorkbench } from './icon';
 import { LogoWorkbench } from './logo';
+import { MotionWorkbench } from './motion';
 import { PaletteWorkbench } from './palette';
 import type {
   ArtifactSummary,
@@ -266,6 +267,7 @@ const WORKBENCH_SLOTS: Partial<Record<CustomWorkbenchKind, CustomWorkbenchCompon
   font: FontWorkbench,
   palette: PaletteWorkbench,
   logo: LogoWorkbench,
+  motion: MotionWorkbench,
 };
 
 export interface WorkbenchDescriptor {
@@ -296,6 +298,8 @@ export function registerWorkbenches(
 export function getWorkbenchComponent(kind: CustomWorkbenchKind): CustomWorkbenchComponent {
   return WORKBENCH_SLOTS[kind] ?? FALLBACK_WORKBENCHES[kind];
 }
+
+export const getCustomWorkbenchComponent = getWorkbenchComponent;
 
 export function getWorkbenchDescriptor(kind: CustomWorkbenchKind): WorkbenchDescriptor {
   const registered = WORKBENCH_SLOTS[kind];
