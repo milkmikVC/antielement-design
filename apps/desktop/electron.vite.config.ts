@@ -75,7 +75,9 @@ export default defineConfig(({ command }) => {
       build: {
         minify: isBuild ? 'esbuild' : false,
         rollupOptions: {
-          external: ['bufferutil', 'utf-8-validate'],
+          // Keep linkedom's optional require('canvas') inside its try/catch so
+          // it can use its bundled fallback when the native module is absent.
+          external: ['bufferutil', 'utf-8-validate', 'canvas'],
         },
       },
     },

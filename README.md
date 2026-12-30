@@ -88,9 +88,9 @@ Click **Capture** on the Home toolbar to push any open webpage straight to your 
 Requires macOS (`arm64` recommended) or Windows (`x64`), Node.js `22+`, and `pnpm@11`.
 
 ```bash
-git clone git@github.com:milkmikVC/antielement-design.git
-cd antielement-design
-pnpm install && pnpm build
+git clone git@github.com:milkmikVC/vibit.git
+cd vibit
+pnpm install
 pnpm dev:desktop
 ```
 
@@ -142,7 +142,7 @@ To preserve seamless backward compatibility with existing installations and conn
 | `pnpm build` | Build `@antielement/shared`, `@antielement/font-forge`, `@antielement/icon-forge`, `@antielement/daemon`, `@antielement/mcp-server`, and `@antielement/desktop` |
 | `pnpm typecheck` | Run strict TypeScript typechecking across all workspace packages |
 | `pnpm test` | Run all Vitest unit and end-to-end integration suites |
-| `pnpm dev:desktop` | Launch the Electron desktop studio in development mode |
+| `pnpm dev:desktop` | Build the desktop's workspace dependencies, motion engine and MCP server, then start Electron in development mode |
 | `pnpm dev:daemon` | Run the local daemon standalone with `tsx` |
 | `pnpm version:check` | Verify zero version/changelog drift across all packages, browser extension, and plugin manifests |
 | `pnpm dist:mac` | Build and package macOS `arm64` `.dmg`, `.zip`, and `checksums.sha256` |

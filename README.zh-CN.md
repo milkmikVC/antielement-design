@@ -88,9 +88,9 @@
 环境要求：macOS（推荐 `arm64`）或 Windows（`x64`）、Node.js `22+` 与 `pnpm@11`。
 
 ```bash
-git clone git@github.com:milkmikVC/antielement-design.git
-cd antielement-design
-pnpm install && pnpm build
+git clone git@github.com:milkmikVC/vibit.git
+cd vibit
+pnpm install
 pnpm dev:desktop
 ```
 
@@ -142,7 +142,7 @@ pnpm dev:desktop
 | `pnpm build` | 构建 `@antielement/shared`、`@antielement/font-forge`、`@antielement/icon-forge`、`@antielement/daemon`、`@antielement/mcp-server` 与 `@antielement/desktop` |
 | `pnpm typecheck` | 对全部工作区包执行严格 TypeScript 类型检查 |
 | `pnpm test` | 运行全部 Vitest 单元测试与端到端集成测试 |
-| `pnpm dev:desktop` | 以开发模式启动 Electron 桌面端 |
+| `pnpm dev:desktop` | 自动构建桌面端依赖的本地包、动效引擎和 MCP 服务，再以开发模式启动 Electron |
 | `pnpm dev:daemon` | 单独运行本地 HTTP / WebSocket 守护进程 |
 | `pnpm version:check` | 校验所有包清单、浏览器扩展、插件清单与 `CHANGELOG.md` 版本一致性 |
 | `pnpm dist:mac` | 构建并打包 macOS `arm64` `.dmg`、`.zip` 与 `checksums.sha256` |
