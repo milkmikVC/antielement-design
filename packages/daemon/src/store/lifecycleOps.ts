@@ -29,22 +29,41 @@ import {
   writeFileAtomic,
   writeManifest,
 } from './shared.js';
+import {
+  assertNoActiveMotionRender,
+  copyFileIsolatedCow,
+  MOTION_RENDER_SNAPSHOTS_DIRNAME,
+  MotionStreamArchiveService,
+  readMotionLocksForArtifact,
+} from '../videoMotion/index.js';
 
 export * from './archiveOps.js';
 
-async function copyDirectoryRecursive(sourceDir: string, targetDir: string): Promise<void> {
+async function copyDirectoryRecursive(
+  sourceDir: string,
+  targetDir: string,
+  skipMotionSnapshots = false,
+): Promise<void> {
   await fs.mkdir(targetDir, { recursive: true });
   const entries = await fs.readdir(sourceDir, { withFileTypes: true });
   for (const entry of entries) {
-    if (entry.name === '.DS_Store' || entry.name.endsWith('.tmp')) {
+    if (
+      entry.name === '.DS_Store' ||
+      entry.name.endsWith('.tmp') ||
+      (skipMotionSnapshots && entry.name === MOTION_RENDER_SNAPSHOTS_DIRNAME)
+    ) {
       continue;
     }
     const srcPath = path.join(sourceDir, entry.name);
     const dstPath = path.join(targetDir, entry.name);
     if (entry.isDirectory()) {
-      await copyDirectoryRecursive(srcPath, dstPath);
+      await copyDirectoryRecursive(srcPath, dstPath, skipMotionSnapshots);
     } else if (entry.isFile()) {
-      await fs.copyFile(srcPath, dstPath);
+      if (skipMotionSnapshots) {
+        await copyFileIsolatedCow(srcPath, dstPath);
+      } else {
+        await fs.copyFile(srcPath, dstPath);
+      }
     }
   }
 }
@@ -165,12 +184,44 @@ async function allocateDestination(
 }
 
 async function stageArtifact(
-  projectId: string, source: ArtifactMeta, targetProject: string, id: string, homeDir?: string,
+  projectId: string,
+  source: ArtifactMeta,
+  targetProject: string,
+  id: string,
+  mode: 'duplicate' | 'move',
+  homeDir?: string,
 ) {
   if (source.archived) {
     const sourcePath = getArtifactArchivePath(projectId, source.id, homeDir);
     const dest = getArtifactArchivePath(targetProject, id, homeDir);
     await fs.mkdir(getProjectArchivesDir(targetProject, homeDir), { recursive: true });
+    if (source.kind === 'motion') {
+      const targetRoot = getProjectArtifactsDir(targetProject, homeDir);
+      await fs.mkdir(targetRoot, { recursive: true });
+      const workRoot = await fs.mkdtemp(path.join(targetRoot, '.motion-arch-'));
+      const unpackedDir = path.join(workRoot, 'unpacked');
+      const filteredDir = path.join(workRoot, 'filtered');
+      try {
+        await MotionStreamArchiveService.restoreZipToDirectory(sourcePath, unpackedDir, workRoot);
+        let dirToZip = unpackedDir;
+        if (mode === 'duplicate') {
+          await MotionStreamArchiveService.copyMotionDirectoryForDuplicate(
+            unpackedDir,
+            filteredDir,
+          );
+          dirToZip = filteredDir;
+        } else {
+          await rewriteCopiedArtifactMetadataFiles(unpackedDir, id);
+        }
+        const { compressedBytes } = await MotionStreamArchiveService.archiveDirectoryToZip(
+          dirToZip,
+          dest,
+        );
+        return { dest, compressedBytes };
+      } finally {
+        await fs.rm(workRoot, { recursive: true, force: true }).catch(() => {});
+      }
+    }
     const { compressedBytes } = await copyArchiveWithRewrittenArtifactId(sourcePath, dest, id);
     return { dest, compressedBytes };
   }
@@ -179,8 +230,19 @@ async function stageArtifact(
   const temp = await fs.mkdtemp(path.join(root, '.copy-'));
   const dest = getArtifactDir(targetProject, id, homeDir);
   try {
-    await copyDirectoryRecursive(getArtifactDir(projectId, source.id, homeDir), temp);
-    await rewriteCopiedArtifactMetadataFiles(temp, id);
+    if (source.kind === 'motion' && mode === 'duplicate') {
+      await MotionStreamArchiveService.copyMotionDirectoryForDuplicate(
+        getArtifactDir(projectId, source.id, homeDir),
+        temp,
+      );
+    } else {
+      await copyDirectoryRecursive(
+        getArtifactDir(projectId, source.id, homeDir),
+        temp,
+        source.kind === 'motion',
+      );
+      await rewriteCopiedArtifactMetadataFiles(temp, id);
+    }
     await fs.rename(temp, dest);
     return { dest, compressedBytes: undefined };
   } catch (error) {
@@ -190,10 +252,21 @@ async function stageArtifact(
 }
 
 async function publishCopy(
-  manifest: ProjectManifest, meta: ArtifactMeta, sourceProjectId: string,
-  source: ArtifactMeta, homeDir?: string,
+  manifest: ProjectManifest,
+  meta: ArtifactMeta,
+  sourceProjectId: string,
+  source: ArtifactMeta,
+  mode: 'duplicate' | 'move',
+  homeDir?: string,
 ) {
-  const { dest, compressedBytes } = await stageArtifact(sourceProjectId, source, manifest.id, meta.id, homeDir);
+  const { dest, compressedBytes } = await stageArtifact(
+    sourceProjectId,
+    source,
+    manifest.id,
+    meta.id,
+    mode,
+    homeDir,
+  );
   if (compressedBytes !== undefined) meta.archiveCompressedBytes = compressedBytes;
   manifest.artifacts.push(meta);
   manifest.updatedAt = meta.updatedAt;
@@ -235,8 +308,12 @@ export async function duplicateArtifact(
     };
     delete duplicatedMeta.locked;
     delete duplicatedMeta.primaryDesignSystem;
+    if (duplicatedMeta.kind === 'motion' && duplicatedMeta.summary?.kind === 'motion') {
+      delete duplicatedMeta.summary.latestRenderPath;
+      duplicatedMeta.summary.releaseCount = 0;
+    }
 
-    await publishCopy(manifest, duplicatedMeta, projectId, sourceMeta, homeDir);
+    await publishCopy(manifest, duplicatedMeta, projectId, sourceMeta, 'duplicate', homeDir);
     return { meta: duplicatedMeta, manifest };
   });
 }
@@ -286,6 +363,22 @@ export async function moveArtifact(
         `Artifact "${artifactId}" is locked. Unlock it before moving to another project.`,
       );
     }
+    if (sourceMeta.kind === 'motion') {
+      const { motionLocks } = await readMotionLocksForArtifact(
+        sourceProjectId,
+        artifactId,
+        sourceManifest,
+        sourceMeta,
+        homeDir,
+      );
+      if (motionLocks.artifact) {
+        throw new StoreError(
+          423,
+          `Artifact "${artifactId}" is locked. Unlock it before moving to another project.`,
+        );
+      }
+      assertNoActiveMotionRender(sourceProjectId, artifactId, 'move', homeDir);
+    }
 
     const hasOutboundRefs =
       (sourceMeta.refs?.length ?? 0) > 0 || Boolean(sourceMeta.designSystemId);
@@ -314,7 +407,7 @@ export async function moveArtifact(
     const now = new Date().toISOString();
     const movedMeta = { ...structuredClone(sourceMeta), id: destArtifactId, updatedAt: now };
     delete movedMeta.primaryDesignSystem;
-    await publishCopy(targetManifest, movedMeta, sourceProjectId, sourceMeta, homeDir);
+    await publishCopy(targetManifest, movedMeta, sourceProjectId, sourceMeta, 'move', homeDir);
 
     sourceManifest.artifacts.splice(sourceIndex, 1);
     if (sourceManifest.primaryDesignSystemId === artifactId) delete sourceManifest.primaryDesignSystemId;

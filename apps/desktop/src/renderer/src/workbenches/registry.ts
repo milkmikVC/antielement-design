@@ -4,6 +4,7 @@ import { useI18n, type DesktopMessageKey } from '../i18n';
 import { FontWorkbench } from './font';
 import { IconWorkbench } from './icon';
 import { LogoWorkbench } from './logo';
+import { MotionWorkbench } from './motion';
 import { PaletteWorkbench } from './palette';
 import type {
   ArtifactSummary,
@@ -78,6 +79,14 @@ export const ARTIFACT_KIND_VISUALS: Record<ExtendedArtifactKind, ArtifactKindVis
     iconColorClass: 'text-emerald-600',
     domainOp: 'logo-ops',
   },
+  motion: {
+    kind: 'motion',
+    icon: 'lucide:film',
+    labelKey: 'common.kindMotion',
+    shortLabelKey: 'common.kindMotion',
+    badgeClass: 'border-violet-500/25 bg-violet-500/[0.09] text-violet-800',
+    iconColorClass: 'text-violet-600',
+  },
 };
 
 export function formatArtifactSummaryLine(summary?: ArtifactSummary | null): string {
@@ -112,6 +121,14 @@ export function formatArtifactSummaryLine(summary?: ArtifactSummary | null): str
         `${summary.colorways.length} colorways`,
         `rev ${summary.revision}`,
       ].join(' · ');
+    case 'motion':
+      return [
+        `${summary.width}×${summary.height}`,
+        `${summary.fps} fps`,
+        `${summary.durationSec}s`,
+        `${summary.sceneCount} scene${summary.sceneCount === 1 ? '' : 's'}`,
+        `rev ${summary.revision}`,
+      ].join(' · ');
   }
 }
 
@@ -135,6 +152,7 @@ function createFallbackWorkbench(kind: CustomWorkbenchKind): CustomWorkbenchComp
         font: '/custom-font',
         palette: '/custom-palette',
         logo: '/custom-logo',
+        motion: '/motion-video',
       };
       const prompt = `${skillMap[kind]} Update ${kind} artifact "${meta.title}" (projectId="${project.id}", artifactId="${meta.id}").`;
       try {
@@ -235,6 +253,7 @@ const FALLBACK_WORKBENCHES: Record<CustomWorkbenchKind, CustomWorkbenchComponent
   font: createFallbackWorkbench('font'),
   palette: createFallbackWorkbench('palette'),
   logo: createFallbackWorkbench('logo'),
+  motion: createFallbackWorkbench('motion'),
 };
 
 /**
@@ -248,6 +267,7 @@ const WORKBENCH_SLOTS: Partial<Record<CustomWorkbenchKind, CustomWorkbenchCompon
   font: FontWorkbench,
   palette: PaletteWorkbench,
   logo: LogoWorkbench,
+  motion: MotionWorkbench,
 };
 
 export interface WorkbenchDescriptor {
@@ -267,7 +287,7 @@ export function registerWorkbench(
 export function registerWorkbenches(
   entries: Partial<Record<CustomWorkbenchKind, CustomWorkbenchComponent>>,
 ): void {
-  for (const kind of ['icon', 'font', 'palette', 'logo'] as const) {
+  for (const kind of ['icon', 'font', 'palette', 'logo', 'motion'] as const) {
     const comp = entries[kind];
     if (comp) {
       WORKBENCH_SLOTS[kind] = comp;
@@ -278,6 +298,8 @@ export function registerWorkbenches(
 export function getWorkbenchComponent(kind: CustomWorkbenchKind): CustomWorkbenchComponent {
   return WORKBENCH_SLOTS[kind] ?? FALLBACK_WORKBENCHES[kind];
 }
+
+export const getCustomWorkbenchComponent = getWorkbenchComponent;
 
 export function getWorkbenchDescriptor(kind: CustomWorkbenchKind): WorkbenchDescriptor {
   const registered = WORKBENCH_SLOTS[kind];

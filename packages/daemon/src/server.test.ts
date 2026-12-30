@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import net from 'node:net';
@@ -11,6 +12,8 @@ import {
   DAEMON_PROTOCOL_VERSION,
   getArtifactArchivePath,
   getArtifactDir,
+  getArtifactTweaksPath,
+  getArtifactVendorDir,
   getDaemonControlPath,
   getDaemonInfoPath,
   getDaemonLockPath,
@@ -20,7 +23,11 @@ import {
   type ArtifactDetail,
   type CommentItem,
   type DaemonWsEvent,
+  type PatchEditModeResult,
   type ProjectManifest,
+  type ProjectSnapshot,
+  type TweakConflictErrorPayload,
+  type VendorLibStatus,
 } from '@antielement/shared';
 import {
   acquireDaemonStartupLock,
@@ -4133,15 +4140,15 @@ describe('local daemon server', () => {
     }
   }, 25_000);
 
-  it('supports Protocol v5 typed payloads, non-HTML write guards, polymorphic comment anchors, and locks.items', async () => {
+  it('supports Protocol v5+ typed payloads, non-HTML write guards, polymorphic comment anchors, and locks.items', async () => {
     const { daemon, baseUrl } = await setupTestDaemon();
-    expect(DAEMON_PROTOCOL_VERSION).toBe(5);
-    expect(daemon.info.protocolVersion).toBe(5);
+    expect(DAEMON_PROTOCOL_VERSION).toBe(6);
+    expect(daemon.info.protocolVersion).toBe(6);
 
     const health = (await (await fetch(`${baseUrl}/healthz`)).json()) as {
       protocolVersion: number;
     };
-    expect(health.protocolVersion).toBe(5);
+    expect(health.protocolVersion).toBe(6);
 
     await fetch(`${baseUrl}/api/projects`, {
       method: 'POST',
@@ -4771,10 +4778,11 @@ describe('local daemon server', () => {
     const intactHtml = await fs.readFile(path.join(overLimitDir, 'index.html'), 'utf8');
     expect(intactHtml).toContain('Option A');
 
-    // Remove 2 files so total files = 2000 (index.html + comments.json + 1998 txt = 2000 <= MAX_ARCHIVE_FILES):
+    // Remove 3 files so total files = 2000 (index.html + comments.json + tweaks.json + 1997 txt = 2000 <= MAX_ARCHIVE_FILES):
     // BOTH archive AND unarchive MUST succeed symmetrically at the exact 2000-file boundary!
     await fs.unlink(path.join(extraDir, 'f-0.txt'));
     await fs.unlink(path.join(extraDir, 'f-1.txt'));
+    await fs.unlink(path.join(extraDir, 'f-2.txt'));
     const boundaryArchive = await fetch(
       `${baseUrl}/api/projects/quota-proj/artifacts/over-limit/archive`,
       { method: 'POST' },
@@ -4785,6 +4793,12 @@ describe('local daemon server', () => {
       { method: 'POST' },
     );
     expect(boundaryUnarchive.status).toBe(200);
+    expect(
+      JSON.parse(await fs.readFile(getArtifactTweaksPath('quota-proj', 'over-limit', homeDir), 'utf8')),
+    ).toMatchObject({
+      schemaVersion: 1,
+      designDefaults: { accentColor: '#D97757', radius: 10, density: 'comfortable' },
+    });
 
     // Reverse-ref protection across BOTH active AND archived referencing artifacts:
     await fetch(`${baseUrl}/api/projects/quota-proj/artifacts/shared-pal/payload`, {
@@ -4998,5 +5012,275 @@ describe('local daemon server', () => {
     expect(movedDetail.payload).toMatchObject({ style: 'outline', revision: 2 });
     expect(movedDetail.locks.items).toEqual(['home-icon']);
     expect(movedDetail.comments[0]?.artifactId).toBe('rich-icons-copy-2');
+  });
+
+  it('serves /api/vendor-libs, ETag script endpoints, SHA-256 verified Tier 2 install + WS broadcast, 3-layer editmode 409 TWEAK_CONFLICT, workspaceMotionProfile, and ds-motion trajectory cards', async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'antielement-daemon-motion-'));
+    tempDirs.push(homeDir);
+    const wsRepoDir = await fs.mkdtemp(path.join(os.tmpdir(), 'antielement-ws-repo-'));
+    tempDirs.push(wsRepoDir);
+    await fs.writeFile(
+      path.join(wsRepoDir, 'package.json'),
+      JSON.stringify({
+        name: 'client-web',
+        dependencies: {
+          motion: '^15.0.3',
+          'tailwindcss-animate': '^1.0.7',
+        },
+        devDependencies: {
+          tailwindcss: '^4.1.7',
+        },
+      }),
+      'utf8',
+    );
+
+    const mockThreeSource = '/* Three.js offline verified fixture */\nwindow.THREE = { REVISION: "160" };\n';
+    const mockThreeSha = crypto.createHash('sha256').update(mockThreeSource, 'utf8').digest('hex');
+    let returnTamperedThree = true;
+
+    const daemon = await startDaemon({
+      port: 0,
+      homeDir,
+      vendorFetchImpl: async () =>
+        new Response(
+          returnTamperedThree ? 'window.THREE = { tampered: 1 };' : mockThreeSource,
+          { status: 200 },
+        ),
+      vendorSha256Overrides: { three: mockThreeSha },
+    });
+    daemons.push(daemon);
+    const baseUrl = `http://${daemon.info.host}:${daemon.info.port}`;
+    const { ws, events } = await connectWs(baseUrl);
+
+    try {
+      // 1. GET /api/vendor-libs lists bundled Tier 1 (installed: true) and Tier 2 three (installed: false)
+      const listRes = await fetch(`${baseUrl}/api/vendor-libs`);
+      expect(listRes.status).toBe(200);
+      const listPayload = (await listRes.json()) as { vendorLibs: VendorLibStatus[] };
+      expect(listPayload.vendorLibs.map((l) => ({ id: l.id, installed: l.installed, license: l.license }))).toEqual([
+        { id: 'motion', installed: true, license: 'MIT' },
+        { id: 'gsap', installed: true, license: 'GSAP Standard No-Charge License' },
+        { id: 'paper-shaders', installed: true, license: 'Apache-2.0' },
+        { id: 'three', installed: false, license: 'MIT' },
+      ]);
+
+      // 2. GET /api/vendor-libs/:id/script serves ae-canvas + Tier 1 with ETag & 304, and 404s uninstalled three
+      const bridgeRes = await fetch(`${baseUrl}/api/vendor-libs/ae-canvas/script`);
+      expect(bridgeRes.status).toBe(200);
+      expect(bridgeRes.headers.get('content-type')).toContain('application/javascript');
+      const bridgeEtag = bridgeRes.headers.get('etag');
+      expect(bridgeEtag).toBeTruthy();
+      expect(await bridgeRes.text()).toContain('window.aeCanvas');
+
+      const cached304 = await fetch(`${baseUrl}/api/vendor-libs/ae-canvas/script`, {
+        headers: { 'If-None-Match': bridgeEtag! },
+      });
+      expect(cached304.status).toBe(304);
+
+      const motionScriptRes = await fetch(`${baseUrl}/api/vendor-libs/motion/script`);
+      expect(motionScriptRes.status).toBe(200);
+      expect((await motionScriptRes.text()).length).toBeGreaterThan(20_000);
+
+      const missingThreeRes = await fetch(`${baseUrl}/api/vendor-libs/three/script`);
+      expect(missingThreeRes.status).toBe(404);
+      expect(await missingThreeRes.json()).toMatchObject({ code: 'VENDOR_LIB_NOT_INSTALLED' });
+
+      // 3. Create project with linked workspace -> GET /api/projects/:id exposes workspaceMotionProfile
+      await fetch(`${baseUrl}/api/projects`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'motion-http-proj',
+          name: 'Motion HTTP Project',
+          workspacePath: wsRepoDir,
+        }),
+      });
+      const snapRes = await fetch(`${baseUrl}/api/projects/motion-http-proj`);
+      expect(snapRes.status).toBe(200);
+      const snap = (await snapRes.json()) as ProjectSnapshot;
+      expect(snap.workspaceMotionProfile).toMatchObject({
+        packageJsonFound: true,
+        hasMotion: true,
+        hasCssAnimationPlugin: true,
+        recommendedHandoffMode: 'native-motion',
+      });
+      expect(snap.workspaceMotionProfile?.installedPackages.tailwindcss).toBe('^4.1.7');
+
+      // 4. Create HTML artifact declaring three + motion + EDITMODE tweaks
+      const protoHtml = `<!doctype html>
+<html>
+<head>
+  <script data-ae-lib="motion"></script>
+  <script data-ae-lib="three"></script>
+</head>
+<body>
+  <section data-ae-frame="hero" data-title="Hero" data-width="1440" data-height="900">
+    <div data-ae-enter="1">Animated Hero</div>
+  </section>
+  <script>
+    const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{"duration":160,"radius":8}/*EDITMODE-END*/;
+  </script>
+</body>
+</html>`;
+      const putRes = await fetch(
+        `${baseUrl}/api/projects/motion-http-proj/artifacts/hero-motion`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title: 'Hero Motion', html: protoHtml }),
+        },
+      );
+      expect(putRes.status).toBe(200);
+
+      const initialDetail = (await (
+        await fetch(`${baseUrl}/api/projects/motion-http-proj/artifacts/hero-motion`)
+      ).json()) as ArtifactDetail;
+      // ArtifactDetail contains lightweight vendorLibs status + tweakState, NEVER raw script source!
+      expect(initialDetail.tweakState).toMatchObject({
+        designDefaults: { duration: 160, radius: 8 },
+        userOverrides: {},
+        effectiveValues: { duration: 160, radius: 8 },
+      });
+      expect(initialDetail.vendorLibs?.map((v) => ({ id: v.id, installed: v.installed }))).toEqual([
+        { id: 'motion', installed: true },
+        { id: 'three', installed: false },
+      ]);
+      expect(JSON.stringify(initialDetail)).not.toContain('GreenSockGlobals');
+
+      // 5. POST /api/vendor-libs/three/install rejects tampered SHA-256 (502), then succeeds & broadcasts WS vendorLibs.updated
+      const badInstallRes = await fetch(`${baseUrl}/api/vendor-libs/three/install`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectId: 'motion-http-proj', artifactId: 'hero-motion' }),
+      });
+      expect(badInstallRes.status).toBe(502);
+      expect(await badInstallRes.json()).toMatchObject({ code: 'VENDOR_LIB_CHECKSUM_MISMATCH' });
+
+      returnTamperedThree = false;
+      const goodInstallRes = await fetch(`${baseUrl}/api/vendor-libs/three/install`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectId: 'motion-http-proj', artifactId: 'hero-motion' }),
+      });
+      expect(goodInstallRes.status).toBe(200);
+      const goodInstallJson = (await goodInstallRes.json()) as {
+        installed: boolean;
+        backfilledArtifacts: string[];
+      };
+      expect(goodInstallJson.installed).toBe(true);
+      expect(goodInstallJson.backfilledArtifacts).toEqual(['hero-motion']);
+
+      const wsVendorEvt = await waitForEvent(
+        events,
+        (e) => e.type === 'vendorLibs.updated' && e.libId === 'three' && e.installed === true,
+      );
+      expect(wsVendorEvt).toBeTruthy();
+
+      const threeScriptRes = await fetch(`${baseUrl}/api/vendor-libs/three/script`);
+      expect(threeScriptRes.status).toBe(200);
+      expect(await threeScriptRes.text()).toBe(mockThreeSource);
+      expect(
+        await fs.readFile(
+          path.join(getArtifactVendorDir('motion-http-proj', 'hero-motion', homeDir), 'three.js'),
+          'utf8',
+        ),
+      ).toBe(mockThreeSource);
+
+      // 6. PATCH .../editmode 3-layer set -> Agent update -> 409 TWEAK_CONFLICT -> reset => 200
+      const setRes = await fetch(
+        `${baseUrl}/api/projects/motion-http-proj/artifacts/hero-motion/editmode`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ op: 'set', edits: { duration: 240 } }),
+        },
+      );
+      expect(setRes.status).toBe(200);
+      const setJson = (await setRes.json()) as PatchEditModeResult;
+      expect(setJson.tweakState).toMatchObject({
+        designDefaults: { duration: 160, radius: 8 },
+        userOverrides: { duration: 240 },
+        effectiveValues: { duration: 240, radius: 8 },
+      });
+
+      await new Promise((r) => setTimeout(r, 5));
+      await fetch(`${baseUrl}/api/projects/motion-http-proj/artifacts/hero-motion`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          html: protoHtml.replace('{"duration":160,"radius":8}', '{"duration":200,"radius":12}'),
+        }),
+      });
+
+      const conflictRes = await fetch(
+        `${baseUrl}/api/projects/motion-http-proj/artifacts/hero-motion/editmode`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            op: 'set',
+            edits: { duration: 280 },
+            baseUpdatedAt: setJson.updatedAt,
+            baseDesignDefaults: setJson.tweakState.designDefaults,
+            baseUserOverrides: setJson.tweakState.userOverrides,
+          }),
+        },
+      );
+      expect(conflictRes.status).toBe(409);
+      const conflictPayload = (await conflictRes.json()) as TweakConflictErrorPayload;
+      expect(conflictPayload.code).toBe('TWEAK_CONFLICT');
+      expect(conflictPayload.conflicts).toEqual([
+        {
+          key: 'duration',
+          localValue: 280,
+          remoteEffectiveValue: 240,
+          remoteDesignDefault: 200,
+          deleted: false,
+        },
+      ]);
+
+      const resetRes = await fetch(
+        `${baseUrl}/api/projects/motion-http-proj/artifacts/hero-motion/editmode`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ op: 'reset', keys: ['duration'] }),
+        },
+      );
+      expect(resetRes.status).toBe(200);
+      const resetJson = (await resetRes.json()) as PatchEditModeResult;
+      expect(resetJson.merged).toEqual({ duration: 200, radius: 12 });
+
+      // 7. Design System v2 ds-motion cards render interactive trajectory preview tracks
+      const dsRes = await fetch(
+        `${baseUrl}/api/projects/motion-http-proj/design-system/package`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            artifactId: 'ds-v2',
+            title: 'Motion DS',
+            generateArtifact: true,
+            tokens: {
+              motion: {
+                tokens: [
+                  { name: 'duration-fast', value: '160ms', usage: 'Menu open' },
+                  { name: 'ease-standard', value: 'cubic-bezier(0.2, 0, 0, 1)', usage: 'Standard curve' },
+                ],
+              },
+            },
+          }),
+        },
+      );
+      expect(dsRes.status).toBe(200);
+      const dsArt = (await (
+        await fetch(`${baseUrl}/api/projects/motion-http-proj/artifacts/ds-v2`)
+      ).json()) as ArtifactDetail;
+      expect(dsArt.html).toContain('data-ds-motion-card="duration-fast"');
+      expect(dsArt.html).toContain('data-ds-motion-trigger="ease-standard"');
+      expect(dsArt.html).toContain('class="ds-motion-puck"');
+    } finally {
+      ws.close();
+    }
   });
 });

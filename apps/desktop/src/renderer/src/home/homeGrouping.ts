@@ -72,6 +72,7 @@ export function computeTypeFilterCounts(
     font: 0,
     palette: 0,
     logo: 0,
+    motion: 0,
   };
 
   for (const project of projects) {
@@ -249,6 +250,8 @@ export function getDefaultStarterTitle(
       return t('home.defaultPaletteTitle');
     case 'logo':
       return t('home.defaultLogoTitle');
+    case 'motion':
+      return t('home.defaultMotionTitle');
   }
 }
 
@@ -269,5 +272,7 @@ export function getNewArtifactPlaceholder(
       return t('home.newPalettePlaceholder');
     case 'logo':
       return t('home.newLogoPlaceholder');
+    case 'motion':
+      return t('home.newMotionPlaceholder');
   }
 }

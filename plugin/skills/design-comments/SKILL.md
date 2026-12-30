@@ -1,12 +1,13 @@
 ---
 name: design-comments
 description: >-
-  Inspect and resolve open comments across all 6 polymorphic vibit Artifact
-  kinds (`design`, `design-system`, `icon`, `font`, `palette`, `logo`) —
-  handling `element`, `glyph`, `icon`, `swatch`, and `logo-variant` comment
+  Inspect and resolve open comments across all 7 polymorphic vibit Artifact
+  kinds (`design`, `design-system`, `icon`, `font`, `palette`, `logo`, `motion`) —
+  handling `element`, `glyph`, `icon`, `swatch`, `logo-variant`, and timed `motion` comment
   anchors surgically while preserving locks (`frames`, `elements`, `items`),
-  EDITMODE tweaks, and style overrides. Trigger on `/design-comments`,
-  `$design-comments`, or requests to apply artifact comments.
+  3-layer `tweakState.userOverrides`, `window.aeCanvas` cause-and-effect motion
+  hooks, and style overrides. Trigger on `/design-comments`, `$design-comments`,
+  or requests to apply artifact comments.
 ---
 
 # Polymorphic Design Comments (`/design-comments` · `$design-comments`)
@@ -23,8 +24,8 @@ Use this workflow whenever the user invokes `/design-comments`, `$design-comment
      - If `source: "latest-open-comments"` **and** `otherArtifactsWithOpenComments` is non-empty (Electron is on the Home tab or closed and multiple Artifacts have pending comments), list those Artifacts with counts and ask which one to process — unless the prompt already disambiguates.
    - If `source === "none"` or `openComments.length === 0`, report clearly which Artifact was checked (or that no open comments exist) and stop without modifying files.
 
-2. **Read latest Artifact state, polymorphic payload, `refs`, & locks**
-   - Call `get_artifact` with `{ projectId, artifactId }` to read `meta` (`kind`, `locked`, `refs`, `summary`), `html` (for HTML kinds), `payload` (for `icon | font | palette | logo`), `locks` (`frames`, `elements`, `items`), and `styleOverrides`.
+2. **Read latest Artifact state, polymorphic payload, 3-layer Tweaks, `refs`, & locks**
+   - Call `get_artifact` with `{ projectId, artifactId }` to read `meta` (`kind`, `locked`, `refs`, `summary`), `html` (for HTML kinds), `payload` (for `icon | font | palette | logo`), `tweakState` (`designDefaults`, `userOverrides`, `effectiveValues`), `vendorLibs` status metadata, `locks` (`frames`, `elements`, `items`), and `styleOverrides`.
    - **Lock enforcement**: If `meta.locked: true`, or if a comment targets a locked frame (`locks.frames`), locked element (`locks.elements`), or locked item (`locks.items` containing `anchor.itemKey`), do **not** modify that locked target (Daemon rejects locked writes with `423 Locked`). Leave locked comments `open` and tell the user clearly which item/frame/artifact needs to be unlocked in **vibit**.
    - **Explicit Opt-In Design System check**: Only inspect a Design System (`get_design_system_package` / `get_artifact`) if the target artifact's `meta.refs` **already** contains a `kind: "design-system"` reference (or if the target artifact itself has `kind: "design-system"`). Never read or apply an unbound Design System or ask whether to bind one during `/design-comments`.
 
@@ -33,8 +34,10 @@ Use this workflow whenever the user invokes `/design-comments`, `$design-comment
 
    - **`element` (or omitted `anchor.kind` on `kind: "design" | "design-system"` HTML canvases)**:
      - Locate the exact region via `anchor.frameId`, `anchor.dcId`, `anchor.selector`, `anchor.xRatio`/`anchor.yRatio`, and `body`.
-     - Preserve `/*EDITMODE-BEGIN*/{...}/*EDITMODE-END*/` defaults, `meta.refs`, `data-dc-id` anchors, and `<style id="ae-style-overrides" data-ae-overrides="1">` (updating/removing an override rule only when a comment explicitly asks to change that manually-overridden property).
+     - **Preserve 3-layer `tweakState.userOverrides` & `styleOverrides`**: Keep `meta.refs`, `data-dc-id` anchors, `<style id="ae-style-overrides" data-ae-overrides="1">` (updating/removing an override rule only when a comment explicitly targets that manually-overridden property), and 3-layer `tweakState.userOverrides` (`preserveEditModeTweaks` defaults to `true` on `upsert_artifact`; pass `explicitDesignDefaults` if updating a design default beneath an active user override, or call `patch_artifact_editmode` `{ op: "set" | "reset" | "reset-all" }` when a comment specifically asks to change or reset Tweaks parameters).
+     - **Cause-and-effect motion & `window.aeCanvas` integrity**: When a comment asks to add or refine interactive transitions (e.g. menu expand feel, drawer timing, card filter trajectory, tab close refill, chart switch, scroll reveal, or shader feel), follow **`frontend-prototype`** cause-and-effect motion craft (`~160ms` menus from trigger `transform-origin`, `~220ms` drawers, honest same-metric chart transitions without fake cross-metric morphing, zero robotic stagger-all / roll-every-number slop), keep `window.aeCanvas` hooks intact (`isStaticOutput()`, `registerPendingTask` / `readyAfter`, `onReplay` + `[data-ae-enter]`, `getScrollHost`, `onActiveChange`), declare `<script data-ae-lib="motion|gsap|paper-shaders|three"></script>` only on demand, and expose tunable durations/feel in `/*EDITMODE-BEGIN*/`.
      - Persist single-frame updates with `patch_artifact_frame` (or `patch_artifact_element` for captured Tailwind pages) and multi-frame updates with `upsert_artifact`.
+     - **Honest codebase handoff (when a comment asks to sync the approved canvas interaction into the repo)**: Inspect `workspaceMotionProfile` from `get_project_state` first—when the repo lacks `motion`/`gsap` (`recommendedHandoffMode: "css-only"`), implement standard transitions with existing project CSS/Tailwind (`0` new dependencies, honoring user-tuned `tweakState.effectiveValues`), and explicitly explain dependency trade-offs (View Transitions / pure FLIP vs. opt-in `motion`) for complex cross-container card reflow rather than dumping a static screen or sneaking dependencies into `package.json`.
 
    - **`glyph` (on `kind: "font"` artifacts)**:
      - `anchor.itemKey` identifies the target character (e.g. `"Q"` or `"界"`), and `anchor.variantKey` identifies the style (e.g. `"Regular"` / `"Bold"`).
@@ -56,12 +59,20 @@ Use this workflow whenever the user invokes `/design-comments`, `$design-comment
      - Verify `anchor.itemKey` (and `${itemKey}:${variantKey}`) is **not** in `locks.items`.
      - Follow **`custom-logo`**: refine only the targeted lockup/colorway vector `<svg>` or candidate sheet while preserving clearspace rules, sibling lockups, and `locks.items`, then persist via `logo_artifact_op` with the original `projectId` and `artifactId`.
 
+   - **`motion` (spatiotemporal anchors on `kind: "motion"` video artifacts)**:
+     - Call `get_motion_artifact` (`{ projectId, artifactId }`) alongside `list_comments` to inspect `revision`, `outline` (Level A/B/C clip editability), multi-layer `motionLocks` (`artifact`, `compositions`, `elements`, `tracks`), and `resolvedComments` (`[MM:SS.f]` effective timestamp, drift from `createdGlobalTimeSec`, `compositionId`, `hfId`, `targetLabelSnapshot`, and 3-state resolution status).
+     - Verify the target is **not** locked in `motionLocks` (`423 Locked`) and always pass `expectedRevision` from `get_motion_artifact` on `patch_motion_composition`, `upsert_motion_artifact` updates, and mutating `manage_motion_media` calls (`409 REVISION_REQUIRED` / `409 VERSION_CONFLICT` protection; if a `409` occurs, re-read `get_motion_artifact`, merge `recentUserPatches`, and retry with `expectedRevision: currentRevision`).
+     - Dispatch according to the 3-state spatiotemporal `status`:
+       1. **`resolved-live`**: Both the scene clip and target `data-hf-id` exist (`effectiveGlobalTimeSec = currentClipStartSec + localOffsetSec`, automatically tracking upstream scene shifts). Apply surgical edits via `patch_motion_composition` using `localOffsetSec` inside `compositionId` (keeping Level A standalone tweens, user-edited copy, locked items, and sibling scenes/audio untouched), verify with `inspect_motion_artifact`, and call `resolve_comment` (`status: "resolved"`).
+       2. **`element-missing`**: The target `compositionId` still exists, but the anchored `hfId` element was deleted (`targetLabelSnapshot` records what it was). Only recreate or retarget if `body` explicitly asks to bring that element back; otherwise leave the comment `open` and concisely ask the user whether to rebind or dismiss it in **vibit**.
+       3. **`scene-orphaned`**: The target sub-composition or scene clip was deleted (`effectiveGlobalTimeSec` falls back to `createdGlobalTimeSec`). Do **not** mutate unrelated scenes or mark resolved—leave the comment `open` and report the orphaned scene note (`targetLabelSnapshot` + timestamp) in plain user language.
+
 4. **Mark resolved & focus Desktop tab**
    - Call `resolve_comment` (`{ projectId, artifactId, commentId, status: "resolved" }`) for every comment that was successfully applied (keep locked/blocked comments `open`).
    - Call `open_artifact` (`{ projectId, artifactId }`, plus `frameId` if a single HTML frame was targeted) so Desktop focuses or opens the updated workbench tab without resetting an already-active view.
 
 5. **Report concisely in user-friendly language**
-   - Summarize each addressed comment by its human-readable page, glyph, icon, color ramp, or logo lockup name and the concrete visual change made.
+   - Summarize each addressed comment by its human-readable page, glyph, icon, color ramp, or logo lockup name and the concrete visual or interactive change made.
    - **Never leak internal details**: omit internal comment IDs (`cmt_...`), `data-dc-id` slugs, MCP tool names (`upsert_artifact`, `upsert_typed_artifact`, `resolve_comment`), `EDITMODE`, or technical jargon.
    - Only if the artifact is explicitly bound to an unlocked `design-system` ref (`locked: false`) and the changes introduced reusable new tokens/components, briefly ask whether to sync them to that bound Design System.
    - End by letting the user know they can inspect the updated result in **vibit**.

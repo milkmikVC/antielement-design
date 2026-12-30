@@ -289,6 +289,7 @@ export function buildCodexMcpConfig(
             'NVM_HOME',
             'NVM_SYMLINK',
             'PATH',
+            'VIBIT_HOME',
             'ANTIELEMENT_HOME',
           ],
         },
@@ -308,7 +309,7 @@ export function buildCodexMcpConfig(
         env: {
           ANTIELEMENT_CLIENT: 'codex',
         },
-        env_vars: ['HOME', 'PATH', 'NVM_DIR', 'FNM_DIR', 'ANTIELEMENT_HOME'],
+        env_vars: ['HOME', 'PATH', 'NVM_DIR', 'FNM_DIR', 'VIBIT_HOME', 'ANTIELEMENT_HOME'],
       },
     },
   };
@@ -502,7 +503,7 @@ export interface SyncSharedRuntimeOptions {
 }
 
 /**
- * Sync the host-agnostic MCP server runtime into `~/.antielement-design/runtime` so Codex
+ * Sync the host-agnostic MCP server runtime into `~/.vibit/runtime` so Codex
  * (and future AI hosts) can launch `studio` MCP without depending on `~/.gemini/`.
  */
 export async function syncSharedMcpRuntime(
@@ -588,7 +589,7 @@ export interface StageCodexMarketplaceOptions {
 }
 
 /**
- * Materialize the local Codex plugin marketplace under `~/.antielement-design/codex-marketplace/`
+ * Materialize the local Codex plugin marketplace under `~/.vibit/codex-marketplace/`
  * containing `.agents/plugins/marketplace.json` and `plugins/antielement-design/`.
  */
 export async function stageCodexPluginMarketplace(

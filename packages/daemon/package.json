@@ -10,7 +10,8 @@
     "antielement-daemon": "./dist/index.js"
   },
   "scripts": {
-    "build": "tsc",
+    "vendor:build": "node scripts/build-vendor-libs.mjs",
+    "build": "node scripts/build-vendor-libs.mjs && tsc",
     "typecheck": "tsc --noEmit",
     "dev": "tsx src/index.ts"
   },
@@ -18,12 +19,20 @@
     "@antielement/font-forge": "workspace:*",
     "@antielement/icon-forge": "workspace:*",
     "@antielement/shared": "workspace:*",
+    "@hyperframes/core": "0.10.81",
+    "@hyperframes/lint": "0.10.81",
+    "@hyperframes/parsers": "0.10.81",
+    "@hyperframes/sdk": "0.10.81",
     "fflate": "^0.8.2",
     "ws": "^8.18.2"
   },
   "devDependencies": {
+    "@paper-design/shaders": "0.0.84",
     "@types/node": "^22.15.3",
     "@types/ws": "^8.18.1",
+    "esbuild": "^0.25.12",
+    "gsap": "3.15.1",
+    "motion": "15.0.3",
     "tsx": "^4.19.4",
     "typescript": "^5.8.3"
   }

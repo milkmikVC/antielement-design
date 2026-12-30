@@ -6,6 +6,7 @@ import {
   getDaemonInfoPath,
   getGlobalHomeDir,
   getStudioSettingsPath,
+  getVideoMotionArtifactApiPrefix,
   SUPPORTED_LOCALES,
   type ActiveStudioContext,
   type AgentActivityState,
@@ -15,6 +16,7 @@ import {
   type ArtifactMeta,
   type ArtifactOutlineResponse,
   type ArtifactRef,
+  type ArtifactTweakState,
   type CaptureLivePageInput,
   type CaptureLivePageResult,
   type CommentItem,
@@ -24,6 +26,7 @@ import {
   type DaemonInfo,
   type DesignSystemFilePayload,
   type DuplicateArtifactInput,
+  type EffectiveTweaks,
   type ElementPatchMode,
   type ImportArtifactInput,
   type ImportArtifactResult,
@@ -34,42 +37,41 @@ import {
   type OpenArtifactResult,
   type PatchArtifactElementInput,
   type PatchArtifactFrameInput,
+  type PatchEditModeInput,
   type PrepareFontGridRequest,
   type PrepareFontGridResult,
   type ProjectManifest,
   type ProjectSnapshot,
+  type ResolvedMotionCommentAnchor,
   type SetAgentActivityRequest,
   type StudioSettings,
   type StyleOverrideRule,
   type SupportedLocale,
+  type TweakPatchOp,
   type UpdateArtifactMetaInput,
   type UpdateProjectInput,
   type UpsertArtifactInput,
   type UpsertArtifactPayloadInput,
   type UpsertDesignSystemPackageInput,
   type UpsertDesignSystemPackageResult,
+  type VendorLibStatus,
   type WorkspaceFontsResponse,
   type WorkspaceMatchResult,
 } from '@antielement/shared';
+import { sanitizeArtifactDetailForMcp, sanitizeTweakState, sanitizeVendorLibStatusList } from './motionMetadataFormatter.js';
+import {
+  DaemonHttpError,
+  DaemonUnavailableError,
+  isPreConnectFailure,
+  readDaemonHttpError,
+} from './daemonErrors.js';
 
-export class DaemonUnavailableError extends Error {
-  readonly daemonInfo?: DaemonInfo;
+export { DaemonHttpError, DaemonUnavailableError };
 
-  constructor(message: string, daemonInfo?: DaemonInfo) {
-    super(message);
-    this.name = 'DaemonUnavailableError';
-    this.daemonInfo = daemonInfo;
-  }
-}
+export type McpTweakPatchOp = TweakPatchOp | 'reset-all';
 
-export class DaemonHttpError extends Error {
-  readonly statusCode: number;
-
-  constructor(statusCode: number, message: string) {
-    super(message);
-    this.name = 'DaemonHttpError';
-    this.statusCode = statusCode;
-  }
+export interface PatchEditModeProxyInput extends Omit<PatchEditModeInput, 'op'> {
+  op?: McpTweakPatchOp;
 }
 
 export interface DaemonHealth {
@@ -118,6 +120,7 @@ export interface ActiveArtifactResolution {
   artifact?: ArtifactMeta;
   openComments: CommentItem[];
   styleOverrides?: StyleOverrideRule[];
+  tweakState?: ArtifactTweakState | null;
   otherArtifactsWithOpenComments: Array<{
     projectId: string;
     projectName: string;
@@ -153,38 +156,6 @@ function sanitizePublicDaemonInfo(raw: DaemonInfo & { controlToken?: unknown }):
     ...(raw.protocolVersion !== undefined ? { protocolVersion: raw.protocolVersion } : {}),
     ...(raw.mode ? { mode: raw.mode } : {}),
   };
-}
-
-function extractErrorCode(error: unknown): string | null {
-  if (!error || typeof error !== 'object') {
-    return null;
-  }
-  const direct = (error as { code?: unknown }).code;
-  if (typeof direct === 'string' && direct) {
-    return direct;
-  }
-  const cause = (error as { cause?: unknown }).cause;
-  if (cause && typeof cause === 'object') {
-    const nested = extractErrorCode(cause);
-    if (nested) {
-      return nested;
-    }
-  }
-  return null;
-}
-
-/**
- * Returns true only when the fetch failure definitively occurred BEFORE the TCP connection
- * reached the Daemon (so the server could never have executed the request).
- */
-function isPreConnectFailure(error: unknown): boolean {
-  const code = extractErrorCode(error);
-  return (
-    code === 'ECONNREFUSED' ||
-    code === 'ENOTFOUND' ||
-    code === 'EHOSTUNREACH' ||
-    code === 'EAI_AGAIN'
-  );
 }
 
 function isReadOnlyMethod(method: string | undefined): boolean {
@@ -292,16 +263,7 @@ export function createDaemonProxy(homeDirOrOptions?: string | DaemonProxyOptions
       }
 
       if (!response.ok) {
-        let message = `Daemon ${pathName} returned HTTP ${response.status}.`;
-        try {
-          const body = (await response.json()) as { error?: string };
-          if (body.error) {
-            message = body.error;
-          }
-        } catch {
-          // Ignore non-JSON error payloads.
-        }
-        throw new DaemonHttpError(response.status, message);
+        throw await readDaemonHttpError(response, pathName);
       }
 
       return { info, data: (await response.json()) as T };
@@ -313,6 +275,17 @@ export function createDaemonProxy(homeDirOrOptions?: string | DaemonProxyOptions
   };
 
   return {
+    clientHost,
+
+    async requestMotionJson<T = Record<string, unknown>>(
+      pathName: string,
+      init?: RequestInit,
+      timeoutMs = 30000,
+    ): Promise<T> {
+      const { data } = await requestJson<T>(pathName, init, timeoutMs);
+      return data;
+    },
+
     async getHealth(opts?: { retryOnReconnect?: boolean }): Promise<{ info: DaemonInfo; health: DaemonHealth }> {
       const { info, data } = await requestJson<DaemonHealth>(
         '/healthz',
@@ -453,7 +426,7 @@ export function createDaemonProxy(homeDirOrOptions?: string | DaemonProxyOptions
       const { data } = await requestJson<ArtifactDetail>(
         `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}`,
       );
-      return data;
+      return sanitizeArtifactDetailForMcp(data);
     },
 
     async upsertArtifact(
@@ -463,11 +436,15 @@ export function createDaemonProxy(homeDirOrOptions?: string | DaemonProxyOptions
     ): Promise<{
       meta: ArtifactMeta;
       editModeDefaults: Record<string, unknown> | null;
+      tweakState?: ArtifactTweakState | null;
+      vendorLibs?: VendorLibStatus[];
       preservedStyleOverridesCount?: number;
     }> {
       const { data } = await requestJson<{
         meta: ArtifactMeta;
         editModeDefaults: Record<string, unknown> | null;
+        tweakState?: ArtifactTweakState | null;
+        vendorLibs?: VendorLibStatus[];
         preservedStyleOverridesCount?: number;
       }>(
         `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}`,
@@ -476,7 +453,17 @@ export function createDaemonProxy(homeDirOrOptions?: string | DaemonProxyOptions
           body: JSON.stringify(input),
         },
       );
-      return data;
+      const sanitizedTweakState = sanitizeTweakState(data.tweakState);
+      const sanitizedVendorLibs = sanitizeVendorLibStatusList(data.vendorLibs);
+      return {
+        meta: data.meta,
+        editModeDefaults: data.editModeDefaults ?? null,
+        ...(sanitizedTweakState !== undefined ? { tweakState: sanitizedTweakState } : {}),
+        ...(sanitizedVendorLibs !== undefined ? { vendorLibs: sanitizedVendorLibs } : {}),
+        ...(data.preservedStyleOverridesCount !== undefined
+          ? { preservedStyleOverridesCount: data.preservedStyleOverridesCount }
+          : {}),
+      };
     },
 
     async updateArtifactMeta(
@@ -655,19 +642,60 @@ export function createDaemonProxy(homeDirOrOptions?: string | DaemonProxyOptions
     async patchArtifactEditMode(
       projectId: string,
       artifactId: string,
-      edits: Record<string, unknown>,
-    ): Promise<{ merged: Record<string, unknown>; updatedAt: string }> {
+      input: PatchEditModeProxyInput,
+    ): Promise<{
+      merged: EffectiveTweaks;
+      tweakState?: ArtifactTweakState;
+      updatedAt: string;
+    }> {
+      const rawOp = input.op;
+      const baseFields = {
+        ...(input.baseUpdatedAt !== undefined ? { baseUpdatedAt: input.baseUpdatedAt } : {}),
+        ...(input.baseDesignDefaults !== undefined
+          ? { baseDesignDefaults: input.baseDesignDefaults }
+          : {}),
+        ...(input.baseUserOverrides !== undefined
+          ? { baseUserOverrides: input.baseUserOverrides }
+          : {}),
+      };
+      let payload: Record<string, unknown>;
+      if (rawOp === 'reset-all') {
+        payload = { op: 'reset', ...baseFields };
+      } else if (rawOp === 'reset' || rawOp === 'dismiss-incompatible') {
+        payload = {
+          op: rawOp,
+          ...(input.keys && input.keys.length > 0 ? { keys: input.keys } : {}),
+          ...baseFields,
+        };
+      } else {
+        if (!input.edits || typeof input.edits !== 'object' || Array.isArray(input.edits)) {
+          throw new Error(
+            'patch_artifact_editmode requires an "edits" object when op is "set" (or pass op: "reset" / "reset-all").',
+          );
+        }
+        payload = {
+          ...(rawOp === 'set' ? { op: 'set' } : {}),
+          edits: input.edits,
+          ...baseFields,
+        };
+      }
       const { data } = await requestJson<{
-        merged: Record<string, unknown>;
+        merged: EffectiveTweaks;
+        tweakState?: ArtifactTweakState;
         updatedAt: string;
       }>(
         `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/editmode`,
         {
           method: 'PATCH',
-          body: JSON.stringify({ edits }),
+          body: JSON.stringify(payload),
         },
       );
-      return data;
+      const sanitizedTweakState = sanitizeTweakState(data.tweakState);
+      return {
+        merged: data.merged,
+        ...(sanitizedTweakState ? { tweakState: sanitizedTweakState } : {}),
+        updatedAt: data.updatedAt,
+      };
     },
 
     async patchArtifactFrame(
@@ -896,7 +924,35 @@ export function createDaemonProxy(homeDirOrOptions?: string | DaemonProxyOptions
       const { data } = await requestJson<{ comments: CommentItem[] }>(
         `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/comments${suffix}`,
       );
-      return data.comments;
+      const comments = data.comments;
+      const needsMotionEnrichment = comments.some(
+        (c) =>
+          (c.anchor?.kind === 'motion' || Boolean(c.anchor?.motion)) &&
+          !(c as CommentItem & { resolvedMotionAnchor?: ResolvedMotionCommentAnchor })
+            .resolvedMotionAnchor,
+      );
+      if (!needsMotionEnrichment) {
+        return comments;
+      }
+      try {
+        const motionRes = await requestJson<{ resolvedComments?: ResolvedMotionCommentAnchor[] }>(
+          `${getVideoMotionArtifactApiPrefix(projectId, artifactId)}?includeHtml=false`,
+          undefined,
+          4000,
+          false,
+        );
+        const resolvedList = motionRes.data.resolvedComments;
+        if (!Array.isArray(resolvedList) || resolvedList.length === 0) {
+          return comments;
+        }
+        const byId = new Map(resolvedList.map((entry) => [entry.commentId, entry]));
+        return comments.map((item) => {
+          const match = byId.get(item.id);
+          return match ? ({ ...item, resolvedMotionAnchor: match } as CommentItem) : item;
+        });
+      } catch {
+        return comments;
+      }
     },
 
     async updateCommentStatus(
@@ -954,6 +1010,9 @@ export function createDaemonProxy(homeDirOrOptions?: string | DaemonProxyOptions
             openComments,
             ...(detail?.styleOverrides && detail.styleOverrides.length > 0
               ? { styleOverrides: detail.styleOverrides }
+              : {}),
+            ...(detail?.tweakState && Object.keys(detail.tweakState.userOverrides).length > 0
+              ? { tweakState: detail.tweakState }
               : {}),
             otherArtifactsWithOpenComments: [],
           };

@@ -21,6 +21,10 @@ interface FullWindowViewProps {
   html: string;
   workspaceFontCss?: string;
   workspaceStylesheetUrls?: string[];
+  vendorScripts?: Record<string, string>;
+  vendorScriptsReady?: boolean;
+  liveTweakEdits?: Record<string, unknown> | null;
+  registerIframe?: (iframe: HTMLIFrameElement | null) => void;
   fitMode: FullWindowFitMode;
   onFitModeChange: (mode: FullWindowFitMode) => void;
   onExit: () => void;
@@ -36,6 +40,10 @@ export const FullWindowView: React.FC<FullWindowViewProps> = ({
   html,
   workspaceFontCss = '',
   workspaceStylesheetUrls = [],
+  vendorScripts,
+  vendorScriptsReady = true,
+  liveTweakEdits = null,
+  registerIframe,
   fitMode,
   onFitModeChange,
   onExit,
@@ -43,6 +51,7 @@ export const FullWindowView: React.FC<FullWindowViewProps> = ({
 }) => {
   const { t } = useI18n();
   const stageRef = useRef<HTMLElement | null>(null);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>({
     width: typeof window !== 'undefined' ? window.innerWidth : 1440,
     height: typeof window !== 'undefined' ? Math.max(400, window.innerHeight - 54) : 860,
@@ -68,15 +77,54 @@ export const FullWindowView: React.FC<FullWindowViewProps> = ({
 
   const wrappedHtml = useMemo(
     () =>
-      buildFullWindowHtml(html, frameId, fontFaceCss, {
-        workspaceFontCss,
-        stylesheetUrls: mergeStylesheetUrls(
-          workspaceStylesheetUrls,
-          getBuiltinCdnStylesheetUrlsForSources([html]),
-        ),
-      }),
-    [artifactId, frameId, html, fontFaceCss, workspaceFontCss, workspaceStylesheetUrls],
+      !vendorScriptsReady
+        ? ''
+        : buildFullWindowHtml(html, frameId, fontFaceCss, {
+            workspaceFontCss,
+            stylesheetUrls: mergeStylesheetUrls(
+              workspaceStylesheetUrls,
+              getBuiltinCdnStylesheetUrlsForSources([html]),
+            ),
+            vendorScripts,
+            motionContext: 'playing',
+          }),
+    [
+      artifactId,
+      frameId,
+      html,
+      fontFaceCss,
+      workspaceFontCss,
+      workspaceStylesheetUrls,
+      vendorScripts,
+      vendorScriptsReady,
+    ],
   );
+
+  const syncFullWindowTweaks = () => {
+    if (liveTweakEdits && Object.keys(liveTweakEdits).length > 0) {
+      iframeRef.current?.contentWindow?.postMessage(
+        { type: '__studio_apply_tweaks', edits: liveTweakEdits },
+        '*',
+      );
+    }
+  };
+
+  useEffect(() => {
+    syncFullWindowTweaks();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveTweakEdits]);
+
+  const handleReplay = () => {
+    iframeRef.current?.contentWindow?.postMessage(
+      { type: '__studio_canvas_cmd', cmd: 'replay-frame', frameId },
+      '*',
+    );
+  };
+
+  const bindIframeRef = (el: HTMLIFrameElement | null) => {
+    iframeRef.current = el;
+    registerIframe?.(el);
+  };
 
   const safeW = Math.max(320, frameWidth || 1440);
   const safeH = Math.max(320, frameHeight || 900);
@@ -115,6 +163,18 @@ export const FullWindowView: React.FC<FullWindowViewProps> = ({
         </div>
 
         <div className="flex items-center gap-2.5">
+          <Button
+            variant="ghost"
+            size="default"
+            className="h-9 gap-1.5 rounded-[9px] px-2.5 text-[13px]"
+            onClick={handleReplay}
+            aria-label={t('canvas.replayAria')}
+            title={t('canvas.replayTooltip')}
+          >
+            <Icon icon="heroicons:arrow-path" className="h-4 w-4" />
+            <span>{t('canvas.replay')}</span>
+          </Button>
+
           <Button
             variant="ghost"
             size="icon"
@@ -161,13 +221,15 @@ export const FullWindowView: React.FC<FullWindowViewProps> = ({
             : 'flex items-center justify-center bg-background p-6'
         }`}
       >
-        {fitMode === 'fill' ? (
+        {!wrappedHtml ? null : fitMode === 'fill' ? (
           <iframe
             key={`full-${artifactId}-${frameId ?? 'first'}`}
+            ref={bindIframeRef}
             className="block h-full w-full border-0"
             title={`full-window-${artifactId}`}
             sandbox="allow-scripts allow-forms allow-modals allow-popups"
             srcDoc={wrappedHtml}
+            onLoad={syncFullWindowTweaks}
           />
         ) : (
           <div
@@ -179,6 +241,7 @@ export const FullWindowView: React.FC<FullWindowViewProps> = ({
           >
             <iframe
               key={`full-${artifactId}-${frameId ?? 'first'}`}
+              ref={bindIframeRef}
               className="block border-0"
               style={{
                 width: safeW,
@@ -189,6 +252,7 @@ export const FullWindowView: React.FC<FullWindowViewProps> = ({
               title={`full-window-${artifactId}`}
               sandbox="allow-scripts allow-forms allow-modals allow-popups"
               srcDoc={wrappedHtml}
+              onLoad={syncFullWindowTweaks}
             />
           </div>
         )}

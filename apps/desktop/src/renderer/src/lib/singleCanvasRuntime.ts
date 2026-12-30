@@ -1,8 +1,15 @@
-import type { CommentAnchor } from '@antielement/shared';
+import {
+  AE_CANVAS_BRIDGE_SCRIPT_ID,
+  buildAeCanvasBridgeScript,
+  isVendorMotionLibId,
+  type AeMotionContext,
+  type CommentAnchor,
+} from '@antielement/shared';
 
 export interface CanvasRuntimeI18nStrings {
   play: string;
   exitPlay: string;
+  replay?: string;
   openFullWindow: string;
   exportArtboard: string;
   backToOverview: string;
@@ -18,6 +25,7 @@ export interface CanvasRuntimeI18nStrings {
 export const DEFAULT_CANVAS_RUNTIME_I18N: CanvasRuntimeI18nStrings = {
   play: 'Play',
   exitPlay: 'Exit Play',
+  replay: 'Replay',
   openFullWindow: 'Open full window',
   exportArtboard: 'Export artboard',
   backToOverview: '← Back to Canvas Overview',
@@ -264,36 +272,99 @@ const CHILD_CANVAS_BRIDGE_JS = `(function () {
     return 'box';
   }
 
+  function isPositiveEntranceSample(anim, el) {
+    if (el && el.hasAttribute && el.hasAttribute('data-ae-enter')) return true;
+    var effect = anim && anim.effect;
+    if (!effect || typeof effect.getKeyframes !== 'function') return true;
+    try {
+      var frames = effect.getKeyframes();
+      if (!Array.isArray(frames) || frames.length < 2) return true;
+      var first = frames[0] || {};
+      var last = frames[frames.length - 1] || {};
+      var startOp = first.opacity !== undefined && first.opacity !== '' ? Number(first.opacity) : 1;
+      var endOp = last.opacity !== undefined && last.opacity !== '' ? Number(last.opacity) : 1;
+      if (isFinite(startOp) && isFinite(endOp)) {
+        return endOp >= 0.9 && endOp >= startOp;
+      }
+    } catch (_e) {}
+    return true;
+  }
+
+  function withSettledAnimationSample(el, readerFn) {
+    if (!el || typeof el.getAnimations !== 'function') {
+      return readerFn();
+    }
+    var running = [];
+    try {
+      var anims = el.getAnimations();
+      for (var i = 0; i < anims.length; i++) {
+        var a = anims[i];
+        if (!a || a.playState !== 'running') continue;
+        var timing = a.effect && typeof a.effect.getComputedTiming === 'function'
+          ? a.effect.getComputedTiming()
+          : (a.effect && typeof a.effect.getTiming === 'function' ? a.effect.getTiming() : null);
+        var prevTime = a.currentTime;
+        var delay = timing && typeof timing.delay === 'number' && isFinite(timing.delay) ? timing.delay : 0;
+        var dur = timing && typeof timing.duration === 'number' && isFinite(timing.duration) ? timing.duration : 0;
+        var iters = timing && typeof timing.iterations === 'number' ? timing.iterations : 1;
+        var endTime = timing && typeof timing.endTime === 'number' && isFinite(timing.endTime)
+          ? timing.endTime
+          : (delay + dur * (isFinite(iters) && iters > 0 ? iters : 1));
+        if (typeof a.pause === 'function') a.pause();
+        if (isFinite(iters) && endTime > 0 && isPositiveEntranceSample(a, el)) {
+          a.currentTime = endTime;
+        } else {
+          a.currentTime = Math.max(0, delay);
+        }
+        running.push({ anim: a, prevTime: prevTime });
+      }
+    } catch (_e) {}
+    try {
+      return readerFn();
+    } finally {
+      for (var j = 0; j < running.length; j++) {
+        try {
+          if (running[j].prevTime !== null && running[j].prevTime !== undefined) {
+            running[j].anim.currentTime = running[j].prevTime;
+          }
+          if (typeof running[j].anim.play === 'function') running[j].anim.play();
+        } catch (_e2) {}
+      }
+    }
+  }
+
   function readComputedStyles(el) {
-    var cs = window.getComputedStyle(el);
-    var r = el.getBoundingClientRect();
-    var fs = parseFloat(cs.fontSize) || 14;
-    var lh = parseFloat(cs.lineHeight);
-    var ls = parseFloat(cs.letterSpacing);
-    return {
-      fontFamily: (cs.fontFamily || 'sans-serif').split(',')[0].replace(/['"]/g, '').trim(),
-      fontWeight: String(cs.fontWeight || '400'),
-      fontSize: Number(fs.toFixed(1)).toString() + 'px',
-      lineHeight: Number.isFinite(lh) ? Number((lh / fs).toFixed(2)).toString() : '1.4',
-      letterSpacing: Number.isFinite(ls) ? Number((ls / fs).toFixed(2)).toString() + 'em' : '0em',
-      color: rgbToHex(cs.color),
-      textAlign: cs.textAlign === 'start' ? 'left' : (cs.textAlign || 'left'),
-      fontStyle: cs.fontStyle === 'italic' ? 'italic' : 'normal',
-      textDecoration: (cs.textDecorationLine || cs.textDecoration || '').indexOf('underline') !== -1 ? 'underline' : 'none',
-      backgroundColor: rgbToHex(cs.backgroundColor),
-      borderWidth: cleanPx(cs.borderTopWidth, '0px'),
-      borderColor: rgbToHex(cs.borderTopColor),
-      borderRadius: cleanPx(cs.borderTopLeftRadius, '0px'),
-      padding: simplifyBox(cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft),
-      margin: simplifyBox(cs.marginTop, cs.marginRight, cs.marginBottom, cs.marginLeft),
-      width: Math.round(r.width) + 'px',
-      height: Math.round(r.height) + 'px',
-      opacity: String(Number(parseFloat(cs.opacity || '1').toFixed(2))),
-      display: cs.display || 'block',
-      gap: cs.gap && cs.gap !== 'normal' ? cs.gap : '0px',
-      transform: cs.transform || 'none',
-      borderStyle: cs.borderTopStyle || 'none'
-    };
+    return withSettledAnimationSample(el, function () {
+      var cs = window.getComputedStyle(el);
+      var r = el.getBoundingClientRect();
+      var fs = parseFloat(cs.fontSize) || 14;
+      var lh = parseFloat(cs.lineHeight);
+      var ls = parseFloat(cs.letterSpacing);
+      return {
+        fontFamily: (cs.fontFamily || 'sans-serif').split(',')[0].replace(/['"]/g, '').trim(),
+        fontWeight: String(cs.fontWeight || '400'),
+        fontSize: Number(fs.toFixed(1)).toString() + 'px',
+        lineHeight: Number.isFinite(lh) ? Number((lh / fs).toFixed(2)).toString() : '1.4',
+        letterSpacing: Number.isFinite(ls) ? Number((ls / fs).toFixed(2)).toString() + 'em' : '0em',
+        color: rgbToHex(cs.color),
+        textAlign: cs.textAlign === 'start' ? 'left' : (cs.textAlign || 'left'),
+        fontStyle: cs.fontStyle === 'italic' ? 'italic' : 'normal',
+        textDecoration: (cs.textDecorationLine || cs.textDecoration || '').indexOf('underline') !== -1 ? 'underline' : 'none',
+        backgroundColor: rgbToHex(cs.backgroundColor),
+        borderWidth: cleanPx(cs.borderTopWidth, '0px'),
+        borderColor: rgbToHex(cs.borderTopColor),
+        borderRadius: cleanPx(cs.borderTopLeftRadius, '0px'),
+        padding: simplifyBox(cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft),
+        margin: simplifyBox(cs.marginTop, cs.marginRight, cs.marginBottom, cs.marginLeft),
+        width: Math.round(r.width) + 'px',
+        height: Math.round(r.height) + 'px',
+        opacity: String(Number(parseFloat(cs.opacity || '1').toFixed(2))),
+        display: cs.display || 'block',
+        gap: cs.gap && cs.gap !== 'normal' ? cs.gap : '0px',
+        transform: cs.transform || 'none',
+        borderStyle: cs.borderTopStyle || 'none'
+      };
+    });
   }
 
   function camelToKebab(prop) {
@@ -664,6 +735,96 @@ const CHILD_CANVAS_BRIDGE_JS = `(function () {
     return bestEl || (excludeOutermost ? null : rootEl);
   }
 
+  function isChildHiddenOverlayEl(el) {
+    var curr = el;
+    var guard = 0;
+    while (curr && curr.nodeType === 1 && guard++ < 64) {
+      if (curr.hidden === true) return true;
+      if (curr.getAttribute) {
+        if (curr.getAttribute('aria-hidden') === 'true') return true;
+        if (curr.getAttribute('data-state') === 'closed') return true;
+      }
+      if (curr.tagName && curr.tagName.toUpperCase() === 'DIALOG' && !curr.open) return true;
+      var cs = window.getComputedStyle ? window.getComputedStyle(curr) : null;
+      if (cs) {
+        if (cs.display === 'none' || cs.visibility === 'hidden') return true;
+        if (cs.pointerEvents === 'none' && parseFloat(cs.opacity || '1') === 0) return true;
+      }
+      if (curr === document.body || curr === document.documentElement) break;
+      curr = curr.parentElement;
+    }
+    return false;
+  }
+
+  function replayChildDocument(frameId) {
+    try {
+      window.scrollTo(0, 0);
+      if (document.scrollingElement) document.scrollingElement.scrollTop = 0;
+      var hosts = document.querySelectorAll ? document.querySelectorAll('[data-ae-scroll-host="1"]') : [];
+      for (var h = 0; h < hosts.length; h++) hosts[h].scrollTop = 0;
+    } catch (_e0) {}
+
+    var docManaged = Boolean(
+      (document.documentElement && document.documentElement.getAttribute('data-ae-replay-managed') === '1') ||
+      (document.querySelector && document.querySelector('[data-ae-replay-managed="1"], [data-ae-enter]'))
+    );
+    if (docManaged) {
+      if (window.aeCanvas && typeof window.aeCanvas.replayCss === 'function') {
+        window.aeCanvas.replayCss(document);
+      }
+      window.dispatchEvent(new CustomEvent('antielement:replay', {
+        detail: { frameId: frameId || null, preserveState: true }
+      }));
+      return;
+    }
+
+    var anims = document.getAnimations ? document.getAnimations() : [];
+    for (var i = 0; i < anims.length; i++) {
+      var a = anims[i];
+      if (!a) continue;
+      if (typeof CSSTransition !== 'undefined' && a instanceof CSSTransition) continue;
+      if (typeof a.transitionProperty === 'string' || (a.constructor && a.constructor.name === 'CSSTransition')) continue;
+      var target = a.effect && a.effect.target;
+      if (!target || target.nodeType !== 1) continue;
+      if (isChildHiddenOverlayEl(target)) continue;
+      var timing = a.effect && typeof a.effect.getComputedTiming === 'function'
+        ? a.effect.getComputedTiming()
+        : (a.effect && typeof a.effect.getTiming === 'function' ? a.effect.getTiming() : null);
+      var iters = timing && typeof timing.iterations === 'number' ? timing.iterations : 1;
+      if (!isFinite(iters) || iters === Infinity) continue;
+      if (!isPositiveEntranceSample(a, target)) continue;
+      try {
+        a.cancel();
+        a.play();
+      } catch (_e1) {}
+    }
+    window.dispatchEvent(new CustomEvent('antielement:replay', {
+      detail: { frameId: frameId || null, preserveState: true }
+    }));
+  }
+
+  function syncChildInfiniteLoopThrottle(shouldPause) {
+    var anims = document.getAnimations ? document.getAnimations() : [];
+    for (var i = 0; i < anims.length; i++) {
+      var a = anims[i];
+      if (!a) continue;
+      var timing = a.effect && typeof a.effect.getComputedTiming === 'function'
+        ? a.effect.getComputedTiming()
+        : (a.effect && typeof a.effect.getTiming === 'function' ? a.effect.getTiming() : null);
+      var iters = timing && typeof timing.iterations === 'number' ? timing.iterations : 1;
+      if (isFinite(iters) && iters !== Infinity) continue;
+      if (shouldPause) {
+        if (a.playState === 'running' && !a.__aePausedByHost) {
+          a.__aePausedByHost = true;
+          try { a.pause(); } catch (_e) {}
+        }
+      } else if (a.__aePausedByHost) {
+        a.__aePausedByHost = false;
+        try { a.play(); } catch (_e2) {}
+      }
+    }
+  }
+
   window.addEventListener('message', function (event) {
     var data = event.data;
     if (!data || typeof data !== 'object') return;
@@ -672,6 +833,9 @@ const CHILD_CANVAS_BRIDGE_JS = `(function () {
       isPlaying = Boolean(data.playing);
       allowScroll = Boolean(data.allowScroll);
       disallowRootSelect = Boolean(data.disallowRootSelect);
+      if (document.documentElement) {
+        document.documentElement.setAttribute('data-ae-context', isPlaying ? 'playing' : 'overview-edit');
+      }
       if (ptrDown && ptrDown.dragged) {
         endChildMarquee(ptrDown.cx, ptrDown.cy, true);
       } else {
@@ -787,6 +951,28 @@ const CHILD_CANVAS_BRIDGE_JS = `(function () {
       applyPreviewStyleOverride(data.selector || 'frame', data.patch || null);
     } else if (data.type === '__ae_child_sync_fonts') {
       syncChildWorkspaceFonts(data.fontFaceCss || '', data.stylesheetUrls || []);
+    } else if (data.type === '__studio_apply_tweaks' && data.edits && typeof data.edits === 'object') {
+      var cRootStyle = document.documentElement.style;
+      Object.keys(data.edits).forEach(function (k) {
+        var v = data.edits[k];
+        if (v === null || v === undefined) return;
+        var cssV = typeof v === 'number' && /radius|gap|padding|size/i.test(k) ? v + 'px' : String(v);
+        cRootStyle.setProperty('--tweak-' + k, cssV);
+        cRootStyle.setProperty('--' + k, cssV);
+      });
+      window.dispatchEvent(new CustomEvent('antielement:tweaks', { detail: data.edits }));
+    } else if (data.type === '__ae_child_replay') {
+      replayChildDocument(data.frameId);
+    } else if (data.type === '__ae_child_set_throttle') {
+      if (document.documentElement) {
+        document.documentElement.setAttribute('data-ae-in-viewport', data.inViewport === false ? '0' : '1');
+        if (data.interacting) {
+          document.documentElement.setAttribute('data-ae-canvas-interacting', '1');
+        } else {
+          document.documentElement.removeAttribute('data-ae-canvas-interacting');
+        }
+      }
+      syncChildInfiniteLoopThrottle(Boolean(data.paused));
     } else if (data.type === '__ae_child_collect_skeleton') {
       var blocks = [];
       try {
@@ -1728,6 +1914,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     box-shadow: 0 24px 64px rgba(0, 0, 0, 0.52) !important;
   }
   #ae-canvas-stage[data-view="single"] .ae-frame-body[data-playing="1"][data-is-iframe="0"],
+  #ae-canvas-stage .ae-frame-body[data-playing="1"][data-ae-scroll-host="1"],
   .ae-frame-body[data-playing="1"][data-ae-scroll-host="1"] {
     overflow-x: hidden !important;
     overflow-y: auto !important;
@@ -2253,8 +2440,10 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
   var childIframes = [];
   var bundleAssetsMap = null;
   var currentWorkspaceFonts = { fontFaceCss: '', stylesheetUrls: [] };
+  var latestTweakEdits = null;
   var childFontFamiliesMap = {};
   var cachedFramesSummary = null;
+  var frameIntersectionObserver = null;
   var i18nStrings = Object.assign(${JSON.stringify(DEFAULT_CANVAS_RUNTIME_I18N)}, window.__AE_I18N__ || {});
   var transformRafId = 0;
   var stateReportTimer = 0;
@@ -2276,6 +2465,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
 
   var ICON_PLAY = '<svg width="12" height="12" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M6.3 2.84A1.5 1.5 0 0 0 4 4.11v11.78a1.5 1.5 0 0 0 2.3 1.27l9.344-5.891a1.5 1.5 0 0 0 0-2.538L6.3 2.841Z"></path></svg>';
   var ICON_STOP = '<svg width="12" height="12" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><rect x="4.5" y="4.5" width="11" height="11" rx="1.75"></rect></svg>';
+  var ICON_REPLAY = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path><path d="M3 3v5h5"></path></svg>';
   var ICON_FULLSCREEN = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3.75h5.25V9m0-5.25L14.25 9.75M9 20.25H3.75V15m0 5.25 6-6"></path></svg>';
   var ICON_DOWNLOAD = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5M16.5 12 12 16.5m0 0L7.5 12m4.5 4.5V3"></path></svg>';
   var ICON_LOCK = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>';
@@ -2485,6 +2675,12 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
               stylesheetUrls: currentWorkspaceFonts.stylesheetUrls
             }, '*');
           }
+          if (latestTweakEdits) {
+            entry.iframe.contentWindow.postMessage({
+              type: '__studio_apply_tweaks',
+              edits: latestTweakEdits
+            }, '*');
+          }
         }
       } catch (_e) {
         // Ignore cross-frame timing errors.
@@ -2665,6 +2861,18 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
         }, '*');
       });
 
+      var replayBtn = document.createElement('button');
+      replayBtn.type = 'button';
+      replayBtn.className = 'ae-icon-btn ae-replay-btn';
+      replayBtn.setAttribute('data-ae-replay-btn', frameId);
+      replayBtn.title = i18nStrings.replay || 'Replay';
+      replayBtn.setAttribute('aria-label', i18nStrings.replay || 'Replay');
+      replayBtn.innerHTML = ICON_REPLAY;
+      replayBtn.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        replayFrame(frameId);
+      });
+
       if (!isDesignSystemArtifact) {
         var lockBtn = document.createElement('button');
         lockBtn.type = 'button';
@@ -2688,6 +2896,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
       }
       actions.appendChild(fullBtn);
       actions.appendChild(dlBtn);
+      actions.appendChild(replayBtn);
       actions.appendChild(playBtn);
       header.appendChild(titleWrap);
       header.appendChild(actions);
@@ -2699,6 +2908,8 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
       body.setAttribute('data-orig-width', String(widthNum));
       body.setAttribute('data-orig-height', String(heightNum));
       body.setAttribute('data-is-iframe', isIframeFrame ? '1' : '0');
+      body.setAttribute('data-ae-frame-context', 'overview-edit');
+      body.setAttribute('data-ae-in-viewport', '1');
       body.setAttribute('data-loading', '1');
       body.style.width = widthNum + 'px';
       body.style.minHeight = heightNum + 'px';
@@ -2958,15 +3169,57 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     viewport.y = ny;
   }
 
+  function syncOverviewPlayScrollHosts() {
+    if (canvasViewMode !== 'overview') return;
+    Array.prototype.slice.call(document.querySelectorAll('.ae-frame-col')).forEach(function (col) {
+      var body = col.querySelector('.ae-frame-body');
+      if (!body || body.getAttribute('data-is-iframe') === '1') return;
+      var fid = body.getAttribute('data-frame-body');
+      var isPlaying = Boolean(playingFrameId && fid === playingFrameId);
+      if (isPlaying) {
+        var origH = Number(body.getAttribute('data-orig-height')) || Number(body.getAttribute('data-frame-height')) || 900;
+        body.style.setProperty('--ae-viewport-h', origH + 'px');
+        var frameRoot = body.querySelector(':scope > [data-ae-frame]') || body;
+        var contentH = Math.max(
+          body.scrollHeight || 0,
+          body.offsetHeight || 0,
+          frameRoot ? (frameRoot.scrollHeight || 0) : 0,
+          frameRoot ? (frameRoot.offsetHeight || 0) : 0
+        );
+        if (contentH > origH + 1) {
+          body.style.height = origH + 'px';
+          body.style.maxHeight = origH + 'px';
+          body.setAttribute('data-ae-scroll-host', '1');
+        } else {
+          body.style.height = '';
+          body.style.maxHeight = '';
+          body.removeAttribute('data-ae-scroll-host');
+        }
+      } else if (
+        body.getAttribute('data-ae-scroll-host') === '1' ||
+        body.style.maxHeight ||
+        body.style.getPropertyValue('--ae-viewport-h')
+      ) {
+        restoreFrameOrigDimensions(col);
+      }
+    });
+  }
+
   function syncPlayState() {
+    if (document.documentElement) {
+      document.documentElement.setAttribute('data-ae-context', playingFrameId ? 'playing' : 'overview-edit');
+    }
     Array.prototype.slice.call(document.querySelectorAll('.ae-frame-body')).forEach(function (body) {
       var fid = body.getAttribute('data-frame-body');
       if (playingFrameId && fid === playingFrameId) {
         body.setAttribute('data-playing', '1');
+        body.setAttribute('data-ae-frame-context', 'playing');
       } else {
         body.removeAttribute('data-playing');
+        body.setAttribute('data-ae-frame-context', 'overview-edit');
       }
     });
+    syncOverviewPlayScrollHosts();
     Array.prototype.slice.call(document.querySelectorAll('.ae-play-btn')).forEach(function (btn) {
       var fid = btn.getAttribute('data-play-btn');
       var active = Boolean(playingFrameId && fid === playingFrameId);
@@ -2984,6 +3237,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
       backBtnEl.setAttribute('data-visible', (canvasViewMode !== 'single' && (focusedFrameId || playingFrameId)) ? '1' : '0');
     }
     syncChildModes();
+    syncInfiniteLoopThrottling();
   }
 
   function applyI18nStrings() {
@@ -2997,6 +3251,11 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     Array.prototype.slice.call(document.querySelectorAll('[data-ae-dl-btn="1"]')).forEach(function (btn) {
       btn.title = i18nStrings.exportArtboard;
       btn.setAttribute('aria-label', i18nStrings.exportArtboard);
+    });
+    Array.prototype.slice.call(document.querySelectorAll('[data-ae-replay-btn]')).forEach(function (btn) {
+      var replayLabel = i18nStrings.replay || 'Replay';
+      btn.title = replayLabel;
+      btn.setAttribute('aria-label', replayLabel);
     });
     syncLockVisuals();
     syncPlayState();
@@ -3121,8 +3380,246 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     return isZooming || isWheelPanning || isPointerPanning;
   }
 
+  function updateFrameViewportVisibility() {
+    var sw = stageEl.clientWidth || window.innerWidth || 1280;
+    var sh = stageEl.clientHeight || window.innerHeight || 800;
+    var margin = 120;
+    Array.prototype.slice.call(document.querySelectorAll('.ae-frame-body')).forEach(function (body) {
+      var fid = body.getAttribute('data-frame-body') || '';
+      if (canvasViewMode === 'single') {
+        body.setAttribute('data-ae-in-viewport', fid === activeSingleFrameId ? '1' : '0');
+        return;
+      }
+      var r = body.getBoundingClientRect();
+      var visible = r.width > 0 && r.height > 0 &&
+        r.right >= -margin && r.left <= sw + margin &&
+        r.bottom >= -margin && r.top <= sh + margin;
+      body.setAttribute('data-ae-in-viewport', visible ? '1' : '0');
+    });
+  }
+
+  function syncInfiniteLoopThrottling() {
+    var gestureActive = isTransformGestureActive() || Boolean(document.hidden);
+    Array.prototype.slice.call(document.querySelectorAll('.ae-frame-body')).forEach(function (body) {
+      var fid = body.getAttribute('data-frame-body') || '';
+      var inView = body.getAttribute('data-ae-in-viewport') !== '0';
+      var shouldPause = !inView || gestureActive;
+      if (body.getAttribute('data-is-iframe') === '1') {
+        var cEntry = findChildEntryByFrameId(fid);
+        if (cEntry && cEntry.hydrated && cEntry.iframe && cEntry.iframe.contentWindow) {
+          var throttleKey = (shouldPause ? '1' : '0') + ':' + (inView ? '1' : '0') + ':' + (gestureActive ? '1' : '0');
+          if (cEntry._lastThrottleKey !== throttleKey) {
+            cEntry._lastThrottleKey = throttleKey;
+            try {
+              cEntry.iframe.contentWindow.postMessage({
+                type: '__ae_child_set_throttle',
+                paused: shouldPause,
+                inViewport: inView,
+                interacting: gestureActive
+              }, '*');
+            } catch (_e) {}
+          }
+        }
+        return;
+      }
+      var frameRoot = body.querySelector(':scope > [data-ae-frame]');
+      if (!frameRoot) return;
+      var anims = typeof frameRoot.getAnimations === 'function'
+        ? frameRoot.getAnimations({ subtree: true })
+        : (typeof document.getAnimations === 'function'
+            ? document.getAnimations().filter(function (a) {
+                var t = a && a.effect && a.effect.target;
+                return Boolean(t && frameRoot.contains(t));
+              })
+            : []);
+      for (var i = 0; i < anims.length; i++) {
+        var a = anims[i];
+        if (!a) continue;
+        var tEl = a.effect && a.effect.target;
+        if (tEl && tEl.closest && tEl.closest('.ae-frame-skeleton, .ae-frame-agent-veil, .ae-pin-layer')) continue;
+        var timing = a.effect && typeof a.effect.getComputedTiming === 'function'
+          ? a.effect.getComputedTiming()
+          : (a.effect && typeof a.effect.getTiming === 'function' ? a.effect.getTiming() : null);
+        var iters = timing && typeof timing.iterations === 'number' ? timing.iterations : 1;
+        if (isFinite(iters) && iters !== Infinity) continue;
+        if (shouldPause) {
+          if (a.playState === 'running' && !a.__aePausedByHost) {
+            a.__aePausedByHost = true;
+            try { a.pause(); } catch (_e1) {}
+          }
+        } else if (a.__aePausedByHost) {
+          a.__aePausedByHost = false;
+          try { a.play(); } catch (_e2) {}
+        }
+      }
+    });
+  }
+
+  function initFrameViewportObserver() {
+    if (frameIntersectionObserver || typeof IntersectionObserver !== 'function') {
+      updateFrameViewportVisibility();
+      syncInfiniteLoopThrottling();
+      return;
+    }
+    frameIntersectionObserver = new IntersectionObserver(function (entries) {
+      var changed = false;
+      for (var i = 0; i < entries.length; i++) {
+        var entry = entries[i];
+        var nextVal = entry.isIntersecting ? '1' : '0';
+        if (canvasViewMode === 'single') {
+          var efid = entry.target.getAttribute('data-frame-body') || '';
+          nextVal = efid === activeSingleFrameId ? '1' : '0';
+        }
+        if (entry.target.getAttribute('data-ae-in-viewport') !== nextVal) {
+          entry.target.setAttribute('data-ae-in-viewport', nextVal);
+          changed = true;
+        }
+      }
+      if (changed) {
+        syncInfiniteLoopThrottling();
+      }
+    }, { root: stageEl, rootMargin: '120px', threshold: 0 });
+    Array.prototype.slice.call(document.querySelectorAll('.ae-frame-body')).forEach(function (body) {
+      frameIntersectionObserver.observe(body);
+    });
+  }
+
+  function isHiddenNativeOverlayEl(el, stopEl) {
+    var curr = el;
+    var guard = 0;
+    while (curr && curr.nodeType === 1 && guard++ < 64) {
+      if (curr.hidden === true) return true;
+      if (curr.getAttribute) {
+        if (curr.getAttribute('aria-hidden') === 'true') return true;
+        if (curr.getAttribute('data-state') === 'closed') return true;
+      }
+      if (curr.tagName && curr.tagName.toUpperCase() === 'DIALOG' && !curr.open) return true;
+      var cs = window.getComputedStyle ? window.getComputedStyle(curr) : null;
+      if (cs) {
+        if (cs.display === 'none' || cs.visibility === 'hidden') return true;
+        if (cs.pointerEvents === 'none' && parseFloat(cs.opacity || '1') === 0) return true;
+      }
+      if (curr === stopEl || curr === document.body || curr === document.documentElement) break;
+      curr = curr.parentElement;
+    }
+    return false;
+  }
+
+  function isPositiveNativeEntrance(anim, el) {
+    if (el && el.hasAttribute && el.hasAttribute('data-ae-enter')) return true;
+    var effect = anim && anim.effect;
+    if (!effect || typeof effect.getKeyframes !== 'function') return true;
+    try {
+      var frames = effect.getKeyframes();
+      if (!Array.isArray(frames) || frames.length < 2) return true;
+      var first = frames[0] || {};
+      var last = frames[frames.length - 1] || {};
+      var startOp = first.opacity !== undefined && first.opacity !== '' ? Number(first.opacity) : 1;
+      var endOp = last.opacity !== undefined && last.opacity !== '' ? Number(last.opacity) : 1;
+      if (isFinite(startOp) && isFinite(endOp)) {
+        return endOp >= 0.9 && endOp >= startOp;
+      }
+    } catch (_e) {}
+    return true;
+  }
+
+  function replayFrame(frameId) {
+    var targetId = frameId || playingFrameId || activeSingleFrameId || focusedFrameId;
+    if (!targetId) {
+      var firstSummary = getCachedFramesSummary()[0];
+      targetId = firstSummary ? firstSummary.id : null;
+    }
+    if (!targetId) return;
+
+    var childEntry = findChildEntryByFrameId(targetId);
+    if (childEntry && childEntry.iframe && childEntry.iframe.contentWindow) {
+      try {
+        childEntry.iframe.contentWindow.postMessage({
+          type: '__ae_child_replay',
+          frameId: targetId
+        }, '*');
+      } catch (_e) {}
+      return;
+    }
+
+    var col = document.querySelector('[data-frame-col="' + targetId + '"]');
+    var body = col ? col.querySelector('.ae-frame-body') : null;
+    var frameRoot = (body && body.querySelector(':scope > [data-ae-frame]')) || body;
+    if (!frameRoot) return;
+
+    if (body && body.getAttribute('data-ae-scroll-host') === '1') {
+      body.scrollTop = 0;
+    }
+    if (window.aeCanvas && typeof window.aeCanvas.getScrollHost === 'function') {
+      var scrollHost = window.aeCanvas.getScrollHost(frameRoot);
+      if (scrollHost && scrollHost !== window && typeof scrollHost.scrollTop === 'number') {
+        scrollHost.scrollTop = 0;
+      }
+    }
+
+    var isManaged = Boolean(
+      (document.documentElement && document.documentElement.getAttribute('data-ae-replay-managed') === '1') ||
+      (body && body.getAttribute('data-ae-replay-managed') === '1') ||
+      (frameRoot.getAttribute && (frameRoot.getAttribute('data-ae-replay-managed') === '1' || frameRoot.hasAttribute('data-ae-enter'))) ||
+      (frameRoot.querySelector && frameRoot.querySelector('[data-ae-replay-managed="1"], [data-ae-enter]'))
+    );
+
+    if (isManaged) {
+      if (window.aeCanvas && typeof window.aeCanvas.replayCss === 'function') {
+        window.aeCanvas.replayCss(frameRoot);
+      }
+      window.dispatchEvent(new CustomEvent('antielement:replay', {
+        detail: { frameId: targetId, preserveState: true }
+      }));
+      return;
+    }
+
+    var anims = typeof frameRoot.getAnimations === 'function'
+      ? frameRoot.getAnimations({ subtree: true })
+      : (typeof document.getAnimations === 'function'
+          ? document.getAnimations().filter(function (a) {
+              var t = a && a.effect && a.effect.target;
+              return Boolean(t && frameRoot.contains(t));
+            })
+          : []);
+    for (var i = 0; i < anims.length; i++) {
+      var a = anims[i];
+      if (!a) continue;
+      if (typeof CSSTransition !== 'undefined' && a instanceof CSSTransition) continue;
+      if (typeof a.transitionProperty === 'string' || (a.constructor && a.constructor.name === 'CSSTransition')) continue;
+      var target = a.effect && a.effect.target;
+      if (!target || target.nodeType !== 1) continue;
+      if (target.closest && target.closest('.ae-frame-skeleton, .ae-frame-agent-veil, .ae-pin-layer')) continue;
+      if (isHiddenNativeOverlayEl(target, frameRoot)) continue;
+      var timing = a.effect && typeof a.effect.getComputedTiming === 'function'
+        ? a.effect.getComputedTiming()
+        : (a.effect && typeof a.effect.getTiming === 'function' ? a.effect.getTiming() : null);
+      var iters = timing && typeof timing.iterations === 'number' ? timing.iterations : 1;
+      if (!isFinite(iters) || iters === Infinity) continue;
+      if (!isPositiveNativeEntrance(a, target)) continue;
+      try {
+        a.cancel();
+        a.play();
+      } catch (_e2) {}
+    }
+    window.dispatchEvent(new CustomEvent('antielement:replay', {
+      detail: { frameId: targetId, preserveState: true }
+    }));
+  }
+
   function setTransformActiveFlag(active) {
     var next = Boolean(active);
+    if (document.documentElement) {
+      if (next) {
+        document.documentElement.setAttribute('data-ae-canvas-interacting', '1');
+      } else {
+        document.documentElement.removeAttribute('data-ae-canvas-interacting');
+      }
+    }
+    if (!next) {
+      updateFrameViewportVisibility();
+    }
+    syncInfiniteLoopThrottling();
     if (next === transformActivePosted) return;
     transformActivePosted = next;
     window.parent.postMessage({ type: '__studio_viewport_transform_active', active: next }, '*');
@@ -3271,6 +3768,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     }
     if (syncState) {
       cachedFramesSummary = getFramesSummary();
+      updateFrameViewportVisibility();
       syncPlayState();
     }
     var activeGesture = isTransformGestureActive();
@@ -3440,6 +3938,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
   }
 
   function exitSingleView() {
+    var wasPlaying = Boolean(playingFrameId);
     canvasViewMode = 'overview';
     activeSingleFrameId = null;
     playingFrameId = null;
@@ -3450,6 +3949,9 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
       restoreFrameOrigDimensions(col);
     });
     fitAll();
+    if (wasPlaying) {
+      notifyPlayModeScrollChange(false, null);
+    }
   }
 
   function fitAll() {
@@ -3457,6 +3959,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
       exitSingleView();
       return;
     }
+    var wasPlaying = Boolean(playingFrameId);
     focusedFrameId = null;
     playingFrameId = null;
     var sw = stageEl.clientWidth || window.innerWidth || 1280;
@@ -3466,6 +3969,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
       focusFrame(cols[0].getAttribute('data-frame-col'), true);
       focusedFrameId = null;
       applyTransform({ syncState: true, immediateReport: true, includeFrames: true });
+      if (wasPlaying) notifyPlayModeScrollChange(false, null);
       return;
     }
     var worldW = Math.max(1, worldEl.scrollWidth);
@@ -3478,6 +3982,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
       y: Math.max(24, Math.round((sh - worldH * zoom) / 2))
     };
     applyTransform({ syncState: true, immediateReport: true, includeFrames: true });
+    if (wasPlaying) notifyPlayModeScrollChange(false, null);
   }
 
   function focusFrame(frameId, keepOverviewFlag) {
@@ -3715,37 +4220,82 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     return 'box';
   }
 
+  function withSettledNativeStyleSample(el, readerFn) {
+    if (!el || typeof el.getAnimations !== 'function') {
+      return readerFn();
+    }
+    var running = [];
+    try {
+      var anims = el.getAnimations();
+      for (var i = 0; i < anims.length; i++) {
+        var a = anims[i];
+        if (!a || a.playState !== 'running') continue;
+        var timing = a.effect && typeof a.effect.getComputedTiming === 'function'
+          ? a.effect.getComputedTiming()
+          : (a.effect && typeof a.effect.getTiming === 'function' ? a.effect.getTiming() : null);
+        var prevTime = a.currentTime;
+        var delay = timing && typeof timing.delay === 'number' && isFinite(timing.delay) ? timing.delay : 0;
+        var dur = timing && typeof timing.duration === 'number' && isFinite(timing.duration) ? timing.duration : 0;
+        var iters = timing && typeof timing.iterations === 'number' ? timing.iterations : 1;
+        var endTime = timing && typeof timing.endTime === 'number' && isFinite(timing.endTime)
+          ? timing.endTime
+          : (delay + dur * (isFinite(iters) && iters > 0 ? iters : 1));
+        if (typeof a.pause === 'function') a.pause();
+        if (isFinite(iters) && endTime > 0 && isPositiveNativeEntrance(a, el)) {
+          a.currentTime = endTime;
+        } else {
+          a.currentTime = Math.max(0, delay);
+        }
+        running.push({ anim: a, prevTime: prevTime });
+      }
+    } catch (_e) {}
+    try {
+      return readerFn();
+    } finally {
+      for (var j = 0; j < running.length; j++) {
+        try {
+          if (running[j].prevTime !== null && running[j].prevTime !== undefined) {
+            running[j].anim.currentTime = running[j].prevTime;
+          }
+          if (typeof running[j].anim.play === 'function') running[j].anim.play();
+        } catch (_e2) {}
+      }
+    }
+  }
+
   function readComputedStyles(el) {
-    var cs = window.getComputedStyle(el);
-    var r = el.getBoundingClientRect();
-    var z = viewport.zoom || 1;
-    var fs = parseFloat(cs.fontSize) || 14;
-    var lh = parseFloat(cs.lineHeight);
-    var ls = parseFloat(cs.letterSpacing);
-    return {
-      fontFamily: (cs.fontFamily || 'sans-serif').split(',')[0].replace(/['"]/g, '').trim(),
-      fontWeight: String(cs.fontWeight || '400'),
-      fontSize: Number(fs.toFixed(1)).toString() + 'px',
-      lineHeight: Number.isFinite(lh) ? Number((lh / fs).toFixed(2)).toString() : '1.4',
-      letterSpacing: Number.isFinite(ls) ? Number((ls / fs).toFixed(2)).toString() + 'em' : '0em',
-      color: rgbToHex(cs.color),
-      textAlign: cs.textAlign === 'start' ? 'left' : (cs.textAlign || 'left'),
-      fontStyle: cs.fontStyle === 'italic' ? 'italic' : 'normal',
-      textDecoration: (cs.textDecorationLine || cs.textDecoration || '').indexOf('underline') !== -1 ? 'underline' : 'none',
-      backgroundColor: rgbToHex(cs.backgroundColor),
-      borderWidth: cleanPx(cs.borderTopWidth, '0px'),
-      borderColor: rgbToHex(cs.borderTopColor),
-      borderRadius: cleanPx(cs.borderTopLeftRadius, '0px'),
-      padding: simplifyBox(cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft),
-      margin: simplifyBox(cs.marginTop, cs.marginRight, cs.marginBottom, cs.marginLeft),
-      width: Math.round(r.width / z) + 'px',
-      height: Math.round(r.height / z) + 'px',
-      opacity: String(Number(parseFloat(cs.opacity || '1').toFixed(2))),
-      display: cs.display || 'block',
-      gap: cs.gap && cs.gap !== 'normal' ? cs.gap : '0px',
-      transform: cs.transform || 'none',
-      borderStyle: cs.borderTopStyle || 'none'
-    };
+    return withSettledNativeStyleSample(el, function () {
+      var cs = window.getComputedStyle(el);
+      var r = el.getBoundingClientRect();
+      var z = viewport.zoom || 1;
+      var fs = parseFloat(cs.fontSize) || 14;
+      var lh = parseFloat(cs.lineHeight);
+      var ls = parseFloat(cs.letterSpacing);
+      return {
+        fontFamily: (cs.fontFamily || 'sans-serif').split(',')[0].replace(/['"]/g, '').trim(),
+        fontWeight: String(cs.fontWeight || '400'),
+        fontSize: Number(fs.toFixed(1)).toString() + 'px',
+        lineHeight: Number.isFinite(lh) ? Number((lh / fs).toFixed(2)).toString() : '1.4',
+        letterSpacing: Number.isFinite(ls) ? Number((ls / fs).toFixed(2)).toString() + 'em' : '0em',
+        color: rgbToHex(cs.color),
+        textAlign: cs.textAlign === 'start' ? 'left' : (cs.textAlign || 'left'),
+        fontStyle: cs.fontStyle === 'italic' ? 'italic' : 'normal',
+        textDecoration: (cs.textDecorationLine || cs.textDecoration || '').indexOf('underline') !== -1 ? 'underline' : 'none',
+        backgroundColor: rgbToHex(cs.backgroundColor),
+        borderWidth: cleanPx(cs.borderTopWidth, '0px'),
+        borderColor: rgbToHex(cs.borderTopColor),
+        borderRadius: cleanPx(cs.borderTopLeftRadius, '0px'),
+        padding: simplifyBox(cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft),
+        margin: simplifyBox(cs.marginTop, cs.marginRight, cs.marginBottom, cs.marginLeft),
+        width: Math.round(r.width / z) + 'px',
+        height: Math.round(r.height / z) + 'px',
+        opacity: String(Number(parseFloat(cs.opacity || '1').toFixed(2))),
+        display: cs.display || 'block',
+        gap: cs.gap && cs.gap !== 'normal' ? cs.gap : '0px',
+        transform: cs.transform || 'none',
+        borderStyle: cs.borderTopStyle || 'none'
+      };
+    });
   }
 
   function camelToKebab(prop) {
@@ -5436,8 +5986,32 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
                 stylesheetUrls: currentWorkspaceFonts.stylesheetUrls
               }, '*');
             }
+            if (latestTweakEdits) {
+              childEntry.iframe.contentWindow.postMessage({
+                type: '__studio_apply_tweaks',
+                edits: latestTweakEdits
+              }, '*');
+            }
           }
         } catch (_e) {}
+      } else if (data.type === '__edit_mode_available') {
+        var childAvail = { type: '__edit_mode_available', frameId: childEntry.frameId };
+        if (data.schema && typeof data.schema === 'object') {
+          childAvail.schema = data.schema;
+        }
+        window.parent.postMessage(childAvail, '*');
+      } else if (data.type === '__edit_mode_set_keys') {
+        var childEdits = (data.edits && typeof data.edits === 'object')
+          ? data.edits
+          : ((data.keys && typeof data.keys === 'object') ? data.keys : null);
+        if (childEdits) {
+          window.parent.postMessage({
+            type: '__edit_mode_set_keys',
+            frameId: childEntry.frameId,
+            edits: childEdits,
+            keys: childEdits
+          }, '*');
+        }
       } else if (data.type === '__ae_child_fonts') {
         childFontFamiliesMap[childEntry.frameId] = Array.isArray(data.families) ? data.families : [];
         reportPageFonts();
@@ -5474,6 +6048,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
       syncModeAttr();
       if (exitPlay) {
         applyTransform({ syncState: true, immediateReport: true, includeFrames: true });
+        notifyPlayModeScrollChange(false, null);
       }
     } else if (data.type === '__studio_set_theme') {
       stageEl.setAttribute('data-ae-theme', data.theme === 'light' ? 'light' : 'dark');
@@ -5524,6 +6099,7 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     } else if (data.type === '__studio_sync_fonts') {
       syncOuterWorkspaceFonts(data.fontFaceCss || '', data.stylesheetUrls || []);
     } else if (data.type === '__studio_apply_tweaks' && data.edits) {
+      latestTweakEdits = Object.assign({}, latestTweakEdits || {}, data.edits);
       var rootStyle = document.documentElement.style;
       Object.keys(data.edits).forEach(function (k) {
         var v = data.edits[k];
@@ -5533,6 +6109,43 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
         rootStyle.setProperty('--' + k, cssV);
       });
       window.dispatchEvent(new CustomEvent('antielement:tweaks', { detail: data.edits }));
+      for (var ti = 0; ti < childIframes.length; ti++) {
+        var tEntry = childIframes[ti];
+        if (tEntry && tEntry.hydrated && tEntry.iframe && tEntry.iframe.contentWindow) {
+          try {
+            tEntry.iframe.contentWindow.postMessage({
+              type: '__studio_apply_tweaks',
+              edits: data.edits
+            }, '*');
+          } catch (_e) {}
+        }
+      }
+    } else if (data.type === '__activate_edit_mode' || data.type === '__deactivate_edit_mode') {
+      for (var ei = 0; ei < childIframes.length; ei++) {
+        var eEntry = childIframes[ei];
+        if (eEntry && eEntry.hydrated && eEntry.iframe && eEntry.iframe.contentWindow) {
+          try {
+            eEntry.iframe.contentWindow.postMessage({ type: data.type }, '*');
+          } catch (_e) {}
+        }
+      }
+    } else if (data.type === '__edit_mode_available' && event.source === window && window.parent && window.parent !== window) {
+      var selfAvail = { type: '__edit_mode_available' };
+      if (data.schema && typeof data.schema === 'object') {
+        selfAvail.schema = data.schema;
+      }
+      window.parent.postMessage(selfAvail, '*');
+    } else if (data.type === '__edit_mode_set_keys' && event.source === window && window.parent && window.parent !== window) {
+      var selfEdits = (data.edits && typeof data.edits === 'object')
+        ? data.edits
+        : ((data.keys && typeof data.keys === 'object') ? data.keys : null);
+      if (selfEdits) {
+        window.parent.postMessage({
+          type: '__edit_mode_set_keys',
+          edits: selfEdits,
+          keys: selfEdits
+        }, '*');
+      }
     } else if (data.type === '__studio_sync_comments') {
       currentComments = Array.isArray(data.comments) ? data.comments : [];
       highlightedCommentId = data.highlightedCommentId || null;
@@ -5830,6 +6443,11 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
         if (playTarget) {
           setPlayingFrame(playingFrameId === playTarget ? null : playTarget);
         }
+      } else if (data.cmd === 'replay-frame' || data.cmd === 'replay') {
+        var replayTarget = data.frameId || playingFrameId || fallbackFid;
+        if (replayTarget) {
+          replayFrame(replayTarget);
+        }
       } else if (data.cmd === 'zoom-100') {
         enterSingleView(fallbackFid, singleFitMode);
       } else if (data.cmd === 'zoom-actual') {
@@ -5920,7 +6538,13 @@ const RUNTIME_SCRIPT = `<style data-ae-runtime-style="1">
     if (!restored) {
       fitAll();
     }
+    initFrameViewportObserver();
+    updateFrameViewportVisibility();
+    syncInfiniteLoopThrottling();
     requestAnimationFrame(startProgressiveHydration);
+  });
+  document.addEventListener('visibilitychange', function () {
+    syncInfiniteLoopThrottling();
   });
   if (document.fonts && document.fonts.ready) {
     document.fonts.ready.then(reportPageFonts).catch(function () {});
@@ -5956,6 +6580,131 @@ function buildInjectedFontBlock(
   return parts.join('');
 }
 
+function escapeInlineMotionScript(code: string): string {
+  return code.replace(/<\/script/gi, '<\\/script');
+}
+
+const STATIC_OUTPUT_FLAG_TAG =
+  `<script data-ae-static-flag="1">document.documentElement.setAttribute('data-ae-context','static-output');window.__AE_STATIC_OUTPUT__=true;</script>`;
+
+const STATIC_OUTPUT_STYLE_TAG =
+  `<style data-ae-static-style="1">html[data-ae-context="static-output"] [data-ae-enter],html[data-ae-context="static-output"] [data-ae-reveal]{opacity:1 !important;visibility:visible !important;transform:none !important;animation:none !important;transition:none !important;}</style>`;
+
+function ensureHtmlContextAttr(html: string, motionContext: AeMotionContext): string {
+  return html.replace(/<html\b([^>]*)>/i, (_full, attrs: string) => {
+    if (/\bdata-ae-context\s*=/i.test(attrs)) {
+      return `<html${attrs.replace(/\bdata-ae-context\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i, `data-ae-context="${motionContext}"`)}>`;
+    }
+    return `<html${attrs} data-ae-context="${motionContext}">`;
+  });
+}
+
+function prepareMotionDocumentHtml(
+  rawHtml: string,
+  options: {
+    motionContext: AeMotionContext;
+    vendorScripts?: Record<string, string>;
+    allowDeferredFragmentBridge?: boolean;
+  },
+): { html: string; deferredPrefix: string } {
+  const { motionContext, vendorScripts, allowDeferredFragmentBridge } = options;
+  const bridgeRaw = vendorScripts?.[AE_CANVAS_BRIDGE_SCRIPT_ID] || buildAeCanvasBridgeScript();
+  const contextInitJs =
+    motionContext !== 'static-output'
+      ? `if(typeof document!=='undefined'&&document.documentElement){document.documentElement.setAttribute('data-ae-context',${JSON.stringify(motionContext)});}\n`
+      : '';
+  const bridgeInlineTag = `<script data-ae-canvas-bridge="1">${contextInitJs}${escapeInlineMotionScript(bridgeRaw)}</script>`;
+
+  let out = ensureHtmlContextAttr(rawHtml, motionContext);
+
+  let hadBridgeTag = false;
+  out = out.replace(/<script\b[^>]*\bdata-ae-canvas-bridge\b[^>]*>[\s\S]*?<\/script>/gi, () => {
+    hadBridgeTag = true;
+    return bridgeInlineTag;
+  });
+
+  out = out.replace(
+    /<script\b([^>]*)\bdata-ae-lib\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))([^>]*)>([\s\S]*?)<\/script>/gi,
+    (full, before, q1, q2, q3, after, body) => {
+      const libId = String(q1 ?? q2 ?? q3 ?? '')
+        .trim()
+        .toLowerCase();
+      if (!isVendorMotionLibId(libId)) {
+        return full;
+      }
+      const scriptText = vendorScripts?.[libId];
+      if (typeof scriptText === 'string' && scriptText.length > 0) {
+        return `<script data-ae-lib="${libId}">${escapeInlineMotionScript(scriptText)}</script>`;
+      }
+      const hasExternalSrc = /\bsrc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i.test(
+        `${String(before)} ${String(after)}`,
+      );
+      if (hasExternalSrc && !String(body ?? '').trim()) {
+        return `<script data-ae-lib="${libId}" data-ae-lib-missing="1"></script>`;
+      }
+      return full;
+    },
+  );
+
+  if (out.includes('ae-iframe-frame')) {
+    out = out.replace(
+      /(<script\b[^>]*class=["'][^"']*\bae-iframe-frame\b[^"']*["'][^>]*>)([\s\S]*?)(<\/script>)/gi,
+      (full, openTag, jsonBody, closeTag) => {
+        try {
+          const parsed = JSON.parse(String(jsonBody)) as { html?: string } & Record<string, unknown>;
+          if (typeof parsed.html !== 'string' || !parsed.html.trim()) {
+            return full;
+          }
+          const innerPrepared = prepareMotionDocumentHtml(parsed.html, {
+            motionContext,
+            vendorScripts,
+            allowDeferredFragmentBridge: false,
+          });
+          const serialized = JSON.stringify({ ...parsed, html: innerPrepared.html }).replace(
+            /</g,
+            '\\u003c',
+          );
+          return `${openTag}${serialized}${closeTag}`;
+        } catch {
+          return full;
+        }
+      },
+    );
+  }
+
+  const headPrefix =
+    (motionContext === 'static-output' ? `${STATIC_OUTPUT_FLAG_TAG}${STATIC_OUTPUT_STYLE_TAG}` : '') +
+    (!hadBridgeTag ? bridgeInlineTag : '');
+
+  if (!headPrefix) {
+    return { html: out, deferredPrefix: '' };
+  }
+
+  const headMatch = /<head\b[^>]*>/i.exec(out);
+  if (headMatch) {
+    const idx = headMatch.index + headMatch[0].length;
+    return { html: `${out.slice(0, idx)}${headPrefix}${out.slice(idx)}`, deferredPrefix: '' };
+  }
+
+  const htmlMatch = /<html\b[^>]*>/i.exec(out);
+  if (htmlMatch) {
+    const idx = htmlMatch.index + htmlMatch[0].length;
+    return { html: `${out.slice(0, idx)}${headPrefix}${out.slice(idx)}`, deferredPrefix: '' };
+  }
+
+  const firstScriptMatch = /<script\b/i.exec(out);
+  if (firstScriptMatch) {
+    const idx = firstScriptMatch.index;
+    return { html: `${out.slice(0, idx)}${headPrefix}${out.slice(idx)}`, deferredPrefix: '' };
+  }
+
+  if (allowDeferredFragmentBridge && motionContext !== 'static-output') {
+    return { html: out, deferredPrefix: headPrefix };
+  }
+
+  return { html: `${headPrefix}${out}`, deferredPrefix: '' };
+}
+
 /**
  * Injects the single-layer Artifact Canvas runtime in-memory into iframe srcDoc
  * without touching disk HTML or EDITMODE blocks.
@@ -5969,11 +6718,20 @@ export function injectSingleCanvasRuntime(
     isDesignSystem?: boolean;
     i18n?: Partial<CanvasRuntimeI18nStrings>;
     initialViewport?: CanvasViewportSnapshot | null;
+    vendorScripts?: Record<string, string>;
+    motionContext?: AeMotionContext;
   },
 ): string {
   if (html.includes('data-ae-runtime="1"')) {
     return html;
   }
+  const motionContext: AeMotionContext = options?.motionContext ?? 'overview-edit';
+  const prepared = prepareMotionDocumentHtml(html, {
+    motionContext,
+    vendorScripts: options?.vendorScripts,
+    allowDeferredFragmentBridge: true,
+  });
+  const preparedHtml = prepared.html;
   const fontBlock = buildInjectedFontBlock(
     options?.fontFaceCss,
     options?.workspaceFontCss,
@@ -5993,12 +6751,23 @@ export function injectSingleCanvasRuntime(
         options.initialViewport,
       )};</script>\n`
     : '';
-  const payload = fontBlock + dsFlagBlock + i18nBlock + initialViewportBlock + RUNTIME_SCRIPT;
-  const closeBodyIndex = html.lastIndexOf('</body>');
+  const payload =
+    (prepared.deferredPrefix ? `${prepared.deferredPrefix}\n` : '') +
+    fontBlock +
+    dsFlagBlock +
+    i18nBlock +
+    initialViewportBlock +
+    RUNTIME_SCRIPT;
+  const closeBodyIndex = preparedHtml.lastIndexOf('</body>');
   if (closeBodyIndex !== -1) {
-    return html.slice(0, closeBodyIndex) + payload + '\n' + html.slice(closeBodyIndex);
+    return (
+      preparedHtml.slice(0, closeBodyIndex) +
+      payload +
+      '\n' +
+      preparedHtml.slice(closeBodyIndex)
+    );
   }
-  return html + '\n' + payload;
+  return preparedHtml + '\n' + payload;
 }
 
 interface BundleAssetItem {
@@ -6130,12 +6899,93 @@ function parseBundleData(html: string): ParsedBundleFrames | null {
   return { assetsMap, firstEntry, byFrameId };
 }
 
+export interface FullWindowBuildOptions {
+  workspaceFontCss?: string;
+  stylesheetUrls?: string[];
+  vendorScripts?: Record<string, string>;
+  motionContext?: AeMotionContext;
+}
+
+const FULL_WINDOW_INTERACTIVE_HOST_JS = `
+  function replayFullWindowStage(fid) {
+    var scrollHost = document.getElementById('ae-full-stage') || document.scrollingElement;
+    if (scrollHost && typeof scrollHost.scrollTop === 'number') {
+      scrollHost.scrollTop = 0;
+    }
+    try { window.scrollTo(0, 0); } catch (_e0) {}
+    var root = document.getElementById('ae-full-stage') || document;
+    var isManaged = Boolean(
+      (document.documentElement && document.documentElement.getAttribute('data-ae-replay-managed') === '1') ||
+      (root.querySelector && root.querySelector('[data-ae-replay-managed="1"], [data-ae-enter]'))
+    );
+    if (isManaged) {
+      if (window.aeCanvas && typeof window.aeCanvas.replayCss === 'function') {
+        window.aeCanvas.replayCss(root);
+      }
+      window.dispatchEvent(new CustomEvent('antielement:replay', {
+        detail: { frameId: fid || null, preserveState: true }
+      }));
+      return;
+    }
+    var anims = document.getAnimations ? document.getAnimations() : [];
+    for (var i = 0; i < anims.length; i++) {
+      var a = anims[i];
+      if (!a) continue;
+      if (typeof CSSTransition !== 'undefined' && a instanceof CSSTransition) continue;
+      if (typeof a.transitionProperty === 'string' || (a.constructor && a.constructor.name === 'CSSTransition')) continue;
+      var t = a.effect && a.effect.target;
+      if (!t || t.nodeType !== 1) continue;
+      var curr = t, hidden = false, g = 0;
+      while (curr && curr.nodeType === 1 && g++ < 64) {
+        if (curr.hidden === true || (curr.getAttribute && (curr.getAttribute('aria-hidden') === 'true' || curr.getAttribute('data-state') === 'closed'))) { hidden = true; break; }
+        if (curr.tagName && curr.tagName.toUpperCase() === 'DIALOG' && !curr.open) { hidden = true; break; }
+        var cs = window.getComputedStyle ? window.getComputedStyle(curr) : null;
+        if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || (cs.pointerEvents === 'none' && parseFloat(cs.opacity || '1') === 0))) { hidden = true; break; }
+        if (curr === document.body || curr === document.documentElement) break;
+        curr = curr.parentElement;
+      }
+      if (hidden) continue;
+      var timing = a.effect && typeof a.effect.getComputedTiming === 'function'
+        ? a.effect.getComputedTiming()
+        : (a.effect && typeof a.effect.getTiming === 'function' ? a.effect.getTiming() : null);
+      var iters = timing && typeof timing.iterations === 'number' ? timing.iterations : 1;
+      if (!isFinite(iters) || iters === Infinity) continue;
+      try { a.cancel(); a.play(); } catch (_e1) {}
+    }
+    window.dispatchEvent(new CustomEvent('antielement:replay', {
+      detail: { frameId: fid || null, preserveState: true }
+    }));
+  }
+
+  window.addEventListener('message', function (event) {
+    var data = event.data;
+    if (!data || typeof data !== 'object') return;
+    if (data.type === '__studio_canvas_cmd' && (data.cmd === 'replay-frame' || data.cmd === 'replay')) {
+      replayFullWindowStage(data.frameId || null);
+    } else if (data.type === '__studio_apply_tweaks' && data.edits && typeof data.edits === 'object') {
+      var rootStyle = document.documentElement.style;
+      Object.keys(data.edits).forEach(function (k) {
+        var v = data.edits[k];
+        if (v === null || v === undefined) return;
+        var cssV = typeof v === 'number' && /radius|gap|padding|size/i.test(k) ? v + 'px' : String(v);
+        rootStyle.setProperty('--tweak-' + k, cssV);
+        rootStyle.setProperty('--' + k, cssV);
+      });
+      window.dispatchEvent(new CustomEvent('antielement:tweaks', { detail: data.edits }));
+    }
+  });
+`;
+
 function buildFullWindowFromParsed(
   html: string,
   frameId: string | null,
   fontBlock: string,
   parsedBundle: ParsedBundleFrames | null,
+  motionOptions?: { motionContext?: AeMotionContext; vendorScripts?: Record<string, string> },
 ): string {
+  const motionContext: AeMotionContext = motionOptions?.motionContext ?? 'playing';
+  const isStaticOutput = motionContext === 'static-output';
+
   if (parsedBundle) {
     const target = (frameId ? parsedBundle.byFrameId.get(frameId) : undefined) ?? parsedBundle.firstEntry;
     if (target) {
@@ -6143,13 +6993,28 @@ function buildFullWindowFromParsed(
         const parsed = JSON.parse(target.body) as { html?: string };
         const basePath = extractAttr(target.attrs, 'data-ae-base-path') ?? '';
         if (typeof parsed.html === 'string' && parsed.html.trim()) {
-          const hydrated = hydrateBundleHtmlTs(parsed.html, basePath, parsedBundle.assetsMap);
-          if (!fontBlock) return hydrated;
-          const headClose = hydrated.lastIndexOf('</head>');
-          if (headClose !== -1) {
-            return hydrated.slice(0, headClose) + fontBlock + hydrated.slice(headClose);
+          const assetHydrated = hydrateBundleHtmlTs(parsed.html, basePath, parsedBundle.assetsMap);
+          let hydrated = prepareMotionDocumentHtml(assetHydrated, {
+            motionContext,
+            vendorScripts: motionOptions?.vendorScripts,
+            allowDeferredFragmentBridge: false,
+          }).html;
+          if (fontBlock) {
+            const headClose = hydrated.lastIndexOf('</head>');
+            hydrated =
+              headClose !== -1
+                ? hydrated.slice(0, headClose) + fontBlock + hydrated.slice(headClose)
+                : fontBlock + hydrated;
           }
-          return fontBlock + hydrated;
+          if (!isStaticOutput) {
+            const hostBridge = `<script data-ae-fullwindow-host="1">(function(){${FULL_WINDOW_INTERACTIVE_HOST_JS}})();</script>`;
+            const closeBodyBundle = hydrated.lastIndexOf('</body>');
+            hydrated =
+              closeBodyBundle !== -1
+                ? hydrated.slice(0, closeBodyBundle) + hostBridge + '\n' + hydrated.slice(closeBodyBundle)
+                : hydrated + '\n' + hostBridge;
+          }
+          return hydrated;
         }
       } catch {
         // Fall through to inline wrapper if malformed.
@@ -6157,7 +7022,23 @@ function buildFullWindowFromParsed(
     }
   }
 
+  const preparedOuter = prepareMotionDocumentHtml(html, {
+    motionContext,
+    vendorScripts: motionOptions?.vendorScripts,
+    allowDeferredFragmentBridge: false,
+  }).html;
+
   const safeFrameJson = JSON.stringify(frameId ?? '');
+  const playmodeDispatchJs = isStaticOutput
+    ? ''
+    : `
+    try {
+      window.dispatchEvent(new CustomEvent('antielement:playmode', {
+        detail: { playing: true, frameId: targetId || null, fullWindow: true }
+      }));
+    } catch (_e2) {}`;
+  const interactiveHostJs = isStaticOutput ? '' : FULL_WINDOW_INTERACTIVE_HOST_JS;
+
   const fullScript = `${fontBlock}<style data-ae-fullwindow-style="1">
   html, body {
     margin: 0 !important;
@@ -6238,14 +7119,9 @@ function buildFullWindowFromParsed(
   function notifyFullStageReady() {
     try {
       window.dispatchEvent(new Event('resize'));
-    } catch (_e) {}
-    try {
-      window.dispatchEvent(new CustomEvent('antielement:playmode', {
-        detail: { playing: true, frameId: targetId || null, fullWindow: true }
-      }));
-    } catch (_e2) {}
+    } catch (_e) {}${playmodeDispatchJs}
   }
-
+${interactiveHostJs}
   window.addEventListener('resize', ensureFluidRoot);
   notifyFullStageReady();
   requestAnimationFrame(function () {
@@ -6255,11 +7131,11 @@ function buildFullWindowFromParsed(
 })();
 </script>`;
 
-  const closeBody = html.lastIndexOf('</body>');
+  const closeBody = preparedOuter.lastIndexOf('</body>');
   if (closeBody !== -1) {
-    return html.slice(0, closeBody) + fullScript + '\n' + html.slice(closeBody);
+    return preparedOuter.slice(0, closeBody) + fullScript + '\n' + preparedOuter.slice(closeBody);
   }
-  return html + '\n' + fullScript;
+  return preparedOuter + '\n' + fullScript;
 }
 
 /**
@@ -6270,7 +7146,7 @@ export function buildFullWindowHtml(
   html: string,
   frameId: string | null,
   fontFaceCss?: string,
-  options?: { workspaceFontCss?: string; stylesheetUrls?: string[] },
+  options?: FullWindowBuildOptions,
 ): string {
   const fontBlock = buildInjectedFontBlock(
     fontFaceCss,
@@ -6278,7 +7154,10 @@ export function buildFullWindowHtml(
     options?.stylesheetUrls,
   );
   const parsedBundle = parseBundleData(html);
-  return buildFullWindowFromParsed(html, frameId, fontBlock, parsedBundle);
+  return buildFullWindowFromParsed(html, frameId, fontBlock, parsedBundle, {
+    motionContext: options?.motionContext,
+    vendorScripts: options?.vendorScripts,
+  });
 }
 
 /**
@@ -6289,7 +7168,7 @@ export function buildFullWindowHtmlBatch(
   html: string,
   frameIds: string[],
   fontFaceCss?: string,
-  options?: { workspaceFontCss?: string; stylesheetUrls?: string[] },
+  options?: FullWindowBuildOptions,
 ): Map<string, string> {
   const fontBlock = buildInjectedFontBlock(
     fontFaceCss,
@@ -6299,7 +7178,13 @@ export function buildFullWindowHtmlBatch(
   const parsedBundle = parseBundleData(html);
   const results = new Map<string, string>();
   for (const frameId of frameIds) {
-    results.set(frameId, buildFullWindowFromParsed(html, frameId, fontBlock, parsedBundle));
+    results.set(
+      frameId,
+      buildFullWindowFromParsed(html, frameId, fontBlock, parsedBundle, {
+        motionContext: options?.motionContext,
+        vendorScripts: options?.vendorScripts,
+      }),
+    );
   }
   return results;
 }
@@ -6317,7 +7202,7 @@ export interface ThumbnailPreviewPayload {
 export function buildThumbnailHtml(
   html: string,
   fontFaceCss?: string,
-  options?: { workspaceFontCss?: string; stylesheetUrls?: string[] },
+  options?: FullWindowBuildOptions,
 ): ThumbnailPreviewPayload {
   let width = 1440;
   let height = 900;
@@ -6353,7 +7238,10 @@ export function buildThumbnailHtml(
   }
 </style>`;
 
-  const isolated = buildFullWindowHtml(html, null, fontFaceCss, options);
+  const isolated = buildFullWindowHtml(html, null, fontFaceCss, {
+    ...options,
+    motionContext: 'static-output',
+  });
   const closeBody = isolated.lastIndexOf('</body>');
   const thumbHtml =
     closeBody !== -1

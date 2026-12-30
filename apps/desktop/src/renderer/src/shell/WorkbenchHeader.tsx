@@ -62,6 +62,11 @@ export interface WorkbenchHeaderProps {
   exportProgress: ExportProgressEvent | null;
   onExportCanvas: (format: ExportFormat) => Promise<void>;
   onExportCustomWorkbench?: () => Promise<void>;
+  propertiesOpen?: boolean;
+  hasTweaks?: boolean;
+  overriddenTweaksCount?: number;
+  hasTweakConflicts?: boolean;
+  onToggleTweaks?: () => void;
   notesOpen: boolean;
   openCommentsCount: number;
   showOpenComments: boolean;
@@ -101,6 +106,11 @@ export const WorkbenchHeader: React.FC<WorkbenchHeaderProps> = ({
   exportProgress,
   onExportCanvas,
   onExportCustomWorkbench,
+  propertiesOpen = false,
+  hasTweaks = false,
+  overriddenTweaksCount = 0,
+  hasTweakConflicts = false,
+  onToggleTweaks,
   notesOpen,
   openCommentsCount,
   showOpenComments,
@@ -376,6 +386,34 @@ export const WorkbenchHeader: React.FC<WorkbenchHeaderProps> = ({
               </Button>
             </TooltipTrigger>
             <TooltipContent>{t('tabs.exportWorkbench')}</TooltipContent>
+          </Tooltip>
+        ) : null}
+
+        {artifactDetail && isHtmlCanvas && onToggleTweaks ? (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant={propertiesOpen ? 'active' : 'default'}
+                size="icon"
+                className="relative h-8 w-8 rounded-[10px] bg-surface shadow-2xs"
+                onClick={onToggleTweaks}
+                aria-label={hasTweaks ? t('tweaks.asideAria') : t('properties.asideAria')}
+              >
+                <Icon icon="lucide:sliders-horizontal" className="h-[16px] w-[16px]" />
+                {hasTweakConflicts ? (
+                  <span className="absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full border border-background bg-danger" />
+                ) : overriddenTweaksCount > 0 ? (
+                  <span className="absolute -top-1.5 -right-1.5 inline-grid h-4 min-w-4 place-items-center rounded-full border border-background bg-accent px-1 text-[10px] font-bold text-white">
+                    {overriddenTweaksCount}
+                  </span>
+                ) : hasTweaks ? (
+                  <span className="absolute -top-1 -right-1 h-2 w-2 rounded-full border border-background bg-accent" />
+                ) : null}
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>
+              {hasTweaks ? t('tweaks.title') : t('properties.title')}
+            </TooltipContent>
           </Tooltip>
         ) : null}
 

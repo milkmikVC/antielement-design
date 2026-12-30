@@ -2,7 +2,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DAEMON_PROTOCOL_VERSION, DEFAULT_DAEMON_PORT } from '@antielement/shared';
+import {
+  DAEMON_PROTOCOL_VERSION,
+  DEFAULT_DAEMON_PORT,
+  ensureVibitHomeMigrated,
+} from '@antielement/shared';
 import {
   DAEMON_VERSION,
   isAntielementDaemonHealthPayload,
@@ -17,8 +21,13 @@ export * from './designSystemBuilder.js';
 export * from './gitWorkspace.js';
 export * from './fontForgeService.js';
 export * from './importer.js';
+export * from './motion/tweaksStore.js';
+export * from './motion/vendorLibs.js';
+export * from './motion/vendorNotices.js';
+export * from './motion/workspaceMotionProbe.js';
 export * from './server.js';
 export * from './store.js';
+export * from './videoMotion/index.js';
 
 function isMainModule(): boolean {
   const entryArg = process.argv[1];
@@ -118,6 +127,7 @@ async function probeExistingDaemon(): Promise<ExistingDaemonProbe> {
 }
 
 if (isMainModule()) {
+  await ensureVibitHomeMigrated();
   const releaseLock = await acquireDaemonStartupLock();
   let daemon: Awaited<ReturnType<typeof startDaemon>> | null = null;
   try {

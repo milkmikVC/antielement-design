@@ -120,6 +120,8 @@ enabled = false
     ]);
     expect(macMcp.mcpServers.studio.env_vars).toContain('HOME');
     expect(macMcp.mcpServers.studio.env_vars).toContain('PATH');
+    expect(macMcp.mcpServers.studio.env_vars).toContain('VIBIT_HOME');
+    expect(macMcp.mcpServers.studio.env_vars).toContain('ANTIELEMENT_HOME');
 
     const winMcp = buildCodexMcpConfig('C:\\Users\\Dev\\.antielement-design\\runtime', 'win32') as {
       mcpServers: { studio: { command: string; args: string[]; env_vars: string[] } };
@@ -133,6 +135,7 @@ enabled = false
       'codex',
     ]);
     expect(winMcp.mcpServers.studio.env_vars).toContain('USERPROFILE');
+    expect(winMcp.mcpServers.studio.env_vars).toContain('VIBIT_HOME');
   });
 
   it('stages shared runtime + Codex marketplace, installs via CLI, probes offline states, and uninstalls', async () => {

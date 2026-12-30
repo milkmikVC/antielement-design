@@ -1,5 +1,55 @@
 import type { BuiltinFontDefinition } from './builtinFonts.js';
 import type { SupportedLocale } from './i18n.js';
+import type {
+  MotionArtifactSummary,
+  MotionCommentTarget,
+  MotionLocks,
+  MotionRenderJob,
+  MotionToolchainStatus,
+} from './videoMotionTypes.js';
+import type {
+  AeMotionContext,
+  BundledVendorLibId,
+  DownloadableVendorLibId,
+  VendorLibCatalogEntry,
+  VendorLibStatus,
+  VendorLibTier,
+  VendorMotionLibId,
+  VendorScriptEndpointId,
+} from './motionBridge.js';
+import type {
+  ArtifactTweakState,
+  EffectiveTweaks,
+  TweakConflictItem,
+  TweakFieldControlKind,
+  TweakFieldOption,
+  TweakFieldSchema,
+  TweakLayerState,
+  TweakPatchOp,
+  TweakSchemaMap,
+  TweakValueBasicKind,
+} from './tweaksState.js';
+
+export type {
+  AeMotionContext,
+  ArtifactTweakState,
+  BundledVendorLibId,
+  DownloadableVendorLibId,
+  EffectiveTweaks,
+  TweakConflictItem,
+  TweakFieldControlKind,
+  TweakFieldOption,
+  TweakFieldSchema,
+  TweakLayerState,
+  TweakPatchOp,
+  TweakSchemaMap,
+  TweakValueBasicKind,
+  VendorLibCatalogEntry,
+  VendorLibStatus,
+  VendorLibTier,
+  VendorMotionLibId,
+  VendorScriptEndpointId,
+};
 
 export type DaemonRunMode = 'desktop-packaged' | 'desktop-dev' | 'standalone';
 
@@ -42,9 +92,20 @@ export interface DaemonDiagnostics {
 
 export const HTML_ARTIFACT_KINDS = ['design', 'design-system'] as const;
 export const TYPED_ARTIFACT_KINDS = ['icon', 'font', 'palette', 'logo'] as const;
-export const ALL_ARTIFACT_KINDS = [...HTML_ARTIFACT_KINDS, ...TYPED_ARTIFACT_KINDS] as const;
+export const MOTION_ARTIFACT_KINDS = ['motion'] as const;
+export const CUSTOM_WORKBENCH_ARTIFACT_KINDS = [
+  ...TYPED_ARTIFACT_KINDS,
+  ...MOTION_ARTIFACT_KINDS,
+] as const;
+export const ALL_ARTIFACT_KINDS = [
+  ...HTML_ARTIFACT_KINDS,
+  ...TYPED_ARTIFACT_KINDS,
+  ...MOTION_ARTIFACT_KINDS,
+] as const;
 export type HtmlArtifactKind = (typeof HTML_ARTIFACT_KINDS)[number];
 export type TypedArtifactKind = (typeof TYPED_ARTIFACT_KINDS)[number];
+export type MotionArtifactKind = (typeof MOTION_ARTIFACT_KINDS)[number];
+export type CustomWorkbenchArtifactKind = (typeof CUSTOM_WORKBENCH_ARTIFACT_KINDS)[number];
 export type ArtifactKind = (typeof ALL_ARTIFACT_KINDS)[number];
 
 export const ARTIFACT_KIND_TIER: Record<ArtifactKind, number> = {
@@ -54,6 +115,7 @@ export const ARTIFACT_KIND_TIER: Record<ArtifactKind, number> = {
   logo: 2,
   'design-system': 3,
   design: 4,
+  motion: 4,
 };
 
 export interface ArtifactRef {
@@ -93,7 +155,8 @@ export type ArtifactSummary =
       colorways: string[];
       primarySvg?: string;
       revision: number;
-    };
+    }
+  | MotionArtifactSummary;
 
 export interface ArtifactMeta {
   /** Revisions actually applied to this canvas via its design system. */
@@ -172,6 +235,7 @@ export interface ArtifactLocks {
   frames: string[];
   elements: LockedElementEntry[];
   items?: string[];
+  motion?: MotionLocks;
 }
 
 export interface PatchArtifactFrameInput {
@@ -192,7 +256,13 @@ export interface StyleOverrideRule {
   properties: Record<string, string>;
 }
 
-export type CommentAnchorKind = 'element' | 'glyph' | 'icon' | 'swatch' | 'logo-variant';
+export type CommentAnchorKind =
+  | 'element'
+  | 'glyph'
+  | 'icon'
+  | 'swatch'
+  | 'logo-variant'
+  | 'motion';
 
 export interface CommentAnchor {
   kind?: CommentAnchorKind;
@@ -202,6 +272,7 @@ export interface CommentAnchor {
   itemKey?: string;
   variantKey?: string;
   label?: string;
+  motion?: MotionCommentTarget;
   xRatio: number;
   yRatio: number;
 }
@@ -357,6 +428,12 @@ export type DaemonWsEvent =
       scope: 'project' | 'artifact';
       updatedAt: string;
     }
+  | {
+      type: 'vendorLibs.updated';
+      libId: VendorMotionLibId;
+      installed: boolean;
+      updatedAt: string;
+    }
   | { type: 'mcp.connected'; lastSeenAt: string; host?: AiHostId }
   | { type: 'mcp.disconnected'; host?: AiHostId; activeHosts?: AiHostId[] }
   | { type: 'daemon.replacing'; reason: string; replacedByVersion?: string }
@@ -374,6 +451,24 @@ export type DaemonWsEvent =
       focusWindow?: boolean;
       alreadyActive?: boolean;
       manifest: ProjectManifest;
+    }
+  | {
+      type: 'motion.updated';
+      projectId: string;
+      artifactId: string;
+      revision: number;
+      updatedAt: string;
+      mutationId?: string;
+    }
+  | {
+      type: 'motion.render.updated';
+      projectId: string;
+      artifactId: string;
+      job: MotionRenderJob;
+    }
+  | {
+      type: 'motion.toolchain.updated';
+      status: MotionToolchainStatus;
     };
 
 export interface CreateProjectInput {
@@ -405,6 +500,8 @@ export interface UpsertArtifactInput {
   designSystemId?: string | null;
   html: string;
   preserveStyleOverrides?: boolean;
+  preserveEditModeTweaks?: boolean;
+  explicitDesignDefaults?: Record<string, unknown>;
   compileTailwind?: boolean;
   /** Optional optimistic concurrency check: rejects with 409 VERSION_CONFLICT if disk updatedAt differs. */
   expectedUpdatedAt?: string;
@@ -703,9 +800,47 @@ export interface UpdateCommentInput {
   body?: string;
 }
 
+export interface WorkspaceMotionProfile {
+  workspacePath: string | null;
+  packageJsonFound: boolean;
+  installedPackages: Record<string, string>;
+  hasMotion: boolean;
+  hasFramerMotion: boolean;
+  hasGsap: boolean;
+  hasPaperShaders: boolean;
+  hasThree: boolean;
+  hasCssAnimationPlugin: boolean;
+  recommendedHandoffMode: 'css-only' | 'native-motion' | 'native-gsap' | 'mixed';
+}
+
+export interface PatchEditModeInput {
+  op?: TweakPatchOp;
+  edits?: Record<string, unknown>;
+  keys?: string[];
+  baseUpdatedAt?: string;
+  baseDesignDefaults?: Record<string, unknown>;
+  baseUserOverrides?: Record<string, unknown>;
+}
+
+export interface PatchEditModeResult {
+  merged: EffectiveTweaks;
+  tweakState: ArtifactTweakState;
+  updatedAt: string;
+}
+
+export interface TweakConflictErrorPayload {
+  code: 'TWEAK_CONFLICT';
+  error: string;
+  conflicts: TweakConflictItem[];
+  tweakState: ArtifactTweakState;
+  updatedAt: string;
+  appliedKeys?: string[];
+}
+
 export interface ProjectSnapshot {
   project: ProjectManifest;
   designSystem: string;
+  workspaceMotionProfile?: WorkspaceMotionProfile | null;
 }
 
 export interface ArtifactDetail {
@@ -713,6 +848,8 @@ export interface ArtifactDetail {
   html: string;
   payload?: Record<string, unknown> | null;
   editModeDefaults: Record<string, unknown> | null;
+  tweakState?: ArtifactTweakState | null;
+  vendorLibs?: VendorLibStatus[];
   comments: CommentItem[];
   locks: ArtifactLocks;
   styleOverrides?: StyleOverrideRule[];

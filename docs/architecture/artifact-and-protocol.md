@@ -1,28 +1,29 @@
 # Artifact 载体与通信协议
 
 > Status: Current
-> Last reviewed: 2026-12-28
-> Applies to: Polymorphic 6-kind Artifact file layout, Explicit Opt-In Design System & O(1) tiered acyclic refs[], EDITMODE/postMessage protocol, polymorphic comment & lock schemas, symmetric 256 MiB archive & atomic lifecycle contracts, live page capture & surgical Tailwind patching, foundation forge engines, multi-host Daemon governance (Protocol v5), and 10 multi-host MCP/Skill contracts.
+> Last reviewed: 2026-12-30
+> Applies to: Polymorphic 7-kind Artifact file layout, Explicit Opt-In Design System & O(1) tiered acyclic refs[], 3-layer tweaks.json + EDITMODE/postMessage protocol, 4 motion contexts & decoupled _vendor/ae-canvas.js + two-tier offline motion vendor libraries, workspaceMotionProfile probe, polymorphic comment & lock schemas, symmetric 256 MiB archive & atomic lifecycle contracts, live page capture & surgical Tailwind patching, foundation forge engines, multi-host Daemon governance (Protocol v6), and 10 multi-host MCP/Skill contracts.
 
 > [!NOTE]
-> 本文件涵盖 Phase 1.1–1.4 既定协议及 [ADR-0007](../adr/0007-polymorphic-artifacts-and-opt-in-references.md) 确立的 **Protocol v5** 多态 6 类 Artifact、显式按需 Design System 与分层无环 `refs[]` 契约；仓库逐项代码验证状态统一以 [implementation-status.md](../planning/implementation-status.md) 为单一真值。
+> [ADR-0007](../adr/0007-polymorphic-artifacts-and-opt-in-references.md) 定义基础资产与设计画布。[ADR-0008](../adr/0008-native-hyperframes-motion-workbench.md) 在 Protocol v6 加入视频工作台，并将默认目录由 `~/.antielement-design` 迁至 `~/.vibit`。旧目录兼容、视频工程格式和预览权限详见[视频协议](motion-artifact-and-hyperframes.md)。实现与验证状态见[实现状态](../planning/implementation-status.md)。
 
 ---
 
 ## 1. Project → 多态 Artifact 目录契约与分层引用模型
 
-每个设计项目集中存放在全局 `~/.antielement-design/projects/<project-id>/` 目录下（`manifest.json` 可选携带 `workspacePath` 关联本地业务代码仓，以及可选 `primaryDesignSystemId` 指定主设计系统）。全局 `~/.antielement-design/` 根目录同时承载以下运行时与多宿主插件状态：
+每个设计项目集中存放在全局 `~/.vibit/projects/<project-id>/` 目录下（`manifest.json` 可选携带 `workspacePath` 关联本地业务代码仓，以及可选 `primaryDesignSystemId` 指定主设计系统）。全局 `~/.vibit/` 根目录同时承载以下运行时与多宿主插件状态：
 
 - `daemon.json`：公开的 Daemon 服务发现文件（`host`、`port`、`pid`、`version`、`protocolVersion`、`instanceId`、`mode`、`startedAt`；**绝不包含任何控制密钥**）。
 - `daemon-control.json`（POSIX `0o600` 权限）：本地私有控制密钥（`pid`、`instanceId`、`controlToken`），仅由同机 Daemon 启动方与桌面端主进程读取，永不暴露给 MCP Server 或 AI 宿主。
 - `daemon.lock`：单实例启动互斥锁，避免多窗口或并发 CLI 启动导致双 Daemon 分裂。
 - `runtime/`：宿主无关的共享 MCP Server 运行时与稳定 Node 启动器（由 Antigravity / Codex 插件共同引用，避免应用更新后硬编码路径失效）。
 - `codex-marketplace/`：本地 Codex 插件市场源（供 `codex plugin marketplace add` / `codex plugin add` 安装与升级，零侵入 `~/.codex/AGENTS.md`）。
+- `cache/vendor-libs/<id>@<version>/`：Tier 2 按需增量下载动效库（如 `three@0.160.0`）的全局离线缓存目录，经强制 `SHA-256` 校验后供所有项目离线复用。
 
-项目内的每个 **Artifact** 属于 6 种一等多态类型（`ArtifactKind = 'design' | 'design-system' | 'icon' | 'font' | 'palette' | 'logo'`）之一：
+项目内的每个 **Artifact** 属于 7 种一等多态类型（`ArtifactKind = 'design' | 'design-system' | 'icon' | 'font' | 'palette' | 'logo' | 'motion'`）之一：
 
 ```text
-~/.antielement-design/projects/<project-id>/
+~/.vibit/projects/<project-id>/
 ├── DESIGN.md                    # 可选：项目主设计系统摘要（仅当更新 primaryDesignSystemId 或显式 syncToProject: true 时同步）
 ├── design-system/               # 可选：项目主结构化 Design System v2 包
 ├── fonts/                       # 可选：项目级工作区候选字体（fonts.json + .woff2/.woff/.ttf/.otf）
@@ -30,11 +31,14 @@
 ├── manifest.json                # 项目元数据、primaryDesignSystemId? 与多态 artifacts[] 列表（含 kind、refs[]、summary）
 ├── artifacts/
 │   ├── <design-or-ds-id>/       # HTML 类产物（kind: "design" | "design-system"）
-│   │   ├── index.html           # 自包含可运行单层画布源码（含 [data-ae-frame]、EDITMODE 与 data-dc-id）
+│   │   ├── index.html           # 自包含可运行单层画布源码（含 [data-ae-frame]、EDITMODE effectiveValues 与 data-dc-id）
+│   │   ├── tweaks.json          # 可选：三层 Tweaks 参数真值（designDefaults + userOverrides -> index.html effectiveValues）
+│   │   ├── _vendor/             # 可选（按需解耦生成）：独立 ae-canvas.js 适配桥、显式声明的 <lib>.js 与 THIRD_PARTY_NOTICES.txt
 │   │   ├── comments.json        # 打点内联批注集合
 │   │   ├── locks.json           # 画板（frames[]）与元素（elements[]）锁定集合
 │   │   ├── fonts/               # 可选：单画稿级工作区字体
 │   │   └── design-system/       # 可选（kind: "design-system"）：独立隔离的结构化 v2 包（同项目多套 DS 并存互不污染）
+│   ├── <motion-id>/             # HyperFrames 工程与 motion.vibit.json，使用独立的视频读写接口
 │   └── <typed-foundation-id>/   # 非网页基础资产产物（kind: "palette" | "font" | "icon" | "logo"）
 │       ├── <kind>-artifact.json # 类型化主载荷（palette-artifact.json / font-artifact.json / icon-artifact.json / logo-artifact.json）
 │       ├── comments.json        # 多态条目批注集合（glyph / icon / swatch / logo-variant）
@@ -43,7 +47,7 @@
 │       ├── versions/            # kind: "icon" | "logo" 专属版本化 SVG/PNG 与元数据
 │       └── jobs/                # kind: "font" | "icon" | "logo" 网格生图与矢量化编译任务记录
 ├── archives/
-│   └── <artifact-id>.zip        # 已归档 Artifact 的整目录压缩包（对称 256 MiB / 2000 文件前置校验，删除前核查全量反向引用）
+│   └── <artifact-id>.zip        # 已归档 Artifact 的整目录压缩包（按产物类型校验归档配额及反向引用）
 ├── versions/                    # 轻量快照目录（Phase 2 深化可视化 Diff）
 └── assets/                      # 本地静态资源
 ```
@@ -67,6 +71,7 @@
 | **Tier 2** | `logo` | 最多 `1` 个 `palette` + `1` 个 `font` | **自包含内联 SVG 快照**（`<span data-ae-logo="@alias/lockup">`，记录 `lastSyncedRevision`）+ **全或无原子 `423` 锁校验同步** |
 | **Tier 3** | `design-system` | 最多 `1` 个 `palette`、`N` 个 `font`、`N` 个 `icon`、`1` 个 `logo` | 供 `design` 画布按需显式绑定并传递继承底层资产 |
 | **Tier 4** | `design` | 最多 `1` 个 `design-system` + `N` 个 `palette` / `font` / `icon` / `logo` | 顶层界面画布 |
+| **Tier 4** | `motion` | 最多 `1` 个 `design-system` + `N` 个 `palette` / `font` / `icon` / `logo` | 视频工程显式同步品牌快照 |
 
 - **有效引用解析优先级（`resolveEffectiveArtifactRefs`）**：**`Direct Ref（画布直连引用） > Transitive Design-System Ref（经绑定 DS 传递引用） > Built-in（12 款内置中英精选字体与内置 Lucide/Heroicons）`**。
 
@@ -82,32 +87,68 @@
 
 ---
 
-## 2. `/*EDITMODE-BEGIN*/` 与 `postMessage` 协议（HTML 类产物）
+## 2. 三层 Tweaks（`tweaks.json` + `/*EDITMODE-BEGIN*/`）、四情境 `aeCanvas` 与双层离线动效库协议（HTML 类产物）
 
-### 2.1 源码内嵌约定
+> **严格类型边界**：本节机制（`tweaks.json`、`window.aeCanvas` 与 `_vendor/` 动效库分发）**仅适用于 HTML 类产物（`kind: 'design' | 'design-system'`）**；非网页基础资产工作台（`palette` / `font` / `icon` / `logo`）保持纯类型化 JSON 载荷，绝不注入画布动效运行时。
 
-所有支持 Tweaks 的 HTML 类产物（`artifacts/<id>/index.html`）在脚本初始化处按约定声明可控参数块：
+### 2.1 三层 Tweaks 参数真值（`designDefaults` + `userOverrides` → `effectiveValues`）与三路冲突裁决
+
+1. **源码内嵌生效值与旁路分层文件协同**：
+   - `artifacts/<id>/tweaks.json` 记录分层真值：`{ schemaVersion: 1, designDefaults, userOverrides, incompatibleOverrides?, updatedAt }`（无此文件的旧稿首次读取时将 HTML 内 `EDITMODE` 对象作为初始 `designDefaults`，`userOverrides = {}`）。
+   - `artifacts/<id>/index.html` 中的可控参数块始终同步写入 **`effectiveValues = computeEffectiveTweaks(designDefaults, userOverrides)`**（仅在 `areTweakTypesCompatible(designDefaults[k], userOverrides[k])` 基本类型一致时应用覆盖值），确保脱离 vibit 直接双击打开 `index.html` 无需读取 `tweaks.json` 即可按最终生效值安全运行：
 
 ```html
 <script>
   const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{
     "accentColor": "#D97757",
-    "density": "comfortable",
-    "radius": 8
+    "menuDurationMs": 240,
+    "radius": 12
   }/*EDITMODE-END*/;
 </script>
 ```
 
+2. **Agent 迭代与用户手调的完整状态转移（`reconcileAgentTweakUpdate`）**：
+   - **用户在 Tweaks 面板调节（`PATCH .../editmode` `{ op: 'set', edits }`）**：仅更新 `userOverrides`（若调回与 `designDefaults[k]` 相等则自动移除 `userOverrides[k]`）并重算写回 HTML `effectiveValues`。
+   - **Agent 更新设计（`upsert_artifact`，默认 `preserveEditModeTweaks: true`）**：
+     - 新 `EDITMODE` 中已删除的键从 `designDefaults` 与 `userOverrides` 同步清理；
+     - 无 `userOverrides` 的键直接跟随新稿更新 `designDefaults` 与 `effectiveValues`；
+     - 存在 `userOverrides` 的键：若 Agent 仅原样带回此前读到的 `prevEffectiveInHtml[k]` 且未传 `explicitDesignDefaults`，保持原 `designDefaults[k]` 与 `userOverrides[k]` 不变；若 Agent 写入了不同于 `prevEffectiveInHtml[k]` 的新默认设计值（或通过 `explicitDesignDefaults` 显式传入），当新旧值基本类型兼容（`number` / `string` / `boolean` / `array` / `object`）时更新底层 `designDefaults[k]`（如 `160ms → 200ms`）并保留 `userOverrides[k]`（`240ms`），当同名参数基本类型改变（如 `460` → `"slow"`）时采用新默认设计值（使 `effectiveValues[k]` 与 HTML 保持类型安全）并将旧覆盖值暂存于 `incompatibleOverrides[k]` 供面板提示复核；仅当用户显式要求重置且传入 `preserveEditModeTweaks: false` 时清空 `userOverrides` 与 `incompatibleOverrides`。
+   - **单键、全局恢复默认或关闭类型变更提示（`PATCH .../editmode` `{ op: 'reset' | 'dismiss-incompatible', keys?: string[] }`，MCP 亦支持 `op: 'reset-all'`）**：`reset` 从 `userOverrides`（及 `incompatibleOverrides`）移除指定键或全部键，HTML `effectiveValues` 精确回退至最新 `designDefaults`；`dismiss-incompatible` 单独清理已复核的 `incompatibleOverrides` 提示而不影响其余有效 `userOverrides`。
+3. **字段级三路并发冲突保护与未冲突字段即时落盘（`409 TWEAK_CONFLICT`）**：
+   - `PATCH .../editmode` 可携带 `{ baseUpdatedAt, baseDesignDefaults, baseUserOverrides }`。当磁盘状态自客户端基线后发生变化时执行 `evaluateTweakPatchConflict`：
+     - 修改不同且存续的参数直接返回 `200` 自动合并；
+     - 同批请求若同时包含未冲突存续参数与冲突/已删除参数，服务端先将**未冲突且仍存在于 `designDefaults` 的安全子集立即持久化**至 `tweaks.json`、`index.html` 与 `manifest`（绝不复活已删除字段，并广播携带 `mutationId` 的 `artifact.updated`），再仅针对冲突/已删除参数返回 HTTP `409` `{ code: 'TWEAK_CONFLICT', conflicts: [{ key, localValue, remoteEffectiveValue, remoteDesignDefault, deleted }], tweakState, updatedAt, appliedKeys? }`；客户端同步保留在途连续拖动编辑并仅由右侧 `TweaksPanel` 针对冲突字段提示「保留我的值 / 采用最新值」或清理已删除参数，确保任一选择下同批未冲突修改均完整保留。
+
 ### 2.2 宿主与画板 `iframe` 通信消息
 
-画板运行在 `sandbox="allow-scripts"`（无 `allow-same-origin`）的隔离 `iframe` 中，按以下生命周期通过 `window.postMessage` 通信：
+画板运行在 `sandbox="allow-scripts"`（无 `allow-same-origin`）的隔离 `iframe` 中，按以下生命周期通过 `window.postMessage` 与自定义事件通信（外层运行时自动向 `childIframes` 同步转发 `__studio_apply_tweaks`）：
 
-| 方向 | 消息 `type` | 载荷（Payload）说明 |
+| 方向 | 消息 `type` / 事件 | 载荷（Payload）说明 |
 | --- | --- | --- |
-| Guest → Host | `__edit_mode_available` | 画板已注册好 `message` 监听且声明了可调参数，通知宿主解锁 Edit / Tweaks 控件 |
+| Guest → Host | `__edit_mode_available` | `{ schema?: TweakSchemaMap }`，画板已注册好 `message` 监听且声明了可调参数（可选附带分组、滑块范围、单位 `ms`/`px`、下拉选项 Schema），通知宿主解锁 Tweaks 控件 |
 | Host → Guest | `__activate_edit_mode` | 通知画板激活调参面板或辅助编辑态 |
 | Host → Guest | `__deactivate_edit_mode` | 通知画板退出调参编辑态 |
-| Guest → Host | `__edit_mode_set_keys` | `{ edits: Record<string, unknown> }`，仅回传发生变化的增量键值，由 Daemon 合并写回 `/*EDITMODE-BEGIN*/ ... /*EDITMODE-END*/` |
+| Host → Guest | `__studio_apply_tweaks` / `antielement:tweaks` | 实时推送增量或恢复后的参数键值至主画布及子 `iframe`，免刷帧即时更新 CSS 变量/材质参数 |
+| Guest → Host | `__edit_mode_set_keys` | `{ edits: Record<string, unknown> }`，回传画板内控件触发的增量键值并写入三层 `tweaks.json` + `/*EDITMODE-BEGIN*/` |
+
+### 2.3 四种运动情境（`AeMotionContext`）、独立 `window.aeCanvas` 与双层离线动效库
+
+1. **四种运行情境契约（`AeMotionContext`）**：
+   - `overview-edit`：画布总览与单页编辑默认态（`<html data-ae-context="overview-edit">` + `.ae-frame-body[data-ae-frame-context="overview-edit"][data-ae-in-viewport="1|0"]`），揭开遮罩后可预演首屏入场并回到稳定态，离屏或拖拽缩放期间暂停循环与后台 `rAF`。
+   - `playing`：画布内 `▶ Play`（总览与单页统一建立 `[data-ae-scroll-host="1"]` 原生滚动宿主）及 `FullWindowView`，支持保留表单/筛选/Tweaks 状态的 `↻ Replay`。
+   - `static-output`：首页缩略图、PNG、PDF 与剪贴板导出，在 `<head>` 最顶端（早于所有作品 `<script>`）注入 `data-ae-context="static-output"` 与 `window.__AE_STATIC_OUTPUT__ = true`。
+   - `standalone`：直接从磁盘打开 `index.html` 或导出独立 HTML/ZIP，脱离 vibit 完整运行并尊重 `prefers-reduced-motion: reduce`。
+2. **与第三方动效库完全解耦的 `_vendor/ae-canvas.js`（`window.aeCanvas`）**：
+   - **独立按需判定**：只要 HTML 源码引用了 `aeCanvas`、`data-ae-canvas-bridge`、`data-ae-enter`、`data-ae-reveal` 或任意 `data-ae-lib`，Daemon 即独立写入 `artifacts/<id>/_vendor/ae-canvas.js` 并确保 `<head>` 含 `<script data-ae-canvas-bridge="1" src="./_vendor/ae-canvas.js"></script>`（单文件 HTML 导出时自动内联）；纯静态且未引用上述标识的画稿**不生成** `_vendor/` 目录。
+   - **标准接口**：`getContext(el?)`、`isStaticOutput(el?)`、`prefersReducedMotion()`、`getScrollHost(el?)`、`observeScrollProgress(el, cb)`、`onEntranceReady(frameOrEl, cb)`、`onReplay(frameOrEl, cb)`（自动标记 `data-ae-replay-managed="1"`）、`replayCss(root, selector?)`、`registerPendingTask(label?)`、`readyAfter(promise, label?)`、`onActiveChange(frameOrEl, cb)` 以及供导出器有界等待的 `window.__aeWaitStaticReady`。
+3. **双层离线动效与材质库目录（`VENDOR_LIB_CATALOG`）与零 MCP 上下文膨胀保护**：
+   - **Tier 1（`bundled`，随包离线开箱即用）**：
+     - `motion`（`<script data-ae-lib="motion"></script>` → `window.Motion`，`MIT` 协议）；
+     - `gsap`（`<script data-ae-lib="gsap"></script>` → `window.gsap`，`GSAP Standard No-Charge License`，含公开发版前竞争性工具授权确认门禁，详见 [release.md](../contributing/release.md)）；
+     - `paper-shaders`（`<script data-ae-lib="paper-shaders"></script>` → `window.PaperShaders`，**`Apache-2.0` 协议**，随包与导出 `_vendor/THIRD_PARTY_NOTICES.txt` 附完整 Apache-2.0 许可证与 NOTICE）。
+   - **Tier 2（`downloadable`，点击确认后 `SHA-256` 校验缓存）**：
+     - `three`（`<script data-ae-lib="three"></script>` → `window.THREE`，`three@0.160.0`，`MIT` 协议，约 `~660 KB`，锁定 `sha256: 170c6789f43217c96b3170f4b42fafe135de7f7cd48497a4218f9757ee1d49fa`）；首次引用绝不静默下载，由桌面画布 `MissingVendorLibBanner` 经用户点击下载校验后缓存至 `~/.vibit/cache/vendor-libs/three@0.160.0/` 并通过 WS `vendorLibs.updated` 热刷新。
+   - **严格隔离脚本载荷**：`ArtifactDetail` 与 MCP `get_artifact` **严禁携带任何库脚本源码字符串**，仅返回轻量状态元数据 `vendorLibs?: VendorLibStatus[]`（`id`、`tier`、`version`、`installed`、`approxBytes`、`license`、`sha256?`），且 MCP 层设有显式白名单净化防护；桌面端（Canvas、FullWindow、Home 缩略图、导出器）统一通过独立端点 `GET /api/vendor-libs/:id/script` 按需拉取并内存缓存脚本。
 
 ---
 
@@ -128,35 +169,37 @@
     - `body`：用户修改意见文本
     - `status`：`open` | `resolved`
     - `createdAt` / `updatedAt`：时间戳
-- **待处理队列与多宿主回传闭环**：桌面端（HTML 画布或 `Icon/Font/Palette/Logo` 原生工作台）提交的批注写入 `artifacts/<id>/comments.json`，桌面端多标签切换实时同步 `PUT /api/studio/context`；MCP App 侧栏按产物 `kind` 渲染 6 类本地化类型徽章与多态锚点摘要，支持一键回传对话或通过 `/design-comments`（Codex `$design-comments`）自动定位并执行多态局部更新。
+- **待处理队列与多宿主回传闭环**：桌面端（HTML 画布或 `Icon/Font/Palette/Logo/Motion` 原生工作台）提交的批注写入 `artifacts/<id>/comments.json`，桌面端多标签切换实时同步 `PUT /api/studio/context`；MCP App 侧栏按产物 `kind` 渲染 7 类本地化类型徽章与多态锚点摘要，支持一键回传对话或通过 `/design-comments`（Codex `$design-comments`）自动定位并执行多态局部更新。
 
 ---
 
 ## 4. MCP 工具与多宿主 Skills 契约（Antigravity / Codex）
 
-同一套 **10 个宿主中立设计 Skills** 与共享 MCP Server 同时服务于 Antigravity 插件与 ChatGPT / Codex 原生插件（详见 [ADR-0005](../adr/0005-multi-ai-host-and-codex-plugin-architecture.md)、[ADR-0006](../adr/0006-on-demand-ai-font-forge.md) 与 [ADR-0007](../adr/0007-polymorphic-artifacts-and-opt-in-references.md)）。MCP App 侧栏资源 `ui://antielement/studio-pane.html` 与 `open_studio_pane` 工具同时声明了 Antigravity（`aux_pane` / `global`）与 OpenAI / Codex（`thread` / `global`）双宿主入口，内置 `zh-CN` / `en` 双语 6 类 `ArtifactKind` 类型徽章，并按宿主自动切换斜杠/美元命令前缀（`/design-comments` vs `$design-comments`、`/design-system` vs `$design-system`）。
+同一套 **11 个宿主中立设计 Skills** 与共享 MCP Server 同时服务于 Antigravity 插件与 ChatGPT / Codex 原生插件（详见 [ADR-0005](../adr/0005-multi-ai-host-and-codex-plugin-architecture.md)、[ADR-0006](../adr/0006-on-demand-ai-font-forge.md) 与 [ADR-0007](../adr/0007-polymorphic-artifacts-and-opt-in-references.md)）。MCP App 侧栏资源 `ui://antielement/studio-pane.html` 与 `open_studio_pane` 工具同时声明了 Antigravity（`aux_pane` / `global`）与 OpenAI / Codex（`thread` / `global`）双宿主入口，内置 `zh-CN` / `en` 双语 7 类 `ArtifactKind` 类型徽章，并按宿主自动切换斜杠/美元命令前缀（`/design-comments` vs `$design-comments`、`/design-system` vs `$design-system`）。
 
-### 4.1 核心 Skills（10 个）
+### 4.1 核心 Skills（11 个）
 
 | Skill 名称 | 核心职责 |
 | --- | --- |
-| `design-orchestrator` | 多态总控路由：检查 Daemon 状态与活动标签页、严格执行 **Explicit Opt-In Design System** 策略（默认不读/不问 DS）、维护 6 类产物归属与 O(1) 分层 `refs[]` 引用关系，并分发各专项工作流 |
+| `design-orchestrator` | 多态总控路由：检查 Daemon 状态、活动标签页与关联代码仓 `workspaceMotionProfile`，严格执行 **Explicit Opt-In Design System** 策略（默认不读/不问 DS）、维护 7 类产物归属与 O(1) 分层 `refs[]` 引用关系、分发各专项工作流并守护诚实代码落地契约 |
 | `design-system` | 显式命令 `/design-system` · `$design-system`：按需创建/提取独立隔离的 `kind: "design-system"` 产物、组合 Tier 0–2 基础资产 `refs`、为目标画布绑定/解绑 DS 引用，或显式按指定 DS 生成界面 |
-| `design-comments` | 显式命令 `/design-comments` · `$design-comments`：自动定位当前活动标签页，按多态 `CommentAnchor`（`element` / `glyph` / `icon` / `swatch` / `logo-variant`）执行手术式局部更新并严守 `frames` / `elements` / `items` 锁 |
-| `design-system-extract` | 在用户显式要求或 `/design-system` 路由下扫描代码库（CSS 变量、Tailwind 配置、本地字体、组件与 SVG）或品牌说明，产出隔离的结构化 Design System v2 包 |
-| `design-options` | 在同一张 `kind: "design"` 画布内并排组织 2–3 个信息架构显著不同的 `1440px`/`390px` `[data-ae-frame]` 候选方案供对比与 1:1 聚焦 |
-| `frontend-prototype` | 按 Anti-Slop 纪律产出单文件自包含 HTML 画布，强制注入 `[data-ae-frame]`、`TWEAK_DEFAULTS`、`postMessage` 握手、`antielement:tweaks` 监听与 `data-dc-id` 锚点 |
+| `design-comments` | 显式命令 `/design-comments` · `$design-comments`：自动定位当前活动标签页，按多态 `CommentAnchor`（`element` / `glyph` / `icon` / `swatch` / `logo-variant`）执行手术式局部更新，严守 `frames` / `elements` / `items` 锁并同步保留 `styleOverrides` 与三层 `tweakState.userOverrides` |
+| `design-system-extract` | 在用户显式要求或 `/design-system` 路由下扫描代码库（CSS 变量、Tailwind 配置、`DesignSystemTokens.motion` 动效时长/缓动与 `workspaceMotionProfile`、本地字体、组件与 SVG）或品牌说明，产出隔离的结构化 Design System v2 包 |
+| `design-options` | 在同一张 `kind: "design"` 画布内并排组织 2–3 个信息架构或交互动效手感显著不同的 `1440px`/`390px` `[data-ae-frame]` 候选方案（接入 `window.aeCanvas` 与三层 Tweaks），供总览/单页 `Play` 实测对比 |
+| `frontend-prototype` | 按 Anti-Slop 与起因-结果（Cause-and-Effect）交互动效纪律产出单文件自包含 HTML 画布，接入解耦 `window.aeCanvas` 四情境生命周期、按需 `<script data-ae-lib>` 离线库、三层 `TWEAK_DEFAULTS`（含可选 `schema`）、`data-dc-id` 锚点及诚实无额外依赖代码落地规则 |
+| `motion-video` | 使用专用工具创建、编辑和导出 HyperFrames 视频工程，按时间与元素处理批注 |
 | `custom-palette` | 创建与审计一等 `kind: "palette"`（Tier 0）色板产物：OKLCH `50–950` 感知均匀色阶、明/暗双主题语义 Token 映射、WCAG AA/AAA 与 APCA `Lc` 对比度校验及跨产物动态变量注入 |
 | `custom-font` | 宿主中立的一等 `kind: "font"`（Tier 1）展示字体工坊：基于 SIL OFL 开源骨架通过 3 级多宿主网格重构编译 `.ttf`/`.woff2`，严守 `locks.items` 单字形锁并通过 `refs` 动态注入 `@font-face` |
 | `custom-icons` | 创建与演进一等 `kind: "icon"`（Tier 1）图标集产物及兼容项目图标库：多风格网格生成、线宽诊断与候选比选、单图标锁保护，以及 `<span data-ae-icon="@alias/name">` 全或无原子 `423` 锁保护同步 |
 | `custom-logo` | 创建与交付一等 `kind: "logo"`（Tier 2）品牌标志产物：高分辨率无 24px 线宽钳制的多色三次贝塞尔矢量化与几何 SVG 精修、5 种 Lockups × 3 种 Colorways 矩阵、`@alias/lockup` 原子同步与含二进制 `favicon.ico` 的 Brand Kit ZIP 导出 |
 
-### 4.2 MCP 资源与多态工具组（Protocol v5）
+### 4.2 MCP 资源与多态工具组（Protocol v6）
 
-- **UI 资源**：`ui://antielement/studio-pane.html`（MIME `text/html;profile=mcp-app`，支持 6 类 `ArtifactKind` 本地化类型徽章、关联引用计数、锁定徽章及多态批注回传）
+- **UI 资源**：`ui://antielement/studio-pane.html`（MIME `text/html;profile=mcp-app`，支持 7 类 `ArtifactKind` 本地化类型徽章、关联引用计数、锁定徽章及多态批注回传）
 - **模型可见工具**：
-  - **健康与项目**：`get_daemon_status`、`list_projects`、`create_project`、`update_project`、`get_project_state`、`get_active_artifact`
-  - **多态 Artifact 读写、分层引用与原子生命周期**：`get_artifact`（返回 `meta.kind`、`meta.refs`、`meta.summary`、HTML 类的 `html`/`editModeDefaults`/`styleOverrides` 或非 HTML 类的结构化 `payload`、以及含 `items[]` 的 `locks`）、`upsert_artifact`（仅限 `design` | `design-system`）、`upsert_typed_artifact`（读写 `palette` | `font` | `icon` | `logo` 的 `<kind>-artifact.json`、`summary` 与 `refs`）、`update_artifact_refs`（O(1) Tier DAG 校验与绑定更新）、`duplicate_artifact`（整目录/压缩包原子克隆并保留出向 `refs`）、`move_artifact`（双项目排序锁原子迁移，带引用时 `409` 拦截）、`patch_artifact_frame`、`patch_artifact_element`、`patch_artifact_editmode`、`delete_artifact`（全量活跃+归档反向引用保护）、`open_artifact`（聚焦已打开标签或新开多态工作台标签，不重置当前活跃视口）、`set_canvas_activity`
+  - **健康与项目**：`get_daemon_status`、`list_projects`、`create_project`、`update_project`、`get_project_state`（含只读扫描关联仓 `package.json` 的 `workspaceMotionProfile` 动效依赖探针）、`get_active_artifact`
+  - **多态 Artifact 读写、分层引用与原子生命周期**：`get_artifact`（返回 `meta.kind`、`meta.refs`、`meta.summary`、设计画布的 `html`/`editModeDefaults`/三层 `tweakState`/纯元数据 `vendorLibs`/`styleOverrides`、基础资产的结构化 `payload` 或视频工程的入口 HTML，以及对应的 `locks`；**严禁且主动拦截任何 vendor 库脚本正文泄露**）、`upsert_artifact`（仅限 `design` | `design-system`，支持 `preserveEditModeTweaks` 默认 `true` 与可选 `explicitDesignDefaults`）、`upsert_typed_artifact`（读写 `palette` | `font` | `icon` | `logo` 的 `<kind>-artifact.json`、`summary` 与 `refs`）、`update_artifact_refs`（O(1) Tier DAG 校验与绑定更新）、`duplicate_artifact`（整目录/压缩包原子克隆并保留出向 `refs`、`tweaks.json` 与 `_vendor/`）、`move_artifact`（双项目排序锁原子迁移，带引用时 `409` 拦截）、`patch_artifact_frame`、`patch_artifact_element`、`patch_artifact_editmode`（支持 `op: 'set' | 'reset' | 'reset-all'`、`edits` 与 `keys`，向后兼容仅传 `edits`）、`delete_artifact`（全量活跃+归档反向引用保护）、`open_artifact`（聚焦已打开标签或新开多态工作台标签，不重置当前活跃视口）、`set_canvas_activity`
+  - **视频工程**先用 `get_motion_artifact` 读取时间轴和当前版本，更新已有作品时带上 `expectedRevision`。按[视频协议](motion-artifact-and-hyperframes.md)使用 `get_motion_artifact`、`upsert_motion_artifact`、`patch_motion_composition`、`inspect_motion_artifact`、`manage_motion_media`、`render_motion_artifact` 和 `motion_doctor`。
   - **按需设计系统（Opt-In）**：`get_design_system`、`upsert_design_system`、`get_design_system_package`、`get_design_system_file`、`upsert_design_system_package`
   - **基础资产工坊（色板 / 字体 / 图标 / 标志）与关联资产解析**：
     - 关联资产解析：`get_artifact_linked_assets`（解析 `Direct > Transitive DS > Built-in` 有效引用包、色板 CSS 变量、`@font-face` 与 `outdatedRefs`）
@@ -181,21 +224,21 @@
 
 ---
 
-## 5. Local Daemon HTTP + WebSocket API（Protocol v5）
+## 5. Local Daemon HTTP + WebSocket API（Protocol v6）
 
-Daemon 默认绑定 `127.0.0.1:47821`（冲突顺延 `47822..47841`，兜底 OS 随机空闲端口），将 `protocolVersion: 5` 发现信息写入 `~/.antielement-design/daemon.json`、私有控制密钥以 `0o600` 写入 `~/.antielement-design/daemon-control.json`；`/ws` 端点广播 `projects.updated`、`project.updated`、`designSystem.updated`、`artifact.updated`、`artifact.deleted`、`comments.updated`、`locks.updated`、`fonts.updated`、`mcp.connected`、`mcp.disconnected`、`daemon.replacing`、`agent.activity` 与 `studio.openArtifact` 事件，并原样透传 `X-Antielement-Mutation-Id` 供客户端忽略自身写回响。
+Daemon 默认绑定 `127.0.0.1:47821`（冲突顺延 `47822..47841`，兜底 OS 随机空闲端口），将 `protocolVersion: 6` 发现信息写入 `~/.vibit/daemon.json`、私有控制密钥以 `0o600` 写入 `~/.vibit/daemon-control.json`；`/ws` 端点广播 `projects.updated`、`project.updated`、`designSystem.updated`、`artifact.updated`、`artifact.deleted`、`comments.updated`、`locks.updated`、`fonts.updated`、`vendorLibs.updated`、`mcp.connected`、`mcp.disconnected`、`daemon.replacing`、`agent.activity` 与 `studio.openArtifact` 事件，并原样透传 `X-Antielement-Mutation-Id` 供客户端忽略自身写回响。
 
 ### 5.1 服务发现、多进程治理与平滑接管协议
 
-- **启动互斥与防双活（Fail-Closed）**：Electron 桌面端与独立 CLI 启动前均须获取 `~/.antielement-design/daemon.lock`；锁超时或健康 Daemon 拒绝退出时严禁拉起第二个进程。
+- **启动互斥与防双活（Fail-Closed）**：Electron 桌面端与独立 CLI 启动前均须获取 `~/.vibit/daemon.lock`；锁超时或健康 Daemon 拒绝退出时严禁拉起第二个进程。
 - **鉴权优雅停机与在途写排空**：`POST /api/daemon/shutdown` 校验 `X-Antielement-Control-Token`（不匹配返回 `403`），校验通过后广播 `daemon.replacing`、进入 `503` draining 状态、排空所有在途 HTTP 写请求与 `projectLocks` 后再清理自身 `daemon.json` / `daemon-control.json` 并退出；旧无协议进程仅在确认为独立 `antielement-daemon` 时才温和 `SIGTERM`。
 - **MCP 多宿主心跳与客户端乐观锁合并**：按 `X-Antielement-Host`、`X-Antielement-Client`、`X-Antielement-Mcp-Instance`、`X-Antielement-Mcp-Pid` 结合 35s TTL 与 PID 存活追踪多宿主连接；桌面端多标签会话在切服重连与后台外部更新时依托 `expectedUpdatedAt`（`409 VERSION_CONFLICT`）安全合并本地未落盘操作与撤销历史。
 
-### 5.2 核心 HTTP 端点契约（Protocol v5）
+### 5.2 核心 HTTP 端点契约（Protocol v6）
 
-- **健康、上下文与项目接口**：`GET /healthz`、`POST /api/daemon/shutdown`、`POST /api/mcp/disconnect`、`GET|PUT /api/studio/context`、`GET|PUT /api/studio/activity`、`POST /api/studio/open`、`GET|POST /api/projects`（支持 `?workspacePath=` 跨 Git worktree 自动匹配 `gitCommonDir`）、`GET|PATCH|DELETE /api/projects/:projectId`
+- **健康、上下文、工作区探针与离线动效库接口**：`GET /healthz`、`POST /api/daemon/shutdown`、`POST /api/mcp/disconnect`、`GET|PUT /api/studio/context`、`GET|PUT /api/studio/activity`、`POST /api/studio/open`、`GET|POST /api/projects`（支持 `?workspacePath=` 跨 Git worktree 自动匹配 `gitCommonDir`）、`GET|PATCH|DELETE /api/projects/:projectId`（`GET` 同步输出只读 `workspaceMotionProfile`）、`GET /api/vendor-libs`（列出 Tier 1/2 动效库目录与本机安装状态）、`GET /api/vendor-libs/:id/script`（按需返回 `ae-canvas` 或 `motion | gsap | paper-shaders | three` 离线脚本文本与 `ETag`，彻底隔离 MCP JSON 载荷）、`POST /api/vendor-libs/:id/install`（触发 Tier 2 `three` 多源下载与强制 `SHA-256` 校验缓存，完成后广播 `vendorLibs.updated`）
 - **多态 Artifact 载荷、分层引用与原子生命周期**：
-  - `GET|PUT|PATCH|DELETE /api/projects/:projectId/artifacts/:artifactId`（`GET` 对非 HTML 类返回 `html: ""` 与 `<kind>-artifact.json` 的 `payload`；`PUT` 及局部 HTML 写接口对非 `'design' | 'design-system'` 返回 `400 UNSUPPORTED_ARTIFACT_KIND`，且所有写路径无损保留 `meta.refs` / `meta.summary`）
+  - `GET|PUT|PATCH|DELETE /api/projects/:projectId/artifacts/:artifactId`（`GET` 对四类基础资产返回 `html: ""` 与 `<kind>-artifact.json` 的 `payload`；视频工程的入口 HTML 保持原样，`editModeDefaults` 为 `null`，不解析画布微调或动效库标记；`PUT` 及局部 HTML 写接口对非 `'design' | 'design-system'` 返回 `400 UNSUPPORTED_ARTIFACT_KIND`，且所有写路径无损保留 `meta.refs` / `meta.summary`）
   - `PUT /api/projects/:projectId/artifacts/:artifactId/payload`（创建或更新类型化 `<kind>-artifact.json`、`summary`、`refs` 及基础元数据，强制校验 `meta.locked` `423` 与 `expectedUpdatedAt` `409`）
   - `PATCH /api/projects/:projectId/artifacts/:artifactId/refs`（执行 O(1) `ARTIFACT_KIND_TIER` 无环、同项目存在性、基数上限与唯一 `alias` 校验，违规返回 `400 INVALID_ARTIFACT_REFERENCE`）
   - `GET /api/projects/:projectId/artifacts/:artifactId/linked-assets`（返回按 `Direct > Transitive DS` 合成的动态色板/字体样式包与 `outdatedRefs`）
@@ -203,8 +246,8 @@ Daemon 默认绑定 `127.0.0.1:47821`（冲突顺延 `47822..47841`，兜底 OS 
   - `GET /api/projects/:projectId/artifacts/:artifactId/files/:fileName`（带安全文件名校验与 `Access-Control-Allow-Origin: *` 的产物内嵌字体/资产二进制服务，兼容沙箱 `Origin: null` `@font-face` 加载）
   - `POST /api/projects/:projectId/artifacts/:artifactId/duplicate`（整目录或 `.zip` 归档原子克隆，重写 `comments.json` `artifactId` 并保留出向 `refs`）
   - `POST /api/projects/:projectId/artifacts/:artifactId/move`（按排序后 `[sourceProjectId, targetProjectId]` 加双项目锁；存在出向或入向引用时返回 `409 ARTIFACT_HAS_REFERENCES`，否则完整迁移全部子目录）
-  - `POST /api/projects/:projectId/artifacts/:artifactId/archive` / `unarchive`（删除原目录前对称前置校验 `256 MiB` 与 `2000` 文件上限；`delete` 与 `archive` 均全量扫描活跃及已归档产物的入向 `refs`，被引用时返回 `409 ARTIFACT_REFERENCED_BY_OTHERS`）
-  - `GET /api/projects/:projectId/artifacts/:artifactId/raw`、`PATCH .../frames/:frameId`、`PATCH .../editmode`
+  - `POST /api/projects/:projectId/artifacts/:artifactId/archive` / `unarchive`（普通产物校验 `256 MiB` 与 `2000` 文件上限，视频使用[独立流式归档配额](motion-artifact-and-hyperframes.md)；`delete` 与 `archive` 均全量扫描活跃及已归档产物的入向 `refs`，被引用时返回 `409 ARTIFACT_REFERENCED_BY_OTHERS`）
+  - `GET /api/projects/:projectId/artifacts/:artifactId/raw`、`PATCH .../frames/:frameId`、`PATCH .../editmode`（支持三层 `{ op?: 'set' | 'reset', edits?, keys?, baseUpdatedAt?, baseDesignDefaults?, baseUserOverrides? }` 与字段级三路 `409 TWEAK_CONFLICT` 校验）
 - **按需隔离设计系统与工作区字体**：
   - `GET|PUT /api/projects/:projectId/design-system`、`GET|PUT .../design-system/package`、`GET .../design-system/file`、`GET .../artifacts/:artifactId/design-system`、`PATCH .../artifacts/:artifactId/design-system/tokens`（严格隔离单 DS 锁与 `primaryDesignSystemId` 根同步）
   - `GET|POST /api/projects/:projectId/fonts`、`DELETE .../fonts/:fontId`、`GET .../fonts/files/:fileName`

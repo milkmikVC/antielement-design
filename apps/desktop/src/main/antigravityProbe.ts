@@ -65,6 +65,7 @@ export function isAntielementMcpCommandLine(
   return (
     normalizedCmd.includes('antielement-design/mcp-server/dist/index.') ||
     normalizedCmd.includes('antielement-design/plugin/mcp-server/dist/index.') ||
+    normalizedCmd.includes('.vibit/runtime/mcp-server/dist/index.') ||
     normalizedCmd.includes('.antielement-design/runtime/mcp-server/dist/index.')
   );
 }

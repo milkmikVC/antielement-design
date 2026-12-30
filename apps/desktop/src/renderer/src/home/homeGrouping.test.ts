@@ -90,7 +90,7 @@ function makeProjectsFixture(): ProjectManifest[] {
 }
 
 describe('homeGrouping type counts, project grouping, and flat sorting', () => {
-  it('computes accurate live counts across all 6 polymorphic kinds + All', () => {
+  it('computes accurate live counts across all polymorphic kinds + All', () => {
     const projects = makeProjectsFixture();
 
     const activeCounts = computeTypeFilterCounts(projects, {
@@ -106,6 +106,7 @@ describe('homeGrouping type counts, project grouping, and flat sorting', () => {
       font: 1,
       palette: 1,
       logo: 1,
+      motion: 0,
     });
 
     const withArchived = computeTypeFilterCounts(projects, {

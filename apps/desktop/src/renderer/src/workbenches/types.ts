@@ -8,7 +8,9 @@ import {
   type ArtifactRef,
   type ArtifactSummary,
   type CommentAnchor,
+  type CustomWorkbenchArtifactKind,
   type DuplicateArtifactInput,
+  type MotionArtifactKind,
   type MoveArtifactInput,
   type ProjectManifest,
   type TypedArtifactKind,
@@ -21,16 +23,21 @@ export type IconArtifactSummary = Extract<ArtifactSummary, { kind: 'icon' }>;
 export type FontArtifactSummary = Extract<ArtifactSummary, { kind: 'font' }>;
 export type PaletteArtifactSummary = Extract<ArtifactSummary, { kind: 'palette' }>;
 export type LogoArtifactSummary = Extract<ArtifactSummary, { kind: 'logo' }>;
+export type MotionWorkbenchSummary = Extract<ArtifactSummary, { kind: 'motion' }>;
 
 export type ExtendedArtifactKind = ArtifactKind;
-export type CustomWorkbenchKind = TypedArtifactKind;
+export type CustomWorkbenchKind = CustomWorkbenchArtifactKind;
+export type { MotionArtifactKind, TypedArtifactKind };
 export type WorkbenchDomainOp = 'icon-ops' | 'font-ops' | 'palette-ops' | 'logo-ops';
 
 import { isArtifactKind, isHtmlArtifactKind } from '@antielement/shared';
 export {
   ALL_ARTIFACT_KINDS as EXTENDED_ARTIFACT_KINDS,
-  TYPED_ARTIFACT_KINDS as CUSTOM_WORKBENCH_KINDS,
-  isTypedArtifactKind as isCustomWorkbenchKind,
+  CUSTOM_WORKBENCH_ARTIFACT_KINDS as CUSTOM_WORKBENCH_KINDS,
+  TYPED_ARTIFACT_KINDS,
+  isCustomWorkbenchArtifactKind as isCustomWorkbenchKind,
+  isMotionArtifactKind,
+  isTypedArtifactKind,
   ALLOWED_REF_LIMITS,
   type LinkedAssetsBundle, type OutdatedLinkedRef as OutdatedArtifactRef,
 } from '@antielement/shared';
@@ -81,6 +88,7 @@ export interface CustomWorkbenchProps {
   ) => Promise<void>;
   onOpenCommentsDrawer?: () => void;
   onNotify?: (message: string) => void;
+  onRegisterSelfMutation?: (mutationId: string) => void;
 }
 
 export type CustomWorkbenchComponent = React.ComponentType<CustomWorkbenchProps>;
