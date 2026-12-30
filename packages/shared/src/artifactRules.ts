@@ -1,8 +1,19 @@
 import {
-  ALL_ARTIFACT_KINDS, HTML_ARTIFACT_KINDS, TYPED_ARTIFACT_KINDS,
-  type ArtifactKind, type ArtifactMeta, type ArtifactRef, type HtmlArtifactKind,
-  type TypedArtifactKind, type ProjectManifest,
+  ALL_ARTIFACT_KINDS,
+  CUSTOM_WORKBENCH_ARTIFACT_KINDS,
+  HTML_ARTIFACT_KINDS,
+  MOTION_ARTIFACT_KINDS,
+  TYPED_ARTIFACT_KINDS,
+  type ArtifactKind,
+  type ArtifactMeta,
+  type ArtifactRef,
+  type CustomWorkbenchArtifactKind,
+  type HtmlArtifactKind,
+  type MotionArtifactKind,
+  type ProjectManifest,
+  type TypedArtifactKind,
 } from './types.js';
+import type { MotionLocks } from './videoMotionTypes.js';
 
 export function isArtifactKind(value: unknown): value is ArtifactKind {
   return typeof value === 'string' && (ALL_ARTIFACT_KINDS as readonly string[]).includes(value);
@@ -14,6 +25,19 @@ export function isHtmlArtifactKind(value: unknown): value is HtmlArtifactKind {
 
 export function isTypedArtifactKind(value: unknown): value is TypedArtifactKind {
   return typeof value === 'string' && (TYPED_ARTIFACT_KINDS as readonly string[]).includes(value);
+}
+
+export function isMotionArtifactKind(value: unknown): value is MotionArtifactKind {
+  return typeof value === 'string' && (MOTION_ARTIFACT_KINDS as readonly string[]).includes(value);
+}
+
+export function isCustomWorkbenchArtifactKind(
+  value: unknown,
+): value is CustomWorkbenchArtifactKind {
+  return (
+    typeof value === 'string' &&
+    (CUSTOM_WORKBENCH_ARTIFACT_KINDS as readonly string[]).includes(value)
+  );
 }
 
 export const ALLOWED_REF_LIMITS: Record<
@@ -36,6 +60,13 @@ export const ALLOWED_REF_LIMITS: Record<
     logo: 1,
   },
   design: {
+    'design-system': 1,
+    palette: Number.POSITIVE_INFINITY,
+    font: Number.POSITIVE_INFINITY,
+    icon: Number.POSITIVE_INFINITY,
+    logo: Number.POSITIVE_INFINITY,
+  },
+  motion: {
     'design-system': 1,
     palette: Number.POSITIVE_INFINITY,
     font: Number.POSITIVE_INFINITY,
@@ -201,3 +232,34 @@ export type LogoColorway = (typeof LOGO_COLORWAYS)[number];
 
 export const ICON_STYLES = ['outline', 'solid', 'chunky', 'duotone', 'clay'] as const;
 export const DEFAULT_WATERFALL_SIZES = [72, 48, 32, 24, 18, 14] as const;
+
+export function isMotionCompositionLocked(
+  compositionIdOrPath: string,
+  locks?: MotionLocks | null,
+): boolean {
+  if (!locks) return false;
+  if (locks.artifact) return true;
+  const target = compositionIdOrPath.trim().toLowerCase();
+  return locks.compositions.some((c) => c.trim().toLowerCase() === target);
+}
+
+export function isMotionTrackLocked(trackIndex: number, locks?: MotionLocks | null): boolean {
+  if (!locks) return false;
+  if (locks.artifact) return true;
+  return locks.tracks.includes(trackIndex);
+}
+
+export function isMotionElementLocked(
+  compositionId: string,
+  hfId: string,
+  locks?: MotionLocks | null,
+): boolean {
+  if (!locks) return false;
+  if (isMotionCompositionLocked(compositionId, locks)) return true;
+  const scoped = `${compositionId.trim().toLowerCase()}:${hfId.trim().toLowerCase()}`;
+  const bare = hfId.trim().toLowerCase();
+  return locks.elements.some((el) => {
+    const norm = el.trim().toLowerCase();
+    return norm === scoped || norm === bare;
+  });
+}

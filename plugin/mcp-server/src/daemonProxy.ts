@@ -6,6 +6,7 @@ import {
   getDaemonInfoPath,
   getGlobalHomeDir,
   getStudioSettingsPath,
+  getVideoMotionArtifactApiPrefix,
   SUPPORTED_LOCALES,
   type ActiveStudioContext,
   type AgentActivityState,
@@ -41,6 +42,7 @@ import {
   type PrepareFontGridResult,
   type ProjectManifest,
   type ProjectSnapshot,
+  type ResolvedMotionCommentAnchor,
   type SetAgentActivityRequest,
   type StudioSettings,
   type StyleOverrideRule,
@@ -57,31 +59,19 @@ import {
   type WorkspaceMatchResult,
 } from '@antielement/shared';
 import { sanitizeArtifactDetailForMcp, sanitizeTweakState, sanitizeVendorLibStatusList } from './motionMetadataFormatter.js';
+import {
+  DaemonHttpError,
+  DaemonUnavailableError,
+  isPreConnectFailure,
+  readDaemonHttpError,
+} from './daemonErrors.js';
+
+export { DaemonHttpError, DaemonUnavailableError };
 
 export type McpTweakPatchOp = TweakPatchOp | 'reset-all';
 
 export interface PatchEditModeProxyInput extends Omit<PatchEditModeInput, 'op'> {
   op?: McpTweakPatchOp;
-}
-
-export class DaemonUnavailableError extends Error {
-  readonly daemonInfo?: DaemonInfo;
-
-  constructor(message: string, daemonInfo?: DaemonInfo) {
-    super(message);
-    this.name = 'DaemonUnavailableError';
-    this.daemonInfo = daemonInfo;
-  }
-}
-
-export class DaemonHttpError extends Error {
-  readonly statusCode: number;
-
-  constructor(statusCode: number, message: string) {
-    super(message);
-    this.name = 'DaemonHttpError';
-    this.statusCode = statusCode;
-  }
 }
 
 export interface DaemonHealth {
@@ -166,38 +156,6 @@ function sanitizePublicDaemonInfo(raw: DaemonInfo & { controlToken?: unknown }):
     ...(raw.protocolVersion !== undefined ? { protocolVersion: raw.protocolVersion } : {}),
     ...(raw.mode ? { mode: raw.mode } : {}),
   };
-}
-
-function extractErrorCode(error: unknown): string | null {
-  if (!error || typeof error !== 'object') {
-    return null;
-  }
-  const direct = (error as { code?: unknown }).code;
-  if (typeof direct === 'string' && direct) {
-    return direct;
-  }
-  const cause = (error as { cause?: unknown }).cause;
-  if (cause && typeof cause === 'object') {
-    const nested = extractErrorCode(cause);
-    if (nested) {
-      return nested;
-    }
-  }
-  return null;
-}
-
-/**
- * Returns true only when the fetch failure definitively occurred BEFORE the TCP connection
- * reached the Daemon (so the server could never have executed the request).
- */
-function isPreConnectFailure(error: unknown): boolean {
-  const code = extractErrorCode(error);
-  return (
-    code === 'ECONNREFUSED' ||
-    code === 'ENOTFOUND' ||
-    code === 'EHOSTUNREACH' ||
-    code === 'EAI_AGAIN'
-  );
 }
 
 function isReadOnlyMethod(method: string | undefined): boolean {
@@ -305,16 +263,7 @@ export function createDaemonProxy(homeDirOrOptions?: string | DaemonProxyOptions
       }
 
       if (!response.ok) {
-        let message = `Daemon ${pathName} returned HTTP ${response.status}.`;
-        try {
-          const body = (await response.json()) as { error?: string };
-          if (body.error) {
-            message = body.error;
-          }
-        } catch {
-          // Ignore non-JSON error payloads.
-        }
-        throw new DaemonHttpError(response.status, message);
+        throw await readDaemonHttpError(response, pathName);
       }
 
       return { info, data: (await response.json()) as T };
@@ -326,6 +275,17 @@ export function createDaemonProxy(homeDirOrOptions?: string | DaemonProxyOptions
   };
 
   return {
+    clientHost,
+
+    async requestMotionJson<T = Record<string, unknown>>(
+      pathName: string,
+      init?: RequestInit,
+      timeoutMs = 30000,
+    ): Promise<T> {
+      const { data } = await requestJson<T>(pathName, init, timeoutMs);
+      return data;
+    },
+
     async getHealth(opts?: { retryOnReconnect?: boolean }): Promise<{ info: DaemonInfo; health: DaemonHealth }> {
       const { info, data } = await requestJson<DaemonHealth>(
         '/healthz',
@@ -964,7 +924,35 @@ export function createDaemonProxy(homeDirOrOptions?: string | DaemonProxyOptions
       const { data } = await requestJson<{ comments: CommentItem[] }>(
         `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/comments${suffix}`,
       );
-      return data.comments;
+      const comments = data.comments;
+      const needsMotionEnrichment = comments.some(
+        (c) =>
+          (c.anchor?.kind === 'motion' || Boolean(c.anchor?.motion)) &&
+          !(c as CommentItem & { resolvedMotionAnchor?: ResolvedMotionCommentAnchor })
+            .resolvedMotionAnchor,
+      );
+      if (!needsMotionEnrichment) {
+        return comments;
+      }
+      try {
+        const motionRes = await requestJson<{ resolvedComments?: ResolvedMotionCommentAnchor[] }>(
+          `${getVideoMotionArtifactApiPrefix(projectId, artifactId)}?includeHtml=false`,
+          undefined,
+          4000,
+          false,
+        );
+        const resolvedList = motionRes.data.resolvedComments;
+        if (!Array.isArray(resolvedList) || resolvedList.length === 0) {
+          return comments;
+        }
+        const byId = new Map(resolvedList.map((entry) => [entry.commentId, entry]));
+        return comments.map((item) => {
+          const match = byId.get(item.id);
+          return match ? ({ ...item, resolvedMotionAnchor: match } as CommentItem) : item;
+        });
+      } catch {
+        return comments;
+      }
     },
 
     async updateCommentStatus(

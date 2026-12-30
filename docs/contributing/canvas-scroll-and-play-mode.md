@@ -8,13 +8,13 @@
 
 在开发包含 `position: sticky`、滚动驱动叙事、菜单/抽屉交互、卡片过滤重排、异步计数器或动态材质 Shader 的 HTML 设计稿时，画布与导出链路容易遇到四类典型断层：
 
-1. **画布编辑态平移 vs. 双视图（总览 + 单页）`▶ Play` 原生滚动**  
+1. **画布编辑态平移 vs. 双视图（总览 + 单页）`▶ Play` 原生滚动**\
    在默认编辑态（`overview-edit`）下，`html, body` 与 `#ae-canvas-stage` 均为 `overflow: hidden`，原生画板（`data-is-iframe="0"`）取完整自然高度 `height: auto`，滚轮驱动 `#ae-canvas-world` 的 `translate3d(x, y, 0)` 平移。进入 `▶ Play` 后，**单页视图（Single）与总览视图（Overview）都必须为超出名义视口高度的画板建立真实可滚动宿主（`data-ae-scroll-host="1"`）**，否则 `position: sticky` 与 `scroll` 监听会失效或造成滚轮死锁。
-2. **普通 CSS 入场动画播放完毕即从 `document.getAnimations()` 消失，盲目重播会误伤活跃控件**  
+2. **普通 CSS 入场动画播放完毕即从 `document.getAnimations()` 消失，盲目重播会误伤活跃控件**\
    普通 `@keyframes` 入场动画结束后即被浏览器移出 `getAnimations()`（数量变为 `0`），同时盲目对存活 `getAnimations()` 调用 `cancel()/play()` 会误触发按钮悬停或已展开下拉菜单的 `CSSTransition`，也无法重播 Motion / GSAP / JS 计数器，更不能靠重载 `srcDoc` 清空用户刚填的表单、筛选条件与 Tweaks。
-3. **固定延时截图与全量 `finish()` 会毁坏静态输出（缩略图 / PNG / PDF）**  
+3. **固定延时截图与全量 `finish()` 会毁坏静态输出（缩略图 / PNG / PDF）**\
    缩略图或导出若直接复用播放态并在固定毫秒后截图，慢速淡入元素可能只处于半透明帧、异步数字计数器仍停在 `0`；而无差别对全部动画调用 `finish()` 既会在 `Infinity` 循环动画上抛出异常，也会把页面内等待触发的 Toast 淡出/关闭退场动画直接推到隐藏终态，还会因 `Number(null) === 0` 把未显式设置 `data-ae-poster-time` 的循环背景误停在 `0%` 空白帧。
-4. **脚本执行时序与 `Fit` 缩放坐标偏差**  
+4. **脚本执行时序与 `Fit` 缩放坐标偏差**\
    运行时脚本晚于设计稿 `<script>` 挂载，且 `Fit` 模式存在 `transform: scale(fitZoom)`；因此静态情境标记必须在首个 `<script>` 执行前注入，而滚动进度计算必须基于 `offsetTop` 布局坐标而非 `getBoundingClientRect()`。
 
 ---

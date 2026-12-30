@@ -1,4 +1,5 @@
 export * from './paths.js';
+export * from './videoMotionTypes.js';
 export * from './types.js';
 export * from './artifactRules.js';
 export * from './editmode.js';

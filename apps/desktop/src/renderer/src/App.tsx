@@ -33,6 +33,7 @@ import type {
   WorkspaceFontEntry,
 } from '@antielement/shared';
 import { connectDaemonWs, createDaemonClient, type DaemonClient } from './api/daemonClient';
+import { createStarterMotionArtifact } from './api/motionBootstrap';
 import {
   buildBundledBuiltinFontFaceCss,
   buildEmbeddedBuiltinFontAssetsForHtml,
@@ -93,6 +94,8 @@ import {
   createStarterTypedPayload,
   isCustomWorkbenchKind,
   isHtmlCanvasKind,
+  isMotionArtifactKind,
+  isTypedArtifactKind,
   normalizeArtifactKind,
   type ExtendedArtifactKind,
   type LinkedAssetsBundle,
@@ -377,17 +380,21 @@ export const App: React.FC = () => {
   } | null>(null);
   const selfMutationIdsRef = useRef<Set<string>>(new Set());
 
+  const registerSelfMutation = useCallback((id: string) => {
+    selfMutationIdsRef.current.add(id);
+    window.setTimeout(() => {
+      selfMutationIdsRef.current.delete(id);
+    }, 30_000);
+  }, []);
+
   const beginSelfMutation = useCallback((): string => {
     const id =
       typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
         ? crypto.randomUUID()
         : `mut-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-    selfMutationIdsRef.current.add(id);
-    window.setTimeout(() => {
-      selfMutationIdsRef.current.delete(id);
-    }, 30_000);
+    registerSelfMutation(id);
     return id;
-  }, []);
+  }, [registerSelfMutation]);
 
   const client: DaemonClient | null = useMemo(
     () => (daemonInfo ? createDaemonClient(daemonInfo) : null),
@@ -1436,6 +1443,11 @@ export const App: React.FC = () => {
             );
           }
           setVendorRefreshNonce((n) => n + 1);
+        } else if (
+          event.type === 'motion.render.updated' &&
+          event.job.status === 'completed'
+        ) {
+          void refreshProjects(client);
         } else if (event.type === 'comments.updated') {
           const targetKey = makeTabKey(event.projectId, event.artifactId);
           if (tabStateRef.current.tabs.some((tab) => tab.key === targetKey)) {
@@ -1835,7 +1847,7 @@ export const App: React.FC = () => {
         artId = `${slugifyId(cleanTitle)}-${suffix}`;
         suffix += 1;
       }
-      if (isCustomWorkbenchKind(kind)) {
+      if (isTypedArtifactKind(kind)) {
         const starter = createStarterTypedPayload(kind, cleanTitle);
         await client.upsertArtifactPayload(projectId, artId, {
           kind,
@@ -1843,6 +1855,14 @@ export const App: React.FC = () => {
           payload: starter.payload,
           summary: starter.summary,
         });
+      } else if (isMotionArtifactKind(kind)) {
+        await createStarterMotionArtifact(
+          client,
+          projectId,
+          artId,
+          { title: cleanTitle },
+          { mutationId: beginSelfMutation() },
+        );
       } else {
         await client.upsertArtifact(projectId, artId, {
           title: cleanTitle,
@@ -4487,6 +4507,7 @@ export const App: React.FC = () => {
                     onCreateItemComment={handleCreateWorkbenchItemComment}
                     onOpenCommentsDrawer={() => setNotesOpen(true)}
                     onNotify={showCanvasNotice}
+                    onRegisterSelfMutation={registerSelfMutation}
                   />
                 ) : artifactDetail ? (
                   <ArtifactViewport
@@ -4674,6 +4695,7 @@ export const App: React.FC = () => {
                     projectName={currentProject.name}
                     artifactId={artifactDetail.meta.id}
                     artifactTitle={artifactDetail.meta.title}
+                    artifactKind={activeArtifactKind}
                     comments={artifactDetail.comments}
                     showOpen={showOpenComments}
                     showResolved={showResolvedComments}

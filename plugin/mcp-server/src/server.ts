@@ -22,6 +22,12 @@ import {
   sanitizeArtifactDetailForMcp,
 } from './motionMetadataFormatter.js';
 import { registerPolymorphicDomainTools } from './polymorphicDomainTools.js';
+import {
+  formatMotionCommentLine,
+  getHostCommandToken,
+  type CommentWithMotionResolution,
+} from './ui/motionAnchor.js';
+import { registerVideoMotionTools } from './videoMotionTools.js';
 
 export const STUDIO_PANE_URI = 'ui://antielement/studio-pane.html';
 export const STUDIO_PANE_MIME = 'text/html;profile=mcp-app';
@@ -68,6 +74,20 @@ async function runTool(fn: () => Promise<CallToolResult>): Promise<CallToolResul
   } catch (error) {
     return toolError(error);
   }
+}
+
+function formatMotionCommentsBlock(
+  comments: readonly CommentWithMotionResolution[],
+  clientHost: string,
+): string {
+  const lines = comments
+    .map((c) => formatMotionCommentLine(c))
+    .filter((line): line is string => Boolean(line));
+  if (lines.length === 0) {
+    return '';
+  }
+  const cmd = getHostCommandToken(clientHost, 'design-comments');
+  return `\nSpatiotemporal Motion Comments (${lines.length} — resolve via ${cmd}):\n${lines.join('\n')}`;
 }
 
 export function createStudioMcpServer(options: StudioMcpServerOptions = {}): McpServer {
@@ -150,7 +170,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     {
       title: 'List Design Projects',
       description:
-        'List all design projects stored under ~/.antielement-design/projects/ via the local Daemon. Pass optional workspacePath (your current repo or Git worktree path) to automatically match the linked project across the main repo and any sibling Git worktrees.',
+        'List all design projects stored under ~/.vibit/projects/ via the local Daemon. Pass optional workspacePath (your current repo or Git worktree path) to automatically match the linked project across the main repo and any sibling Git worktrees.',
       inputSchema: {
         workspacePath: z
           .string()
@@ -170,7 +190,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
             : '';
         return toolSuccess(
           (projects.length === 0
-            ? 'No design projects found under ~/.antielement-design/projects/.'
+            ? 'No design projects found under ~/.vibit/projects/.'
             : `Found ${projects.length} design project(s): ${projects.map((p) => p.id).join(', ')}.`) +
             matchSuffix,
           { projects, ...(workspacePath ? { workspaceMatch } : {}) },
@@ -183,7 +203,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     {
       title: 'Create Design Project',
       description:
-        'Initialize a new design project under ~/.antielement-design/projects/<id>/ with DESIGN.md and optional workspacePath.',
+        'Initialize a new design project under ~/.vibit/projects/<id>/ with DESIGN.md and optional workspacePath.',
       inputSchema: {
         id: z.string().min(1).describe('Alphanumeric/hyphen/underscore project ID'),
         name: z.string().min(1).describe('Human-readable project name'),
@@ -483,7 +503,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     {
       title: 'Get Artifact HTML/Payload, Refs, 3-Layer Tweaks, Vendor Lib Status, Style Overrides, Comments & Locks',
       description:
-        'Fetch polymorphic artifact metadata (kind, locked state, tiered refs, summary), HTML source (for design/design-system canvases) or structured JSON payload (for icon/font/palette/logo artifacts), 3-layer tweakState (designDefaults, userOverrides, effectiveValues), lightweight vendorLibs status metadata (never raw vendor script strings), user manual element styleOverrides (<style data-ae-overrides="1">), comments, and frame/element/item locks. Always read this before iterating on an existing artifact.',
+        'Fetch polymorphic artifact metadata (kind, locked state, tiered refs, summary), HTML source (for design/design-system canvases) or structured JSON payload (for icon/font/palette/logo artifacts), 3-layer tweakState (designDefaults, userOverrides, effectiveValues), lightweight vendorLibs status metadata (never raw vendor script strings), user manual element styleOverrides (<style data-ae-overrides="1">), comments, and frame/element/item locks. Read this before iterating on a canvas or structured artifact. For video (kind=motion), use get_motion_artifact to read the timeline, source files and revision.',
       inputSchema: {
         projectId: z.string().min(1),
         artifactId: z.string().min(1),
@@ -510,11 +530,25 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
         if (detail.locks.items && detail.locks.items.length > 0) {
           lockParts.push(`Locked items: [${detail.locks.items.join(', ')}]`);
         }
+        if (detail.locks.motion) {
+          const ml = detail.locks.motion;
+          if (ml.artifact) lockParts.push('Motion artifact locked');
+          if (ml.compositions.length > 0) lockParts.push(`Locked compositions: [${ml.compositions.join(', ')}]`);
+          if (ml.elements.length > 0) lockParts.push(`Locked motion elements: [${ml.elements.join(', ')}]`);
+          if (ml.tracks.length > 0) lockParts.push(`Locked motion tracks: [${ml.tracks.join(', ')}]`);
+        }
         const lockSummary = lockParts.length > 0 ? ` — ${lockParts.join('; ')}` : '';
         const refsNote =
           refs.length > 0
             ? `, ${refs.length} ref(s): [${refs.map((r) => `${r.alias}->${r.artifactId}(${r.kind})`).join(', ')}]`
             : '';
+
+        if (kind === 'motion') {
+          return toolSuccess(
+            `Artifact "${artifactId}" [kind=motion] (${detail.comments.length} comments${refsNote}${lockSummary}). Read get_motion_artifact for the timeline and current revision before editing with expectedRevision.`,
+            { ...detail, refs },
+          );
+        }
 
         if (kind === 'icon' || kind === 'font' || kind === 'palette' || kind === 'logo') {
           const payloadKeys = detail.payload ? Object.keys(detail.payload) : [];
@@ -1092,6 +1126,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
   );
 
   registerPolymorphicDomainTools(server, proxy, { runTool, toolSuccess });
+  registerVideoMotionTools(server, proxy, { runTool, toolSuccess });
 
   server.registerTool(
     'delete_artifact',
@@ -1119,7 +1154,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     {
       title: 'Open Artifact in Desktop Canvas',
       description:
-        'Navigate the vibit Electron desktop app to open a specific artifact canvas (and optionally focus a [data-ae-frame]). Checks the currently open canvas first: if the desktop app is already viewing that artifact, navigation is skipped completely so canvas zoom, pan, view mode, and selection are never reset. Call this as the final step after creating or modifying an artifact.',
+        'Navigate the vibit Electron desktop app to open a specific artifact canvas or workbench (including Design canvases and MotionWorkbench for kind="motion", and optionally focus a [data-ae-frame]). Checks the currently open canvas first: if the desktop app is already viewing that artifact, navigation is skipped completely so canvas zoom, pan, view mode, playhead, and selection are never reset. Call this as the final step after creating or modifying an artifact.',
       inputSchema: {
         projectId: z.string().min(1),
         artifactId: z.string().min(1),
@@ -1135,12 +1170,21 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     },
     ({ projectId, artifactId, frameId, focusWindow }) =>
       runTool(async () => {
-        const result = await proxy.openArtifact({ projectId, artifactId, frameId, focusWindow });
-        const text = !result.opened
-          ? `Requested opening "${projectId}/${artifactId}", but no vibit desktop window is currently connected.`
-          : result.alreadyActive
-            ? `vibit is already showing "${projectId}/${artifactId}" ("${result.artifactTitle}"); skipped navigation to preserve canvas state.`
-            : `Opened "${projectId}/${artifactId}" ("${result.artifactTitle}") in vibit desktop canvas.`;
+        const [result, openComments] = await Promise.all([
+          proxy.openArtifact({ projectId, artifactId, frameId, focusWindow }),
+          proxy.listComments(projectId, artifactId, { status: 'open' }).catch(() => []),
+        ]);
+        const motionBlock = formatMotionCommentsBlock(
+          openComments as CommentWithMotionResolution[],
+          proxy.clientHost,
+        );
+        const text =
+          (!result.opened
+            ? `Requested opening "${projectId}/${artifactId}", but no vibit desktop window is currently connected.`
+            : result.alreadyActive
+              ? `vibit is already showing "${projectId}/${artifactId}" ("${result.artifactTitle}"); skipped navigation to preserve canvas state.`
+              : `Opened "${projectId}/${artifactId}" ("${result.artifactTitle}") in vibit desktop canvas.`) +
+          motionBlock;
         return toolSuccess(text, { ...result });
       }),
   );
@@ -1221,8 +1265,13 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
           : 0;
         const tweaksNote =
           userTweakCount > 0 ? `, ${userTweakCount} user tweak override(s)` : '';
+        const kindNote = resolved.artifact.kind ? `, kind=${resolved.artifact.kind}` : '';
+        const motionBlock = formatMotionCommentsBlock(
+          resolved.openComments as CommentWithMotionResolution[],
+          proxy.clientHost,
+        );
         return toolSuccess(
-          `Resolved "${resolved.projectId}/${resolved.artifact.id}" ("${resolved.artifact.title}", ${sourceLabel}${lockedNote}): ${resolved.openComments.length} open comment(s)${overridesNote}${tweaksNote}${extraNote}.`,
+          `Resolved "${resolved.projectId}/${resolved.artifact.id}" ("${resolved.artifact.title}", ${sourceLabel}${kindNote}${lockedNote}): ${resolved.openComments.length} open comment(s)${overridesNote}${tweaksNote}${extraNote}.${motionBlock}`,
           { ...resolved },
         );
       }),
@@ -1244,10 +1293,14 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     ({ projectId, artifactId, frameId, status }) =>
       runTool(async () => {
         const comments = await proxy.listComments(projectId, artifactId, { frameId, status });
+        const motionBlock = formatMotionCommentsBlock(
+          comments as CommentWithMotionResolution[],
+          proxy.clientHost,
+        );
         return toolSuccess(
-          comments.length === 0
+          (comments.length === 0
             ? 'No matching comments.'
-            : `Found ${comments.length} comment(s).`,
+            : `Found ${comments.length} comment(s).`) + motionBlock,
           { projectId, artifactId, comments },
         );
       }),

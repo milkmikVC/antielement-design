@@ -1,9 +1,9 @@
 ---
 name: design-comments
 description: >-
-  Inspect and resolve open comments across all 6 polymorphic vibit Artifact
-  kinds (`design`, `design-system`, `icon`, `font`, `palette`, `logo`) —
-  handling `element`, `glyph`, `icon`, `swatch`, and `logo-variant` comment
+  Inspect and resolve open comments across all 7 polymorphic vibit Artifact
+  kinds (`design`, `design-system`, `icon`, `font`, `palette`, `logo`, `motion`) —
+  handling `element`, `glyph`, `icon`, `swatch`, `logo-variant`, and timed `motion` comment
   anchors surgically while preserving locks (`frames`, `elements`, `items`),
   3-layer `tweakState.userOverrides`, `window.aeCanvas` cause-and-effect motion
   hooks, and style overrides. Trigger on `/design-comments`, `$design-comments`,
@@ -58,6 +58,14 @@ Use this workflow whenever the user invokes `/design-comments`, `$design-comment
      - `anchor.itemKey` identifies the lockup (`mark | wordmark | horizontal | stacked | favicon`) and optional `anchor.variantKey` identifies the colorway (`full | mono-dark | mono-light`).
      - Verify `anchor.itemKey` (and `${itemKey}:${variantKey}`) is **not** in `locks.items`.
      - Follow **`custom-logo`**: refine only the targeted lockup/colorway vector `<svg>` or candidate sheet while preserving clearspace rules, sibling lockups, and `locks.items`, then persist via `logo_artifact_op` with the original `projectId` and `artifactId`.
+
+   - **`motion` (spatiotemporal anchors on `kind: "motion"` video artifacts)**:
+     - Call `get_motion_artifact` (`{ projectId, artifactId }`) alongside `list_comments` to inspect `revision`, `outline` (Level A/B/C clip editability), multi-layer `motionLocks` (`artifact`, `compositions`, `elements`, `tracks`), and `resolvedComments` (`[MM:SS.f]` effective timestamp, drift from `createdGlobalTimeSec`, `compositionId`, `hfId`, `targetLabelSnapshot`, and 3-state resolution status).
+     - Verify the target is **not** locked in `motionLocks` (`423 Locked`) and always pass `expectedRevision` from `get_motion_artifact` on `patch_motion_composition`, `upsert_motion_artifact` updates, and mutating `manage_motion_media` calls (`409 REVISION_REQUIRED` / `409 VERSION_CONFLICT` protection; if a `409` occurs, re-read `get_motion_artifact`, merge `recentUserPatches`, and retry with `expectedRevision: currentRevision`).
+     - Dispatch according to the 3-state spatiotemporal `status`:
+       1. **`resolved-live`**: Both the scene clip and target `data-hf-id` exist (`effectiveGlobalTimeSec = currentClipStartSec + localOffsetSec`, automatically tracking upstream scene shifts). Apply surgical edits via `patch_motion_composition` using `localOffsetSec` inside `compositionId` (keeping Level A standalone tweens, user-edited copy, locked items, and sibling scenes/audio untouched), verify with `inspect_motion_artifact`, and call `resolve_comment` (`status: "resolved"`).
+       2. **`element-missing`**: The target `compositionId` still exists, but the anchored `hfId` element was deleted (`targetLabelSnapshot` records what it was). Only recreate or retarget if `body` explicitly asks to bring that element back; otherwise leave the comment `open` and concisely ask the user whether to rebind or dismiss it in **vibit**.
+       3. **`scene-orphaned`**: The target sub-composition or scene clip was deleted (`effectiveGlobalTimeSec` falls back to `createdGlobalTimeSec`). Do **not** mutate unrelated scenes or mark resolved—leave the comment `open` and report the orphaned scene note (`targetLabelSnapshot` + timestamp) in plain user language.
 
 4. **Mark resolved & focus Desktop tab**
    - Call `resolve_comment` (`{ projectId, artifactId, commentId, status: "resolved" }`) for every comment that was successfully applied (keep locked/blocked comments `open`).

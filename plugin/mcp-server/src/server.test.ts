@@ -111,6 +111,13 @@ describe('studio MCP server end-to-end', () => {
     expect(byName.has('resolve_comment')).toBe(true);
     expect(byName.has('prepare_font_grid')).toBe(true);
     expect(byName.has('compile_font_from_grid')).toBe(true);
+    expect(byName.has('get_motion_artifact')).toBe(true);
+    expect(byName.has('upsert_motion_artifact')).toBe(true);
+    expect(byName.has('patch_motion_composition')).toBe(true);
+    expect(byName.has('inspect_motion_artifact')).toBe(true);
+    expect(byName.has('manage_motion_media')).toBe(true);
+    expect(byName.has('render_motion_artifact')).toBe(true);
+    expect(byName.has('motion_doctor')).toBe(true);
 
     const openPane = byName.get('open_studio_pane');
     expect(openPane?._meta).toMatchObject({
@@ -2071,7 +2078,7 @@ describe('Design Artifact motion metadata, 3-layer tweaks, and zero-script-leak 
     expect((missingEdits.content[0] as { text: string }).text).toContain('requires an "edits" object');
   });
 
-  it('teaches cause-and-effect craft, aeCanvas, 3-layer tweaks, and honest non-Motion handoff across all 5 skills and plugin rules without video scope creep', async () => {
+  it('teaches cause-and-effect craft, aeCanvas, 3-layer tweaks, and honest non-Motion handoff while keeping video creation on the dedicated workflow', async () => {
     const skillExpectations: ReadonlyArray<readonly [string, readonly RegExp[]]> = [
       [
         'frontend-prototype',
@@ -2112,9 +2119,15 @@ describe('Design Artifact motion metadata, 3-layer tweaks, and zero-script-leak 
       for (const pattern of patterns) {
         expect(content, `${skill}/SKILL.md should match ${pattern}`).toMatch(pattern);
       }
-      expect(content, `${skill}/SKILL.md must stay scoped to Design Artifact`).not.toMatch(
-        /hyperframes|ffprobe|ffmpeg/i,
-      );
+      if (skill === 'design-orchestrator' || skill === 'design-comments') {
+        expect(content).toContain('get_motion_artifact');
+        expect(content).toContain('expectedRevision');
+        expect(content).not.toMatch(/ffprobe|ffmpeg/i);
+      } else {
+        expect(content, `${skill}/SKILL.md must stay scoped to Design Artifact`).not.toMatch(
+          /hyperframes|ffprobe|ffmpeg/i,
+        );
+      }
     }
 
     const rulesContent = await fs.readFile(
@@ -2124,6 +2137,8 @@ describe('Design Artifact motion metadata, 3-layer tweaks, and zero-script-leak 
     expect(rulesContent).toContain('window.aeCanvas');
     expect(rulesContent).toContain('workspaceMotionProfile');
     expect(rulesContent).toContain('tweakState.userOverrides');
-    expect(rulesContent).not.toMatch(/hyperframes|ffprobe|ffmpeg/i);
+    expect(rulesContent).toContain('motion-video');
+    expect(rulesContent).toContain('upsert_motion_artifact');
+    expect(rulesContent).not.toMatch(/ffprobe|ffmpeg/i);
   });
 });

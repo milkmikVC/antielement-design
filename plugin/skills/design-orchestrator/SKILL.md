@@ -1,12 +1,12 @@
 ---
 name: design-orchestrator
 description: >-
-  Coordinate visual design workflows for vibit across 6 polymorphic Artifact
-  kinds (design, design-system, icon, font, palette, logo): verify local Daemon
+  Coordinate visual design workflows for vibit across 7 polymorphic Artifact
+  kinds (design, design-system, icon, font, palette, logo, motion): verify local Daemon
   status, inspect workspaceMotionProfile, apply the Explicit Opt-In Design
   System policy, manage O(1) tiered acyclic refs, route cause-and-effect
   interactive prototyping (window.aeCanvas + 3-layer Tweaks) and foundation
-  workbenches, resolve polymorphic comments surgically, and enforce honest
+  workbenches, route video production to motion-video, resolve polymorphic comments surgically, and enforce honest
   codebase handoff.
 ---
 
@@ -35,9 +35,9 @@ You are coordinating **vibit**, a local-first visual design studio powered by yo
   - Locking Design System Artifact A **only** locks Artifact A and never blocks unlocked Design System Artifact B or unbound `design` canvases.
   - When working on a canvas explicitly bound to a `design-system` ref: if that bound DS artifact has `locked: true`, treat its tokens (including `DesignSystemTokens.motion`) and component contracts as frozen and never propose updating it; if `locked: false` and the iteration introduces meaningful new foundational tokens or reusable components, you may briefly ask after delivering the canvas whether to sync them back into that bound Design System artifact (never overwrite silently).
 
-## 3. Polymorphic 6-Kind Artifacts & Tiered Acyclic `refs[]`
+## 3. Polymorphic 7-Kind Artifacts & Tiered Acyclic `refs[]`
 
-vibit supports **6 first-class `ArtifactKind`s** organized into a strict O(1) acyclic tier hierarchy (`sourceTier > targetTier` enforced by `update_artifact_refs`):
+vibit supports **7 first-class `ArtifactKind`s** organized into a strict O(1) acyclic tier hierarchy (`sourceTier > targetTier` enforced by `update_artifact_refs`):
 
 | Tier | `ArtifactKind` | Storage & Desktop Surface | Allowed Outbound `refs[]` (`update_artifact_refs`) | Consumption in Higher Tiers |
 | --- | --- | --- | --- | --- |
@@ -47,11 +47,12 @@ vibit supports **6 first-class `ArtifactKind`s** organized into a strict O(1) ac
 | **Tier 2** | `logo` | `logo-artifact.json` + `versions/` (`LogoWorkbench`) | Up to `1` `palette` + `1` `font` | **Inline SVG snapshot** (`<span data-ae-logo="@alias/lockup">`) + **atomic `423`-guarded sync** (`lastSyncedRevision`) |
 | **Tier 3** | `design-system` | `index.html` + `design-system/` v2 package | Up to `1` `palette`, `N` `font`, `N` `icon`, `1` `logo` | Opt-in binding on `design` canvases via `meta.refs` |
 | **Tier 4** | `design` | `index.html` single-layer `[data-ae-frame]` canvas | Up to `1` `design-system` + `N` `palette`/`font`/`icon`/`logo` | Top-level interactive product screens & explorations |
+| **Tier 4** | `motion` | Standard HyperFrames HTML project + `motion.vibit.json` (`MotionWorkbench`) | Up to `1` `design-system` + `N` `palette`/`font`/`icon`/`logo` | Top-level video compositions, demos & exports (`assets/brand/` offline snapshot) |
 
 - **Effective Precedence (`resolveEffectiveArtifactRefs`)**: **`Direct Ref > Transitive Design-System Ref > Built-in`** — a `design` canvas's direct `palette`, `font`, `icon`, or `logo` ref overrides any same-kind/alias ref inherited through its bound `design-system`, which in turn overrides built-in defaults (12 curated EN/ZH fonts and built-in Lucide/Heroicons).
 - **Write & Lifecycle Guards**:
   - HTML write tools (`upsert_artifact`, `patch_artifact_frame`, `patch_artifact_element`, `patch_artifact_editmode`) and the `window.aeCanvas` / `_vendor/` interactive motion runtime apply **only** to `design` and `design-system` (non-HTML kinds return `400 UNSUPPORTED_ARTIFACT_KIND` and never receive canvas motion runtime injection) and preserve `meta.refs` / `summary`.
-  - For non-HTML artifacts, use `font_artifact_op`, `icon_artifact_op`, `palette_artifact_op` or `logo_artifact_op` with the same project and artifact throughout. Domain operations persist their own results. Use `upsert_typed_artifact` only for an intentional full JSON replacement after reading the latest state. Send `expectedUpdatedAt` and preserve locked items.
+  - For the four foundation asset kinds, use `font_artifact_op`, `icon_artifact_op`, `palette_artifact_op` or `logo_artifact_op` with the same project and artifact throughout. Domain operations persist their own results. Use `upsert_typed_artifact` only for an intentional full JSON replacement after reading the latest state. Send `expectedUpdatedAt` and preserve locked items.
   - Use `duplicate_artifact` to clone an entire artifact directory within a project (preserving outbound `refs`, `tweaks.json`, and `_vendor/`), and `move_artifact` to move across projects (`409 ARTIFACT_HAS_REFERENCES` blocks moving artifacts that have outbound or inbound refs; `409 ARTIFACT_REFERENCED_BY_OTHERS` blocks deleting or archiving any artifact referenced by active or archived artifacts).
 
 ## 4. Workflow Routing
@@ -71,7 +72,8 @@ Each `kind: "design"` Artifact is **one complete single-layer canvas** (`upsert_
 | **Custom copyright-clean AI display typeface or imported font specimen** | Activate **`custom-font`** (`kind: "font"` Tier 1 artifact + `font_artifact_op` + `open_artifact`) |
 | **Bespoke icon set generation, candidate review, or `@alias/name` canvas sync** | Activate **`custom-icons`** (`kind: "icon"` Tier 1 artifact + `icon_artifact_op` + `open_artifact`) |
 | **Brand logomark / wordmark / lockup matrix & Brand Kit (`.svg`/`.ico`/`.png`)** | Activate **`custom-logo`** (`kind: "logo"` Tier 2 artifact + `logo_artifact_op` + `open_artifact`) |
-| **Pinned comments across HTML canvases or custom workbenches (`/design-comments` · `$design-comments`)** | Activate **`design-comments`** (polymorphic `element`, `glyph`, `icon`, `swatch`, and `logo-variant` comment resolution preserving locks, `styleOverrides`, and 3-layer `tweakState.userOverrides`) |
+| **Video / motion composition, product promo, demo reel, dynamic title card, transparent WebM transition, caption-synced cut, or `/motion-video` (`$motion-video`)** ("让观众在 30 秒内看懂" — creator controls time, pacing, audio, transitions) | Activate **`motion-video`** (`kind: "motion"` Tier 4 artifact via `upsert_motion_artifact` / `patch_motion_composition` -> `inspect_motion_artifact` -> `open_artifact`; run `render_motion_artifact` only on explicit export requests) |
+| **Pinned comments across HTML canvases or custom workbenches (`/design-comments` · `$design-comments`)** | Activate **`design-comments`** (polymorphic `element`, `glyph`, `icon`, `swatch`, `logo-variant`, and spatiotemporal `motion` comment resolution preserving locks, `styleOverrides`, and `tweakState.userOverrides`) |
 | **Open host side pane / thread tab (Antigravity & Codex)** | Call `open_studio_pane` with `{ projectId, artifactId }` |
 
 ### 4.1 Existing UI Live Capture & Surgical Redesign (Large Codebase Workflow)
@@ -98,3 +100,12 @@ When translating an interactive canvas prototype into real source code inside a 
 1. **Inspect `workspaceMotionProfile` & user-tuned `tweakState` first**: Read `workspaceMotionProfile` from `get_project_state` (`hasMotion`, `hasFramerMotion`, `hasGsap`, `hasPaperShaders`, `hasThree`, `hasCssAnimationPlugin`, `recommendedHandoffMode`), `tweakState.effectiveValues` from `get_artifact`, and `DesignSystemTokens.motion` if a Design System is bound.
 2. **Zero new dependencies for standard interactive transitions (`recommendedHandoffMode: "css-only"`)**: When the target repo does not have `motion` / `framer-motion` / `gsap` installed—even if the canvas prototype used `data-ae-lib="motion"` during exploration—implement button/switch feedback, menus expanding (`~160ms` or user-tuned Tweaks duration) from trigger `transform-origin`, drawers (`~220ms`), fades, and clean mid-transition interruption recovery directly with the project's existing CSS / Tailwind utilities (`0` new packages added to `package.json`).
 3. **Explicit dependency trade-off for complex cross-container reflow**: For effects like filtering 9 cards down to 3 while preserving spatial movement trajectories across layout containers, explicitly state the options and trade-offs (native View Transitions API / lightweight vanilla FLIP with `0` dependencies vs. installing `motion` with user consent), then implement the chosen working solution in the repo. **Never** silently drop interactive behavior to deliver a dead static screen, and **never** sneak unapproved dependencies into `package.json`.
+
+### 4.4 Motion Video Workbench Routing (`kind: "motion"`, Tier 4)
+
+- **Time-ownership split (never conflate with `kind: "design"` interactive canvases)**:
+  - **`"让观众在 30 秒内看懂"` -> `kind: "motion"` (`motion-video`)**: Route product launch promos, feature walkthrough videos, screen-recording demos, kinetic title cards, transparent `webm-alpha` overlays/transitions, voiceover/caption-synced cuts, website-to-video builds, and `/motion-video` (`$motion-video`) to **`motion-video`**.
+  - **`"让我点一下试试"` -> `kind: "design"` (`frontend-prototype` / `design-options`)**: Keep interactive UI screens, clickable flows, hover/scroll prototypes, and `EDITMODE` tweakable canvases on `kind: "design"`.
+- **Dedicated Motion MCP tools & explicit opt-in brand snapshots**:
+  - Never call HTML canvas write tools (`upsert_artifact`, `patch_artifact_frame`, `patch_artifact_element`) on `kind: "motion"`; use `get_motion_artifact`, `upsert_motion_artifact`, `patch_motion_composition`, `inspect_motion_artifact`, `manage_motion_media`, `render_motion_artifact` (only when the user explicitly requests video export; on `428 RUNTIME_NOT_INSTALLED`, guide the user to click **Install** in **vibit** or confirm `motion_doctor({ install: true })`), and `motion_doctor`.
+  - Materialize linked Tier 0–3 brand assets into offline `assets/brand/` (`preview_brand_sync` -> `sync_brand_assets` only on explicit user opt-in so historical videos and pinned `releases/` never silently mutate), enforce Level A standalone tweens per `#id` / `data-hf-id`, and pass `expectedRevision` (`409`) while respecting multi-layer `motionLocks` (`423`).

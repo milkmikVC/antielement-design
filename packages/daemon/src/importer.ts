@@ -22,6 +22,12 @@ import {
   upsertDesignSystem,
   writeDesignSystemPackageFiles,
 } from './store.js';
+import {
+  importHyperframesDirectoryArtifact,
+  importHyperframesZipArtifact,
+  isHyperframesProjectDirectory,
+  isHyperframesZipBundle,
+} from './videoMotion/motionImporter.js';
 
 const MAX_UNCOMPRESSED_BYTES = 30 * 1024 * 1024;
 const MAX_DIR_DEPTH = 6;
@@ -435,20 +441,37 @@ export async function importClaudeArtifact(
         'Imported Artifact';
     }
   } else {
+    if (input.format === 'directory') {
+      if (!input.sourcePath?.trim()) {
+        throw new StoreError(400, 'sourcePath is required for directory import.');
+      }
+      const stat = await fs.stat(input.sourcePath);
+      if (!stat.isDirectory()) {
+        throw new StoreError(400, `"${input.sourcePath}" is not a directory.`);
+      }
+      if (await isHyperframesProjectDirectory(input.sourcePath, input.kind)) {
+        return importHyperframesDirectoryArtifact({ projectId, input, homeDir });
+      }
+    }
+
     const files =
       input.format === 'zip'
         ? unzipBundle(input.zipBase64)
         : await (async () => {
-            if (!input.sourcePath?.trim()) {
-              throw new StoreError(400, 'sourcePath is required for directory import.');
-            }
-            const stat = await fs.stat(input.sourcePath);
-            if (!stat.isDirectory()) {
-              throw new StoreError(400, `"${input.sourcePath}" is not a directory.`);
-            }
             filenameHint = filenameHint ?? path.basename(input.sourcePath);
             return readDirectoryFiles(input.sourcePath);
           })();
+
+    if (input.format === 'zip' && isHyperframesZipBundle(files, input.kind)) {
+      return importHyperframesZipArtifact({
+        projectId,
+        files,
+        titleOverride: input.title,
+        filenameHint,
+        requestedArtifactId: input.artifactId,
+        homeDir,
+      });
+    }
 
     if (isClaudeDesignSystemBundle(files)) {
       const built = buildFromClaudeDesignSystemBundle(files, {

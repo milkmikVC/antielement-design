@@ -57,6 +57,8 @@ export default defineConfig(({ command }) => {
             '@iconify-json/lucide',
             '@iconify-json/heroicons',
             '@antielement/daemon',
+            '@hyperframes/core',
+            '@hyperframes/sdk',
             '@resvg/resvg-wasm',
             'fflate',
             'fontkit',

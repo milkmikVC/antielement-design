@@ -15,6 +15,7 @@ import {
   BUILTIN_CURATED_FONTS,
   DAEMON_PROTOCOL_VERSION,
   DEFAULT_DAEMON_PORT_FALLBACK_COUNT,
+  ensureVibitHomeMigrated,
   isNewerVersion,
   SUPPORTED_LOCALES,
   type ActiveStudioContext,
@@ -47,7 +48,6 @@ import {
   type UpsertArtifactInput,
   type UpsertArtifactPayloadInput,
   type UpsertDesignSystemPackageInput,
-  type VendorMotionLibId,
   type WorkspaceFontEntry,
   type WorkspaceFontScope,
 } from '@antielement/shared';
@@ -63,12 +63,8 @@ import {
 } from './fontForgeService.js';
 import { importClaudeArtifact } from './importer.js';
 import { TweakConflictError } from './motion/tweaksStore.js';
-import {
-  VendorLibInstallError,
-  getVendorLibScript,
-  installVendorLib,
-  listVendorLibs,
-} from './motion/vendorLibs.js';
+import { VendorLibInstallError } from './motion/vendorLibs.js';
+import { tryHandleVendorLibRoute, type VendorLibRouteOptions } from './motion/vendorRoutes.js';
 import {
   executeArtifactDomainOp,
   getArtifactLinkedAssetsBundle,
@@ -130,6 +126,18 @@ import {
   writeDaemonInfo,
   writeStudioSettings,
 } from './store.js';
+import {
+  cancelAllMotionRendersForHome,
+  createDefaultMotionEngineDriver,
+  createMotionPreviewTokenSigner,
+  enrichCommentsWithMotionAnchors,
+  ensureMotionArtifactStarterIfEmpty,
+  isMotionArtifactPreviewPathname,
+  isPublicMotionPreviewRequest,
+  resolveMotionCommentAnchor,
+  tryHandleVideoMotionRoute,
+  type MotionEngineDriver,
+} from './videoMotion/index.js';
 
 const execFileAsync = promisify(execFileCb);
 
@@ -144,7 +152,7 @@ const DEFAULT_MCP_CLIENT_TTL_MS = 35_000;
 const ARTIFACT_RAW_CSP =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:;";
 
-export interface StartDaemonOptions {
+export interface StartDaemonOptions extends VendorLibRouteOptions {
   port?: number;
   host?: string;
   homeDir?: string;
@@ -161,12 +169,10 @@ export interface StartDaemonOptions {
   mcpClientTtlMs?: number;
   /** Maximum time (ms) `close()` waits for in-flight HTTP writes & project locks to drain. */
   drainTimeoutMs?: number;
+  /** Optional dependency-injected Motion engine driver (defaults to built-in/workspace adapter). */
+  motionEngineDriver?: MotionEngineDriver;
   /** Optional callback invoked when an authorized peer requests graceful shutdown via /api/daemon/shutdown. */
   onExternalShutdown?: (reason: string) => void;
-  /** Optional injectable fetch implementation for Tier 2 vendor library installer (used in offline tests). */
-  vendorFetchImpl?: typeof fetch;
-  /** Optional SHA-256 override map for Tier 2 vendor library offline test fixtures. */
-  vendorSha256Overrides?: Partial<Record<VendorMotionLibId, string>>;
 }
 
 export interface DaemonHealthPayload {
@@ -648,6 +654,7 @@ function isTrustedWorkspaceControlCaller(
 }
 
 function isPublicCrossOriginCaptureEndpoint(method: string, pathname: string): boolean {
+  if (isPublicMotionPreviewRequest(method, pathname)) return true;
   if (method === 'OPTIONS') return true;
   if (method === 'GET') {
     if (
@@ -893,7 +900,11 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
   const startedAtMs = Date.now();
   const sessionToken = crypto.randomBytes(24).toString('hex');
 
+  await ensureVibitHomeMigrated({ overrideHome: homeDir });
   await ensureGlobalDirs(homeDir);
+  const motionDriver =
+    options.motionEngineDriver ?? createDefaultMotionEngineDriver({ homeDir });
+  const motionPreviewSigner = createMotionPreviewTokenSigner();
 
   let info: DaemonInfo | null = null;
   let wss: WebSocketServer | null = null;
@@ -1228,9 +1239,12 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
     const hasValidSessionToken = Boolean(
       rawSessionToken && rawSessionToken.trim() === sessionToken,
     );
-    const isTrustedOrigin = isTrustedStudioOrigin(rawOrigin) || hasValidSessionToken;
+    const isStudioOrigin = isTrustedStudioOrigin(rawOrigin);
+    const isTrustedOrigin = isStudioOrigin || hasValidSessionToken;
+    const isMotionPreviewPath = isMotionArtifactPreviewPathname(pathname);
+    const isPublicMotionRuntime = isPublicMotionPreviewRequest(method, pathname);
 
-    if (method === 'OPTIONS') {
+    if (method === 'OPTIONS' && !isMotionPreviewPath && !isPublicMotionRuntime) {
       // Packaged Electron `file://` renderer sends `Origin: null` on preflight before attaching
       // `X-Antielement-Token`; allow the preflight and enforce the token on the actual request.
       if (
@@ -1250,6 +1264,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
     }
 
     if (
+      !isMotionPreviewPath &&
       rawOrigin &&
       !isTrustedOrigin &&
       !isPublicCrossOriginCaptureEndpoint(method, pathname)
@@ -1678,87 +1693,59 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
       return;
     }
 
-    if (pathname === '/api/vendor-libs' && method === 'GET') {
-      const vendorLibs = await listVendorLibs(homeDir, options.vendorSha256Overrides);
-      sendJson(res, 200, { vendorLibs, libs: vendorLibs });
+    if (
+      pathname.startsWith('/api/vendor-libs') &&
+      await tryHandleVendorLibRoute({
+        req,
+        res,
+        method,
+        pathname,
+        homeDir,
+        options,
+        decodeSegment,
+        readJsonBody,
+        sendJson,
+        setCorsHeaders,
+        broadcast,
+      })
+    ) {
       return;
     }
 
-    if (pathname.startsWith('/api/vendor-libs/')) {
-      const vParts = pathname.split('/').filter(Boolean);
-      // GET /api/vendor-libs/:libId/script
-      if (vParts.length === 4 && vParts[2] && vParts[3] === 'script' && method === 'GET') {
-        const libId = decodeSegment(vParts[2]);
-        const payload = await getVendorLibScript(libId, homeDir, options.vendorSha256Overrides);
-        const rawIfNoneMatch = req.headers['if-none-match'];
-        const ifNoneMatch = Array.isArray(rawIfNoneMatch) ? rawIfNoneMatch[0] : rawIfNoneMatch;
-        if (ifNoneMatch && ifNoneMatch.trim() === payload.etag) {
-          setCorsHeaders(res);
-          res.writeHead(304, {
-            ETag: payload.etag,
-            'Cache-Control': 'public, max-age=3600, must-revalidate',
-          });
-          res.end();
-          return;
-        }
-        setCorsHeaders(res);
-        res.writeHead(200, {
-          'Content-Type': 'application/javascript; charset=utf-8',
-          'Content-Length': payload.byteLength,
-          ETag: payload.etag,
-          'Cache-Control': 'public, max-age=3600, must-revalidate',
-          'X-Content-Type-Options': 'nosniff',
-        });
-        res.end(payload.script);
-        return;
-      }
-
-      // POST /api/vendor-libs/:libId/install
-      if (vParts.length === 4 && vParts[2] && vParts[3] === 'install' && method === 'POST') {
-        const libId = decodeSegment(vParts[2]);
-        const body = await readJsonBody(req);
-        const projectIdParam =
-          typeof body.projectId === 'string' && body.projectId.trim()
-            ? body.projectId.trim()
-            : undefined;
-        const artifactIdParam =
-          typeof body.artifactId === 'string' && body.artifactId.trim()
-            ? body.artifactId.trim()
-            : undefined;
-        const installed = await installVendorLib(libId, {
-          projectId: projectIdParam,
-          artifactId: artifactIdParam,
-          homeDir,
-          fetchImpl: options.vendorFetchImpl,
-          expectedSha256Override: options.vendorSha256Overrides?.[libId as VendorMotionLibId],
-        });
-        broadcast({
-          type: 'vendorLibs.updated',
-          libId: installed.lib.id,
-          installed: installed.lib.installed,
-          updatedAt: installed.updatedAt,
-        });
-        if (projectIdParam) {
-          for (const backfilledId of installed.backfilledArtifacts) {
-            broadcast({
-              type: 'artifact.updated',
-              projectId: projectIdParam,
-              artifactId: backfilledId,
-              updatedAt: installed.updatedAt,
+    if (
+      await tryHandleVideoMotionRoute({
+        req,
+        res,
+        method,
+        url,
+        pathname,
+        baseUrl,
+        homeDir,
+        rawOrigin,
+        hasValidSessionToken,
+        isTrustedStudioOrigin: isStudioOrigin,
+        previewSigner: motionPreviewSigner,
+        isMcpRequest,
+        mcpHost,
+        mutationId,
+        driver: motionDriver,
+        readJsonBody,
+        sendJson,
+        broadcast,
+        onMcpOperationDone: ({ projectId: pid, artifactId: aid, operation }) => {
+          if (getLiveAgentActivity({ host: mcpHost ?? undefined })?.phase !== 'working') {
+            setAgentActivity({
+              projectId: pid,
+              artifactId: aid,
+              host: mcpHost ?? undefined,
+              phase: 'done',
+              operation,
             });
           }
-        }
-        sendJson(res, 200, {
-          ...installed.lib,
-          ok: true,
-          lib: installed.lib,
-          vendorLib: installed.lib,
-          alreadyInstalled: installed.alreadyInstalled,
-          backfilledArtifacts: installed.backfilledArtifacts,
-          updatedAt: installed.updatedAt,
-        });
-        return;
-      }
+        },
+      })
+    ) {
+      return;
     }
 
     if (pathname === '/api/projects') {
@@ -2174,7 +2161,19 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
 
       if (parts.length === 5) {
         if (method === 'GET') {
+          await ensureMotionArtifactStarterIfEmpty(projectId, artifactId, homeDir);
           const detail = await getArtifact(projectId, artifactId, homeDir);
+          if (detail.meta.kind === 'motion' && detail.comments.length > 0) {
+            const enriched = await enrichCommentsWithMotionAnchors({
+              projectId,
+              artifactId,
+              comments: detail.comments,
+              homeDir,
+              resolveAnchorFn: resolveMotionCommentAnchor,
+            });
+            sendJson(res, 200, { ...detail, comments: enriched.comments });
+            return;
+          }
           sendJson(res, 200, detail);
           return;
         }
@@ -2805,7 +2804,14 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
               },
               homeDir,
             );
-            sendJson(res, 200, { comments });
+            const enriched = await enrichCommentsWithMotionAnchors({
+              projectId,
+              artifactId,
+              comments,
+              homeDir,
+              resolveAnchorFn: resolveMotionCommentAnchor,
+            });
+            sendJson(res, 200, enriched);
             return;
           }
           if (method === 'POST') {
@@ -2824,13 +2830,22 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
               ...(persistedLocale ? { locale: persistedLocale } : {}),
               updatedAt: result.comment.updatedAt,
             };
+            const enriched = await enrichCommentsWithMotionAnchors({
+              projectId,
+              artifactId,
+              comments: result.comments,
+              homeDir,
+              resolveAnchorFn: resolveMotionCommentAnchor,
+            });
+            const createdComment =
+              enriched.comments.find((c) => c.id === result.comment.id) ?? result.comment;
             broadcast({
               type: 'comments.updated',
               projectId,
               artifactId,
-              comments: result.comments,
+              comments: enriched.comments,
             });
-            sendJson(res, 201, { comment: result.comment });
+            sendJson(res, 201, { comment: createdComment });
             return;
           }
         }
@@ -2846,18 +2861,39 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
               body as unknown as UpdateCommentInput,
               homeDir,
             );
+            const enriched = await enrichCommentsWithMotionAnchors({
+              projectId,
+              artifactId,
+              comments: result.comments,
+              homeDir,
+              resolveAnchorFn: resolveMotionCommentAnchor,
+            });
+            const updatedComment =
+              enriched.comments.find((c) => c.id === result.comment.id) ?? result.comment;
             broadcast({
               type: 'comments.updated',
               projectId,
               artifactId,
-              comments: result.comments,
+              comments: enriched.comments,
             });
-            sendJson(res, 200, { comment: result.comment });
+            sendJson(res, 200, { comment: updatedComment });
             return;
           }
           if (method === 'DELETE') {
             const comments = await deleteComment(projectId, artifactId, commentId, homeDir);
-            broadcast({ type: 'comments.updated', projectId, artifactId, comments });
+            const enriched = await enrichCommentsWithMotionAnchors({
+              projectId,
+              artifactId,
+              comments,
+              homeDir,
+              resolveAnchorFn: resolveMotionCommentAnchor,
+            });
+            broadcast({
+              type: 'comments.updated',
+              projectId,
+              artifactId,
+              comments: enriched.comments,
+            });
             sendJson(res, 200, { deleted: true });
             return;
           }
@@ -3090,6 +3126,8 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
         clearTimeout(entry.timer);
       }
       activitiesByKey.clear();
+
+      await cancelAllMotionRendersForHome(homeDir);
 
       await Promise.all([
         removeDaemonInfo(process.pid, homeDir, instanceId),

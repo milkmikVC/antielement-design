@@ -9,17 +9,22 @@
   "scripts": {
     "dev": "install-electron && electron-vite dev",
     "icons:extract": "node scripts/extract-icons.mjs",
+    "motion:materialize": "node ../../scripts/materialize-motion-engine.mjs --out ../../packages/motion-engine/.deploy-runtime",
     "build": "pnpm run icons:extract && electron-vite build",
-    "dist:mac:dir": "pnpm run build && electron-builder --mac --dir",
-    "dist:mac": "pnpm run build && electron-builder --mac dmg zip && node ../../scripts/generate-checksums.mjs",
-    "dist:win:dir": "pnpm run build && electron-builder --win --dir",
-    "dist:win": "pnpm run build && electron-builder --win nsis --x64 && node ../../scripts/generate-checksums.mjs",
+    "dist:mac:dir": "pnpm run build && pnpm run motion:materialize && electron-builder --mac --dir",
+    "dist:mac": "pnpm run build && pnpm run motion:materialize && electron-builder --mac dmg zip && node ../../scripts/generate-checksums.mjs",
+    "dist:win:dir": "pnpm run build && pnpm run motion:materialize && electron-builder --win --dir",
+    "dist:win": "pnpm run build && pnpm run motion:materialize && electron-builder --win nsis --x64 && node ../../scripts/generate-checksums.mjs",
     "preview": "install-electron && electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json"
   },
   "devDependencies": {
     "@antielement/daemon": "workspace:*",
     "@antielement/shared": "workspace:*",
+    "@hyperframes/core": "0.10.81",
+    "@hyperframes/player": "0.10.81",
+    "@hyperframes/sdk": "0.10.81",
+    "@hyperframes/studio": "0.10.81",
     "@iconify-json/heroicons": "^1.2.3",
     "@iconify-json/lucide": "^1.2.163",
     "@iconify/react": "^6.0.4",
@@ -46,6 +51,7 @@
     "tailwindcss": "^4.1.7",
     "typescript": "^5.8.3",
     "vite": "^6.3.5",
-    "ws": "^8.18.2"
+    "ws": "^8.18.2",
+    "zustand": "^5.0.0"
   }
 }

@@ -1,8 +1,8 @@
 # 发布与部署指南（Release & Deployment）
 
 > Status: Current
-> Last reviewed: 2026-12-29
-> Applies to: Dual-platform CI/CD (`ci.yml` + `release.yml`), pre-release third-party motion library licensing gates (GSAP Standard License & Apache-2.0 / MIT notices), macOS & Windows packaging, GitHub Release publishing, and in-app update artifact requirements.
+> Last reviewed: 2026-12-30
+> Applies to: Dual-platform CI/CD (`ci.yml` + `release.yml`), motion library licensing checks, macOS & Windows packaging (including externalized `Resources/motion-engine` and pinned Tier B managed toolchain manifest), GitHub Release publishing, and in-app update artifact requirements.
 
 ## 1. 日常开发 CI 与发版流程
 
@@ -67,6 +67,22 @@ pnpm --filter @antielement/desktop dist:mac
 | `*.dmg` | macOS 首次安装（拖拽 `vibit.app` 到 `Applications`） | **必须** |
 | `*.zip` | macOS 应用内更新器（自动下载、校验并替换 `.app`） | **必须** |
 | `checksums.sha256` | 由 `scripts/generate-checksums.mjs` 生成的 macOS `.dmg` / `.zip` SHA-256 校验清单 | **必须** |
+
+### 2.1 外部化 `Resources/motion-engine` 打包、体积与受管 Tier B 工具链说明
+
+`dist:mac`、`dist:mac:dir`、`dist:win` 与 `dist:win:dir` 均已自动串联 `pnpm run motion:materialize`（执行 [`scripts/materialize-motion-engine.mjs`](../../scripts/materialize-motion-engine.mjs)）并在 [`apps/desktop/scripts/after-pack.mjs`](../../apps/desktop/scripts/after-pack.mjs) 中完成包内暂存与强校验：
+
+- **外部化部署与 `after-pack.mjs` 强校验**：`@hyperframes/producer@0.10.81` 运行时需从同级磁盘目录加载 `hyperframe.manifest.json`、`hyperframe.runtime.iife.js` 及 4 个 `worker_threads` 脚本（`compileWorker.js`、`hyperframeLintWorker.js`、`healthWorkerThread.js`、`shaderTransitionWorker.js`），不可拍扁进 `app.asar`；同时 `electron-builder` 默认 `FileMatcher` 会过滤 `extraResources` 内的 `node_modules` 与隐藏目录 `.pnpm`。因此：
+  1. `materialize-motion-engine.mjs` 执行 `pnpm --filter @antielement/motion-engine deploy --prod --legacy packages/motion-engine/.deploy-runtime` 物化生产依赖。引擎包通过 `files` 仅收录编译目录 `dist`，排除工作区源码与测试。脚本随后剔除非运行期 `.d.ts` / `.map` / `__test_utils__` 以及会导致 `@electron/osx-sign` 递归死循环（`ENAMETOOLONG`）的 pnpm 自引用环路软链，并随附 [`THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md)；
+  2. `after-pack.mjs` 在代码签名（macOS）或 NSIS 封装（Windows，自动解引用软链为普通目录）前将 `.deploy-runtime` 完整拷入 `Contents/Resources/motion-engine`（macOS）或 `resources/motion-engine`（Windows/Linux），并当场校验 `dist/index.js`、`dist/motionWorkerEntry.js` 及全部 6 个 `@hyperframes/producer/dist/` 伴生文件均真实存在于包内（缺失任一文件即中断构建）。
+- **跨平台原生依赖注意事项**：`motion-engine` 传递依赖平台原生二进制（`@img/sharp-libvips-<os>-<arch>` 与 `@esbuild/<os>-<arch>`），因此 **macOS 与 Windows 安装包必须各自在对应目标操作系统与架构上执行 `motion:materialize`**，严禁跨平台直接复用 `.deploy-runtime/` 目录（该目录已加入 `.gitignore`）。
+- **实测体积与 Tier B 上游按需工具链清单（`DEFAULT_MOTION_TOOLCHAIN_MANIFEST` `2026.12.1`）**：
+  - `darwin-arm64` 下裁剪后的 `Resources/motion-engine` 实测为 `4,841` 个文件、`91.33 MiB` 逻辑体积（裁剪掉 `4,060` 个非运行期文件 / `34.81 MiB`），安装包压缩体积增量约 `28.2 MiB`（`.tar.gz`）/ `33.4 MiB`（`.zip`）。
+  - 重度无头浏览器与 FFmpeg（Tier B）**不打入桌面安装包（`0 B` 预捆绑）**，默认按需从固定不可变上游 CDN 下载三组件并逐个强制校验 64 位 SHA-256 摘要，原子落盘至 `~/.vibit/toolchains/motion/2026.12.1/`（首次 `darwin-arm64` 下载总计 `129,978,430 B` / `129.98 MB`，二次调用 `0` 网络请求复用本地缓存）：
+    - **FFmpeg（`GPL-3.0-or-later`）**：`@ffmpeg-installer/darwin-arm64@4.1.5`、`@ffmpeg-installer/{darwin-x64,win32-x64,linux-x64}@4.1.0`（对应源码归档 `https://ffmpeg.org/releases/ffmpeg-4.4.1.tar.xz`）；
+    - **FFprobe（`GPL-3.0-or-later`）**：`@ffprobe-installer/darwin-arm64@5.0.1`、`@ffprobe-installer/{darwin-x64,win32-x64}@5.1.0`、`@ffprobe-installer/linux-x64@5.2.0`；
+    - **Headless Browser（`BSD-3-Clause`）**：Google Chrome for Testing **`159.0.8154.112`** `chrome-headless-shell`（`mac-arm64` / `mac-x64` / `win64` / `linux64`）。
+  - **许可证自动持久化与镜像源配置**：安装完成时自动在 `~/.vibit/toolchains/motion/<version>/LICENSES/` 与 `~/.vibit/toolchains/motion/LICENSES/` 写入 `FFMPEG-LICENSE.txt`、`ffmpeg-buildconf.txt`、`CHROMIUM-LICENSE.txt`（自归档提取 `LICENSE.headless_shell`）及 `SOURCES.json`（连同 `receipt.json`）。离线或企业内网环境可通过环境变量 **`VIBIT_MOTION_TOOLCHAIN_MANIFEST_URL`** 指向自托管镜像清单 JSON（仍强制执行 64 位十六进制 SHA-256 摘要校验，绝不允许全零或占位校验值）。
 
 ## 3. 打包 Windows 发布产物（`.exe`）
 

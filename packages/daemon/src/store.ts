@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
+  ensureVibitHomeMigrated,
   extractEditModeDefaults,
   extractStyleOverridesFromHtml,
   getArtifactCommentsPath,
@@ -562,14 +563,16 @@ export async function getArtifact(
     throw error;
   }
 
+  // A video also has an index.html, but only design canvases use these markers.
+  const isCanvas = isHtmlArtifactKind(kind);
   const [tweakState, vendorLibs, comments, locks] = await Promise.all([
-    readArtifactTweakState(projectId, artifactId, html, meta.updatedAt, homeDir),
-    resolveArtifactVendorLibStatuses(html, homeDir),
+    isCanvas ? readArtifactTweakState(projectId, artifactId, html, meta.updatedAt, homeDir) : undefined,
+    isCanvas ? resolveArtifactVendorLibStatuses(html, homeDir) : undefined,
     readArtifactComments(projectId, artifactId, homeDir),
     readArtifactLocks(projectId, artifactId, homeDir),
   ]);
   const editModeDefaults = tweakState ? tweakState.effectiveValues : null;
-  const styleOverrides = extractStyleOverridesFromHtml(html);
+  const styleOverrides = isCanvas ? extractStyleOverridesFromHtml(html) : undefined;
   return {
     meta,
     html,
@@ -1750,6 +1753,7 @@ const VALID_COMMENT_ANCHOR_KINDS = new Set<CommentAnchorKind>([
   'icon',
   'swatch',
   'logo-variant',
+  'motion',
 ]);
 
 export async function listComments(
@@ -1872,6 +1876,9 @@ export async function createComment(
           : {}),
         ...(typeof input.anchor.label === 'string' && input.anchor.label.trim()
           ? { label: input.anchor.label.trim() }
+          : {}),
+        ...(input.anchor.motion && typeof input.anchor.motion === 'object'
+          ? { motion: input.anchor.motion }
           : {}),
         xRatio: rawX,
         yRatio: rawY,
@@ -2624,7 +2631,7 @@ export interface AcquireDaemonLockOptions {
 }
 
 /**
- * Acquire an exclusive cross-process startup lock (`~/.antielement-design/daemon.lock`)
+ * Acquire an exclusive cross-process startup lock (`~/.vibit/daemon.lock`)
  * so concurrent Electron / CLI launches serialize their probe-and-bind handshake instead
  * of binding two ports and overwriting `daemon.json`.
  */
@@ -2632,6 +2639,7 @@ export async function acquireDaemonStartupLock(
   homeDir?: string,
   options: AcquireDaemonLockOptions = {},
 ): Promise<() => Promise<void>> {
+  await ensureVibitHomeMigrated({ overrideHome: homeDir });
   await ensureGlobalDirs(homeDir);
   const lockPath = getDaemonLockPath(homeDir);
   const timeoutMs = Math.max(200, options.timeoutMs ?? 5_000);

@@ -168,6 +168,36 @@ const NativeSummaryCover: React.FC<{
     );
   }
 
+  if (kind === 'motion') {
+    const motionSummary = summary?.kind === 'motion' ? summary : null;
+    const width = motionSummary?.width ?? 1920;
+    const height = motionSummary?.height ?? 1080;
+    const fps = motionSummary?.fps ?? 30;
+    const durationSec = motionSummary?.durationSec ?? 0;
+    const sceneCount = motionSummary?.sceneCount ?? 1;
+    return (
+      <div className="flex h-full w-full flex-col justify-between bg-gradient-to-br from-[#161524] via-[#1d1c2f] to-[#272443] p-3.5 text-white">
+        <div className="flex items-center justify-between text-[10px] font-mono text-white/75">
+          <span className="rounded bg-white/10 px-1.5 py-0.5">
+            {width}×{height} · {fps}fps
+          </span>
+          <span>{durationSec}s</span>
+        </div>
+        <div className="flex flex-1 items-center justify-center">
+          <div className="flex h-11 w-11 items-center justify-center rounded-full border border-white/20 bg-white/10">
+            <Icon icon="lucide:film" className="h-5 w-5 text-violet-200" />
+          </div>
+        </div>
+        <div className="flex items-center justify-between text-[11px] text-white/75">
+          <span className="font-mono text-[10.5px]">rev {motionSummary?.revision ?? 0}</span>
+          <span className="tabular-nums">
+            {sceneCount} scene{sceneCount === 1 ? '' : 's'}
+          </span>
+        </div>
+      </div>
+    );
+  }
+
   const logoSummary = summary?.kind === 'logo' ? summary : null;
   const primaryUri = svgToSafeDataUri(logoSummary?.primarySvg);
   return (

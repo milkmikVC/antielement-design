@@ -29,6 +29,12 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
   return btoa(binary);
 }
 
+function basenameFromPath(rawPath: string): string {
+  const cleaned = rawPath.replace(/[\\/]+$/, '');
+  const parts = cleaned.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? rawPath;
+}
+
 export const ImportDialog: React.FC<ImportDialogProps> = ({
   open,
   projects,
@@ -39,6 +45,7 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
 }) => {
   const { locale, t } = useI18n();
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [selectedDirPath, setSelectedDirPath] = useState<string | null>(null);
   const [projectChoice, setProjectChoice] = useState<string>('');
   const [newProjectName, setNewProjectName] = useState('');
   const [titleOverride, setTitleOverride] = useState('');
@@ -63,6 +70,7 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
     } else {
       setProjectChoice('__new__');
     }
+    setSelectedDirPath(null);
     if (initialFile) {
       setSelectedFile(initialFile);
       const base = initialFile.name.replace(/\.(html?|zip)$/i, '');
@@ -96,11 +104,14 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
   }
 
   const isZip = Boolean(selectedFile?.name.toLowerCase().endsWith('.zip'));
+  const hasSelection = Boolean(selectedFile || selectedDirPath);
+  const canPickFolder = Boolean(window.antielement?.pickWorkspaceDir);
 
   const handleFileChange = (file: File | null) => {
     if (!file) {
       return;
     }
+    setSelectedDirPath(null);
     setSelectedFile(file);
     setError(null);
     const base = file.name.replace(/\.(html?|zip)$/i, '');
@@ -113,14 +124,28 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
     setKindManuallySet(false);
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (submitting || !selectedFile) {
+  const handlePickFolder = async () => {
+    if (!window.antielement?.pickWorkspaceDir || submitting) {
       return;
     }
-    const lowerName = selectedFile.name.toLowerCase();
-    if (!lowerName.endsWith('.html') && !lowerName.endsWith('.htm') && !lowerName.endsWith('.zip')) {
-      setError(t('import.invalidExt'));
+    const picked = await window.antielement.pickWorkspaceDir();
+    if (picked.canceled || !picked.path) {
+      return;
+    }
+    setSelectedFile(null);
+    setSelectedDirPath(picked.path);
+    setError(null);
+    const folderBase = basenameFromPath(picked.path);
+    if (!titleOverride.trim()) {
+      setTitleOverride(folderBase);
+    }
+    setKind('motion');
+    setKindManuallySet(false);
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (submitting || !hasSelection) {
       return;
     }
 
@@ -128,26 +153,47 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
     setError(null);
     try {
       let input: ImportArtifactInput;
-      if (lowerName.endsWith('.zip')) {
-        const buf = await selectedFile.arrayBuffer();
+      if (selectedDirPath) {
         input = {
-          format: 'zip',
-          zipBase64: arrayBufferToBase64(buf),
-          filename: selectedFile.name,
+          format: 'directory',
+          sourcePath: selectedDirPath,
           title: titleOverride.trim() || undefined,
           kind: kindManuallySet ? kind : undefined,
           syncDesignSystem,
         };
       } else {
-        const content = await selectedFile.text();
-        input = {
-          format: 'html',
-          content,
-          filename: selectedFile.name,
-          title: titleOverride.trim() || undefined,
-          kind,
-          syncDesignSystem: false,
-        };
+        const file = selectedFile!;
+        const lowerName = file.name.toLowerCase();
+        if (
+          !lowerName.endsWith('.html') &&
+          !lowerName.endsWith('.htm') &&
+          !lowerName.endsWith('.zip')
+        ) {
+          setError(t('import.invalidExt'));
+          setSubmitting(false);
+          return;
+        }
+        if (lowerName.endsWith('.zip')) {
+          const buf = await file.arrayBuffer();
+          input = {
+            format: 'zip',
+            zipBase64: arrayBufferToBase64(buf),
+            filename: file.name,
+            title: titleOverride.trim() || undefined,
+            kind: kindManuallySet ? kind : undefined,
+            syncDesignSystem,
+          };
+        } else {
+          const content = await file.text();
+          input = {
+            format: 'html',
+            content,
+            filename: file.name,
+            title: titleOverride.trim() || undefined,
+            kind: kind === 'motion' ? 'design' : kind,
+            syncDesignSystem: false,
+          };
+        }
       }
 
       const creatingNew = projectChoice === '__new__' || projects.length === 0;
@@ -185,7 +231,7 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="ae-dialog-in w-full max-w-[440px] rounded-2xl border border-border-strong bg-surface p-5 shadow-[0_24px_64px_rgba(17,19,24,0.18)]"
+        className="ae-dialog-in w-full max-w-[448px] rounded-2xl border border-border-strong bg-surface p-5 shadow-[0_24px_64px_rgba(17,19,24,0.18)]"
       >
         <div className="mb-4 flex items-start justify-between gap-2">
           <div>
@@ -206,34 +252,59 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
         </div>
 
         <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
-          <label className="flex cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-border-strong bg-surface-elevated px-4 py-5 text-center transition-colors hover:border-accent">
-            <input
-              type="file"
-              accept=".html,.htm,.zip"
-              className="hidden"
-              onChange={(e) => handleFileChange(e.target.files?.[0] ?? null)}
-            />
-            {selectedFile ? (
-              <div className="flex items-center gap-2 text-[12.5px] font-medium text-foreground">
-                {isZip ? (
-                  <Icon icon="heroicons:archive-box" className="h-4 w-4 text-accent" />
-                ) : (
-                  <Icon icon="heroicons:code-bracket-square" className="h-4 w-4 text-accent" />
-                )}
-                <span className="max-w-[280px] truncate">{selectedFile.name}</span>
-              </div>
-            ) : (
-              <>
-                <Icon icon="heroicons:arrow-up-tray" className="mb-1.5 h-4 w-4 text-muted-foreground" />
-                <span className="text-[12.5px] font-medium text-foreground">
-                  {t('import.chooseFile')}
-                </span>
-                <span className="mt-0.5 text-[11px] text-muted-foreground">
-                  {t('import.chooseFileHint')}
-                </span>
-              </>
-            )}
-          </label>
+          <div className="space-y-2">
+            <label className="flex cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-border-strong bg-surface-elevated px-4 py-4 text-center transition-colors hover:border-accent">
+              <input
+                type="file"
+                accept=".html,.htm,.zip"
+                className="hidden"
+                onChange={(e) => handleFileChange(e.target.files?.[0] ?? null)}
+              />
+              {selectedFile ? (
+                <div className="flex items-center gap-2 text-[12.5px] font-medium text-foreground">
+                  {isZip ? (
+                    <Icon icon="heroicons:archive-box" className="h-4 w-4 text-accent" />
+                  ) : (
+                    <Icon icon="heroicons:code-bracket-square" className="h-4 w-4 text-accent" />
+                  )}
+                  <span className="max-w-[280px] truncate">{selectedFile.name}</span>
+                </div>
+              ) : selectedDirPath ? (
+                <div className="flex items-center gap-2 text-[12.5px] font-medium text-foreground">
+                  <Icon icon="lucide:folder-open" className="h-4 w-4 text-violet-600" />
+                  <span className="max-w-[280px] truncate" title={selectedDirPath}>
+                    {basenameFromPath(selectedDirPath)}/
+                  </span>
+                </div>
+              ) : (
+                <>
+                  <Icon
+                    icon="heroicons:arrow-up-tray"
+                    className="mb-1.5 h-4 w-4 text-muted-foreground"
+                  />
+                  <span className="text-[12.5px] font-medium text-foreground">
+                    {t('import.chooseFile')}
+                  </span>
+                  <span className="mt-0.5 text-[11px] text-muted-foreground">
+                    {t('import.chooseFileHint')}
+                  </span>
+                </>
+              )}
+            </label>
+
+            {canPickFolder ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={() => void handlePickFolder()}
+                className="w-full justify-center rounded-lg text-[12px]"
+              >
+                <Icon icon="lucide:folder-open" className="h-3.5 w-3.5 text-violet-600" />
+                <span>{t('import.chooseFolder')}</span>
+              </Button>
+            ) : null}
+          </div>
 
           <div className="space-y-1.5">
             <label className="text-[11.5px] font-medium text-muted-foreground">
@@ -305,10 +376,24 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
               >
                 {t('common.designSystem')}
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setKind('motion');
+                  setKindManuallySet(true);
+                }}
+                className={`cursor-pointer rounded-[7px] px-2.5 py-1 text-[11.5px] font-medium ${
+                  kind === 'motion'
+                    ? 'bg-surface text-violet-700 shadow-xs'
+                    : 'text-muted-foreground'
+                }`}
+              >
+                {t('common.kindMotion')}
+              </button>
             </div>
           </div>
 
-          {isZip ? (
+          {isZip || selectedDirPath ? (
             <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-surface-elevated px-3 py-2">
               <div>
                 <div className="text-[12px] font-medium text-foreground">
@@ -335,7 +420,7 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
             <Button
               type="submit"
               variant="primary"
-              disabled={submitting || !selectedFile}
+              disabled={submitting || !hasSelection}
               className="bg-[#14161b] text-white hover:bg-[#232730]"
             >
               {submitting ? t('import.importing') : t('import.submit')}
