@@ -1,10 +1,10 @@
-import { execFile } from 'node:child_process';
+import { execFile, type ExecFileOptions } from 'node:child_process';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   computeFileSha256,
   DEFAULT_MOTION_TOOLCHAIN_MANIFEST,
@@ -14,6 +14,23 @@ import {
   validateMacOsBrowserBundle,
 } from './index.js';
 import { normalizeExpectedSha256 } from './toolchainArchive.js';
+
+// Only the fixture executables need a launcher. Run the extracted files with Node
+// on every platform, keeping the real archive commands and probe parsers in use.
+vi.mock('node:child_process', async (importOriginal) => {
+  const cp = await importOriginal<typeof import('node:child_process')>();
+  const { promisify } = await import('node:util');
+  const run = promisify(cp.execFile);
+  const execFile = Object.assign(cp.execFile.bind(cp), {
+    [promisify.custom](file: string, args: string[], options?: ExecFileOptions) {
+      if (/[\\/](ffmpeg|ffprobe|chrome-headless-shell)$/.test(file)) {
+        return run(process.execPath, [file, ...args], options);
+      }
+      return run(file, args, options);
+    },
+  });
+  return { ...cp, execFile };
+});
 
 const execFileAsync = promisify(execFile);
 
@@ -27,7 +44,7 @@ afterEach(async () => {
 });
 
 /**
- * Builds a self-contained mock toolchain bundle directory with executable shell scripts
+ * Builds a self-contained mock toolchain bundle directory with Node scripts
  * for `ffmpeg` (advertising all 5 required encoders + libvpx-vp9 decoder), `ffprobe`,
  * and a valid macOS `.app` bundle (`MockChrome.app/Contents/MacOS/MockChrome` + `Info.plist`)
  * or standalone `chrome-headless-shell`.
@@ -39,39 +56,25 @@ async function createMockToolchainStagingBundle(
 ) {
   await fs.mkdir(stagingRoot, { recursive: true });
 
-  const ffmpegScript = [
-    '#!/bin/sh',
-    'if [ "$1" = "-version" ]; then',
-    `  echo "ffmpeg version ${versionTag} Copyright (c) 2000-2026 the FFmpeg developers"`,
-    '  exit 0',
-    'fi',
-    'if [ "$2" = "-encoders" ]; then',
-    '  echo " V....D libx264              libx264 H.264"',
-    '  echo " V....D libvpx-vp9           libvpx VP9"',
-    '  echo " VFS... prores_ks            Apple ProRes"',
-    '  echo " V....D h264_videotoolbox    VideoToolbox H.264"',
-    '  echo " A....D aac                  AAC"',
-    '  echo " A....D pcm_s24le            PCM signed 24-bit little-endian"',
-    '  exit 0',
-    'fi',
-    'if [ "$2" = "-decoders" ]; then',
-    '  echo " V..... libvpx-vp9           libvpx VP9"',
-    '  exit 0',
-    'fi',
-    'if [ "$2" = "-buildconf" ]; then',
-    '  echo "  configuration: --enable-gpl --enable-libx264 --enable-libvpx"',
-    '  exit 0',
-    'fi',
-    'exit 0',
-    '',
-  ].join('\n');
-
-  const ffprobeScript = [
-    '#!/bin/sh',
-    `echo "ffprobe version ${versionTag}"`,
-    'exit 0',
-    '',
-  ].join('\n');
+  const ffmpegScript = `
+    const responses = {
+      '-version': 'ffmpeg version ${versionTag} Copyright (c) 2000-2026 the FFmpeg developers',
+      '-encoders': [
+        ' V....D libx264              libx264 H.264',
+        ' V....D libvpx-vp9           libvpx VP9',
+        ' VFS... prores_ks            Apple ProRes',
+        ' V....D h264_videotoolbox    VideoToolbox H.264',
+        ' A....D aac                  AAC',
+        ' A....D pcm_s24le            PCM signed 24-bit little-endian',
+      ].join('\\n'),
+      '-decoders': ' V..... libvpx-vp9           libvpx VP9',
+      '-buildconf': '  configuration: --enable-gpl --enable-libx264 --enable-libvpx',
+    };
+    const output = responses[process.argv.at(-1)];
+    if (!output) throw new Error('Unexpected probe argument');
+    console.log(output);
+  `;
+  const ffprobeScript = `console.log('ffprobe version ${versionTag}');`;
 
   const ffmpegPath = path.join(stagingRoot, 'ffmpeg');
   const ffprobePath = path.join(stagingRoot, 'ffprobe');
@@ -95,7 +98,7 @@ async function createMockToolchainStagingBundle(
       'utf8',
     );
     const chromeBin = path.join(macOsDir, 'MockChrome');
-    await fs.writeFile(chromeBin, '#!/bin/sh\necho "Google Chrome 159.0.8154.112"\n', {
+    await fs.writeFile(chromeBin, 'console.log("Google Chrome 159.0.8154.112");', {
       mode: 0o755,
     });
     chromeRelPath = 'MockChrome.app/Contents/MacOS/MockChrome';
@@ -105,7 +108,7 @@ async function createMockToolchainStagingBundle(
     const chromeBin = path.join(shellDir, 'chrome-headless-shell');
     await fs.writeFile(
       chromeBin,
-      '#!/bin/sh\necho "Google Chrome for Testing 159.0.8154.112"\n',
+      'console.log("Google Chrome for Testing 159.0.8154.112");',
       { mode: 0o755 },
     );
     await fs.writeFile(

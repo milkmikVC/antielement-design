@@ -263,16 +263,16 @@ describe('3-layer Tweaks state model & conflict evaluation', () => {
   });
 
   it('resolves artifact tweaks.json, _vendor, and vendor-libs cache paths safely', () => {
-    const home = '/tmp/ae-home';
+    const home = path.resolve('ae-home');
     expect(getArtifactTweaksPath('proj_1', 'art-1', home)).toBe(
-      path.join('/tmp/ae-home', 'projects', 'proj_1', 'artifacts', 'art-1', 'tweaks.json'),
+      path.join(home, 'projects', 'proj_1', 'artifacts', 'art-1', 'tweaks.json'),
     );
     expect(getArtifactVendorDir('proj_1', 'art-1', home)).toBe(
-      path.join('/tmp/ae-home', 'projects', 'proj_1', 'artifacts', 'art-1', '_vendor'),
+      path.join(home, 'projects', 'proj_1', 'artifacts', 'art-1', '_vendor'),
     );
-    expect(getVendorLibCacheDir(home)).toBe(path.join('/tmp/ae-home', 'cache', 'vendor-libs'));
+    expect(getVendorLibCacheDir(home)).toBe(path.join(home, 'cache', 'vendor-libs'));
     expect(getVendorLibCacheDir('three', '0.160.0', home)).toBe(
-      path.join('/tmp/ae-home', 'cache', 'vendor-libs', 'three@0.160.0'),
+      path.join(home, 'cache', 'vendor-libs', 'three@0.160.0'),
     );
     expect(() => getVendorLibCacheDir('../evil', '1.0.0', home)).toThrow();
     expect(() => getVendorLibCacheDir('three', '../1.0.0', home)).toThrow();

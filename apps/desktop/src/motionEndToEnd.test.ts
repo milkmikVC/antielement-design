@@ -418,16 +418,13 @@ describe('Section 5 Motion Architecture End-to-End Verification', () => {
         buildFullWindowHtml(detail.html, 'hero', '', { vendorScripts, motionContext: 'playing' }),
       );
       try {
-        await new Promise((r) => setTimeout(r, 220));
-        const before = await playPage.evaluate<{ anims: number; starts: number }>(`({
+        // Chromium delivers CSS animation events on its own frame schedule.
+        await expect.poll(() => playPage.evaluate(`({
           anims: document.getElementById('hero-heading').getAnimations().length,
           starts: window.__cssStartCount
-        })`);
-        expect(before).toEqual({ starts: 1, anims: 0 });
+        })`), { timeout: 3000 }).toEqual({ starts: 1, anims: 0 });
 
-        const after = await playPage.evaluate<{
-          starts: number; replays: number; inputVal: string; tweakVar: string; hovered: boolean;
-        }>(`(async function () {
+        await playPage.evaluate(`(function () {
           const input = document.getElementById('search-box');
           input.value = 'enterprise-q4';
           window.postMessage({ type: '__studio_apply_tweaks', edits: { menuDuration: 240 } }, '*');
@@ -435,17 +432,15 @@ describe('Section 5 Motion Architecture End-to-End Verification', () => {
           btn.classList.add('hovered');
           void getComputedStyle(btn).transform;
           window.postMessage({ type: '__studio_canvas_cmd', cmd: 'replay-frame', frameId: 'hero' }, '*');
-          await new Promise(function (r) { setTimeout(r, 60); });
-          return {
-            starts: window.__cssStartCount,
-            replays: window.__replayCbCount,
-            inputVal: input.value,
-            tweakVar: document.documentElement.style.getPropertyValue('--tweak-menuDuration'),
-            hovered: btn.classList.contains('hovered')
-          };
         })()`);
 
-        expect(after).toEqual({
+        await expect.poll(() => playPage.evaluate(`({
+          starts: window.__cssStartCount,
+          replays: window.__replayCbCount,
+          inputVal: document.getElementById('search-box').value,
+          tweakVar: document.documentElement.style.getPropertyValue('--tweak-menuDuration'),
+          hovered: document.getElementById('hover-btn').classList.contains('hovered')
+        })`), { timeout: 3000 }).toEqual({
           starts: 2,
           replays: 1,
           inputVal: 'enterprise-q4',
