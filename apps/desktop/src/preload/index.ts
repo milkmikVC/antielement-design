@@ -1,8 +1,11 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import type { CanvasViewHandler } from './canvasView';
 import type {
   AiHostId,
   AppUpdateActionResult,
   AppUpdateState,
+  CanvasViewRequest,
+  CanvasViewResult,
   CopyPngToClipboardRequest,
   CopyPngToClipboardResult,
   DaemonInfo,
@@ -20,7 +23,9 @@ import type {
 } from '@antielement/shared';
 
 export interface AntielementBridge {
+  onCanvasView: (handler: CanvasViewHandler) => () => void;
   platform: NodeJS.Platform;
+  readCanvasView: (request: CanvasViewRequest) => Promise<CanvasViewResult>;
   getStatus: () => Promise<DesktopStatusSnapshot>;
   ensureDaemon: () => Promise<DesktopStatusSnapshot>;
   restartDaemon: () => Promise<DesktopStatusSnapshot>;
@@ -66,8 +71,28 @@ export interface AntielementBridge {
   ) => () => void;
 }
 
+let activeCanvas: CanvasViewHandler | undefined;
+ipcRenderer.on('antielement:measure-canvas-view', async (event, request) => {
+  const port = event.ports[0];
+  if (!port) return;
+  try {
+    if (!activeCanvas) throw new Error('No active HTML canvas. Open the requested canvas first.');
+    const snapshot = await activeCanvas(request);
+    port.postMessage({ snapshot });
+  } catch (error) {
+    port.postMessage({ error: error instanceof Error ? error.message : String(error) });
+  } finally {
+    port.close();
+  }
+});
+
 const bridge: AntielementBridge = {
+  onCanvasView: (handler) => {
+    activeCanvas = handler;
+    return () => { if (activeCanvas === handler) activeCanvas = undefined; };
+  },
   platform: process.platform,
+  readCanvasView: (request) => ipcRenderer.invoke('antielement:read-canvas-view', request),
   getStatus: () => ipcRenderer.invoke('antielement:get-status') as Promise<DesktopStatusSnapshot>,
   ensureDaemon: () =>
     ipcRenderer.invoke('antielement:ensure-daemon') as Promise<DesktopStatusSnapshot>,

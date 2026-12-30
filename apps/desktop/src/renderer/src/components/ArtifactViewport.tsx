@@ -14,6 +14,8 @@ import type {
   WorkspaceFontEntry,
 } from '@antielement/shared';
 import { useI18n } from '../i18n';
+import { useCanvasSource } from '../lib/useCanvasSource';
+import { useCanvasView } from '../lib/useCanvasView';
 import { getShortcutLabel } from '../lib/platform';
 import {
   injectSingleCanvasRuntime,
@@ -80,6 +82,8 @@ interface ArtifactViewportProps {
   artifactId: string;
   initialViewport?: CanvasViewportSnapshot;
   html: string;
+  updatedAt?: string;
+  incremental?: boolean;
   isDesignSystem?: boolean;
   artifactLocked: boolean;
   locks: ArtifactLocks;
@@ -166,6 +170,8 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
   artifactId,
   initialViewport,
   html,
+  updatedAt,
+  incremental = false,
   isDesignSystem = false,
   artifactLocked,
   locks,
@@ -325,20 +331,30 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
   const liveTweakEditsRef = useRef(liveTweakEdits);
   liveTweakEditsRef.current = liveTweakEdits;
 
+  // Any change to the injected runtime must reload from the newest saved HTML.
+  const config = useMemo(
+    () => ({ artifactId, fontFaceCss, isDesignSystem, vendorScripts, vendorScriptsReady }),
+    [artifactId, fontFaceCss, isDesignSystem, vendorScripts, vendorScriptsReady],
+  );
+  const source = useCanvasSource(iframeRef, html, incremental && !isDesignSystem, config, () => {
+    callbacksRef.current.onElementSelect(null);
+    callbacksRef.current.onFrameContainerSelect(null);
+  });
+  useCanvasView(iframeRef, artifactId, updatedAt, source.key, source.isReady);
   const injectedHtml = useMemo(() => {
-    if (!html || !vendorScriptsReady) {
+    if (!source.html || !source.config.vendorScriptsReady) {
       return '';
     }
-    return injectSingleCanvasRuntime(html, {
-      fontFaceCss,
+    return injectSingleCanvasRuntime(source.html, {
+      fontFaceCss: source.config.fontFaceCss,
       workspaceFontCss: workspaceFontCssRef.current,
       stylesheetUrls: effectiveStylesheetUrlsRef.current,
-      isDesignSystem,
+      isDesignSystem: source.config.isDesignSystem,
       i18n: runtimeI18nRef.current,
       initialViewport: latestViewportRef.current,
-      vendorScripts,
+      vendorScripts: source.config.vendorScripts,
     });
-  }, [artifactId, html, fontFaceCss, isDesignSystem, vendorScripts, vendorScriptsReady]);
+  }, [source.html, source.key, source.config]);
 
   const syncIframeState = () => {
     const win = iframeRef.current?.contentWindow;
@@ -823,7 +839,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
   return (
     <div ref={stageRef} className="relative h-full w-full overflow-hidden">
       <iframe
-        key={artifactId}
+        key={source.key}
         ref={(el) => {
           iframeRef.current = el;
           registerIframe(el);
@@ -832,7 +848,7 @@ export const ArtifactViewport: React.FC<ArtifactViewportProps> = ({
         title={`artifact-${artifactId}`}
         sandbox="allow-scripts allow-forms allow-modals allow-popups"
         srcDoc={injectedHtml}
-        onLoad={syncIframeState}
+        onLoad={() => { source.onLoad(); syncIframeState(); }}
       />
 
       {onInstallVendorLib && vendorLibs.some((lib) => !lib.installed && lib.tier === 'downloadable') ? (

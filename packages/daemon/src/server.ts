@@ -1,5 +1,6 @@
 import { execFile as execFileCb } from 'node:child_process';
 import crypto from 'node:crypto';
+import { createCanvasViewReader } from './canvasView.js';
 import { applyArtifactIcons, iconOperation, resolveIcons } from './iconForgeService.js';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -35,8 +36,6 @@ import {
   type ImportArtifactInput,
   type MoveArtifactInput,
   type OpenArtifactResult,
-  type PatchArtifactElementInput,
-  type PatchArtifactFrameInput,
   type PatchEditModeInput,
   type PrepareFontGridRequest,
   type SetAgentActivityRequest,
@@ -55,6 +54,7 @@ import {
   buildCapturePickerScript,
   buildStandaloneCaptureClientScript,
 } from './capture.js';
+import { tryHandleCanvasRoute } from './canvasRoutes.js';
 import { matchProjectForWorkspace } from './gitWorkspace.js';
 import {
   buildWorkspaceFontExportZip,
@@ -86,7 +86,6 @@ import {
   getArtifact,
   getArtifactDesignSystem,
   getArtifactLocks,
-  getArtifactOutline,
   getDesignSystem,
   getProjectDesignSystemPackage,
   getProjectManifest,
@@ -100,8 +99,6 @@ import {
   listWorkspaceFonts,
   moveArtifact,
   patchArtifactEditMode,
-  patchArtifactElement,
-  patchArtifactFrame,
   patchDesignSystemToken,
   readDaemonControlSecret,
   readDesignSystemFile,
@@ -948,6 +945,8 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
     }
   };
 
+  const canvasView = createCanvasViewReader(broadcast);
+
   const pruneExpiredActivities = (): void => {
     const now = Date.now();
     for (const [key, entry] of activitiesByKey.entries()) {
@@ -1454,6 +1453,22 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
         mcpHosts: getMcpHostsSummary(),
         mcpClients: getMcpClientsSnapshot(),
       });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/studio/canvas-view') {
+      if (!isMcpRequest || rawOrigin !== undefined) {
+        throw new HttpRequestError(403, 'Live inspection requires a local MCP client.');
+      }
+      const body = await readJsonBody(req, 8192);
+      const connected = Boolean(wss && [...wss.clients].some(client => client.readyState === WebSocket.OPEN));
+      sendJson(res, 200, await canvasView.read(body, connected));
+      return;
+    }
+    if (method === 'POST' && pathname.startsWith('/api/studio/canvas-view/')) {
+      if (!hasValidSessionToken) throw new HttpRequestError(403, 'Desktop session required.');
+      canvasView.reply(pathname.slice('/api/studio/canvas-view/'.length), await readJsonBody(req, 16 * 1024 * 1024));
+      sendJson(res, 200, { ok: true });
       return;
     }
 
@@ -2198,6 +2213,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
             projectId,
             artifactId,
             updatedAt: result.manifest.updatedAt,
+            ...(isMcpRequest && result.canvasEdit ? { canvasEdit: result.canvasEdit } : {}),
             ...(mutationId ? { mutationId } : {}),
           });
           broadcast({ type: 'project.updated', projectId, manifest: result.manifest });
@@ -2423,123 +2439,11 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
         }
       }
 
-      if (parts.length === 7 && parts[5] === 'frames' && parts[6] && method === 'PATCH') {
-        const frameId = decodeSegment(parts[6]);
-        const body = await readJsonBody(req);
-        const preserveStyleOverrides =
-          body.preserveStyleOverrides !== undefined
-            ? body.preserveStyleOverrides === true
-            : isMcpRequest;
-        const result = await patchArtifactFrame(
-          projectId,
-          artifactId,
-          frameId,
-          {
-            ...(body as unknown as PatchArtifactFrameInput),
-            preserveStyleOverrides,
-          },
-          homeDir,
-        );
-        broadcast({
-          type: 'artifact.updated',
-          projectId,
-          artifactId,
-          updatedAt: result.manifest.updatedAt,
-          ...(mutationId ? { mutationId } : {}),
-        });
-        broadcast({ type: 'project.updated', projectId, manifest: result.manifest });
-        if (isMcpRequest) {
-          setAgentActivity({
-            projectId,
-            artifactId,
-            frameId: result.frameId,
-            host: mcpHost,
-            phase: 'done',
-            operation: 'patch_artifact_frame',
-          });
-        }
-        sendJson(res, 200, {
-          meta: result.meta,
-          frameId: result.frameId,
-          created: result.created,
-          editModeDefaults: result.editModeDefaults,
-          tweakState: result.tweakState,
-          vendorLibs: result.vendorLibs,
-          preservedStyleOverridesCount: result.preservedStyleOverridesCount,
-          tailwindCompiled: result.tailwindCompiled,
-          tailwindCssPath: result.tailwindCssPath,
-        });
-        return;
-      }
-
-      if (parts.length === 6 && parts[5] === 'outline' && method === 'GET') {
-        const frameId = url.searchParams.get('frameId') || undefined;
-        const dcId = url.searchParams.get('dcId') || undefined;
-        const query = url.searchParams.get('query') || undefined;
-        const rawDepth = url.searchParams.get('maxDepth');
-        const maxDepth = rawDepth ? Number.parseInt(rawDepth, 10) : undefined;
-        const outline = await getArtifactOutline(
-          projectId,
-          artifactId,
-          {
-            frameId,
-            dcId,
-            query,
-            ...(Number.isInteger(maxDepth) ? { maxDepth } : {}),
-          },
-          homeDir,
-        );
-        sendJson(res, 200, outline);
-        return;
-      }
-
-      if (
-        parts.length === 9 &&
-        parts[5] === 'frames' &&
-        parts[6] &&
-        parts[7] === 'elements' &&
-        parts[8] &&
-        method === 'PATCH'
-      ) {
-        const frameId = decodeSegment(parts[6]);
-        const dcId = decodeSegment(parts[8]);
-        const body = await readJsonBody(req);
-        const result = await patchArtifactElement(
-          projectId,
-          artifactId,
-          frameId,
-          dcId,
-          body as unknown as PatchArtifactElementInput,
-          homeDir,
-        );
-        broadcast({
-          type: 'artifact.updated',
-          projectId,
-          artifactId,
-          updatedAt: result.manifest.updatedAt,
-          ...(mutationId ? { mutationId } : {}),
-        });
-        broadcast({ type: 'project.updated', projectId, manifest: result.manifest });
-        if (isMcpRequest) {
-          setAgentActivity({
-            projectId,
-            artifactId,
-            frameId: result.frameId,
-            phase: 'done',
-            operation: 'patch_artifact_element',
-          });
-        }
-        sendJson(res, 200, {
-          meta: result.meta,
-          frameId: result.frameId,
-          dcId: result.dcId,
-          mode: result.mode,
-          preservedStyleOverridesCount: result.preservedStyleOverridesCount,
-          tailwindCompiled: result.tailwindCompiled,
-          tailwindCssPath: result.tailwindCssPath,
-        });
-        return;
-      }
+      if (await tryHandleCanvasRoute({
+        projectId, artifactId, method, parts, url, homeDir, mcpHost, mutationId,
+        readBody: () => readJsonBody(req), decodeSegment, broadcast, setAgentActivity,
+        send: value => sendJson(res, 200, value),
+      })) return;
 
       if (parts.length === 6 && parts[5] === 'capture' && method === 'POST') {
         const body = await readJsonBody(req);

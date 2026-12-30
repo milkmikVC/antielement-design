@@ -35,6 +35,9 @@ import {
   type ArtifactMeta,
   type ArtifactOutlineResponse,
   type ArtifactTweakState,
+  type CanvasEdit,
+  type CanvasOutlineOptions,
+  type PatchArtifactSourceInput,
   type CaptureLivePageInput,
   type CaptureLivePageResult,
   type CaptureSnapshotInput,
@@ -54,8 +57,9 @@ import {
   type InjectFontsRequest,
   type InjectFontsResult,
   type LinkedWorkspaceEntry,
-  type LockedElementEntry,
   type PatchArtifactElementInput,
+  type PatchArtifactElementsInput,
+  type PatchArtifactElementsResult,
   type PatchArtifactFrameInput,
   type PatchEditModeInput,
   type PatchEditModeResult,
@@ -148,7 +152,9 @@ import {
   isTypedArtifactKind,
   validateArtifactRefs,
 } from './store/refsValidator.js';
+import { applyCanvasSourceChanges, canvasEdit, describeCanvas, nextCanvasRevision } from './store/canvasEditing.js';
 import { readTypedArtifactPayload } from './store/payloadStore.js';
+import { applyCanvasElementChanges } from './store/canvasElements.js';
 
 export * from './store/shared.js';
 export * from './store/refsValidator.js';
@@ -529,6 +535,12 @@ export async function getArtifact(
 ): Promise<ArtifactDetail> {
   assertSafeIdOrThrow(artifactId, 'artifactId');
   const manifest = await readManifestOrThrow(projectId, homeDir);
+  return readArtifactDetail(projectId, artifactId, manifest, homeDir);
+}
+
+async function readArtifactDetail(
+  projectId: string, artifactId: string, manifest: ProjectManifest, homeDir?: string,
+): Promise<ArtifactDetail> {
   const meta = manifest.artifacts.find((a) => a.id === artifactId);
   if (!meta) {
     throw new StoreError(404, `Artifact "${artifactId}" not found in project "${projectId}".`);
@@ -590,8 +602,12 @@ export async function upsertArtifact(
   artifactId: string,
   input: UpsertArtifactInput,
   homeDir?: string,
-  transformHtml?: (html: string, existing: ArtifactMeta | undefined, manifest: ProjectManifest) => Promise<string>,
+  transformHtml?: (
+    html: string, existing: ArtifactMeta | undefined, manifest: ProjectManifest,
+    snapshot: { html: string; locks: ArtifactLocks } | undefined,
+  ) => Promise<string>,
 ): Promise<{
+  canvasEdit?: CanvasEdit;
   meta: ArtifactMeta;
   editModeDefaults: Record<string, unknown> | null;
   tweakState: ArtifactTweakState | null;
@@ -611,6 +627,9 @@ export async function upsertArtifact(
     const existingIndex = manifest.artifacts.findIndex((a) => a.id === artifactId);
     const existing = existingIndex >= 0 ? manifest.artifacts[existingIndex] : undefined;
 
+    if (!existing && input.expectedUpdatedAt !== undefined) {
+      throw new StoreError(409, 'The canvas no longer exists. Refresh the project before editing.', 'VERSION_CONFLICT');
+    }
     if (!existing) assertArtifactIdAvailable(manifest, artifactId);
     if (existing) {
       assertHtmlArtifactKind(existing.kind, artifactId, 'upsertArtifact');
@@ -623,41 +642,35 @@ export async function upsertArtifact(
 
     if (existing) assertArtifactWritable(manifest, existing, input.expectedUpdatedAt);
 
-    // Resolve icon slots against one project revision before checking frame/element locks.
-    let finalHtml = transformHtml ? await transformHtml(input.html, existing, manifest) : input.html;
+    const edit = existing ? canvasEdit(existing.updatedAt, input) : undefined;
+    const snapshot = existing ? {
+      html: await fs.readFile(getArtifactHtmlPath(projectId, artifactId, homeDir), 'utf8').catch(() => ''),
+      locks: await readArtifactLocks(projectId, artifactId, homeDir),
+    } : undefined;
+    // Resolve source edits and icons against the exact revision checked by the lock guard.
+    let finalHtml = transformHtml ? await transformHtml(input.html, existing, manifest, snapshot) : input.html;
     let preservedStyleOverridesCount = 0;
-    let existingLockedFrameIds: string[] = [];
-    let existingLockedElements: LockedElementEntry[] = [];
-    let existingHtmlOnDisk: string | undefined;
-
-    if (existing) {
-      const locks = await readArtifactLocks(projectId, artifactId, homeDir);
-      existingLockedFrameIds = locks.frames;
-      existingLockedElements = locks.elements;
-      const shouldPreserveOverrides = input.preserveStyleOverrides === true;
-      const htmlPath = getArtifactHtmlPath(projectId, artifactId, homeDir);
-      const oldHtml = await fs.readFile(htmlPath, 'utf8').catch(() => '');
-      if (oldHtml) {
-        existingHtmlOnDisk = oldHtml;
-        if (shouldPreserveOverrides) {
-          const merged = preserveStyleOverridesInHtml(oldHtml, finalHtml);
-          finalHtml = merged.html;
-          preservedStyleOverridesCount = merged.preservedCount;
+    const existingHtmlOnDisk = snapshot?.html;
+    if (snapshot?.html) {
+      const { html: oldHtml, locks } = snapshot;
+      if (input.preserveStyleOverrides === true) {
+        const merged = preserveStyleOverridesInHtml(oldHtml, finalHtml);
+        finalHtml = merged.html;
+        preservedStyleOverridesCount = merged.preservedCount;
+      }
+      if (locks.frames.length > 0 || locks.elements.length > 0) {
+        const check = assertLocksPreserved(oldHtml, finalHtml, locks);
+        if (!check.ok) {
+          throw new StoreError(
+            423,
+            `Cannot update artifact "${artifactId}": ${check.violations.join('; ')}. Ask the user to unlock in vibit or use patch_artifact_frame on an unlocked frame.`,
+          );
         }
-        if (locks.frames.length > 0 || locks.elements.length > 0) {
-          const check = assertLocksPreserved(oldHtml, finalHtml, locks);
-          if (!check.ok) {
-            throw new StoreError(
-              423,
-              `Cannot update artifact "${artifactId}": ${check.violations.join('; ')}. Ask the user to unlock in vibit or use patch_artifact_frame on an unlocked frame.`,
-            );
-          }
-          finalHtml = preserveFrozenTailwindStylesInHtml(oldHtml, finalHtml, locks);
-        }
+        finalHtml = preserveFrozenTailwindStylesInHtml(oldHtml, finalHtml, locks);
       }
     }
 
-    const now = new Date().toISOString();
+    const now = nextCanvasRevision(existing?.updatedAt);
     const nextDesignSystemVersion =
       input.designSystemVersion !== undefined
         ? input.designSystemVersion
@@ -726,8 +739,8 @@ export async function upsertArtifact(
       compileTailwind: input.compileTailwind,
       isPathAllowed,
       trustRules,
-      excludeFrameIds: existingLockedFrameIds,
-      lockedElements: existingLockedElements,
+      excludeFrameIds: snapshot?.locks.frames ?? [],
+      lockedElements: snapshot?.locks.elements ?? [],
     });
     const reconciledTweaks = await reconcileArtifactTweaksOnHtmlWrite({
       projectId,
@@ -774,6 +787,9 @@ export async function upsertArtifact(
 
     return {
       meta,
+      // Canvas history can only undo HTML. Do not group writes that also changed metadata.
+      ...(edit && JSON.stringify({ ...existing, updatedAt: now }) === JSON.stringify(meta)
+        ? { canvasEdit: edit } : {}),
       editModeDefaults: reconciledTweaks.editModeDefaults,
       tweakState: reconciledTweaks.tweakState,
       vendorLibs,
@@ -956,6 +972,7 @@ export async function patchArtifactFrame(
   homeDir?: string,
 ): Promise<{
   meta: ArtifactMeta;
+  canvasEdit: CanvasEdit;
   frameId: string;
   created: boolean;
   editModeDefaults: Record<string, unknown> | null;
@@ -982,14 +999,9 @@ export async function patchArtifactFrame(
       throw new StoreError(404, `Artifact "${artifactId}" not found in project "${projectId}".`);
     }
     const meta = manifest.artifacts[index]!;
-    assertArtifactNotArchived(meta, 'edit frames');
     assertHtmlArtifactKind(meta.kind, artifactId, 'patchArtifactFrame');
-    if (isDesignSystemArtifactLocked(manifest, meta)) {
-      throw new StoreError(
-        423,
-        `Artifact "${artifactId}" is locked by the user. Ask the user to unlock it in vibit before editing.`,
-      );
-    }
+    assertArtifactWritable(manifest, meta, input.expectedUpdatedAt);
+    const edit = canvasEdit(meta.updatedAt, input);
 
     const locks = await readArtifactLocks(projectId, artifactId, homeDir);
     if (locks.frames.includes(cleanFrameId)) {
@@ -1058,7 +1070,7 @@ export async function patchArtifactFrame(
       excludeFrameIds: locks.frames,
       lockedElements: locks.elements,
     });
-    const now = new Date().toISOString();
+    const now = nextCanvasRevision(meta.updatedAt);
     const syncedTweaks = await syncArtifactTweaksOnFramePatch({
       projectId,
       artifactId,
@@ -1080,6 +1092,7 @@ export async function patchArtifactFrame(
 
     return {
       meta,
+      canvasEdit: edit,
       frameId: cleanFrameId,
       created: patched.created,
       editModeDefaults: syncedTweaks.editModeDefaults,
@@ -1096,30 +1109,18 @@ export async function patchArtifactFrame(
 export async function getArtifactOutline(
   projectId: string,
   artifactId: string,
-  options: { frameId?: string; dcId?: string; query?: string; maxDepth?: number } = {},
+  options: CanvasOutlineOptions = {},
   homeDir?: string,
 ): Promise<ArtifactOutlineResponse> {
   assertSafeIdOrThrow(artifactId, 'artifactId');
-  const manifest = await readManifestOrThrow(projectId, homeDir);
-  const meta = manifest.artifacts.find((a) => a.id === artifactId);
-  if (!meta) {
-    throw new StoreError(404, `Artifact "${artifactId}" not found in project "${projectId}".`);
-  }
-  assertArtifactNotArchived(meta, 'inspect outline');
+  // The revision, locks, comments and source must describe a single project state.
+  const { manifest, detail } = await withProjectLock(projectId, homeDir, async () => {
+    const manifest = await readManifestOrThrow(projectId, homeDir);
+    const detail = await readArtifactDetail(projectId, artifactId, manifest, homeDir);
+    return { manifest, detail };
+  });
+  const { meta, html, locks } = detail;
   assertHtmlArtifactKind(meta.kind, artifactId, 'getArtifactOutline');
-
-  const htmlPath = getArtifactHtmlPath(projectId, artifactId, homeDir);
-  let html: string;
-  try {
-    html = await fs.readFile(htmlPath, 'utf8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      throw new StoreError(404, `Artifact HTML file for "${artifactId}" is missing.`);
-    }
-    throw error;
-  }
-
-  const locks = await readArtifactLocks(projectId, artifactId, homeDir);
   const inspected = inspectArtifactHtmlOutline(html, locks, options);
   const effectiveWorkspaceDirs = await resolveEffectiveWorkspaceDirs(manifest);
   const trustedWorkspaceDirs = await filterTrustedWorkspaceDirs(effectiveWorkspaceDirs, homeDir);
@@ -1135,17 +1136,58 @@ export async function getArtifactOutline(
         ).discovered
       : null;
 
-  return {
+  return describeCanvas({
     projectId,
     artifactId,
     title: meta.title,
-    locked: Boolean(meta.locked),
+    locked: isDesignSystemArtifactLocked(manifest, meta),
     tailwindCompiled: inspected.tailwindCompiled,
     tailwindCssPath: discoveredTw?.cssEntryPath ?? manifest.tailwindCssPath ?? null,
     totalHtmlBytes: inspected.totalHtmlBytes,
     frames: inspected.frames,
     ...(inspected.element ? { element: inspected.element } : {}),
-  };
+  }, detail, options);
+}
+
+export async function patchArtifactSource(
+  projectId: string,
+  artifactId: string,
+  input: PatchArtifactSourceInput,
+  homeDir?: string,
+) {
+  if (typeof input.expectedUpdatedAt !== 'string' || !input.expectedUpdatedAt.trim()) {
+    throw new StoreError(400, 'Source edits require expectedUpdatedAt from the latest outline.');
+  }
+  const result = await upsertArtifact(projectId, artifactId, {
+    html: '', expectedUpdatedAt: input.expectedUpdatedAt, editGroupId: input.editGroupId,
+    preserveStyleOverrides: true,
+  }, homeDir, async (_html, _existing, _manifest, snapshot) => {
+    if (!snapshot?.html) throw new StoreError(404, 'Canvas source not found.');
+    return applyCanvasSourceChanges(snapshot.html, snapshot.locks, input.changes);
+  });
+  return { ...result, changedCount: input.changes.length };
+}
+
+export async function patchArtifactElements(
+  projectId: string,
+  artifactId: string,
+  input: PatchArtifactElementsInput,
+  homeDir?: string,
+): Promise<PatchArtifactElementsResult & { manifest: ProjectManifest; canvasEdit?: CanvasEdit }> {
+  if (typeof input.expectedUpdatedAt !== 'string' || !input.expectedUpdatedAt.trim()) {
+    throw new StoreError(400, 'Element edits require expectedUpdatedAt from the latest outline.');
+  }
+  const duplicates: PatchArtifactElementsResult['duplicates'] = [];
+  const { meta, manifest, canvasEdit } = await upsertArtifact(projectId, artifactId, {
+    html: '', expectedUpdatedAt: input.expectedUpdatedAt, editGroupId: input.editGroupId,
+    preserveStyleOverrides: true,
+  }, homeDir, async (_html, _existing, _manifest, snapshot) => {
+    if (!snapshot?.html) throw new StoreError(404, 'Canvas source not found.');
+    const patched = applyCanvasElementChanges(snapshot.html, snapshot.locks, input);
+    duplicates.push(...patched.duplicates);
+    return patched.html;
+  });
+  return { meta, manifest, canvasEdit, frameId: input.frameId, changedCount: input.changes.length, duplicates };
 }
 
 export async function patchArtifactElement(
@@ -1157,6 +1199,7 @@ export async function patchArtifactElement(
   homeDir?: string,
 ): Promise<{
   meta: ArtifactMeta;
+  canvasEdit: CanvasEdit;
   frameId: string;
   dcId: string;
   mode: ElementPatchMode;
@@ -1182,16 +1225,9 @@ export async function patchArtifactElement(
       throw new StoreError(404, `Artifact "${artifactId}" not found in project "${projectId}".`);
     }
     const meta = manifest.artifacts[index]!;
-    assertArtifactNotArchived(meta, 'edit element');
     assertHtmlArtifactKind(meta.kind, artifactId, 'patchArtifactElement');
-    if (isDesignSystemArtifactLocked(manifest, meta)) {
-      throw new StoreError(
-        423,
-        meta.kind === 'design-system' && manifest.designSystemLocked
-          ? `Design System "${artifactId}" is locked at the project level. Ask the user to unlock it in vibit before editing.`
-          : `Artifact "${artifactId}" is locked by the user. Ask the user to unlock it in vibit before editing.`,
-      );
-    }
+    assertArtifactWritable(manifest, meta, input.expectedUpdatedAt);
+    const edit = canvasEdit(meta.updatedAt, input);
 
     const locks = await readArtifactLocks(projectId, artifactId, homeDir);
     if (locks.frames.includes(cleanFrameId)) {
@@ -1272,13 +1308,14 @@ export async function patchArtifactElement(
 
     await writeFileAtomic(htmlPath, finalHtml);
     await syncArtifactVendorFiles(projectId, artifactId, finalHtml, homeDir);
-    const now = new Date().toISOString();
+    const now = nextCanvasRevision(meta.updatedAt);
     meta.updatedAt = now;
     manifest.updatedAt = now;
     await writeManifest(manifest, homeDir);
 
     return {
       meta,
+      canvasEdit: edit,
       frameId: cleanFrameId,
       dcId: cleanDcId,
       mode: patched.mode,
@@ -1711,12 +1748,7 @@ export async function patchArtifactEditMode(
       throw error;
     }
 
-    const nowMs = Date.now();
-    const prevMs = Date.parse(meta.updatedAt);
-    const now =
-      Number.isFinite(prevMs) && nowMs <= prevMs
-        ? new Date(prevMs + 1).toISOString()
-        : new Date(nowMs).toISOString();
+    const now = nextCanvasRevision(meta.updatedAt);
     let applied: Awaited<ReturnType<typeof applyArtifactEditModePatch>>;
     try {
       applied = await applyArtifactEditModePatch({

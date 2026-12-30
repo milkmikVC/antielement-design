@@ -17,6 +17,11 @@ import {
   type ArtifactOutlineResponse,
   type ArtifactRef,
   type ArtifactTweakState,
+  type CanvasOutlineOptions,
+  type CanvasViewRequest,
+  type CanvasViewResult,
+  type PatchArtifactElementsInput,
+  type PatchArtifactElementsResult,
   type CaptureLivePageInput,
   type CaptureLivePageResult,
   type CommentItem,
@@ -37,6 +42,8 @@ import {
   type OpenArtifactResult,
   type PatchArtifactElementInput,
   type PatchArtifactFrameInput,
+  type PatchArtifactSourceInput,
+  type PatchArtifactSourceResult,
   type PatchEditModeInput,
   type PrepareFontGridRequest,
   type PrepareFontGridResult,
@@ -734,16 +741,56 @@ export function createDaemonProxy(homeDirOrOptions?: string | DaemonProxyOptions
     async getArtifactOutline(
       projectId: string,
       artifactId: string,
-      opts?: { frameId?: string; dcId?: string; query?: string; maxDepth?: number },
+      opts?: CanvasOutlineOptions,
     ): Promise<ArtifactOutlineResponse> {
       const params = new URLSearchParams();
       if (opts?.frameId) params.set('frameId', opts.frameId);
       if (opts?.dcId) params.set('dcId', opts.dcId);
       if (opts?.query) params.set('query', opts.query);
       if (opts?.maxDepth !== undefined) params.set('maxDepth', String(opts.maxDepth));
+      if (opts?.compact) params.set('compact', '1');
+      if (opts?.sourceQuery) params.set('sourceQuery', opts.sourceQuery);
+      for (const field of ['sourceOffset', 'sourceLimit', 'startLine', 'endLine', 'contextLines',
+        'regex', 'caseSensitive', 'maxResults', 'owner'] as const) {
+        if (opts?.[field] !== undefined) params.set(field, String(opts[field]));
+      }
+      for (const kind of opts?.include ?? []) params.append('include', kind);
       const qs = params.toString() ? `?${params.toString()}` : '';
       const { data } = await requestJson<ArtifactOutlineResponse>(
         `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/outline${qs}`,
+      );
+      return data;
+    },
+
+    async inspectCanvasView(request: CanvasViewRequest): Promise<CanvasViewResult> {
+      const { data } = await requestJson<CanvasViewResult>(
+        '/api/studio/canvas-view', { method: 'POST', body: JSON.stringify(request) }, 10000,
+      );
+      return data;
+    },
+
+    async patchArtifactElements(
+      projectId: string,
+      artifactId: string,
+      input: PatchArtifactElementsInput,
+    ): Promise<PatchArtifactElementsResult> {
+      const { data } = await requestJson<PatchArtifactElementsResult>(
+        `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/elements`,
+        { method: 'PATCH', body: JSON.stringify(input) },
+        20000,
+      );
+      return data;
+    },
+
+    async patchArtifactSource(
+      projectId: string,
+      artifactId: string,
+      input: PatchArtifactSourceInput,
+    ): Promise<PatchArtifactSourceResult> {
+      const { data } = await requestJson<PatchArtifactSourceResult>(
+        `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/source`,
+        { method: 'PATCH', body: JSON.stringify(input) },
+        20000,
       );
       return data;
     },

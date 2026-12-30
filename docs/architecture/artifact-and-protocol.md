@@ -2,7 +2,7 @@
 
 > Status: Current
 > Last reviewed: 2026-12-30
-> Applies to: Polymorphic 7-kind Artifact file layout, Explicit Opt-In Design System & O(1) tiered acyclic refs[], 3-layer tweaks.json + EDITMODE/postMessage protocol, 4 motion contexts & decoupled _vendor/ae-canvas.js + two-tier offline motion vendor libraries, workspaceMotionProfile probe, polymorphic comment & lock schemas, symmetric 256 MiB archive & atomic lifecycle contracts, live page capture & surgical Tailwind patching, foundation forge engines, multi-host Daemon governance (Protocol v6), and 10 multi-host MCP/Skill contracts.
+> Applies to: Polymorphic 7-kind Artifact file layout, Explicit Opt-In Design System & O(1) tiered acyclic refs[], 3-layer tweaks.json + EDITMODE/postMessage protocol, 4 motion contexts & decoupled _vendor/ae-canvas.js + two-tier offline motion vendor libraries, workspaceMotionProfile probe, polymorphic comment & lock schemas, symmetric 256 MiB archive & atomic lifecycle contracts, live page capture & surgical Tailwind patching, foundation forge engines, multi-host Daemon governance (Protocol v6), and 11 multi-host MCP/Skill contracts.
 
 > [!NOTE]
 > [ADR-0007](../adr/0007-polymorphic-artifacts-and-opt-in-references.md) 定义基础资产与设计画布。[ADR-0008](../adr/0008-native-hyperframes-motion-workbench.md) 在 Protocol v6 加入视频工作台，并将默认目录由 `~/.antielement-design` 迁至 `~/.vibit`。旧目录兼容、视频工程格式和预览权限详见[视频协议](motion-artifact-and-hyperframes.md)。实现与验证状态见[实现状态](../planning/implementation-status.md)。
@@ -155,7 +155,7 @@
 ## 3. 多态 Artifact 打点批注与锁定规范
 
 - **HTML 单层画布页面标注（`[data-ae-frame]`）**：每个 `kind: "design"` Artifact 内的页面或方案使用 `<section data-ae-frame="<id>" data-title="..." data-note="..." data-width="1440" data-height="900">` 包裹（单页如未显式包裹，单层画布运行时自动包装为 `main` Frame），确保标准 `1440×900`（桌面）或 `390×844`（移动）名义视口比例、清晰文字标注与完整交互预览。
-- **同主题同 Artifact 演进与历史画布保护**：针对当前对话内同一设计主题的后续修改、方案衍生变体（如 Option C → C1/C2/C3）、处理批注（`/design-comments`）或用户当前在桌面端打开的同主题产物标签页，直接复用同一 `artifactId`——先调用 `get_artifact` 读取最新源码/载荷、保留 `meta.refs`、`/*EDITMODE-BEGIN*/` 默认值与 `<style data-ae-overrides="1">` 手动样式覆盖；当开启新对话新页面、创建独立 `design-system` / `palette` / `font` / `icon` / `logo` 产物或面对历史大画布/外部导入画布时创建新 `artifactId`（归属不明确时仅做一次简洁确认，绝不静默篡改未打开的历史画布）。
+- **同主题同 Artifact 演进与历史画布保护**：针对当前对话内同一设计主题的后续修改、方案衍生变体（如 Option C → C1/C2/C3）、处理批注（`/design-comments`）或用户当前在桌面端打开的同主题产物标签页，直接复用同一 `artifactId`。HTML 画布先用 `inspect_artifact_outline` 定位，按需读取源码，其他产物走对应载荷工具。保留 `meta.refs`、`/*EDITMODE-BEGIN*/` 默认值与 `<style data-ae-overrides="1">` 手动样式覆盖；当开启新对话新页面、创建独立 `design-system` / `palette` / `font` / `icon` / `logo` 产物或面对历史大画布/外部导入画布时创建新 `artifactId`（归属不明确时仅做一次简洁确认，绝不静默篡改未打开的历史画布）。
 - **响应式 HTML + 名义画板视口 + Full Window（`Fill` / `Fit`）架构**：
   - **产物源码层**：画板内部采用流式响应式网页布局（`width: 100%` / Flex / Grid），不写死外层固定像素盒子。
   - **画布模式（Canvas）**：外层画板容器按 `data-width` / `data-height` 锁定名义视口尺寸并注入 `container-type: inline-size`；点击 `▶ Play` 后解锁内部点击并为单页原生画板锁定视口高度与 `overflow-y: auto` 滚动宿主（`data-ae-scroll-host="1"`），详见 [画布滚动与播放模式规范](../contributing/canvas-scroll-and-play-mode.md)。
@@ -198,7 +198,7 @@
 - **UI 资源**：`ui://antielement/studio-pane.html`（MIME `text/html;profile=mcp-app`，支持 7 类 `ArtifactKind` 本地化类型徽章、关联引用计数、锁定徽章及多态批注回传）
 - **模型可见工具**：
   - **健康与项目**：`get_daemon_status`、`list_projects`、`create_project`、`update_project`、`get_project_state`（含只读扫描关联仓 `package.json` 的 `workspaceMotionProfile` 动效依赖探针）、`get_active_artifact`
-  - **多态 Artifact 读写、分层引用与原子生命周期**：`get_artifact`（返回 `meta.kind`、`meta.refs`、`meta.summary`、设计画布的 `html`/`editModeDefaults`/三层 `tweakState`/纯元数据 `vendorLibs`/`styleOverrides`、基础资产的结构化 `payload` 或视频工程的入口 HTML，以及对应的 `locks`；**严禁且主动拦截任何 vendor 库脚本正文泄露**）、`upsert_artifact`（仅限 `design` | `design-system`，支持 `preserveEditModeTweaks` 默认 `true` 与可选 `explicitDesignDefaults`）、`upsert_typed_artifact`（读写 `palette` | `font` | `icon` | `logo` 的 `<kind>-artifact.json`、`summary` 与 `refs`）、`update_artifact_refs`（O(1) Tier DAG 校验与绑定更新）、`duplicate_artifact`（整目录/压缩包原子克隆并保留出向 `refs`、`tweaks.json` 与 `_vendor/`）、`move_artifact`（双项目排序锁原子迁移，带引用时 `409` 拦截）、`patch_artifact_frame`、`patch_artifact_element`、`patch_artifact_editmode`（支持 `op: 'set' | 'reset' | 'reset-all'`、`edits` 与 `keys`，向后兼容仅传 `edits`）、`delete_artifact`（全量活跃+归档反向引用保护）、`open_artifact`（聚焦已打开标签或新开多态工作台标签，不重置当前活跃视口）、`set_canvas_activity`
+  - **多态 Artifact 读写、分层引用与原子生命周期**：`get_artifact`（返回 `meta.kind`、`meta.refs`、`meta.summary`、设计画布的 `html`/`editModeDefaults`/三层 `tweakState`/纯元数据 `vendorLibs`/`styleOverrides`、基础资产的结构化 `payload` 或视频工程的入口 HTML，以及对应的 `locks`；**严禁且主动拦截任何 vendor 库脚本正文泄露**）、`upsert_artifact`（仅限 `design` | `design-system`，支持 `preserveEditModeTweaks` 默认 `true` 与可选 `explicitDesignDefaults`）、`upsert_typed_artifact`（读写 `palette` | `font` | `icon` | `logo` 的 `<kind>-artifact.json`、`summary` 与 `refs`）、`update_artifact_refs`（O(1) Tier DAG 校验与绑定更新）、`duplicate_artifact`（整目录/压缩包原子克隆并保留出向 `refs`、`tweaks.json` 与 `_vendor/`）、`move_artifact`（双项目排序锁原子迁移，带引用时 `409` 拦截）、`patch_artifact_source`、`update_canvas_elements`、`patch_artifact_frame`、`patch_artifact_element`、`patch_artifact_editmode`（支持 `op: 'set' | 'reset' | 'reset-all'`、`edits` 与 `keys`，向后兼容仅传 `edits`）、`delete_artifact`（全量活跃+归档反向引用保护）、`open_artifact`（聚焦已打开标签或新开多态工作台标签，不重置当前活跃视口）、`set_canvas_activity`
   - **视频工程**先用 `get_motion_artifact` 读取时间轴和当前版本，更新已有作品时带上 `expectedRevision`。按[视频协议](motion-artifact-and-hyperframes.md)使用 `get_motion_artifact`、`upsert_motion_artifact`、`patch_motion_composition`、`inspect_motion_artifact`、`manage_motion_media`、`render_motion_artifact` 和 `motion_doctor`。
   - **按需设计系统（Opt-In）**：`get_design_system`、`upsert_design_system`、`get_design_system_package`、`get_design_system_file`、`upsert_design_system_package`
   - **基础资产工坊（色板 / 字体 / 图标 / 标志）与关联资产解析**：
@@ -206,7 +206,7 @@
     - 字体系统与 `font` 工坊：`list_fonts`、`inject_fonts`、`remove_font`、`prepare_font_grid`、`compile_font_from_grid`、`font_artifact_op`（`prepare` / `compile` / `import-file` / `update-specimen` / `export` / `get`）
     - 图标集与 `icon` 工坊：`list_project_icons`、`prepare_icon_grid`、`compile_icon_grid`、`select_project_icons`、`apply_artifact_icons`、`export_project_icons`、`icon_artifact_op`（`prepare` / `compile` / `select` / `import-svgs` / `import-legacy` / `sync-canvas` / `export` / `list`）
     - 色板 `palette` 与标志 `logo` 工坊：`palette_artifact_op`（`generate-ramp` / `import-tokens` / `contrast` / `export` / `get`）、`logo_artifact_op`（`prepare` / `compile` / `select` / `import-svg` / `sync-canvas` / `export-brand-kit` / `get`）
-  - **现有 UI 1:1 捕获与手术式局部改造**：`capture_live_page`、`inspect_artifact_outline`、`patch_artifact_element`
+  - **现有 UI 1:1 捕获与手术式局部改造**：`capture_live_page`、`inspect_artifact_outline`、`inspect_canvas_view`、`patch_artifact_element`
   - **导入、批注与侧栏联动**：`import_claude_bundle`、`list_comments`、`resolve_comment`、`open_studio_pane`
 - **App 专用工具（2 个，`_meta.ui.visibility: ["app"]`）**：`app_get_studio_state`、`app_update_comment_status`
 
@@ -223,6 +223,25 @@
 5. **关联资产解析器（`linkedAssetsResolver`）**：按 `Direct Ref > Transitive DS Ref > Built-in` 顺序为目标画布实时合成 `<style id="ae-linked-palettes">` 与 `@font-face`（离线导出时转为内联 CSS 与 Base64 Data-URI 字体），并比对 `currentRevision` 与 `lastSyncedRevision` 输出 `outdatedRefs` 供桌面端顶栏提示一键同步上游图标/标志更新。
 
 ---
+
+### 4.4 HTML 画布按需编辑与预览
+
+[ADR 0009](../adr/0009-incremental-html-canvas.md)定义长期边界。以下是同版 MCP、Daemon 与桌面端的约定。普通 HTML 设计可按区域更新，设计系统预览仍整页加载。其他类型沿用各自入口。
+
+- `inspect_artifact_outline` 默认传 `compact=true`，无结构搜索时默认一层。结构按 `frameId`、`dcId` 或 `query` 筛选。返回 `updatedAt`、锁、引用、未解决批注、手调和参数摘要。节点上限 80，元素只返回最多 4000 个字符的 `outerHtml`，省略 `innerHtml`。检查 `outlineTruncated`、`element.truncated` 和 `sourceTruncated`，不得将截断的值整段写回。原有 HTTP 大纲默认保持完整，MCP 可显式用 `compact=false`。完整设计仍可通过 `get_artifact` 取得。
+- **搜索保存的源码**。`sourceQuery` 默认区分大小写、按字面量搜索 HTML、CSS、模板与脚本，不受结构查询的 `frameId` 限制。可用 `caseSensitive=false` 或 `regex=true`（不包含斜杠，独立线程限时 750 ms）。查询串最多 512 个字符。返回 `sourceMatches`，每条含匹配的行列号、偏移量和片段，默认前后各取最多 180 个字符，也可指定 `contextLines` 为 0 至 8。超长行受单条片段和总字符数限制。
+- **按行或偏移读取**。`startLine`、`endLine` 包含首尾，支持与搜索和组件范围组合。行和列从 1 开始，CRLF 计一次换行，`offset` 从 0 开始，`endOffset` 不含末位，列、偏移和长度均按原文 UTF-16 单位计算。范围读取返回 `sourceSlice` 和总行数 `totalLines`。单纯按偏移读取默认 4000 个字符，按行、搜索或按组件默认 12000，`sourceLimit` 最多 12000。匹配和组件的 `maxResults` 默认 8，最多 32。若有 `nextOffset`，原样保留筛选条件并用该值作为下次的 `sourceOffset`。精简元素和源码片段中内嵌 base64 资源被省略，不能写回占位符。仅省略资源或裁短上下文也可能标记 `sourceTruncated`，此时未必有下一页。
+- **组件源码**。用 `owner` 查找原生 `template[data-dc-id]` 和同名 `style[data-ae-owner]`、`script[data-ae-owner]`，可用 `include` 数组选择 `template`、`style`、`script`。默认返回 `sourceBlocks`，加 `sourceQuery` 则在相应块内搜索。需要保留交互时，可用一次大纲调用同时传 `frameId`、`dcId`、同名 `owner` 和 `include: ["script"]`。精简结果中的元素标记和相关脚本同时提供给只读取文本的宿主。老稿无标记时用文本搜索定位实际生成处。
+- **查看当前画板**。`inspect_canvas_view` 需要可见的桌面设计画布和匹配的 `projectId`、`artifactId`、`frameId`，可传 `expectedUpdatedAt`。按 `dcId` 定位，或用 `textQuery` 忽略大小写查找唯一的可见直接文本或输入框提示语。无自身 ID 时可能返回 `ancestorDcId` 作为线索。返回节点、相对画板的尺寸位置、关键计算样式和子节点，`maxDepth` 默认 1、范围 0 至 3，总计最多 32 个节点。结构化文本不读取表单值或可编辑区输入。运行后出现的节点可能没有对应的静态源码，修改生成代码后应重新打开核对。
+- **按需截图**。显式传 `screenshot=true` 才会随节点结果附带 PNG。默认取画板可见部分，也可在 `dcId`、`textQuery`、`rect` 中选一项。`rect` 使用缩放前的画板 CSS 像素，返回 `capture.rect`、实际像素宽高和 `clipped`。截图可能包含区域内的输入内容，只取必要区域，目标和视图未变时复用结果。目标完全在视口外、桌面控件覆盖、切换画布或截图期间位置改变时拒绝。嵌入子文档不支持实时检查。
+- **保存后核对**。`update_canvas_elements`、`patch_artifact_element` 和 `patch_artifact_source` 接受可选的 `verify`。指定 `dcId` 或 `textQuery` 中的一项，可附带 `maxDepth`、`screenshot`。前两者沿用写入画板，源码替换还须在 `verify` 内提供 `frameId`。例如批量修改后检查父组件可加 `"verify":{"dcId":"card","screenshot":true}`。省略时不发起额外读取。写入前校验参数，保存失败不查画面。
+- **核对结果**。MCP 在写入成功后复用当前画板查询，版本固定为本次保存的 `meta.updatedAt`。一次模型调用包含一次写入和一次本地读取。桌面端在预览落后时最多等约 1 秒，截图还需等画面绘制。检查仍限当前目标，画面变化时拒绝旧结果。保留原写入响应并附带 `verification`，状态 `observed` 表示已读到该版本的节点，可检查 `node.visible`、子节点、计算样式及可选 `capture.clipped`。PNG 单独返回一次。调用方仍须核对内容，点击等行为要另测。状态 `unavailable` 附带 `reason`，表示已保存但未取得画面，只能按需重查，不能因此重复写入。
+- **批量修改**。`update_canvas_elements` 需要 `frameId` 和 `expectedUpdatedAt`。同一画板 1 至 32 项 `changes` 各自含 `dcId`，可指定纯文本叶节点的 `text`、内联样式 `style`（如 `{"font-size":"26px"}`）或 `duplicateAs`。全部按同一份源码和锁、手调检查，任一失败整批不写。成功一次保存，支持 `editGroupId`。
+- **复制**。`duplicateAs` 指定新标识，副本紧随原件。同行的文字与样式只改副本。返回 `duplicates` 中的组件及 HTML ID 对照，更新内部标签、ARIA、锚点和 `url(#…)` 等引用。不会改写外部 CSS 或脚本中写死的选择器。优先用事件委托并核对原件与副本交互。包含内嵌代码、事件属性、模板、表单、受管理组件或会破坏手调的复制请求会被拒绝。
+- `patch_artifact_source` 必须提供 `expectedUpdatedAt` 和 1 至 32 项 `changes: [{before, after}]`。所有原文须在同一个版本中唯一匹配、互不重叠。任一不符或版本过期，整批返回 409。不能绕过锁、手调和 EDITMODE。存在任意画板或元素锁时，改变脚本或样式块会返回 423。结构性修改用 `patch_artifact_element`、`patch_artifact_frame`，参数用 `patch_artifact_editmode`。
+- `upsert_artifact`、画板和元素工具兼容可选 `expectedUpdatedAt`。更新已有内容时从大纲获取版本，后续串联每次保存返回的 `meta.updatedAt`。连续的整页、画板、元素或源码写入可传同一 `editGroupId`（1 至 128 个字符）。新建先保存有内容的区域并调用一次 `open_artifact`，继续按区域提交。每步保持可运行，控件和对应行为一起生效。
+- `artifact.updated` 可带 `canvasEdit: {baseUpdatedAt, editGroupId?}`。桌面端取回已保存的完整版本，只为版本连续的 HTML 变更保留增量预览和分组撤销。组内只保留首次更新前的撤销点，切换任务、手调或版本断开会结束合并。首次创建产物不属于 HTML 撤销历史。
+- 桌面端比较前后源码，针对普通文字、属性、子树和已有样式发送 `__studio_patch_canvas`。沙箱核对目标和旧值，经 MessageChannel 确认。更新等待确认时只保留最新版本。代码、模板、画板结构变化，或目标不符、超时、缺少可靠版本时，重新加载保存的 HTML。重载会重置运行态。
 
 ## 5. Local Daemon HTTP + WebSocket API（Protocol v6）
 
@@ -254,5 +273,6 @@ Daemon 默认绑定 `127.0.0.1:47821`（冲突顺延 `47822..47841`，兜底 OS 
 - **五维 Lock 治理（Design System / Artifact / Frame / Element / Item）**：
   - `GET|PUT /api/projects/:projectId/artifacts/:artifactId/locks`（读写 `frames[]`、`elements[]`、`items[]`；外部 `*-mcp` 客户端修改锁状态一律返回 `403`；锁定目标在全部写/同步/删除接口均触发 `423 Locked` 硬拦截）
 - **现有 UI 捕获、大纲检索、元素级局部修改与批注队列**：
-  - `GET|PUT /api/studio/trusted-workspaces`、`POST .../artifacts/:artifactId/capture`、`POST .../capture-snapshot`、`GET /capture-client.js`、`GET /capture-picker.js`、`GET .../outline`、`PATCH .../frames/:frameId/elements/:dcId`
+  - `GET|PUT /api/studio/trusted-workspaces`、`POST .../artifacts/:artifactId/capture`、`POST .../capture-snapshot`、`GET /capture-client.js`、`GET /capture-picker.js`、`GET .../outline`、`PATCH .../source`、`PATCH .../elements`、`PATCH .../frames/:frameId/elements/:dcId`
+  - `POST /api/studio/canvas-view` 供本机 MCP 请求当前画板。Daemon 经 `studio.readCanvasView` 通知桌面端，由有效桌面会话通过 `POST /api/studio/canvas-view/:requestId` 应答。结果和图像仅返回原请求方，不随 WebSocket 广播。
   - `GET|POST /api/projects/:projectId/artifacts/:artifactId/comments`、`PATCH|DELETE .../comments/:commentId`

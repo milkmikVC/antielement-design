@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ProjectManifest } from '@antielement/shared';
+import type { ArtifactUpdate } from '../lib/artifactHistory';
 import {
   normalizeArtifactKind,
   type PolymorphicArtifactDetail,
@@ -108,7 +109,7 @@ export function useTabManager() {
   }, [activeKey, patchSession]);
 
   const applyBackgroundUpdate = useCallback(
-    (projectId: string, artifactId: string, remoteDetail: PolymorphicArtifactDetail) => {
+    (projectId: string, artifactId: string, remoteDetail: PolymorphicArtifactDetail, update?: ArtifactUpdate) => {
       const key = makeTabKey(projectId, artifactId);
       setTabState((prev) => {
         if (!prev.tabs.some((tab) => tab.key === key)) {
@@ -119,7 +120,9 @@ export function useTabManager() {
           projectId,
           artifactId,
           remoteDetail,
+          update,
         );
+        if (nextSession === prev.sessions[key]) return prev;
         const next: TabManagerState = {
           tabs: prev.tabs.map((tab) =>
             tab.key === key

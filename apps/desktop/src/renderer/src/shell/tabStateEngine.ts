@@ -7,8 +7,10 @@ import type {
 } from '../components/ArtifactViewport';
 import {
   createEmptyHistory,
+  historyAfterCanvasUpdate,
   rebaseHistoryAfterExternalUpdate,
   type ArtifactHistoryState,
+  type ArtifactUpdate,
 } from '../lib/artifactHistory';
 import {
   mergePendingStyleOps,
@@ -48,6 +50,7 @@ export interface TabSessionState {
   workingHtml: string | null;
   lastSyncedUpdatedAt: string | null;
   lastSyncedHtml: string | null;
+  incrementalUpdatedAt?: string;
   history: ArtifactHistoryState;
   pendingStyleOps: PendingStyleOp[];
   unpersistedStyleOps: PendingStyleOp[];
@@ -352,6 +355,7 @@ export function applyExternalUpdateToTabSession(
   projectId: string,
   artifactId: string,
   remoteDetail: PolymorphicArtifactDetail,
+  update?: ArtifactUpdate,
 ): TabSessionState {
   const base = existing ?? createDefaultTabSession(projectId, artifactId, remoteDetail);
   if (!isHtmlCanvasKind(remoteDetail.meta.kind)) {
@@ -363,6 +367,10 @@ export function applyExternalUpdateToTabSession(
       lastSyncedHtml: remoteDetail.html,
     };
   }
+
+  // A local save can finish after the WS read began but before this tab
+  // moved into the background. Do not restore that stale response.
+  if (base.lastSyncedUpdatedAt && base.lastSyncedUpdatedAt > remoteDetail.meta.updatedAt) return base;
 
   const combinedOps = mergePendingStyleOps(
     base.unpersistedStyleOps,
@@ -400,7 +408,14 @@ export function applyExternalUpdateToTabSession(
     workingHtml: remoteDetail.html,
     lastSyncedUpdatedAt: remoteDetail.meta.updatedAt,
     lastSyncedHtml: remoteDetail.html,
-    history: rebaseHistoryAfterExternalUpdate(remoteDetail.html, remoteDetail.html),
+    history: historyAfterCanvasUpdate(
+      base.history,
+      base.lastSyncedUpdatedAt && base.lastSyncedHtml != null
+        ? { updatedAt: base.lastSyncedUpdatedAt, html: base.lastSyncedHtml }
+        : null,
+      remoteDetail,
+      update,
+    ).history,
     pendingStyleOps: [],
     unpersistedStyleOps: [],
     hasUnsavedEdits: false,

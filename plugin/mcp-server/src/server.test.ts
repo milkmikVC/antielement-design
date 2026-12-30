@@ -11,6 +11,8 @@ import {
   APP_VERSION,
   buildAeCanvasBridgeScript,
   getDaemonInfoPath,
+  type ArtifactOutlineResponse,
+  type CanvasViewRequest,
   type WorkspaceMotionProfile,
 } from '@antielement/shared';
 import { readDaemonControlSecret, startDaemon, type DaemonInstance } from '@antielement/daemon';
@@ -90,6 +92,34 @@ async function setupMcpAndDaemon(): Promise<{
   };
 }
 
+type ToolResponse = Awaited<ReturnType<Client['callTool']>>;
+
+function firstToolText({ content }: ToolResponse): string {
+  if (!Array.isArray(content) || content[0]?.type !== 'text') throw new Error('Expected MCP text content');
+  return content[0].text;
+}
+
+async function openDesktopSocket(baseUrl: string) {
+  const socket = new WebSocket(baseUrl.replace('http:', 'ws:') + '/ws');
+  await new Promise<void>((resolve, reject) => {
+    socket.onopen = () => resolve();
+    socket.onerror = () => reject(new Error('Desktop socket failed to connect'));
+  });
+  return socket;
+}
+
+async function setupCanvasWrite() {
+  const { client, baseUrl, daemon } = await setupMcpAndDaemon();
+  const ids = { projectId: 'verify', artifactId: 'preview' };
+  const call = (name: string, args: Record<string, unknown> = {}) =>
+    client.callTool({ name, arguments: { ...ids, ...args } });
+  await client.callTool({ name: 'create_project', arguments: { id: ids.projectId, name: 'Verify' } });
+  const saved = await call('upsert_artifact', { html: SAMPLE_HTML });
+  const revision = (result: ToolResponse) =>
+    (result.structuredContent as { meta: { updatedAt: string } }).meta.updatedAt;
+  return { ids, call, baseUrl, daemon, revision, expectedUpdatedAt: revision(saved) };
+}
+
 describe('studio MCP server end-to-end', () => {
   it('exposes artifact tool metadata, app-only visibility, and ui:// studio pane resource', async () => {
     const { client } = await setupMcpAndDaemon();
@@ -107,6 +137,8 @@ describe('studio MCP server end-to-end', () => {
     expect(byName.has('import_claude_bundle')).toBe(true);
     expect(byName.has('patch_artifact_editmode')).toBe(true);
     expect(byName.has('patch_artifact_frame')).toBe(true);
+    expect(byName.get('inspect_artifact_outline')?.annotations?.readOnlyHint).toBe(true);
+    expect(byName.get('patch_artifact_source')?.inputSchema.required).toContain('expectedUpdatedAt');
     expect(byName.has('list_comments')).toBe(true);
     expect(byName.has('resolve_comment')).toBe(true);
     expect(byName.has('prepare_font_grid')).toBe(true);
@@ -544,6 +576,277 @@ describe('studio MCP server end-to-end', () => {
     });
   });
 
+  it('locates component code and commits a batch with a copy or rejects the entire batch', async () => {
+    const { client } = await setupMcpAndDaemon();
+    const ids = { projectId: 'mcp-batch', artifactId: 'progress' };
+    const call = (name: string, args: Record<string, unknown>) =>
+      client.callTool({ name, arguments: { ...ids, ...args } });
+    await client.callTool({ name: 'create_project', arguments: { id: ids.projectId, name: 'Batch' } });
+    const html = [
+      '<section data-ae-frame="board">',
+      '<h2 data-dc-id="heading">Today</h2>',
+      '<button data-dc-id="design">Design</button>',
+      '</section>',
+      '<template data-dc-id="card">Card</template>',
+      '<style data-ae-owner="card">button { color: navy }</style>',
+      '<script data-ae-owner="card">const title = "Summary";</script>',
+    ].join('\n');
+    await call('upsert_artifact', { html });
+    const outline = await call('inspect_artifact_outline', {
+      owner: 'card', include: ['style', 'script'], contextLines: 0,
+      caseSensitive: false, sourceQuery: 'SUM.ARY', regex: true, maxResults: 1,
+    });
+    expect(outline.structuredContent).toMatchObject({
+      totalLines: 7, sourceMatches: [{ line: 7, column: html.split('\n')[6]!.indexOf('Summary') + 1, kind: 'script', owner: 'card' }],
+    });
+    const outlineData = (result: ToolResponse) => result.structuredContent as ArtifactOutlineResponse;
+    const section = await call('inspect_artifact_outline', { startLine: 2, endLine: 3, sourceLimit: 12 });
+    expect(section.structuredContent).toMatchObject({ nextOffset: expect.any(Number), sourceTruncated: true });
+    const remaining = await call('inspect_artifact_outline', {
+      startLine: 2, endLine: 3, sourceOffset: outlineData(section).nextOffset,
+    });
+    expect([section, remaining].map(r => outlineData(r).sourceSlice?.text).join(''))
+      .toBe(html.split('\n').slice(1, 3).join('\n'));
+    const blocks = await call('inspect_artifact_outline', { owner: 'card', include: ['style', 'script'] });
+    expect(outlineData(blocks).sourceBlocks).toMatchObject([{ kind: 'style' }, { kind: 'script' }]);
+    expect(JSON.stringify(blocks.content)).toContain('Summary');
+
+    const batch = { frameId: 'board', expectedUpdatedAt: outlineData(outline).updatedAt, editGroupId: 'job' };
+    const title = { dcId: 'heading', style: { 'font-size': '26px' }, text: 'Progress' };
+    const bad = await call('update_canvas_elements', { ...batch, changes: [title, { dcId: 'missing', text: 'No' }] });
+    expect(bad.isError).toBe(true);
+    expect((await call('get_artifact', {})).structuredContent).toMatchObject({ html });
+    const ok = await call('update_canvas_elements', { ...batch, changes: [
+      title, { dcId: 'design', duplicateAs: 'review', text: 'Review' },
+    ] });
+    expect(ok.structuredContent).toMatchObject({ changedCount: 2, duplicates: [{ dcId: 'design', duplicateAs: 'review' }] });
+    expect((await call('update_canvas_elements', { ...batch, changes: [title] })).isError).toBe(true);
+    const { html: saved } = (await call('get_artifact', {})).structuredContent as { html: string };
+    expect(saved).toContain('font-size: 26px');
+    expect(saved).toContain('>Progress</h2>');
+    expect(saved).toContain('>Design</button><button data-dc-id="review">Review</button>');
+  });
+
+  it('routes a live screenshot to the requester only and authenticates the desktop response', async () => {
+    const { client, baseUrl, daemon } = await setupMcpAndDaemon();
+    const target = { projectId: 'demo', artifactId: 'report', frameId: 'board', screenshot: true };
+    const inspect = () => client.callTool({ name: 'inspect_canvas_view', arguments: target });
+    expect((await inspect()).isError).toBe(true);
+    const url = baseUrl + '/api/studio/canvas-view';
+    expect((await fetch(url, { method: 'POST', body: JSON.stringify(target) })).status).toBe(403);
+    expect((await fetch(url, {
+      method: 'POST', headers: { Origin: 'http://localhost', 'X-Antielement-Client': 'mcp' },
+      body: JSON.stringify(target),
+    })).status).toBe(403);
+    const socket = await openDesktopSocket(baseUrl);
+    try {
+      const request = new Promise<{ requestId: string; request: unknown }>(resolve => {
+        socket.onmessage = event => {
+          const message = JSON.parse(String(event.data));
+          if (message.type === 'studio.readCanvasView') resolve(message);
+        };
+      });
+      const call = inspect();
+      const { requestId, request: payload } = await request;
+      expect(payload).toMatchObject(target);
+      const rect = { x: 1, y: 2, width: 20, height: 10 };
+      const pngBase64 = 'cG5nLXRlc3Q=';
+      const reply = (headers: Record<string, string>) => fetch(url + '/' + requestId, {
+        method: 'POST', headers, body: JSON.stringify({ result: {
+          updatedAt: '2', frameId: 'board', node: { tag: 'section', rect },
+          capture: { rect, width: 40, height: 20, clipped: false, pngBase64 },
+        } }),
+      });
+      expect((await reply({})).status).toBe(403);
+      const auth = { 'X-Antielement-Token': daemon.info.sessionToken! };
+      expect((await reply(auth)).status).toBe(200);
+      const result = await call;
+      expect(result.content).toMatchObject([{ type: 'text' }, { type: 'image', mimeType: 'image/png', data: pngBase64 }]);
+      expect(result.structuredContent).toMatchObject({ updatedAt: '2', capture: { rect, clipped: false } });
+      expect(JSON.stringify(result).split(pngBase64)).toHaveLength(2);
+      expect((await reply(auth)).status).toBe(404);
+    } finally {
+      socket.close();
+    }
+  });
+
+  it('verifies only successful requested writes at their new revision and omits stale screenshots', async () => {
+    const { ids, call, baseUrl, daemon, revision, expectedUpdatedAt } = await setupCanvasWrite();
+    const target = { frameId: 'hero', dcId: 'hero-main' };
+    const requests: CanvasViewRequest[] = [];
+    const rect = { x: 0, y: 0, width: 40, height: 20 };
+    const node = { tag: 'main', dcId: target.dcId, text: 'Updated', rect };
+    const capture = { rect, clipped: false, width: 80, height: 40, pngBase64: 'cG5nLXRlc3Q=' };
+    const socket = await openDesktopSocket(baseUrl);
+    try {
+      let response: 'current' | 'stale' | 'error' = 'current';
+      socket.onmessage = async event => {
+        const { type, requestId, request } = JSON.parse(String(event.data));
+        if (type !== 'studio.readCanvasView') return;
+        requests.push(request);
+        const result = {
+          frameId: target.frameId, node, capture: request.screenshot ? capture : undefined,
+          updatedAt: response === 'stale' ? expectedUpdatedAt : request.expectedUpdatedAt,
+        };
+        await fetch(baseUrl + '/api/studio/canvas-view/' + requestId, {
+          method: 'POST', headers: { 'X-Antielement-Token': daemon.info.sessionToken! },
+          body: JSON.stringify(response === 'error' ? { error: 'Target hidden' } : { result }),
+        });
+      };
+
+      const plain = await call('patch_artifact_element', { ...target, expectedUpdatedAt, html: 'Plain' });
+      expect(plain.structuredContent).not.toHaveProperty('verification');
+      const verify = { dcId: target.dcId, screenshot: true, maxDepth: 0 };
+      const batch = { frameId: target.frameId, changes: [{ dcId: target.dcId, text: 'Updated' }], verify };
+      const failed = await call('update_canvas_elements', { ...batch, expectedUpdatedAt: 'stale' });
+      expect(failed.isError).toBe(true);
+      const saved = await call('update_canvas_elements', { ...batch, expectedUpdatedAt: revision(plain) });
+      const updatedAt = revision(saved);
+      expect(updatedAt).not.toBe(revision(plain));
+      expect(requests).toEqual([{ ...ids, ...target, ...verify, expectedUpdatedAt: updatedAt }]);
+      expect(saved.structuredContent).toMatchObject({
+        changedCount: 1, duplicates: [], frameId: target.frameId,
+        verification: { status: 'observed', updatedAt, frameId: target.frameId, node, capture: { rect, clipped: false } },
+      });
+      expect(saved.content).toMatchObject([{ type: 'text' }, { type: 'image', mimeType: 'image/png', data: capture.pngBase64 }]);
+      expect(JSON.stringify(saved).split(capture.pngBase64)).toHaveLength(2);
+
+      response = 'stale';
+      const source = await call('patch_artifact_source', {
+        expectedUpdatedAt: updatedAt, changes: [{ before: 'Updated', after: 'Final' }],
+        verify: { frameId: target.frameId, textQuery: 'Final', screenshot: true },
+      });
+      expect(requests[1]).toMatchObject({ ...ids, frameId: 'hero', textQuery: 'Final', expectedUpdatedAt: revision(source) });
+      expect(source.structuredContent).toMatchObject({ changedCount: 1 });
+      response = 'error';
+      const element = await call('patch_artifact_element', {
+        ...target, expectedUpdatedAt: revision(source), html: 'Saved', verify: { textQuery: 'Saved' },
+      });
+      expect(requests[2]).toMatchObject({ ...ids, frameId: 'hero', textQuery: 'Saved', expectedUpdatedAt: revision(element) });
+      expect(requests).toHaveLength(3);
+      expect(element.structuredContent).toMatchObject({ ...target, mode: 'replace_inner' });
+      for (const result of [source, element]) {
+        expect(result.isError).not.toBe(true);
+        expect(result.structuredContent).toMatchObject({
+          verification: { status: 'unavailable', reason: expect.any(String) },
+        });
+        expect(result.content).toMatchObject([{ type: 'text' }]);
+        expect(JSON.stringify(result)).not.toContain(capture.pngBase64);
+      }
+      expect((await call('get_artifact')).structuredContent).toMatchObject({
+        html: SAMPLE_HTML.replace('Prototype', 'Saved'), meta: { updatedAt: revision(element) },
+      });
+    } finally {
+      socket.close();
+    }
+  });
+
+  it('rejects invalid verification before saving, and keeps a valid edit when the desktop is offline', async () => {
+    const { call, revision, expectedUpdatedAt } = await setupCanvasWrite();
+    const target = { frameId: 'hero', dcId: 'hero-main' };
+    const edit = { ...target, expectedUpdatedAt, html: 'Offline' };
+    const changes = [{ before: 'Prototype', after: 'Wrong' }];
+    for (const verify of [
+      {}, { dcId: target.dcId, textQuery: 'Offline' }, { dcId: '   ' }, { dcId: target.dcId, maxDepth: 4 },
+    ]) {
+      expect((await call('patch_artifact_element', { ...edit, verify })).isError).toBe(true);
+    }
+    expect((await call('update_canvas_elements', {
+      frameId: target.frameId, expectedUpdatedAt, changes: [{ dcId: target.dcId, text: 'Wrong' }], verify: {},
+    })).isError).toBe(true);
+    expect((await call('patch_artifact_source', { expectedUpdatedAt, changes, verify: { textQuery: 'Wrong' } })).isError).toBe(true);
+    expect((await call('get_artifact')).structuredContent).toMatchObject({ html: SAMPLE_HTML, meta: { updatedAt: expectedUpdatedAt } });
+    const saved = await call('patch_artifact_element', { ...edit, verify: { dcId: target.dcId } });
+    expect(saved.isError).not.toBe(true);
+    expect(saved.structuredContent).toMatchObject({ ...target, verification: { status: 'unavailable', reason: expect.any(String) } });
+    expect((await call('get_artifact')).structuredContent).toMatchObject({
+      html: SAMPLE_HTML.replace('Prototype', 'Offline'), meta: { updatedAt: revision(saved) },
+    });
+  });
+
+  it('defaults to a compact canvas read and edits a template without replacing its style or behavior', async () => {
+    const { client } = await setupMcpAndDaemon();
+    const ids = { projectId: 'mcp-template', artifactId: 'comments' };
+    await client.callTool({ name: 'create_project', arguments: { id: ids.projectId, name: 'Comments' } });
+    const field = '<textarea placeholder="Reply"></textarea>';
+    const inner = `<img src="data:image/png;base64,${'AAAA'.repeat(8000)}">${field}`;
+    const outer = `<template data-dc-id="composer">${inner}</template>`;
+    const html = `<section data-ae-frame="notes">${outer}</section>
+      <style data-ae-owner="composer">textarea { color: navy }</style>
+      <script data-ae-owner="composer">document.body.append(document.querySelector("template").content.cloneNode(true))</script>`;
+    await client.callTool({ name: 'upsert_artifact', arguments: { ...ids, html } });
+    const target = { ...ids, frameId: 'notes', dcId: 'composer' };
+    const compact = await client.callTool({
+      name: 'inspect_artifact_outline', arguments: { ...target, owner: 'composer', include: ['script'] },
+    });
+    expect(compact.structuredContent).toMatchObject({
+      updatedAt: expect.any(String),
+      element: { tag: 'template', truncated: true, outerHtml: expect.stringContaining('[inline asset]') },
+      sourceBlocks: [{ kind: 'script', text: expect.stringContaining('cloneNode(true)') }],
+    });
+    const text = firstToolText(compact);
+    expect(text).toContain('<template data-dc-id');
+    expect(text).toContain('cloneNode(true)');
+    expect(compact.structuredContent).not.toHaveProperty('element.innerHtml');
+    expect(JSON.stringify(compact)).not.toContain('AAAA'.repeat(32));
+    const full = await client.callTool({
+      name: 'inspect_artifact_outline', arguments: { ...target, compact: false },
+    });
+    expect(full.structuredContent).toMatchObject({ element: { innerHtml: inner, outerHtml: outer } });
+
+    const next = '<textarea placeholder="Add a reply"></textarea>';
+    const patch = await client.callTool({
+      name: 'patch_artifact_element',
+      arguments: {
+        ...target, expectedUpdatedAt: (compact.structuredContent as { updatedAt: string }).updatedAt,
+        editGroupId: 'edit-composer', mode: 'replace_inner', html: next,
+      },
+    });
+    expect(patch.isError).toBeFalsy();
+    const saved = await client.callTool({ name: 'get_artifact', arguments: ids });
+    expect(saved.structuredContent).toMatchObject({ html: html.replace(inner, next) });
+  });
+
+  it('finds script-generated controls through MCP and rejects stale or ambiguous edits atomically', async () => {
+    const { client } = await setupMcpAndDaemon();
+    const ids = { projectId: 'mcp-source', artifactId: 'comments' };
+    await client.callTool({ name: 'create_project', arguments: { id: ids.projectId, name: 'Comments' } });
+    const call = (name: string, args: Record<string, unknown> = {}) =>
+      client.callTool({ name, arguments: { ...ids, ...args } });
+    const html = `<section data-ae-frame="notes"><div data-dc-id="slot"></div></section>
+      <script>document.querySelector('[data-dc-id="slot"]').innerHTML='<textarea placeholder="回复评论…"></textarea>'</script>`;
+    await call('upsert_artifact', { html });
+    const before = '回复评论…';
+    const after = '写下你的回复…';
+    const found = await call('inspect_artifact_outline', { sourceQuery: before, frameId: 'notes' });
+    expect(found.structuredContent).toMatchObject({
+      sourceMatches: [{ offset: html.indexOf(before), text: expect.stringContaining(before) }],
+    });
+    // Text-only clients also need both the exact fragment and the version it belongs to.
+    const { updatedAt: expectedUpdatedAt } = found.structuredContent as { updatedAt: string };
+    expect(expectedUpdatedAt).toEqual(expect.any(String));
+    const message = firstToolText(found);
+    expect(message).toContain(before);
+    expect(message).toContain(expectedUpdatedAt);
+    const patch = await call('patch_artifact_source', { expectedUpdatedAt, changes: [{ before, after }] });
+    expect(patch.structuredContent).toMatchObject({ changedCount: 1, meta: { updatedAt: expect.any(String) } });
+    const { meta: { updatedAt: revision } } = patch.structuredContent as { meta: { updatedAt: string } };
+    expect(revision).not.toBe(expectedUpdatedAt);
+
+    const revert = { before: after, after: before };
+    const stale = await call('patch_artifact_source', { expectedUpdatedAt, changes: [revert] });
+    expect(stale.isError).toBe(true);
+    expect(stale.content).toMatchObject([{ text: expect.stringMatching(/version conflict/i) }]);
+    const ambiguous = await call('patch_artifact_source', {
+      expectedUpdatedAt: revision, changes: [revert, { before: 'slot', after: 'other' }],
+    });
+    expect(ambiguous.isError).toBe(true);
+    expect(ambiguous.content).toMatchObject([{ text: expect.stringContaining('ambiguous') }]);
+    expect((await call('get_artifact')).structuredContent).toMatchObject({
+      html: html.replace(before, after), meta: { updatedAt: revision },
+    });
+  });
+
   it('enforces lock protections via MCP and supports patch_artifact_frame alongside locked frames', async () => {
     const { client, baseUrl } = await setupMcpAndDaemon();
 
@@ -594,7 +897,7 @@ describe('studio MCP server end-to-end', () => {
         elements: [{ frameId: 'sub', dcId: 'keep' }],
       },
     });
-    expect((artState.content[0] as { text: string }).text).toContain('Locked frames: [home]');
+    expect(firstToolText(artState)).toContain('Locked frames: [home]');
 
     // Attempting to patch the locked frame returns isError: true
     const lockedFramePatch = await client.callTool({
@@ -607,7 +910,7 @@ describe('studio MCP server end-to-end', () => {
       },
     });
     expect(lockedFramePatch.isError).toBe(true);
-    expect((lockedFramePatch.content[0] as { text: string }).text).toContain('locked');
+    expect(firstToolText(lockedFramePatch)).toContain('locked');
 
     // Attempting to overwrite the locked element in "sub" returns isError: true
     const lockedElPatch = await client.callTool({
@@ -659,14 +962,14 @@ describe('studio MCP server end-to-end', () => {
       arguments: { projectId: 'mcp-lock' },
     });
     expect(dsRes.structuredContent).toMatchObject({ locked: true });
-    expect((dsRes.content[0] as { text: string }).text).toContain('LOCKED');
+    expect(firstToolText(dsRes)).toContain('LOCKED');
 
     const dsWriteRes = await client.callTool({
       name: 'upsert_design_system',
       arguments: { projectId: 'mcp-lock', content: '# Mutated DS' },
     });
     expect(dsWriteRes.isError).toBe(true);
-    expect((dsWriteRes.content[0] as { text: string }).text).toContain('locked');
+    expect(firstToolText(dsWriteRes)).toContain('locked');
   });
 
   it('injects, lists, and removes project/artifact fonts via MCP tools', async () => {
@@ -1754,7 +2057,7 @@ describe('Design Artifact motion metadata, 3-layer tweaks, and zero-script-leak 
       arguments: { projectId: 'acme' },
     });
     expect(cssOnlyRes.isError).toBeFalsy();
-    const cssOnlyText = (cssOnlyRes.content[0] as { text: string }).text;
+    const cssOnlyText = firstToolText(cssOnlyRes);
     expect(cssOnlyText).toContain('[WORKSPACE MOTION PROFILE — /Users/dev/acme-web]');
     expect(cssOnlyText).toContain('tailwindcss-animate@^1.0.7');
     expect(cssOnlyText).toContain('recommendedHandoffMode: css-only');
@@ -1785,7 +2088,7 @@ describe('Design Artifact motion metadata, 3-layer tweaks, and zero-script-leak 
       name: 'get_project_state',
       arguments: { projectId: 'acme' },
     });
-    const motionText = (motionRes.content[0] as { text: string }).text;
+    const motionText = firstToolText(motionRes);
     expect(motionText).toContain('motion@^12.4.0');
     expect(motionText).toContain('recommendedHandoffMode: native-motion');
     expect(motionRes.structuredContent).toMatchObject({
@@ -1890,7 +2193,7 @@ describe('Design Artifact motion metadata, 3-layer tweaks, and zero-script-leak 
     });
     expect(res.isError).toBeFalsy();
 
-    const text = (res.content[0] as { text: string }).text;
+    const text = firstToolText(res);
     const structuredJson = JSON.stringify(res.structuredContent);
 
     // 1. Surfaces 3-layer tweakState & preservation instructions
@@ -2001,7 +2304,7 @@ describe('Design Artifact motion metadata, 3-layer tweaks, and zero-script-leak 
       },
     });
     expect(upsertRes.isError).toBeFalsy();
-    expect((upsertRes.content[0] as { text: string }).text).toContain(
+    expect(firstToolText(upsertRes)).toContain(
       'preserved 1 user tweak override(s)',
     );
     expect(capturedRequests[0]?.body).toMatchObject({
@@ -2045,7 +2348,7 @@ describe('Design Artifact motion metadata, 3-layer tweaks, and zero-script-leak 
       },
     });
     expect(keyReset.isError).toBeFalsy();
-    expect((keyReset.content[0] as { text: string }).text).toContain(
+    expect(firstToolText(keyReset)).toContain(
       'Reset EDITMODE user override(s) [duration] to designDefaults',
     );
     expect(capturedRequests[3]?.body).toEqual({ op: 'reset', keys: ['duration'] });
@@ -2060,7 +2363,7 @@ describe('Design Artifact motion metadata, 3-layer tweaks, and zero-script-leak 
       },
     });
     expect(resetAll.isError).toBeFalsy();
-    expect((resetAll.content[0] as { text: string }).text).toContain(
+    expect(firstToolText(resetAll)).toContain(
       'Reset all EDITMODE user overrides to designDefaults',
     );
     expect(capturedRequests[4]?.body).toEqual({ op: 'reset' });
@@ -2075,7 +2378,7 @@ describe('Design Artifact motion metadata, 3-layer tweaks, and zero-script-leak 
       },
     });
     expect(missingEdits.isError).toBe(true);
-    expect((missingEdits.content[0] as { text: string }).text).toContain('requires an "edits" object');
+    expect(firstToolText(missingEdits)).toContain('requires an "edits" object');
   });
 
   it('teaches cause-and-effect craft, aeCanvas, 3-layer tweaks, and honest non-Motion handoff while keeping video creation on the dedicated workflow', async () => {

@@ -1,4 +1,6 @@
+import type { CanvasViewRequest } from './canvasView.js';
 import type { BuiltinFontDefinition } from './builtinFonts.js';
+import type { CanvasEdit, CanvasEditOptions, CanvasOutlineContext } from './canvasEditing.js';
 import type { SupportedLocale } from './i18n.js';
 import type {
   MotionArtifactSummary,
@@ -238,7 +240,7 @@ export interface ArtifactLocks {
   motion?: MotionLocks;
 }
 
-export interface PatchArtifactFrameInput {
+export interface PatchArtifactFrameInput extends CanvasEditOptions {
   html: string;
   title?: string;
   note?: string;
@@ -408,6 +410,7 @@ export interface PluginUninstallResult {
 }
 
 export type DaemonWsEvent =
+  | { type: 'studio.readCanvasView'; requestId: string; request: CanvasViewRequest }
   | { type: 'projects.updated'; projects: ProjectManifest[] }
   | { type: 'project.updated'; projectId: string; manifest: ProjectManifest }
   | { type: 'designSystem.updated'; projectId: string; updatedAt: string; mutationId?: string }
@@ -417,6 +420,7 @@ export type DaemonWsEvent =
       artifactId: string;
       updatedAt: string;
       mutationId?: string;
+      canvasEdit?: CanvasEdit;
     }
   | { type: 'artifact.deleted'; projectId: string; artifactId: string }
   | { type: 'comments.updated'; projectId: string; artifactId: string; comments: CommentItem[] }
@@ -489,7 +493,7 @@ export interface UpdateProjectInput {
   primaryDesignSystemId?: string | null;
 }
 
-export interface UpsertArtifactInput {
+export interface UpsertArtifactInput extends CanvasEditOptions {
   /** Complete snapshot updates committed alongside this HTML. */
   syncedRefs?: ArtifactRef[];
   title?: string;
@@ -503,8 +507,6 @@ export interface UpsertArtifactInput {
   preserveEditModeTweaks?: boolean;
   explicitDesignDefaults?: Record<string, unknown>;
   compileTailwind?: boolean;
-  /** Optional optimistic concurrency check: rejects with 409 VERSION_CONFLICT if disk updatedAt differs. */
-  expectedUpdatedAt?: string;
 }
 
 export interface UpdateArtifactMetaInput {
@@ -1245,7 +1247,7 @@ export interface ArtifactFrameOutline {
   nodes: ArtifactOutlineNode[];
 }
 
-export interface ArtifactOutlineResponse {
+export interface ArtifactOutlineResponse extends CanvasOutlineContext {
   projectId: string;
   artifactId: string;
   title: string;
@@ -1261,7 +1263,8 @@ export interface ArtifactOutlineResponse {
     source?: string;
     locked: boolean;
     outerHtml: string;
-    innerHtml: string;
+    innerHtml?: string;
+    truncated?: boolean;
   };
 }
 
@@ -1274,7 +1277,7 @@ export type ElementPatchMode =
   | 'prepend'
   | 'remove';
 
-export interface PatchArtifactElementInput {
+export interface PatchArtifactElementInput extends CanvasEditOptions {
   mode?: ElementPatchMode;
   html?: string;
   className?: string;

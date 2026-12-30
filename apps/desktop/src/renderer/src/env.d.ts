@@ -2,6 +2,8 @@ import type {
   AiHostId,
   AppUpdateActionResult,
   AppUpdateState,
+  CanvasViewRequest,
+  CanvasViewResult,
   CopyPngToClipboardRequest,
   CopyPngToClipboardResult,
   DaemonInfo,
@@ -18,10 +20,14 @@ import type {
   ThumbnailResult,
 } from '@antielement/shared';
 
+import type { CanvasViewHandler } from '../../preload/canvasView';
+
 declare global {
   interface Window {
     antielement?: {
+      onCanvasView?: (handler: CanvasViewHandler) => () => void;
       platform?: NodeJS.Platform;
+      readCanvasView: (request: CanvasViewRequest) => Promise<CanvasViewResult>;
       getStatus: () => Promise<DesktopStatusSnapshot>;
       ensureDaemon: () => Promise<DesktopStatusSnapshot>;
       restartDaemon?: () => Promise<DesktopStatusSnapshot>;

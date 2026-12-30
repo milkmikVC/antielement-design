@@ -58,9 +58,9 @@ Place each option inside `<body>` as a `<section data-ae-frame>` element—the s
 
 When the user responds in the current iteration with feedback on an option or wants follow-up variations (for example, refining Option B into B1, B2, and B3), reuse that active `artifactId` rather than creating duplicate v2/v3 canvases (while never silently appending to an unrelated or unopened historical/imported canvas from a different task):
 
-1. Call `get_artifact` on the current `artifactId` first to read the latest HTML, `meta.locked`, `locks` (`frames`, `elements`), `styleOverrides` (user manual element edits), 3-layer `tweakState` (`designDefaults`, `userOverrides`, `effectiveValues`), and `vendorLibs` status metadata. Respect any locked frames/elements and preserve both `styleOverrides` and user-tuned `tweakState.userOverrides` (`preserveEditModeTweaks: true` by default) unless explicitly asked to change or reset them.
-2. Call `set_canvas_activity` (`{ projectId, artifactId, frameId?, phase: "working", message }`), then prefer `patch_artifact_frame` to update a single unlocked `<section data-ae-frame>` or append a new variation frame (`createIfMissing: true`) without touching locked/untouched sibling frames; or use `upsert_artifact` when revising multiple unlocked frames together.
-3. Persist via `patch_artifact_frame` or `upsert_artifact` using the **same `artifactId`**.
+1. Call `inspect_artifact_outline` on the current canvas. Preserve locks, references, `styleOverrides` and `tweakState.userOverrides`.
+2. Call `set_canvas_activity` and follow design-orchestrator §3.1. Patch a region or a unique source fragment. Add each new variation with `patch_artifact_frame` and `createIfMissing: true`.
+3. Keep the same artifact ID and use one fresh `editGroupId` across related changes. Pass each returned `meta.updatedAt` as the next `expectedUpdatedAt`.
 
 ## 4. Present Comparison & Honest Codebase Handoff
 
