@@ -26,11 +26,12 @@ function makeArtifactDetail(
   designDefaults: Record<string, unknown>,
   userOverrides: Record<string, unknown> = {},
   updatedAt = '2026-12-29T10:00:00.000Z',
+  id = 'hero-motion',
 ): PolymorphicArtifactDetail {
   const tweakState = makeTweakState(designDefaults, userOverrides, updatedAt);
   return {
     meta: {
-      id: 'hero-motion',
+      id,
       title: 'Hero Motion',
       kind: 'design',
       createdAt: updatedAt,
@@ -509,5 +510,352 @@ describe('ArtifactTweaksSession & buildArtifactExportPayload (Stage 2 integratio
     expect(session.tweakState?.incompatibleOverrides).toEqual({ duration: 240 });
     expect(session.tweakState?.effectiveValues).toEqual({ duration: 'slow', radius: 8 });
     session.dispose();
+  });
+
+  it('persists queued A edit (220/18) and B edit (320/8) across delayed first response on cross-artifact switch (debounce & immediate flush)', async () => {
+    for (const bFlushMode of ['debounce', 'immediate'] as const) {
+      const serverByArtifact = {
+        'card-a': makeTweakState({ duration: 160, radius: 8 }, {}, 't0-a'),
+        'card-b': makeTweakState({ duration: 160, radius: 8 }, {}, 't0-b'),
+      };
+      const patchLog: Array<{ artifactId: string; input: PatchEditModeInput }> = [];
+      const persistedByArtifact: Record<string, PatchEditModeResult> = {};
+      let releaseFirstPatch: (() => void) | null = null;
+      let stepCounter = 0;
+
+      const mockClient = {
+        patchArtifactEditMode: vi.fn(
+          async (
+            _projectId: string,
+            targetArtifactId: string,
+            input: PatchEditModeInput,
+          ): Promise<PatchEditModeResult> => {
+            patchLog.push({ artifactId: targetArtifactId, input });
+            const key = targetArtifactId as 'card-a' | 'card-b';
+            const current = serverByArtifact[key];
+            expect(input.baseUpdatedAt).toBe(current.updatedAt);
+            expect(input.baseDesignDefaults).toEqual(current.designDefaults);
+            expect(input.baseUserOverrides).toEqual(current.userOverrides);
+
+            stepCounter += 1;
+            const nextUpdatedAt =
+              key === 'card-a' ? `t${stepCounter}-a` : `t${stepCounter}-b`;
+            const nextState = makeTweakState(
+              current.designDefaults,
+              { ...current.userOverrides, ...(input.edits ?? {}) },
+              nextUpdatedAt,
+            );
+            serverByArtifact[key] = nextState;
+            const result: PatchEditModeResult = {
+              updatedAt: nextUpdatedAt,
+              merged: nextState.effectiveValues,
+              tweakState: nextState,
+            };
+
+            if (patchLog.length === 1) {
+              await new Promise<void>((resolve) => {
+                releaseFirstPatch = resolve;
+              });
+            }
+            return result;
+          },
+        ),
+      } as unknown as DaemonClient;
+
+      const session = createArtifactTweaksSession({
+        getClient: () => mockClient,
+        beginSelfMutation: () => `mut-switch-${bFlushMode}`,
+        onApplyLiveTweaks: () => {},
+        onPersistedTweakResult: (target, res) => {
+          persistedByArtifact[target.artifactId] = res;
+        },
+      });
+
+      const detailA = makeArtifactDetail({ duration: 160, radius: 8 }, {}, 't0-a', 'card-a');
+      const detailB = makeArtifactDetail({ duration: 160, radius: 8 }, {}, 't0-b', 'card-b');
+
+      // 1. Open A (160 / 8), modify duration -> 220, fire PATCH #1 and hold its response
+      session.syncContext({
+        projectId: 'proj-1',
+        artifactId: 'card-a',
+        artifactDetail: detailA,
+        artifactLocked: false,
+      });
+      session.setTweaks({ duration: 220 });
+      await vi.advanceTimersByTimeAsync(TWEAK_SAVE_DEBOUNCE_MS);
+      expect(patchLog).toHaveLength(1);
+      expect(releaseFirstPatch).toBeTypeOf('function');
+
+      // 2. Modify A radius -> 18, then immediately switch to B
+      session.setTweaks({ radius: 18 });
+      expect(session.tweakState?.effectiveValues).toEqual({ duration: 220, radius: 18 });
+      session.syncContext({
+        projectId: 'proj-1',
+        artifactId: 'card-b',
+        artifactDetail: detailB,
+        artifactLocked: false,
+      });
+      expect(session.tweakState?.effectiveValues).toEqual({ duration: 160, radius: 8 });
+
+      // 3. Before PATCH #1 returns, modify B duration -> 320
+      session.setTweaks({ duration: 320 });
+      expect(session.tweakState?.effectiveValues).toEqual({ duration: 320, radius: 8 });
+
+      if (bFlushMode === 'immediate') {
+        const flushDone = session.flushPendingTweaks();
+        releaseFirstPatch!();
+        await flushDone;
+      } else {
+        // Advance partway into B's debounce window, then release A's PATCH #1:
+        // A's queued PATCH #2 must run immediately WITHOUT cancelling B's remaining debounce timer!
+        await vi.advanceTimersByTimeAsync(100);
+        expect(patchLog).toHaveLength(1);
+        releaseFirstPatch!();
+        await Promise.resolve();
+        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(TWEAK_SAVE_DEBOUNCE_MS - 100);
+      }
+
+      expect(patchLog).toEqual([
+        {
+          artifactId: 'card-a',
+          input: {
+            op: 'set',
+            edits: { duration: 220 },
+            baseUpdatedAt: 't0-a',
+            baseDesignDefaults: { duration: 160, radius: 8 },
+            baseUserOverrides: {},
+          },
+        },
+        {
+          artifactId: 'card-a',
+          input: {
+            op: 'set',
+            edits: { radius: 18 },
+            baseUpdatedAt: 't1-a',
+            baseDesignDefaults: { duration: 160, radius: 8 },
+            baseUserOverrides: { duration: 220 },
+          },
+        },
+        {
+          artifactId: 'card-b',
+          input: {
+            op: 'set',
+            edits: { duration: 320 },
+            baseUpdatedAt: 't0-b',
+            baseDesignDefaults: { duration: 160, radius: 8 },
+            baseUserOverrides: {},
+          },
+        },
+      ]);
+
+      expect(serverByArtifact['card-a'].effectiveValues).toEqual({ duration: 220, radius: 18 });
+      expect(serverByArtifact['card-b'].effectiveValues).toEqual({ duration: 320, radius: 8 });
+      expect(persistedByArtifact['card-a']?.merged).toEqual({ duration: 220, radius: 18 });
+      expect(persistedByArtifact['card-b']?.merged).toEqual({ duration: 320, radius: 8 });
+      expect(session.tweakState?.effectiveValues).toEqual({ duration: 320, radius: 8 });
+      expect(session.tweakSaveState).toBe('saved');
+      expect(session.hasPendingTweakChanges()).toBe(false);
+      session.dispose();
+    }
+  });
+
+  it('preserves version-check 409 conflict detection on queued A patch after switching to B and protects A -> B -> A switch-back while flushing', async () => {
+    // Part 1: A -> B -> A while A's patches are still in flight does not clobber A with stale detail
+    let releaseA1: (() => void) | null = null;
+    let releaseA2: (() => void) | null = null;
+    const callsAtoBtoA: Array<{ artifactId: string; input: PatchEditModeInput }> = [];
+
+    const roundtripClient = {
+      patchArtifactEditMode: vi.fn(
+        async (
+          _p: string,
+          targetArtifactId: string,
+          input: PatchEditModeInput,
+        ): Promise<PatchEditModeResult> => {
+          callsAtoBtoA.push({ artifactId: targetArtifactId, input });
+          if (callsAtoBtoA.length === 1) {
+            await new Promise<void>((r) => {
+              releaseA1 = r;
+            });
+            const ts = makeTweakState({ duration: 160, radius: 8 }, { duration: 220 }, 't1-a');
+            return { updatedAt: 't1-a', merged: ts.effectiveValues, tweakState: ts };
+          }
+          if (callsAtoBtoA.length === 2) {
+            await new Promise<void>((r) => {
+              releaseA2 = r;
+            });
+            const ts = makeTweakState(
+              { duration: 160, radius: 8 },
+              { duration: 220, radius: 18 },
+              't2-a',
+            );
+            return { updatedAt: 't2-a', merged: ts.effectiveValues, tweakState: ts };
+          }
+          const ts = makeTweakState({ duration: 160, radius: 8 }, { duration: 320 }, 't1-b');
+          return { updatedAt: 't1-b', merged: ts.effectiveValues, tweakState: ts };
+        },
+      ),
+    } as unknown as DaemonClient;
+
+    const roundtripSession = createArtifactTweaksSession({
+      getClient: () => roundtripClient,
+      beginSelfMutation: () => 'mut-aba',
+      onApplyLiveTweaks: () => {},
+    });
+    const staleDetailA = makeArtifactDetail({ duration: 160, radius: 8 }, {}, 't0-a', 'card-a');
+    const detailB = makeArtifactDetail({ duration: 160, radius: 8 }, {}, 't0-b', 'card-b');
+
+    roundtripSession.syncContext({
+      projectId: 'proj-1',
+      artifactId: 'card-a',
+      artifactDetail: staleDetailA,
+      artifactLocked: false,
+    });
+    roundtripSession.setTweaks({ duration: 220 });
+    await vi.advanceTimersByTimeAsync(TWEAK_SAVE_DEBOUNCE_MS);
+    roundtripSession.setTweaks({ radius: 18 });
+
+    // Switch A -> B -> edit B -> immediately switch back B -> A with stale T0 detailA
+    roundtripSession.syncContext({
+      projectId: 'proj-1',
+      artifactId: 'card-b',
+      artifactDetail: detailB,
+      artifactLocked: false,
+    });
+    roundtripSession.setTweaks({ duration: 320 });
+    roundtripSession.syncContext({
+      projectId: 'proj-1',
+      artifactId: 'card-a',
+      artifactDetail: staleDetailA,
+      artifactLocked: false,
+    });
+
+    expect(roundtripSession.tweakState?.effectiveValues).toEqual({ duration: 220, radius: 18 });
+    expect(roundtripSession.tweakSaveState).toBe('saving');
+
+    // Release PATCH #1 (220/8) while PATCH #2 (radius: 18) is still held: UI must stay 220/18 & saving!
+    releaseA1!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(roundtripSession.tweakState?.effectiveValues).toEqual({ duration: 220, radius: 18 });
+    expect(roundtripSession.tweakSaveState).toBe('saving');
+
+    releaseA2!();
+    await roundtripSession.flushPendingTweaks();
+    expect(roundtripSession.tweakState?.effectiveValues).toEqual({ duration: 220, radius: 18 });
+    expect(roundtripSession.tweakSaveState).toBe('saved');
+    roundtripSession.dispose();
+
+    // Part 2: Concurrent Agent edit on A between PATCH #1 and queued PATCH #2 still triggers 409 TWEAK_CONFLICT
+    let releaseConflictA1: (() => void) | null = null;
+    const conflictPatchLog: Array<{ artifactId: string; input: PatchEditModeInput }> = [];
+    let shouldRejectA2 = true;
+
+    const conflictClient = {
+      patchArtifactEditMode: vi.fn(
+        async (
+          _p: string,
+          targetArtifactId: string,
+          input: PatchEditModeInput,
+        ): Promise<PatchEditModeResult> => {
+          conflictPatchLog.push({ artifactId: targetArtifactId, input });
+          if (conflictPatchLog.length === 1) {
+            await new Promise<void>((r) => {
+              releaseConflictA1 = r;
+            });
+            const ts = makeTweakState({ duration: 160, radius: 8 }, { duration: 220 }, 't1-a');
+            return { updatedAt: 't1-a', merged: ts.effectiveValues, tweakState: ts };
+          }
+          if (targetArtifactId === 'card-a' && shouldRejectA2) {
+            shouldRejectA2 = false;
+            expect(input.baseUpdatedAt).toBe('t1-a');
+            expect(input.baseUserOverrides).toEqual({ duration: 220 });
+            const agentState = makeTweakState(
+              { duration: 160, radius: 24 },
+              { duration: 220 },
+              't-agent-a',
+            );
+            throw new DaemonTweakConflictError({
+              code: 'TWEAK_CONFLICT',
+              error: 'Concurrent modification on radius',
+              updatedAt: 't-agent-a',
+              tweakState: agentState,
+              conflicts: [
+                {
+                  key: 'radius',
+                  localValue: 18,
+                  remoteEffectiveValue: 24,
+                  remoteDesignDefault: 24,
+                  deleted: false,
+                },
+              ],
+            });
+          }
+          if (targetArtifactId === 'card-b') {
+            const ts = makeTweakState({ duration: 160, radius: 8 }, { duration: 320 }, 't1-b');
+            return { updatedAt: 't1-b', merged: ts.effectiveValues, tweakState: ts };
+          }
+          const resolvedA = makeTweakState(
+            { duration: 160, radius: 24 },
+            { duration: 220, radius: 18 },
+            't3-a',
+          );
+          return { updatedAt: 't3-a', merged: resolvedA.effectiveValues, tweakState: resolvedA };
+        },
+      ),
+    } as unknown as DaemonClient;
+
+    const conflictSession = createArtifactTweaksSession({
+      getClient: () => conflictClient,
+      beginSelfMutation: () => 'mut-switch-409',
+      onApplyLiveTweaks: () => {},
+    });
+
+    conflictSession.syncContext({
+      projectId: 'proj-1',
+      artifactId: 'card-a',
+      artifactDetail: staleDetailA,
+      artifactLocked: false,
+    });
+    conflictSession.setTweaks({ duration: 220 });
+    await vi.advanceTimersByTimeAsync(TWEAK_SAVE_DEBOUNCE_MS);
+    conflictSession.setTweaks({ radius: 18 });
+    conflictSession.syncContext({
+      projectId: 'proj-1',
+      artifactId: 'card-b',
+      artifactDetail: detailB,
+      artifactLocked: false,
+    });
+    conflictSession.setTweaks({ duration: 320 });
+
+    releaseConflictA1!();
+    await vi.advanceTimersByTimeAsync(TWEAK_SAVE_DEBOUNCE_MS);
+
+    // While viewing B, B has no conflicts and saved cleanly (320 / 8)
+    expect(conflictSession.tweakConflicts).toEqual([]);
+    expect(conflictSession.tweakState?.effectiveValues).toEqual({ duration: 320, radius: 8 });
+
+    // Switching back to A surfaces A's background 409 conflict on radius (18 vs 24)
+    const agentDetailA = makeArtifactDetail(
+      { duration: 160, radius: 24 },
+      { duration: 220 },
+      't-agent-a',
+      'card-a',
+    );
+    conflictSession.syncContext({
+      projectId: 'proj-1',
+      artifactId: 'card-a',
+      artifactDetail: agentDetailA,
+      artifactLocked: false,
+    });
+    expect(conflictSession.tweakConflicts).toEqual([
+      expect.objectContaining({ key: 'radius', localValue: 18, remoteEffectiveValue: 24 }),
+    ]);
+
+    conflictSession.resolveConflict('radius', 'keep-local');
+    await conflictSession.flushPendingTweaks();
+    expect(conflictSession.tweakConflicts).toEqual([]);
+    expect(conflictSession.tweakState?.effectiveValues).toEqual({ duration: 220, radius: 18 });
+    conflictSession.dispose();
   });
 });

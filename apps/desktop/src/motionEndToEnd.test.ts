@@ -596,4 +596,201 @@ describe('Section 5 Motion Architecture End-to-End Verification', () => {
     expect(afterDismiss.tweakState?.effectiveValues).toEqual({ duration: 'slow', radius: 8 });
     typeSession.dispose();
   });
+
+  it('persists A (220/18) and B (320/8) in real HTTP Daemon across delayed first response during cross-artifact switch while preserving 409 version checks', async () => {
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ae-motion-switch-e2e-'));
+    tempDirs.push(homeDir);
+    const daemon = await startDaemon({ homeDir, port: 0 });
+    daemons.push(daemon);
+    const rawClient = createDaemonClient(daemon.info);
+    await rawClient.createProject({ id: 'switch-e2e', name: 'Cross-Artifact Switch E2E' });
+
+    const makeHtml = (defaults: Record<string, unknown>) =>
+      `<!doctype html><html><body><section data-ae-frame="main"><p>Motion</p></section><script>const T = /*EDITMODE-BEGIN*/${JSON.stringify(defaults)}/*EDITMODE-END*/;</script></body></html>`;
+
+    await rawClient.upsertArtifact('switch-e2e', 'alpha', {
+      title: 'Alpha',
+      html: makeHtml({ duration: 160, radius: 8 }),
+    });
+    await rawClient.upsertArtifact('switch-e2e', 'beta', {
+      title: 'Beta',
+      html: makeHtml({ duration: 160, radius: 8 }),
+    });
+
+    const initialAlpha = await rawClient.getArtifact('switch-e2e', 'alpha');
+    const initialBeta = await rawClient.getArtifact('switch-e2e', 'beta');
+
+    let firstPatchWrittenOnServerResolve: (() => void) | null = null;
+    const firstPatchWrittenOnServer = new Promise<void>((r) => {
+      firstPatchWrittenOnServerResolve = r;
+    });
+    let releaseFirstResponse: (() => void) | null = null;
+    const firstResponseGate = new Promise<void>((r) => {
+      releaseFirstResponse = r;
+    });
+    let patchCallCount = 0;
+
+    const delayedClient: typeof rawClient = {
+      ...rawClient,
+      async patchArtifactEditMode(targetProj, targetArt, input, opts) {
+        patchCallCount += 1;
+        const callIndex = patchCallCount;
+        const res = await rawClient.patchArtifactEditMode(targetProj, targetArt, input, opts);
+        if (callIndex === 1) {
+          firstPatchWrittenOnServerResolve?.();
+          await firstResponseGate;
+        }
+        return res;
+      },
+    };
+
+    const session = createArtifactTweaksSession({
+      getClient: () => delayedClient,
+      beginSelfMutation: () => `mut-switch-real-${patchCallCount}`,
+      onApplyLiveTweaks: () => {},
+      debounceMs: 25,
+    });
+
+    // 1. Open alpha (160/8), change duration -> 220, wait until real Daemon writes PATCH #1 but hold response
+    session.syncContext({
+      projectId: 'switch-e2e',
+      artifactId: 'alpha',
+      artifactDetail: initialAlpha,
+      artifactLocked: false,
+    });
+    session.setTweaks({ duration: 220 });
+    await firstPatchWrittenOnServer;
+    expect(patchCallCount).toBe(1);
+
+    // 2. Change alpha radius -> 18, verify panel state is 220/18, immediately switch to beta
+    session.setTweaks({ radius: 18 });
+    expect(session.tweakState?.effectiveValues).toEqual({ duration: 220, radius: 18 });
+    session.syncContext({
+      projectId: 'switch-e2e',
+      artifactId: 'beta',
+      artifactDetail: initialBeta,
+      artifactLocked: false,
+    });
+
+    // 3. Before releasing PATCH #1's response, change beta duration -> 320, then release PATCH #1
+    session.setTweaks({ duration: 320 });
+    expect(session.tweakState?.effectiveValues).toEqual({ duration: 320, radius: 8 });
+    releaseFirstResponse!();
+
+    // Let beta's own debounce timer fire naturally (must NOT have been cancelled by alpha's queued flush!)
+    await new Promise((r) => setTimeout(r, 90));
+    await session.flushPendingTweaks();
+
+    expect(patchCallCount).toBe(3);
+
+    // 4. Re-read both artifacts from real HTTP Daemon and disk
+    const rereadAlpha = await rawClient.getArtifact('switch-e2e', 'alpha');
+    const rereadBeta = await rawClient.getArtifact('switch-e2e', 'beta');
+    expect(rereadAlpha.tweakState).toMatchObject({
+      designDefaults: { duration: 160, radius: 8 },
+      userOverrides: { duration: 220, radius: 18 },
+      effectiveValues: { duration: 220, radius: 18 },
+    });
+    expect(rereadBeta.tweakState).toMatchObject({
+      designDefaults: { duration: 160, radius: 8 },
+      userOverrides: { duration: 320 },
+      effectiveValues: { duration: 320, radius: 8 },
+    });
+    expect(
+      extractEditModeDefaults(
+        await fs.readFile(getArtifactHtmlPath('switch-e2e', 'alpha', homeDir), 'utf8'),
+      ),
+    ).toEqual({ duration: 220, radius: 18 });
+    expect(
+      extractEditModeDefaults(
+        await fs.readFile(getArtifactHtmlPath('switch-e2e', 'beta', homeDir), 'utf8'),
+      ),
+    ).toEqual({ duration: 320, radius: 8 });
+
+    // 5. Also verify real HTTP Daemon 409 version-check continuity on queued patch after switching away
+    let conflictWrittenResolve: (() => void) | null = null;
+    const conflictWrittenOnServer = new Promise<void>((r) => {
+      conflictWrittenResolve = r;
+    });
+    let releaseConflictResponse: (() => void) | null = null;
+    const conflictResponseGate = new Promise<void>((r) => {
+      releaseConflictResponse = r;
+    });
+    let conflictCallCount = 0;
+
+    const delayedConflictClient: typeof rawClient = {
+      ...rawClient,
+      async patchArtifactEditMode(targetProj, targetArt, input, opts) {
+        conflictCallCount += 1;
+        const idx = conflictCallCount;
+        const res = await rawClient.patchArtifactEditMode(targetProj, targetArt, input, opts);
+        if (idx === 1) {
+          conflictWrittenResolve?.();
+          await conflictResponseGate;
+        }
+        return res;
+      },
+    };
+
+    const conflictSession = createArtifactTweaksSession({
+      getClient: () => delayedConflictClient,
+      beginSelfMutation: () => `mut-switch-409-real-${conflictCallCount}`,
+      onApplyLiveTweaks: () => {},
+      debounceMs: 25,
+    });
+    conflictSession.syncContext({
+      projectId: 'switch-e2e',
+      artifactId: 'alpha',
+      artifactDetail: rereadAlpha,
+      artifactLocked: false,
+    });
+    conflictSession.setTweaks({ duration: 260 });
+    await conflictWrittenOnServer;
+
+    // User queues radius -> 30 on alpha and switches to beta while Agent concurrently changes alpha radius -> 24
+    conflictSession.setTweaks({ radius: 30 });
+    conflictSession.syncContext({
+      projectId: 'switch-e2e',
+      artifactId: 'beta',
+      artifactDetail: rereadBeta,
+      artifactLocked: false,
+    });
+    await rawClient.upsertArtifact('switch-e2e', 'alpha', {
+      title: 'Alpha',
+      html: makeHtml({ duration: 160, radius: 24 }),
+    });
+    conflictSession.setTweaks({ duration: 340 });
+    releaseConflictResponse!();
+    await new Promise((r) => setTimeout(r, 90));
+    await conflictSession.flushPendingTweaks();
+
+    // Beta still persisted 340/8 cleanly, while alpha's radius=30 hit real HTTP 409
+    // (rejecting 30 and preserving Agent's designDefault 24 + prior userOverride 18 + new duration 260)
+    const alphaAfter409 = await rawClient.getArtifact('switch-e2e', 'alpha');
+    const betaAfter409 = await rawClient.getArtifact('switch-e2e', 'beta');
+    expect(alphaAfter409.tweakState).toMatchObject({
+      designDefaults: { duration: 160, radius: 24 },
+      userOverrides: { duration: 260, radius: 18 },
+      effectiveValues: { duration: 260, radius: 18 },
+    });
+    expect(betaAfter409.tweakState?.effectiveValues).toEqual({ duration: 340, radius: 8 });
+
+    conflictSession.syncContext({
+      projectId: 'switch-e2e',
+      artifactId: 'alpha',
+      artifactDetail: alphaAfter409,
+      artifactLocked: false,
+    });
+    expect(conflictSession.tweakConflicts).toEqual([
+      expect.objectContaining({
+        key: 'radius',
+        localValue: 30,
+        remoteDesignDefault: 24,
+        remoteEffectiveValue: 18,
+      }),
+    ]);
+
+    conflictSession.dispose();
+    session.dispose();
+  });
 });

@@ -7,6 +7,8 @@ import type {
   TweakSchemaMap,
 } from '@antielement/shared';
 import {
+  applyUserTweakDismissIncompatible,
+  applyUserTweakReset,
   applyUserTweakSet,
   areTweakValuesEqual,
   createTweakLayerState,
@@ -22,6 +24,14 @@ export interface ServerTweakBaseSnapshot {
   tweakUpdatedAt: string;
   designDefaults: Record<string, unknown>;
   userOverrides: Record<string, unknown>;
+}
+
+export interface PendingEditsBucket {
+  projectId: string;
+  artifactId: string;
+  edits: Record<string, unknown>;
+  seqByKey: Record<string, number>;
+  baseDesignDefaults: Record<string, unknown>;
 }
 
 export interface ArtifactTweaksSnapshot {
@@ -114,6 +124,124 @@ export function toLayerState(state: ArtifactTweakState | null): TweakLayerState 
   );
 }
 
+export function toServerBaseSnapshot(
+  artifactKey: string,
+  updatedAt: string,
+  tweakState: ArtifactTweakState,
+): ServerTweakBaseSnapshot {
+  return {
+    artifactKey,
+    updatedAt,
+    tweakUpdatedAt: tweakState.updatedAt || updatedAt,
+    designDefaults: { ...tweakState.designDefaults },
+    userOverrides: { ...tweakState.userOverrides },
+  };
+}
+
+export function mergePendingEditsBucket(params: {
+  existing: PendingEditsBucket | null;
+  projectId: string;
+  artifactId: string;
+  edits: Record<string, unknown>;
+  seqMap: Record<string, number>;
+  base?: ServerTweakBaseSnapshot;
+}): PendingEditsBucket {
+  const { existing, projectId, artifactId, edits, seqMap, base } = params;
+  const sameTarget =
+    existing && existing.projectId === projectId && existing.artifactId === artifactId
+      ? existing
+      : null;
+  const baseDesignDefaults = sameTarget ? { ...sameTarget.baseDesignDefaults } : {};
+  if (base) {
+    for (const key of Object.keys(edits)) {
+      if (
+        edits[key] !== undefined &&
+        !Object.prototype.hasOwnProperty.call(baseDesignDefaults, key) &&
+        hasOwnDefinedKey(base.designDefaults, key)
+      ) {
+        baseDesignDefaults[key] = base.designDefaults[key];
+      }
+    }
+  }
+  return {
+    projectId,
+    artifactId,
+    edits: sameTarget ? { ...sameTarget.edits, ...edits } : { ...edits },
+    seqByKey: sameTarget ? { ...sameTarget.seqByKey, ...seqMap } : { ...seqMap },
+    baseDesignDefaults,
+  };
+}
+
+export function omitKeysFromPendingEditsBucket(
+  bucket: PendingEditsBucket,
+  keys: readonly string[],
+): PendingEditsBucket | null {
+  const remaining = { ...bucket.edits };
+  const remainingSeq = { ...bucket.seqByKey };
+  const remainingBase = { ...bucket.baseDesignDefaults };
+  for (const k of keys) {
+    delete remaining[k];
+    delete remainingSeq[k];
+    delete remainingBase[k];
+  }
+  if (Object.keys(remaining).length === 0) return null;
+  return {
+    projectId: bucket.projectId,
+    artifactId: bucket.artifactId,
+    edits: remaining,
+    seqByKey: remainingSeq,
+    baseDesignDefaults: remainingBase,
+  };
+}
+
+export function composePatchEditModeInput(
+  input: PatchEditModeInput,
+  base: ServerTweakBaseSnapshot | null,
+  capturedBaseDefaults?: Record<string, unknown>,
+): PatchEditModeInput {
+  if (!base) return { ...input };
+  return {
+    ...input,
+    baseUpdatedAt: input.baseUpdatedAt ?? base.updatedAt,
+    baseDesignDefaults:
+      input.baseDesignDefaults ??
+      (capturedBaseDefaults
+        ? { ...base.designDefaults, ...capturedBaseDefaults }
+        : base.designDefaults),
+    baseUserOverrides: input.baseUserOverrides ?? base.userOverrides,
+  };
+}
+
+export function computeTweaksSnapshot(params: {
+  tweakState: ArtifactTweakState | null;
+  tweakSchema: TweakSchemaMap | null;
+  tweakSaveState: TweakSaveState;
+  tweakSaveError: string | null;
+  tweakConflicts: TweakConflictItem[];
+}): ArtifactTweaksSnapshot {
+  const { tweakState, tweakSchema, tweakSaveState, tweakSaveError, tweakConflicts } = params;
+  const incompatibleCount = tweakState?.incompatibleOverrides
+    ? Object.keys(tweakState.incompatibleOverrides).length
+    : 0;
+  const hasTweaks = Boolean(
+    (tweakState &&
+      (Object.keys(tweakState.designDefaults).length > 0 ||
+        Object.keys(tweakState.effectiveValues).length > 0 ||
+        incompatibleCount > 0)) ||
+      tweakConflicts.length > 0,
+  );
+  const overriddenCount = tweakState ? Object.keys(tweakState.userOverrides).length : 0;
+  return {
+    tweakState,
+    tweakSchema,
+    hasTweaks,
+    overriddenCount,
+    tweakSaveState,
+    tweakSaveError,
+    tweakConflicts,
+  };
+}
+
 export function overlayPendingEditsOnTweakState(
   baseState: ArtifactTweakState,
   pendingEdits: Record<string, unknown> | null | undefined,
@@ -134,6 +262,30 @@ export function overlayPendingEditsOnTweakState(
   }
   const nextLayer = applyUserTweakSet(toLayerState(baseState), applicable, baseState.updatedAt);
   return toArtifactTweakState(nextLayer, baseState.schema);
+}
+
+export function overlayQueuedInputsOnTweakState(
+  baseState: ArtifactTweakState,
+  queuedInputs: readonly PatchEditModeInput[],
+  pendingEdits?: Record<string, unknown> | null,
+): ArtifactTweakState {
+  let next = baseState;
+  for (const input of queuedInputs) {
+    if (input.op === 'set' && input.edits) {
+      next = overlayPendingEditsOnTweakState(next, input.edits);
+    } else if (input.op === 'reset') {
+      next = toArtifactTweakState(
+        applyUserTweakReset(toLayerState(next), input.keys, next.updatedAt),
+        next.schema,
+      );
+    } else if (input.op === 'dismiss-incompatible') {
+      next = toArtifactTweakState(
+        applyUserTweakDismissIncompatible(toLayerState(next), input.keys, next.updatedAt),
+        next.schema,
+      );
+    }
+  }
+  return pendingEdits ? overlayPendingEditsOnTweakState(next, pendingEdits) : next;
 }
 
 export function refreshConflictsAgainstRemoteState(
@@ -180,6 +332,110 @@ export interface ReconcileConflictPatchOutcomeResult {
   nextConflicts: TweakConflictItem[];
   survivingPendingEdits: Record<string, unknown> | null;
   serverPersistedPartial: boolean;
+}
+
+export function buildSurvivingConflictSeqMap(params: {
+  survivingPendingEdits: Record<string, unknown>;
+  currentPendingSeqByKey?: Record<string, number>;
+  sentSeqByKey: Record<string, number>;
+  targetSeqMap: ReadonlyMap<string, number>;
+  allocateNextSeq: () => number;
+}): Record<string, number> {
+  const {
+    survivingPendingEdits,
+    currentPendingSeqByKey,
+    sentSeqByKey,
+    targetSeqMap,
+    allocateNextSeq,
+  } = params;
+  const out: Record<string, number> = {};
+  for (const key of Object.keys(survivingPendingEdits)) {
+    out[key] =
+      currentPendingSeqByKey?.[key] ??
+      sentSeqByKey[key] ??
+      (targetSeqMap.get(key) || allocateNextSeq());
+  }
+  return out;
+}
+
+export interface QueuedPatchTask {
+  id: number;
+  artifactKey: string;
+  input: PatchEditModeInput;
+}
+
+export interface FailedPatchRecord {
+  projectId: string;
+  artifactId: string;
+  input: PatchEditModeInput;
+}
+
+export function createPerArtifactTweakStore() {
+  const serverBaseByKey = new Map<string, ServerTweakBaseSnapshot>();
+  const latestServerStateByKey = new Map<string, ArtifactTweakState>();
+  const editSeqByArtifactKey = new Map<string, Map<string, number>>();
+  const conflictsByKey = new Map<string, TweakConflictItem[]>();
+  const lastFailedByKey = new Map<string, FailedPatchRecord>();
+  const queuedTasks: QueuedPatchTask[] = [];
+  let editSeqCounter = 0;
+  let taskIdCounter = 0;
+
+  function getEditSeqMap(targetKey: string): Map<string, number> {
+    let map = editSeqByArtifactKey.get(targetKey);
+    if (!map) {
+      map = new Map<string, number>();
+      editSeqByArtifactKey.set(targetKey, map);
+    }
+    return map;
+  }
+
+  return {
+    getServerBase: (key: string) => serverBaseByKey.get(key) ?? null,
+    hasServerBase: (key: string) => serverBaseByKey.has(key),
+    getLatestServerState: (key: string) => latestServerStateByKey.get(key) ?? null,
+    recordServerState(key: string, updatedAt: string, nextState: ArtifactTweakState | null): void {
+      if (!nextState) {
+        serverBaseByKey.delete(key);
+        latestServerStateByKey.delete(key);
+        return;
+      }
+      serverBaseByKey.set(key, toServerBaseSnapshot(key, updatedAt, nextState));
+      latestServerStateByKey.set(key, nextState);
+    },
+    getEditSeqMap,
+    allocateNextSeq: () => ++editSeqCounter,
+    bumpEditSeqForEdits(targetKey: string, edits: Record<string, unknown>): Record<string, number> {
+      const seqMap = getEditSeqMap(targetKey);
+      const seqOut: Record<string, number> = {};
+      for (const key of Object.keys(edits)) {
+        if (edits[key] === undefined) continue;
+        seqMap.set(key, ++editSeqCounter);
+        seqOut[key] = editSeqCounter;
+      }
+      return seqOut;
+    },
+    getConflicts: (key: string) => conflictsByKey.get(key) ?? [],
+    setConflicts(key: string, next: TweakConflictItem[]): void {
+      if (next.length > 0) conflictsByKey.set(key, next);
+      else conflictsByKey.delete(key);
+    },
+    getLastFailed: (key: string) => lastFailedByKey.get(key),
+    setLastFailed: (key: string, rec: FailedPatchRecord) => lastFailedByKey.set(key, rec),
+    clearLastFailed: (key: string) => lastFailedByKey.delete(key),
+    pushTask(artifactKey: string, input: PatchEditModeInput): QueuedPatchTask {
+      const entry: QueuedPatchTask = { id: ++taskIdCounter, artifactKey, input };
+      queuedTasks.push(entry);
+      return entry;
+    },
+    removeTask(taskId: number): void {
+      const idx = queuedTasks.findIndex((t) => t.id === taskId);
+      if (idx >= 0) queuedTasks.splice(idx, 1);
+    },
+    getQueuedInputs: (key: string) =>
+      queuedTasks.filter((t) => t.artifactKey === key).map((t) => t.input),
+    hasQueuedTasks: () => queuedTasks.length > 0,
+    hasQueuedTasksForKey: (key: string) => queuedTasks.some((t) => t.artifactKey === key),
+  };
 }
 
 export function reconcileConflictPatchOutcome(
