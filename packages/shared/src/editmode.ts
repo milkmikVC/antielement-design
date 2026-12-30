@@ -87,3 +87,27 @@ export function patchEditModeDefaults(
 
   return { html: updatedHtml, merged };
 }
+
+/**
+ * Replaces the entire EDITMODE JSON object (dropping removed keys) while preserving all surrounding HTML/JS bytes.
+ */
+export function replaceEditModeDefaults(
+  html: string,
+  values: Record<string, unknown>,
+): { html: string; values: Record<string, unknown> } {
+  if (!isPlainObject(values)) {
+    throw new Error('EDITMODE replacement payload must be a plain object.');
+  }
+
+  const span = locateEditModeSpan(html);
+  if (!span) {
+    throw new Error('Cannot replace EDITMODE block: EDITMODE-BEGIN/END markers not found.');
+  }
+
+  const nextValues: Record<string, unknown> = { ...values };
+  const formatted = JSON.stringify(nextValues, null, 2);
+  const updatedHtml =
+    html.slice(0, span.startContent) + formatted + html.slice(span.endContent);
+
+  return { html: updatedHtml, values: nextValues };
+}

@@ -523,4 +523,563 @@ describe('injectSingleCanvasRuntime', () => {
     expect(runtimeBody).toContain("if (data.visibility && typeof data.visibility === 'object')");
     expect(canvasHtml).toContain('.ae-comment-pin[data-status="resolved"][data-active="1"]');
   });
+
+  it('injects window.aeCanvas bridge, sets motion contexts, and hydrates vendorScripts across canvas, full-window, batch, thumbnail, and bundle frames', () => {
+    const rawHtml = `<!doctype html>
+<html>
+  <head>
+    <script data-ae-canvas-bridge="1" src="./_vendor/ae-canvas.js"></script>
+    <script data-ae-lib="motion" src="./_vendor/motion.js"></script>
+    <script data-ae-lib="three" src="./_vendor/three.js"></script>
+    <script id="artifact-boot">window.__bootRan = Boolean(window.aeCanvas && window.Motion);</script>
+  </head>
+  <body>
+    <section data-ae-frame="hero" data-width="1440" data-height="900">
+      <div data-ae-enter>Hero Title</div>
+      <div data-ae-reveal>Below Fold</div>
+    </section>
+  </body>
+</html>`;
+
+    const vendorScripts = {
+      motion: `window.Motion = { animate: function () { return "$& </script>"; } };`,
+    };
+
+    const canvasHtml = injectSingleCanvasRuntime(rawHtml, { vendorScripts });
+    expect(canvasHtml).toContain('<html data-ae-context="overview-edit">');
+    expect(canvasHtml).toContain('<script data-ae-canvas-bridge="1">');
+    expect(canvasHtml).toContain('window.aeCanvas');
+    expect(canvasHtml).toContain('<script data-ae-lib="motion">window.Motion');
+    expect(canvasHtml).toContain('$& <\\/script>');
+    expect(canvasHtml).not.toContain('src="./_vendor/motion.js"');
+    expect(canvasHtml).toContain('<script data-ae-lib="three" data-ae-lib-missing="1"></script>');
+    expect(canvasHtml.indexOf('data-ae-canvas-bridge="1"')).toBeLessThan(
+      canvasHtml.indexOf('id="artifact-boot"'),
+    );
+
+    // FullWindow defaults to playing context
+    const fullPlaying = buildFullWindowHtml(rawHtml, 'hero', '/*font*/', { vendorScripts });
+    expect(fullPlaying).toContain('<html data-ae-context="playing">');
+    expect(fullPlaying).toContain('window.Motion');
+    expect(fullPlaying).toContain('playing: true');
+
+    // Static-output mode (PNG/PDF export & buildThumbnailHtml) prepends static flag right after <head> BEFORE any script and omits { playing: true }
+    const fullStatic = buildFullWindowHtml(rawHtml, 'hero', '/*font*/', {
+      vendorScripts,
+      motionContext: 'static-output',
+    });
+    expect(fullStatic).toContain('<html data-ae-context="static-output">');
+    expect(fullStatic).toContain('data-ae-static-flag="1"');
+    expect(fullStatic).toContain('window.__AE_STATIC_OUTPUT__=true');
+    expect(fullStatic).toContain('[data-ae-enter]');
+    expect(fullStatic).toContain('[data-ae-reveal]');
+    expect(fullStatic).not.toContain('playing: true');
+    expect(fullStatic.indexOf('data-ae-static-flag="1"')).toBeLessThan(
+      fullStatic.indexOf('data-ae-canvas-bridge="1"'),
+    );
+    expect(fullStatic.indexOf('data-ae-static-flag="1"')).toBeLessThan(
+      fullStatic.indexOf('id="artifact-boot"'),
+    );
+
+    const batchStatic = buildFullWindowHtmlBatch(rawHtml, ['hero'], '/*font*/', {
+      vendorScripts,
+      motionContext: 'static-output',
+    });
+    expect(batchStatic.get('hero')).toBe(fullStatic);
+
+    const thumb = buildThumbnailHtml(rawHtml, '/*font*/', { vendorScripts });
+    expect(thumb.html).toContain('data-ae-static-flag="1"');
+    expect(thumb.html).toContain('<script data-ae-lib="motion">window.Motion');
+    expect(thumb.html).not.toContain('playing: true');
+
+    // Imported bundle frames also get vendorScripts & aeCanvas bridge hydrated in both canvas and thumbnail modes
+    const bundleWithMotion = `<!doctype html><html><body>
+      <script type="application/json" class="ae-iframe-frame" data-ae-frame="b1" data-ae-width="1440" data-ae-height="900">${JSON.stringify({
+        html: '<!doctype html><html><head><script data-ae-lib="motion" src="./_vendor/motion.js"></script><script id="inner-s">1</script></head><body>Hi</body></html>',
+      }).replace(/</g, '\\u003c')}</script>
+    </body></html>`;
+    const bundleThumb = buildThumbnailHtml(bundleWithMotion, undefined, { vendorScripts });
+    expect(bundleThumb.html).toContain('data-ae-static-flag="1"');
+    expect(bundleThumb.html).toContain('<script data-ae-lib="motion">window.Motion');
+    expect(bundleThumb.html.indexOf('data-ae-static-flag="1"')).toBeLessThan(
+      bundleThumb.html.indexOf('id="inner-s"'),
+    );
+  });
+
+  it('locks overflowing native frames to origH as a scroll host during Overview Play mode and restores on exit', () => {
+    const canvasHtml = injectSingleCanvasRuntime(
+      '<section data-ae-frame="tall" data-width="1440" data-height="900">Tall</section>',
+    );
+    const runtimeBody = canvasHtml.match(/<script data-ae-runtime="1">([\s\S]*?)<\/script>/)![1]!;
+
+    const restoreStart = runtimeBody.indexOf('function restoreFrameOrigDimensions');
+    const syncOverviewStart = runtimeBody.indexOf('function syncOverviewPlayScrollHosts');
+    const syncPlayStart = runtimeBody.indexOf('function syncPlayState');
+    expect(restoreStart).toBeGreaterThan(-1);
+    expect(syncOverviewStart).toBeGreaterThan(restoreStart);
+    expect(syncPlayStart).toBeGreaterThan(syncOverviewStart);
+
+    const restoreSrc = runtimeBody.slice(
+      restoreStart,
+      runtimeBody.indexOf('function getActiveSingleFrameElements'),
+    );
+    const syncOverviewSrc = runtimeBody.slice(syncOverviewStart, syncPlayStart);
+
+    const props: Record<string, string> = {};
+    const attrs: Record<string, string> = {
+      'data-frame-body': 'tall',
+      'data-orig-width': '1440',
+      'data-orig-height': '900',
+      'data-is-iframe': '0',
+    };
+    const mockFrameRoot = { scrollHeight: 2400, offsetHeight: 2400 };
+    const mockBody = {
+      scrollHeight: 2400,
+      offsetHeight: 2400,
+      scrollTop: 320,
+      style: {
+        width: '1440px',
+        minHeight: '900px',
+        height: '',
+        maxHeight: '',
+        setProperty: (k: string, v: string) => {
+          props[k] = v;
+        },
+        getPropertyValue: (k: string) => props[k] ?? '',
+        removeProperty: (k: string) => {
+          delete props[k];
+        },
+      },
+      getAttribute: (k: string) => attrs[k] ?? null,
+      setAttribute: (k: string, v: string) => {
+        attrs[k] = v;
+      },
+      removeAttribute: (k: string) => {
+        delete attrs[k];
+      },
+      querySelector: (sel: string) => (sel === ':scope > [data-ae-frame]' ? mockFrameRoot : null),
+    };
+    const mockCol = {
+      style: { width: '1440px' },
+      querySelector: (sel: string) => (sel === '.ae-frame-body' ? mockBody : null),
+    };
+    const fakeDoc = {
+      querySelectorAll: (sel: string) => (sel === '.ae-frame-col' ? [mockCol] : []),
+    };
+
+    const harness = new Function(
+      'document',
+      `
+      var canvasViewMode = 'overview';
+      var playingFrameId = null;
+      ${restoreSrc}
+      ${syncOverviewSrc}
+      return {
+        setPlay: function (fid) { playingFrameId = fid; syncOverviewPlayScrollHosts(); }
+      };
+    `,
+    )(fakeDoc) as { setPlay: (fid: string | null) => void };
+
+    harness.setPlay('tall');
+    expect(mockBody.style.height).toBe('900px');
+    expect(mockBody.style.maxHeight).toBe('900px');
+    expect(attrs['data-ae-scroll-host']).toBe('1');
+    expect(props['--ae-viewport-h']).toBe('900px');
+
+    // Exiting Play restores original dimensions cleanly
+    harness.setPlay(null);
+    expect(mockBody.style.height).toBe('');
+    expect(mockBody.style.maxHeight).toBe('');
+    expect(attrs['data-ae-scroll-host']).toBeUndefined();
+    expect(props['--ae-viewport-h']).toBeUndefined();
+    expect(mockBody.scrollTop).toBe(0);
+  });
+
+  it('executes declarative-first Replay without touching unrelated getAnimations(), and filters CSSTransition/hidden/Infinity in legacy fallback', () => {
+    const canvasHtml = injectSingleCanvasRuntime(
+      '<section data-ae-frame="demo" data-width="1440" data-height="900">Demo</section>',
+    );
+    const runtimeBody = canvasHtml.match(/<script data-ae-runtime="1">([\s\S]*?)<\/script>/)![1]!;
+    expect(runtimeBody).toContain('data-ae-replay-btn');
+    expect(runtimeBody).toContain("data.cmd === 'replay-frame'");
+
+    const helperStart = runtimeBody.indexOf('function isHiddenNativeOverlayEl');
+    const helperEnd = runtimeBody.indexOf('function setTransformActiveFlag');
+    expect(helperStart).toBeGreaterThan(-1);
+    expect(helperEnd).toBeGreaterThan(helperStart);
+    const replaySlice = runtimeBody.slice(helperStart, helperEnd);
+
+    // 1) Declarative managed frame: calls aeCanvas.replayCss + dispatches antielement:replay, NEVER calls getAnimations!
+    let getAnimsCalled = 0;
+    let replayCssCalled = 0;
+    const dispatchedEvents: Array<{ type: string; detail: unknown }> = [];
+    const managedRoot = {
+      getAttribute: (k: string) => (k === 'data-ae-replay-managed' ? '1' : null),
+      hasAttribute: (k: string) => k === 'data-ae-replay-managed',
+      querySelector: () => null,
+      getAnimations: () => {
+        getAnimsCalled += 1;
+        return [];
+      },
+    };
+    const managedBody = {
+      scrollTop: 280,
+      getAttribute: (k: string) => (k === 'data-ae-scroll-host' ? '1' : null),
+      querySelector: () => managedRoot,
+    };
+    const managedCol = { querySelector: () => managedBody };
+
+    class FakeCustomEvent {
+      type: string;
+      detail: unknown;
+      constructor(type: string, init?: { detail?: unknown }) {
+        this.type = type;
+        this.detail = init?.detail;
+      }
+    }
+
+    const runManaged = new Function(
+      'window',
+      'document',
+      'CustomEvent',
+      `
+      var playingFrameId = 'demo', activeSingleFrameId = null, focusedFrameId = null;
+      function getCachedFramesSummary() { return [{ id: 'demo' }]; }
+      function findChildEntryByFrameId() { return null; }
+      ${replaySlice}
+      return replayFrame;
+    `,
+    )(
+      {
+        aeCanvas: {
+          getScrollHost: () => managedBody,
+          replayCss: () => {
+            replayCssCalled += 1;
+          },
+        },
+        dispatchEvent: (ev: { type: string; detail: unknown }) => dispatchedEvents.push(ev),
+      },
+      {
+        documentElement: { getAttribute: () => null },
+        querySelector: () => managedCol,
+      },
+      FakeCustomEvent,
+    ) as (fid: string) => void;
+
+    runManaged('demo');
+    expect(managedBody.scrollTop).toBe(0);
+    expect(replayCssCalled).toBe(1);
+    expect(getAnimsCalled).toBe(0);
+    expect(dispatchedEvents).toEqual([
+      { type: 'antielement:replay', detail: { frameId: 'demo', preserveState: true } },
+    ]);
+
+    // 2) Legacy unmanaged frame: skips CSSTransition, hidden modal, and Infinity loop; replays finite entrance CSSAnimation
+    class FakeCSSTransition {}
+    const hoverTransition = Object.assign(new FakeCSSTransition(), {
+      transitionProperty: 'background-color',
+      effect: {
+        target: { nodeType: 1, style: { display: 'block', visibility: 'visible' }, parentElement: null },
+        getComputedTiming: () => ({ iterations: 1 }),
+      },
+      cancel: () => {
+        throw new Error('Must never cancel CSSTransition');
+      },
+      play: () => {},
+    });
+    const hiddenModalAnim = {
+      effect: {
+        target: {
+          nodeType: 1,
+          hidden: true,
+          style: { display: 'none', visibility: 'hidden' },
+          parentElement: null,
+        },
+        getComputedTiming: () => ({ iterations: 1 }),
+      },
+      cancel: () => {
+        throw new Error('Must never cancel hidden modal animation');
+      },
+      play: () => {},
+    };
+    const infiniteSpinnerAnim = {
+      effect: {
+        target: { nodeType: 1, style: { display: 'block', visibility: 'visible' }, parentElement: null },
+        getComputedTiming: () => ({ iterations: Infinity }),
+      },
+      cancel: () => {
+        throw new Error('Must never cancel infinite loop');
+      },
+      play: () => {},
+    };
+    let entranceCancelled = 0;
+    let entrancePlayed = 0;
+    const validEntranceAnim = {
+      effect: {
+        target: { nodeType: 1, style: { display: 'block', visibility: 'visible' }, parentElement: null },
+        getComputedTiming: () => ({ iterations: 1 }),
+        getKeyframes: () => [{ opacity: '0' }, { opacity: '1' }],
+      },
+      cancel: () => {
+        entranceCancelled += 1;
+      },
+      play: () => {
+        entrancePlayed += 1;
+      },
+    };
+
+    const legacyRoot = {
+      getAttribute: () => null,
+      hasAttribute: () => false,
+      querySelector: () => null,
+      getAnimations: () => [hoverTransition, hiddenModalAnim, infiniteSpinnerAnim, validEntranceAnim],
+    };
+    const legacyCol = {
+      querySelector: () => ({
+        scrollTop: 0,
+        getAttribute: () => null,
+        querySelector: () => legacyRoot,
+      }),
+    };
+
+    const runLegacy = new Function(
+      'window',
+      'document',
+      'CustomEvent',
+      'CSSTransition',
+      `
+      var playingFrameId = 'legacy', activeSingleFrameId = null, focusedFrameId = null;
+      function getCachedFramesSummary() { return [{ id: 'legacy' }]; }
+      function findChildEntryByFrameId() { return null; }
+      ${replaySlice}
+      return replayFrame;
+    `,
+    )(
+      {
+        getComputedStyle: (el: { style?: Record<string, string> }) => el.style || {},
+        dispatchEvent: () => {},
+      },
+      {
+        documentElement: { getAttribute: () => null },
+        querySelector: () => legacyCol,
+      },
+      FakeCustomEvent,
+      FakeCSSTransition,
+    ) as (fid: string) => void;
+
+    runLegacy('legacy');
+    expect(entranceCancelled).toBe(1);
+    expect(entrancePlayed).toBe(1);
+  });
+
+  it('pauses Infinity WAAPI loops when offscreen or panning/zooming (__aePausedByHost) and protects readComputedStyles from mid-animation intermediate frames', () => {
+    const canvasHtml = injectSingleCanvasRuntime(
+      '<section data-ae-frame="a">Animated</section>',
+    );
+    const runtimeBody = canvasHtml.match(/<script data-ae-runtime="1">([\s\S]*?)<\/script>/)![1]!;
+
+    // 1) Offscreen & Pan/Zoom loop throttling
+    const throttleStart = runtimeBody.indexOf('function syncInfiniteLoopThrottling');
+    const throttleEnd = runtimeBody.indexOf('function initFrameViewportObserver');
+    expect(throttleStart).toBeGreaterThan(-1);
+    expect(throttleEnd).toBeGreaterThan(throttleStart);
+
+    const loopAnim = {
+      playState: 'running',
+      __aePausedByHost: false,
+      effect: {
+        target: { closest: () => null },
+        getComputedTiming: () => ({ iterations: Infinity }),
+      },
+      pause() {
+        this.playState = 'paused';
+      },
+      play() {
+        this.playState = 'running';
+      },
+    };
+    const finiteAnim = {
+      playState: 'running',
+      __aePausedByHost: false,
+      effect: {
+        target: { closest: () => null },
+        getComputedTiming: () => ({ iterations: 1 }),
+      },
+      pause() {
+        throw new Error('Finite animation must not be paused by loop throttler');
+      },
+      play() {},
+    };
+
+    let inViewportAttr = '1';
+    let gestureActiveFlag = false;
+    const mockFrameRoot = {
+      getAnimations: () => [loopAnim, finiteAnim],
+    };
+    const mockBody = {
+      getAttribute: (k: string) => {
+        if (k === 'data-ae-in-viewport') return inViewportAttr;
+        if (k === 'data-is-iframe') return '0';
+        return 'a';
+      },
+      querySelector: () => mockFrameRoot,
+    };
+
+    const runThrottle = new Function(
+      'document',
+      'isGesture',
+      `
+      function isTransformGestureActive() { return isGesture(); }
+      function findChildEntryByFrameId() { return null; }
+      ${runtimeBody.slice(throttleStart, throttleEnd)}
+      return syncInfiniteLoopThrottling;
+    `,
+    )(
+      {
+        hidden: false,
+        querySelectorAll: () => [mockBody],
+      },
+      () => gestureActiveFlag,
+    ) as () => void;
+
+    // Visible & idle -> keeps running
+    runThrottle();
+    expect(loopAnim.playState).toBe('running');
+    expect(loopAnim.__aePausedByHost).toBe(false);
+
+    // Offscreen -> pauses & marks __aePausedByHost = true
+    inViewportAttr = '0';
+    runThrottle();
+    expect(loopAnim.playState).toBe('paused');
+    expect(loopAnim.__aePausedByHost).toBe(true);
+
+    // Back in viewport, but pan/zoom gesture active -> stays paused
+    inViewportAttr = '1';
+    gestureActiveFlag = true;
+    runThrottle();
+    expect(loopAnim.playState).toBe('paused');
+    expect(loopAnim.__aePausedByHost).toBe(true);
+
+    // Visible & gesture idle -> resumes!
+    gestureActiveFlag = false;
+    runThrottle();
+    expect(loopAnim.playState).toBe('running');
+    expect(loopAnim.__aePausedByHost).toBe(false);
+
+    // 2) Mid-animation readComputedStyles protection
+    const sampleStart = runtimeBody.indexOf('function withSettledNativeStyleSample');
+    const sampleEnd = runtimeBody.indexOf('function camelToKebab');
+    expect(sampleStart).toBeGreaterThan(-1);
+    expect(sampleEnd).toBeGreaterThan(sampleStart);
+
+    const isPositiveSrc = runtimeBody.slice(
+      runtimeBody.indexOf('function isPositiveNativeEntrance'),
+      runtimeBody.indexOf('function replayFrame'),
+    );
+    const rgbHelpersSrc = runtimeBody.slice(
+      runtimeBody.indexOf('function rgbToHex'),
+      runtimeBody.indexOf('function classifyElement'),
+    );
+
+    let animTime = 120;
+    let animState = 'running';
+    const midEntranceAnim = {
+      get playState() {
+        return animState;
+      },
+      get currentTime() {
+        return animTime;
+      },
+      set currentTime(v: number) {
+        animTime = v;
+      },
+      effect: {
+        getComputedTiming: () => ({ delay: 0, duration: 400, iterations: 1, endTime: 400 }),
+        getKeyframes: () => [
+          { opacity: '0', transform: 'translateY(20px)' },
+          { opacity: '1', transform: 'none' },
+        ],
+      },
+      pause() {
+        animState = 'paused';
+      },
+      play() {
+        animState = 'running';
+      },
+    };
+
+    const animatedEl = {
+      hasAttribute: () => false,
+      getAnimations: () => [midEntranceAnim],
+      getBoundingClientRect: () => ({ width: 240, height: 64 }),
+    };
+
+    const readStyles = new Function(
+      'window',
+      `
+      var viewport = { zoom: 1 };
+      ${rgbHelpersSrc}
+      ${isPositiveSrc}
+      ${runtimeBody.slice(sampleStart, sampleEnd)}
+      return readComputedStyles;
+    `,
+    )({
+      getComputedStyle: () => ({
+        fontFamily: 'Inter',
+        fontWeight: '500',
+        fontSize: '16px',
+        lineHeight: '24px',
+        letterSpacing: '0px',
+        color: '#111318',
+        textAlign: 'left',
+        fontStyle: 'normal',
+        textDecorationLine: 'none',
+        backgroundColor: '#ffffff',
+        borderTopWidth: '0px',
+        borderTopColor: 'transparent',
+        borderTopLeftRadius: '12px',
+        paddingTop: '12px',
+        paddingRight: '12px',
+        paddingBottom: '12px',
+        paddingLeft: '12px',
+        marginTop: '0px',
+        marginRight: '0px',
+        marginBottom: '0px',
+        marginLeft: '0px',
+        // Simulate browser returning mid-flight 0.3 opacity at t=120 and settled 1.0 opacity at t=400!
+        opacity: animTime >= 400 ? '1' : '0.3',
+        display: 'block',
+        gap: '0px',
+        transform: animTime >= 400 ? 'none' : 'matrix(1, 0, 0, 1, 0, 14)',
+        borderTopStyle: 'none',
+      }),
+    }) as (el: unknown) => { opacity: string; transform: string };
+
+    const sampled = readStyles(animatedEl);
+    expect(sampled.opacity).toBe('1');
+    expect(sampled.transform).toBe('none');
+    // Restores original mid-flight animation playback afterwards
+    expect(animTime).toBe(120);
+    expect(animState).toBe('running');
+  });
+
+  it('forwards __studio_apply_tweaks to childIframes and forwards __edit_mode_available schema & __edit_mode_set_keys to parent host', () => {
+    const canvasHtml = injectSingleCanvasRuntime('<section data-ae-frame="a">Tweaks</section>');
+    const runtimeBody = canvasHtml.match(/<script data-ae-runtime="1">([\s\S]*?)<\/script>/)![1]!;
+    const bridgeMatch = runtimeBody.match(
+      /var CHILD_BRIDGE_URI = "data:text\/javascript;charset=utf-8;base64,([^"]+)";/,
+    );
+    const decodedBridgeJs = new TextDecoder().decode(
+      Uint8Array.from(atob(bridgeMatch![1]!), (c) => c.charCodeAt(0)),
+    );
+    expect(() => new Function(decodedBridgeJs)).not.toThrow();
+
+    expect(runtimeBody).toContain("type: '__studio_apply_tweaks'");
+    expect(runtimeBody).toContain("data.type === '__edit_mode_available'");
+    expect(runtimeBody).toContain('childAvail.schema = data.schema');
+    expect(runtimeBody).toContain("data.type === '__edit_mode_set_keys'");
+    expect(decodedBridgeJs).toContain("data.type === '__studio_apply_tweaks'");
+    expect(decodedBridgeJs).toContain("data.type === '__ae_child_replay'");
+    expect(decodedBridgeJs).toContain("data.type === '__ae_child_set_throttle'");
+  });
 });

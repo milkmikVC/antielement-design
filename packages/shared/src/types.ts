@@ -1,5 +1,48 @@
 import type { BuiltinFontDefinition } from './builtinFonts.js';
 import type { SupportedLocale } from './i18n.js';
+import type {
+  AeMotionContext,
+  BundledVendorLibId,
+  DownloadableVendorLibId,
+  VendorLibCatalogEntry,
+  VendorLibStatus,
+  VendorLibTier,
+  VendorMotionLibId,
+  VendorScriptEndpointId,
+} from './motionBridge.js';
+import type {
+  ArtifactTweakState,
+  EffectiveTweaks,
+  TweakConflictItem,
+  TweakFieldControlKind,
+  TweakFieldOption,
+  TweakFieldSchema,
+  TweakLayerState,
+  TweakPatchOp,
+  TweakSchemaMap,
+  TweakValueBasicKind,
+} from './tweaksState.js';
+
+export type {
+  AeMotionContext,
+  ArtifactTweakState,
+  BundledVendorLibId,
+  DownloadableVendorLibId,
+  EffectiveTweaks,
+  TweakConflictItem,
+  TweakFieldControlKind,
+  TweakFieldOption,
+  TweakFieldSchema,
+  TweakLayerState,
+  TweakPatchOp,
+  TweakSchemaMap,
+  TweakValueBasicKind,
+  VendorLibCatalogEntry,
+  VendorLibStatus,
+  VendorLibTier,
+  VendorMotionLibId,
+  VendorScriptEndpointId,
+};
 
 export type DaemonRunMode = 'desktop-packaged' | 'desktop-dev' | 'standalone';
 
@@ -357,6 +400,12 @@ export type DaemonWsEvent =
       scope: 'project' | 'artifact';
       updatedAt: string;
     }
+  | {
+      type: 'vendorLibs.updated';
+      libId: VendorMotionLibId;
+      installed: boolean;
+      updatedAt: string;
+    }
   | { type: 'mcp.connected'; lastSeenAt: string; host?: AiHostId }
   | { type: 'mcp.disconnected'; host?: AiHostId; activeHosts?: AiHostId[] }
   | { type: 'daemon.replacing'; reason: string; replacedByVersion?: string }
@@ -405,6 +454,8 @@ export interface UpsertArtifactInput {
   designSystemId?: string | null;
   html: string;
   preserveStyleOverrides?: boolean;
+  preserveEditModeTweaks?: boolean;
+  explicitDesignDefaults?: Record<string, unknown>;
   compileTailwind?: boolean;
   /** Optional optimistic concurrency check: rejects with 409 VERSION_CONFLICT if disk updatedAt differs. */
   expectedUpdatedAt?: string;
@@ -703,9 +754,47 @@ export interface UpdateCommentInput {
   body?: string;
 }
 
+export interface WorkspaceMotionProfile {
+  workspacePath: string | null;
+  packageJsonFound: boolean;
+  installedPackages: Record<string, string>;
+  hasMotion: boolean;
+  hasFramerMotion: boolean;
+  hasGsap: boolean;
+  hasPaperShaders: boolean;
+  hasThree: boolean;
+  hasCssAnimationPlugin: boolean;
+  recommendedHandoffMode: 'css-only' | 'native-motion' | 'native-gsap' | 'mixed';
+}
+
+export interface PatchEditModeInput {
+  op?: TweakPatchOp;
+  edits?: Record<string, unknown>;
+  keys?: string[];
+  baseUpdatedAt?: string;
+  baseDesignDefaults?: Record<string, unknown>;
+  baseUserOverrides?: Record<string, unknown>;
+}
+
+export interface PatchEditModeResult {
+  merged: EffectiveTweaks;
+  tweakState: ArtifactTweakState;
+  updatedAt: string;
+}
+
+export interface TweakConflictErrorPayload {
+  code: 'TWEAK_CONFLICT';
+  error: string;
+  conflicts: TweakConflictItem[];
+  tweakState: ArtifactTweakState;
+  updatedAt: string;
+  appliedKeys?: string[];
+}
+
 export interface ProjectSnapshot {
   project: ProjectManifest;
   designSystem: string;
+  workspaceMotionProfile?: WorkspaceMotionProfile | null;
 }
 
 export interface ArtifactDetail {
@@ -713,6 +802,8 @@ export interface ArtifactDetail {
   html: string;
   payload?: Record<string, unknown> | null;
   editModeDefaults: Record<string, unknown> | null;
+  tweakState?: ArtifactTweakState | null;
+  vendorLibs?: VendorLibStatus[];
   comments: CommentItem[];
   locks: ArtifactLocks;
   styleOverrides?: StyleOverrideRule[];

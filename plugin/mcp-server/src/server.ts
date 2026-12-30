@@ -15,6 +15,12 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import STUDIO_ICON_SVG from '../../assets/logo.svg?raw';
 import { createDaemonProxy, DaemonUnavailableError } from './daemonProxy.js';
+import {
+  formatArtifactTweakStateSection,
+  formatArtifactVendorLibsSection,
+  formatWorkspaceMotionProfileSection,
+  sanitizeArtifactDetailForMcp,
+} from './motionMetadataFormatter.js';
 import { registerPolymorphicDomainTools } from './polymorphicDomainTools.js';
 
 export const STUDIO_PANE_URI = 'ui://antielement/studio-pane.html';
@@ -255,7 +261,8 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     'get_project_state',
     {
       title: 'Get Project State',
-      description: 'Return the project manifest (artifacts list) and DESIGN.md content.',
+      description:
+        'Return the project manifest (artifacts list), DESIGN.md content, and workspaceMotionProfile (read-only scan of linked codebase package.json for motion, framer-motion, gsap, @paper-design/shaders, three, and Tailwind/CSS animation plugins).',
       inputSchema: {
         projectId: z.string().min(1),
       },
@@ -277,9 +284,14 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
         const archivedArtifacts = snapshot.project.artifacts.filter((a) => a.archived).length;
         const activeCount = snapshot.project.artifacts.length - archivedArtifacts;
         const lockNote = `Design System: ${dsLocked ? 'LOCKED' : 'UNLOCKED (evolving)'}${lockedArtifacts > 0 ? `, ${lockedArtifacts} locked artifact(s)` : ''}${archivedArtifacts > 0 ? `, ${archivedArtifacts} archived` : ''}`;
+        const motionSection = formatWorkspaceMotionProfileSection(snapshot.workspaceMotionProfile);
         return toolSuccess(
-          `Project "${snapshot.project.id}" has ${activeCount} active artifact(s) (${lockNote}).`,
-          { ...snapshot, designSystemLocked: dsLocked },
+          `Project "${snapshot.project.id}" has ${activeCount} active artifact(s) (${lockNote}).${motionSection}`,
+          {
+            ...snapshot,
+            workspaceMotionProfile: snapshot.workspaceMotionProfile ?? null,
+            designSystemLocked: dsLocked,
+          },
         );
       }),
   );
@@ -469,9 +481,9 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
   server.registerTool(
     'get_artifact',
     {
-      title: 'Get Artifact HTML/Payload, Refs, Defaults, Style Overrides, Comments & Locks',
+      title: 'Get Artifact HTML/Payload, Refs, 3-Layer Tweaks, Vendor Lib Status, Style Overrides, Comments & Locks',
       description:
-        'Fetch polymorphic artifact metadata (kind, locked state, tiered refs, summary), HTML source (for design/design-system canvases) or structured JSON payload (for icon/font/palette/logo artifacts), /*EDITMODE-BEGIN*/ defaults, user manual element styleOverrides (<style data-ae-overrides="1">), comments, and frame/element/item locks. Always read this before iterating on an existing artifact.',
+        'Fetch polymorphic artifact metadata (kind, locked state, tiered refs, summary), HTML source (for design/design-system canvases) or structured JSON payload (for icon/font/palette/logo artifacts), 3-layer tweakState (designDefaults, userOverrides, effectiveValues), lightweight vendorLibs status metadata (never raw vendor script strings), user manual element styleOverrides (<style data-ae-overrides="1">), comments, and frame/element/item locks. Always read this before iterating on an existing artifact.',
       inputSchema: {
         projectId: z.string().min(1),
         artifactId: z.string().min(1),
@@ -479,7 +491,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     },
     ({ projectId, artifactId }) =>
       runTool(async () => {
-        const detail = await proxy.getArtifact(projectId, artifactId);
+        const detail = sanitizeArtifactDetailForMcp(await proxy.getArtifact(projectId, artifactId));
         const kind = detail.meta.kind ?? 'design';
         const refs = detail.meta.refs ?? [];
         const lockParts: string[] = [];
@@ -532,8 +544,19 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
             `${lines.join('\n')}\n` +
             `(Stored in <style id="ae-style-overrides" data-ae-overrides="1">. Keep matching selectors/data-dc-id intact; omitting this style tag on upsert_artifact/patch_artifact_frame auto-preserves these rules, or include an updated <style data-ae-overrides="1"> / set preserveStyleOverrides: false only when the user explicitly asks to override them.)`;
         }
+        const tweakSection = formatArtifactTweakStateSection(detail.tweakState);
+        const vendorLibsSection = formatArtifactVendorLibsSection(detail.vendorLibs);
+        const tweakOverrideCount = detail.tweakState
+          ? Object.keys(detail.tweakState.userOverrides).length
+          : 0;
+        const tweakNote =
+          tweakOverrideCount > 0 ? `, ${tweakOverrideCount} user tweak override(s)` : '';
+        const vendorNote =
+          detail.vendorLibs && detail.vendorLibs.length > 0
+            ? `, ${detail.vendorLibs.length} motion lib(s)`
+            : '';
         return toolSuccess(
-          `Artifact "${artifactId}" (${detail.html.length} chars, ${detail.comments.length} comments, ${overrides.length} manual style override(s)${refsNote}${lockSummary}).${overrideSection}`,
+          `Artifact "${artifactId}" (${detail.html.length} chars, ${detail.comments.length} comments, ${overrides.length} manual style override(s)${tweakNote}${vendorNote}${refsNote}${lockSummary}).${overrideSection}${tweakSection}${vendorLibsSection}`,
           {
             ...detail,
             payload: detail.payload ?? null,
@@ -564,6 +587,18 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
           .describe(
             'Defaults to true: automatically preserves existing user manual <style data-ae-overrides="1"> edits if omitted from html. Set false only when the user explicitly asks to reset/discard manual overrides.',
           ),
+        preserveEditModeTweaks: z
+          .boolean()
+          .optional()
+          .describe(
+            'Defaults to true: preserves user-adjusted Tweaks overrides (tweaks.json userOverrides) across iterations while updating untouched designDefaults. Set false only when the user explicitly asks to reset their manual Tweaks to new design defaults.',
+          ),
+        explicitDesignDefaults: z
+          .record(z.unknown())
+          .optional()
+          .describe(
+            'Optional explicit designDefaults map for /*EDITMODE-BEGIN*/ parameters (useful when updating a design default underneath an active userOverride while HTML still carries effectiveValues).',
+          ),
       },
     },
     ({ projectId, artifactId, ...input }) =>
@@ -573,9 +608,19 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
           result.preservedStyleOverridesCount && result.preservedStyleOverridesCount > 0
             ? ` (auto-preserved ${result.preservedStyleOverridesCount} user manual style override rule(s))`
             : '';
-        return toolSuccess(`Saved artifact "${artifactId}" ("${result.meta.title}")${preservedNote}.`, {
-          ...result,
-        });
+        const preservedTweaksCount = result.tweakState
+          ? Object.keys(result.tweakState.userOverrides).length
+          : 0;
+        const tweakPreservedNote =
+          preservedTweaksCount > 0
+            ? ` (preserved ${preservedTweaksCount} user tweak override(s))`
+            : '';
+        return toolSuccess(
+          `Saved artifact "${artifactId}" ("${result.meta.title}")${preservedNote}${tweakPreservedNote}.`,
+          {
+            ...result,
+          },
+        );
       }),
   );
 
@@ -857,19 +902,44 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
   server.registerTool(
     'patch_artifact_editmode',
     {
-      title: 'Patch Artifact EditMode Tweaks',
+      title: 'Patch or Reset Artifact EditMode Tweaks',
       description:
-        'Merge delta tweak values into an artifact /*EDITMODE-BEGIN*/ JSON block without rewriting surrounding HTML.',
+        'Set delta tweak values (`op: "set"`, default) or reset specific/all user tweak overrides (`op: "reset"` with optional `keys`, or `op: "reset-all"`) back to `designDefaults` in an artifact /*EDITMODE-BEGIN*/ JSON block and 3-layer tweaks.json without rewriting surrounding HTML.',
       inputSchema: {
         projectId: z.string().min(1),
         artifactId: z.string().min(1),
-        edits: z.record(z.unknown()),
+        op: z
+          .enum(['set', 'reset', 'reset-all'])
+          .optional()
+          .describe(
+            'Operation: "set" (default) merges edits into userOverrides; "reset" resets specified keys (or all keys if keys is omitted) back to designDefaults; "reset-all" resets all userOverrides back to designDefaults.',
+          ),
+        edits: z
+          .record(z.unknown())
+          .optional()
+          .describe(
+            'Key-value tweak edits to apply when op is "set" (or omitted for backward compatibility).',
+          ),
+        keys: z
+          .array(z.string().min(1))
+          .optional()
+          .describe('Specific tweak parameter keys to reset when op is "reset".'),
       },
     },
-    ({ projectId, artifactId, edits }) =>
+    ({ projectId, artifactId, op, edits, keys }) =>
       runTool(async () => {
-        const result = await proxy.patchArtifactEditMode(projectId, artifactId, edits);
-        return toolSuccess(`Patched EDITMODE defaults for "${artifactId}".`, {
+        const result = await proxy.patchArtifactEditMode(projectId, artifactId, {
+          op,
+          edits,
+          keys,
+        });
+        const summary =
+          op === 'reset-all' || (op === 'reset' && (!keys || keys.length === 0))
+            ? `Reset all EDITMODE user overrides to designDefaults for "${artifactId}".`
+            : op === 'reset'
+              ? `Reset EDITMODE user override(s) [${(keys ?? []).join(', ')}] to designDefaults for "${artifactId}".`
+              : `Patched EDITMODE defaults for "${artifactId}".`;
+        return toolSuccess(summary, {
           projectId,
           artifactId,
           ...result,
@@ -1146,8 +1216,13 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
           resolved.styleOverrides && resolved.styleOverrides.length > 0
             ? `, ${resolved.styleOverrides.length} manual user style override(s)`
             : '';
+        const userTweakCount = resolved.tweakState
+          ? Object.keys(resolved.tweakState.userOverrides).length
+          : 0;
+        const tweaksNote =
+          userTweakCount > 0 ? `, ${userTweakCount} user tweak override(s)` : '';
         return toolSuccess(
-          `Resolved "${resolved.projectId}/${resolved.artifact.id}" ("${resolved.artifact.title}", ${sourceLabel}${lockedNote}): ${resolved.openComments.length} open comment(s)${overridesNote}${extraNote}.`,
+          `Resolved "${resolved.projectId}/${resolved.artifact.id}" ("${resolved.artifact.title}", ${sourceLabel}${lockedNote}): ${resolved.openComments.length} open comment(s)${overridesNote}${tweaksNote}${extraNote}.`,
           { ...resolved },
         );
       }),

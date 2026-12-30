@@ -13,6 +13,11 @@ import type {
   DesignSystemTypeGroup,
   UpsertDesignSystemPackageInput,
 } from '@antielement/shared';
+import {
+  buildDsMotionPreviewCss,
+  buildDsMotionPreviewScript,
+  renderDsMotionCardsHtml,
+} from './motion/dsMotionPreview.js';
 
 interface RawDesignSystemJson {
   v?: number;
@@ -1066,21 +1071,15 @@ function buildVisualCanvasHtml(options: {
     'Motion',
     'lucide:sparkles',
     tokens?.motion,
-    (items) => {
-      const cards = items
-        .map(
-          (t) => `
-          <div class="ds-token-card">
-            <code class="ds-token-name">--${escapeHtmlText(t.name)}</code>
-            ${renderNumericPill('motion', t)}
-            ${t.usage ? `<div class="ds-token-usage">${escapeHtmlText(cleanUsageSnippet(t.usage))}</div>` : ''}
-          </div>`,
-        )
-        .join('');
-      return `<div class="ds-card-grid-3">${cards}</div>`;
-    },
+    (items) =>
+      renderDsMotionCardsHtml(items, {
+        escapeHtmlText,
+        escapeHtmlAttr,
+        cleanUsageSnippet,
+        renderNumericPill,
+      }),
     960,
-    Math.max(420, 210 + Math.ceil((tokens?.motion?.tokens?.length ?? 0) / 3) * 150),
+    Math.max(440, 220 + Math.ceil((tokens?.motion?.tokens?.length ?? 0) / 3) * 185),
   );
 
   // --- Row 3+: Components grouped by @dsCard group ---
@@ -1799,7 +1798,7 @@ ${tokensCss}
         color: ${palette.subtle};
         user-select: none;
         flex-shrink: 0;
-      }
+      }${buildDsMotionPreviewCss(palette)}
     </style>
   </head>
   <body>
@@ -1854,8 +1853,10 @@ ${tokensCss}
         } else if (category === 'squircle' && Number.isFinite(numVal)) {
           const sq = document.querySelector('[data-ds-squircle-fallback="' + CSS.escape(name) + '"]');
           if (sq) sq.style.borderRadius = (18 * numVal).toFixed(1) + 'px';
+        } else if (category === 'motion') {
+          updateDsMotionCardToken(name, rawValue);
         }
-      }
+      }${buildDsMotionPreviewScript()}
 
       function applyColorTokenDom(name, value) {
         broadcastDsCssVar('--' + name, value);

@@ -193,6 +193,22 @@ export function getArtifactLocksPath(
   return path.join(getArtifactDir(projectId, artifactId, homeDir), 'locks.json');
 }
 
+export function getArtifactTweaksPath(
+  projectId: string,
+  artifactId: string,
+  homeDir?: string,
+): string {
+  return path.join(getArtifactDir(projectId, artifactId, homeDir), 'tweaks.json');
+}
+
+export function getArtifactVendorDir(
+  projectId: string,
+  artifactId: string,
+  homeDir?: string,
+): string {
+  return path.join(getArtifactDir(projectId, artifactId, homeDir), '_vendor');
+}
+
 export function getArtifactDesignSystemDir(
   projectId: string,
   artifactId: string,
@@ -227,6 +243,35 @@ export function getProjectVersionsDir(projectId: string, homeDir?: string): stri
 
 export function getThumbnailCacheDir(homeDir?: string): string {
   return path.join(getGlobalHomeDir(homeDir), 'cache', 'thumbnails');
+}
+
+const SAFE_VERSION_SEGMENT_PATTERN = /^[a-zA-Z0-9._-]+$/;
+
+/**
+ * Returns the global Tier 2 downloadable vendor motion library cache root
+ * (`~/.antielement-design/cache/vendor-libs`), or a specific `<libId>@<version>` subdirectory
+ * when `libId` and `version` are provided.
+ */
+export function getVendorLibCacheDir(homeDir?: string): string;
+export function getVendorLibCacheDir(
+  libId: string,
+  version: string,
+  homeDir?: string,
+): string;
+export function getVendorLibCacheDir(
+  homeDirOrLibId?: string,
+  version?: string,
+  homeDir?: string,
+): string {
+  if (typeof version === 'string') {
+    const libId = homeDirOrLibId ?? '';
+    assertSafeId(libId, 'libId');
+    if (!SAFE_VERSION_SEGMENT_PATTERN.test(version) || version.includes('..')) {
+      throw new Error(`Invalid vendor library version "${version}".`);
+    }
+    return path.join(getGlobalHomeDir(homeDir), 'cache', 'vendor-libs', `${libId}@${version}`);
+  }
+  return path.join(getGlobalHomeDir(homeDirOrLibId), 'cache', 'vendor-libs');
 }
 
 function sanitizeThumbnailSegment(raw: string): string {

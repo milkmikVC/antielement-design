@@ -39,6 +39,13 @@ extraResources:
     to: font-forge/skeletons
     filter:
       - "*.woff2"
+  - from: ../../packages/daemon/dist/vendor
+    to: vendor-motion
+    filter:
+      - motion.js
+      - gsap.js
+      - paper-shaders.js
+      - THIRD_PARTY_NOTICES.txt
 afterPack: scripts/after-pack.mjs
 mac:
   icon: build/icon.icns

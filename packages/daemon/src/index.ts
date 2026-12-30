@@ -17,6 +17,10 @@ export * from './designSystemBuilder.js';
 export * from './gitWorkspace.js';
 export * from './fontForgeService.js';
 export * from './importer.js';
+export * from './motion/tweaksStore.js';
+export * from './motion/vendorLibs.js';
+export * from './motion/vendorNotices.js';
+export * from './motion/workspaceMotionProbe.js';
 export * from './server.js';
 export * from './store.js';
 

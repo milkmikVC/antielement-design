@@ -246,4 +246,40 @@ describe('lockGuard', () => {
       assertLocksPreserved(bundleHtml, bundlePatched!.html, { frames: ['f1'], elements: [] }),
     ).toEqual({ ok: true });
   });
+
+  it('treats data-ae-lib, data-ae-canvas-bridge, and data-ae-static-flag as transient runtime tags/attrs without false 423 locks', () => {
+    const withMotionRuntimeTags = SAMPLE_NATIVE_HTML.replace(
+      '<head>',
+      `<head>
+  <script data-ae-static-flag="1">window.__AE_STATIC_OUTPUT__ = true;</script>
+  <script data-ae-canvas-bridge="1" src="./_vendor/ae-canvas.js"></script>
+  <script data-ae-lib="motion" src="./_vendor/motion.js"></script>`,
+    ).replace(
+      '<h2>Welcome</h2>',
+      '<script data-ae-lib="gsap" src="./_vendor/gsap.js"></script><h2 data-ae-canvas-bridge="1" data-ae-static-flag="1">Welcome</h2>',
+    );
+
+    expect(
+      assertLocksPreserved(SAMPLE_NATIVE_HTML, withMotionRuntimeTags, {
+        frames: ['home'],
+        elements: [
+          {
+            frameId: 'home',
+            dcId: 'top-nav',
+            selector: '[data-dc-id="top-nav"]',
+            label: 'Top Nav',
+            lockedAt: '2026-12-29T00:00:00Z',
+          },
+        ],
+      }),
+    ).toEqual({ ok: true });
+
+    // Actual content mutation inside locked frame is still rejected even when runtime tags change
+    const contentMutated = withMotionRuntimeTags.replace('Original copy', 'Tampered copy');
+    const rejected = assertLocksPreserved(SAMPLE_NATIVE_HTML, contentMutated, {
+      frames: ['home'],
+      elements: [],
+    });
+    expect(rejected.ok).toBe(false);
+  });
 });

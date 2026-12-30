@@ -6,6 +6,7 @@ import { ThumbnailSkeleton } from '../components/ui/skeleton';
 import { useI18n } from '../i18n';
 import { getBuiltinCdnStylesheetUrlsForSources } from '../lib/builtinFontsRuntime';
 import { buildThumbnailHtml, type ThumbnailPreviewPayload } from '../lib/singleCanvasRuntime';
+import { resolveVendorScriptsForHtml } from '../lib/vendorScriptCache';
 import type { PolymorphicArtifactMeta } from '../workbenches/types';
 
 const MAX_THUMBNAIL_IMAGE_CACHE = 48;
@@ -40,10 +41,18 @@ class LruCache<K, V> {
       this.map.delete(oldestKey);
     }
   }
+  clear(): void {
+    this.map.clear();
+  }
 }
 
 const thumbnailImageCache = new LruCache<string, CachedThumbnailImage>(MAX_THUMBNAIL_IMAGE_CACHE);
 const iframeHtmlCache = new LruCache<string, ThumbnailPreviewPayload>(MAX_IFRAME_HTML_CACHE);
+
+export function clearHomeThumbnailMemoryCaches(): void {
+  thumbnailImageCache.clear();
+  iframeHtmlCache.clear();
+}
 
 let activeThumbFetches = 0;
 const thumbFetchQueue: Array<() => void> = [];
@@ -249,8 +258,16 @@ export const HtmlCanvasThumbnail: React.FC<{
         return;
       }
 
+      const vendorScripts = await resolveVendorScriptsForHtml(
+        daemonBaseUrl,
+        detail.html,
+        daemonSessionToken,
+      );
+      if (controller.signal.aborted) return;
+
       const built = buildThumbnailHtml(detail.html, fontFaceCss, {
         stylesheetUrls: getBuiltinCdnStylesheetUrlsForSources([detail.html]),
+        vendorScripts,
       });
 
       if (thumbBridge) {

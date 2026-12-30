@@ -36,6 +36,7 @@ import {
   type OpenArtifactResult,
   type PatchArtifactElementInput,
   type PatchArtifactFrameInput,
+  type PatchEditModeInput,
   type PrepareFontGridRequest,
   type SetAgentActivityRequest,
   type StudioActiveView,
@@ -46,6 +47,7 @@ import {
   type UpsertArtifactInput,
   type UpsertArtifactPayloadInput,
   type UpsertDesignSystemPackageInput,
+  type VendorMotionLibId,
   type WorkspaceFontEntry,
   type WorkspaceFontScope,
 } from '@antielement/shared';
@@ -60,6 +62,13 @@ import {
   prepareProjectFontGrid,
 } from './fontForgeService.js';
 import { importClaudeArtifact } from './importer.js';
+import { TweakConflictError } from './motion/tweaksStore.js';
+import {
+  VendorLibInstallError,
+  getVendorLibScript,
+  installVendorLib,
+  listVendorLibs,
+} from './motion/vendorLibs.js';
 import {
   executeArtifactDomainOp,
   getArtifactLinkedAssetsBundle,
@@ -154,6 +163,10 @@ export interface StartDaemonOptions {
   drainTimeoutMs?: number;
   /** Optional callback invoked when an authorized peer requests graceful shutdown via /api/daemon/shutdown. */
   onExternalShutdown?: (reason: string) => void;
+  /** Optional injectable fetch implementation for Tier 2 vendor library installer (used in offline tests). */
+  vendorFetchImpl?: typeof fetch;
+  /** Optional SHA-256 override map for Tier 2 vendor library offline test fixtures. */
+  vendorSha256Overrides?: Partial<Record<VendorMotionLibId, string>>;
 }
 
 export interface DaemonHealthPayload {
@@ -663,8 +676,9 @@ function setCorsHeaders(res: http.ServerResponse, allowOrigin = '*'): void {
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
   res.setHeader(
     'Access-Control-Allow-Headers',
-    'Content-Type, X-Antielement-Token, X-Antielement-Mutation-Id, X-Antielement-Client, X-Antielement-Host, X-Antielement-Mcp-Pid, X-Antielement-Mcp-Version, X-Antielement-Mcp-Instance, X-Antielement-Control-Token',
+    'Content-Type, If-None-Match, X-Antielement-Token, X-Antielement-Mutation-Id, X-Antielement-Client, X-Antielement-Host, X-Antielement-Mcp-Pid, X-Antielement-Mcp-Version, X-Antielement-Mcp-Instance, X-Antielement-Control-Token',
   );
+  res.setHeader('Access-Control-Expose-Headers', 'ETag');
 }
 
 function timingSafeTokenMatch(expected: string, actual: string): boolean {
@@ -1664,6 +1678,89 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
       return;
     }
 
+    if (pathname === '/api/vendor-libs' && method === 'GET') {
+      const vendorLibs = await listVendorLibs(homeDir, options.vendorSha256Overrides);
+      sendJson(res, 200, { vendorLibs, libs: vendorLibs });
+      return;
+    }
+
+    if (pathname.startsWith('/api/vendor-libs/')) {
+      const vParts = pathname.split('/').filter(Boolean);
+      // GET /api/vendor-libs/:libId/script
+      if (vParts.length === 4 && vParts[2] && vParts[3] === 'script' && method === 'GET') {
+        const libId = decodeSegment(vParts[2]);
+        const payload = await getVendorLibScript(libId, homeDir, options.vendorSha256Overrides);
+        const rawIfNoneMatch = req.headers['if-none-match'];
+        const ifNoneMatch = Array.isArray(rawIfNoneMatch) ? rawIfNoneMatch[0] : rawIfNoneMatch;
+        if (ifNoneMatch && ifNoneMatch.trim() === payload.etag) {
+          setCorsHeaders(res);
+          res.writeHead(304, {
+            ETag: payload.etag,
+            'Cache-Control': 'public, max-age=3600, must-revalidate',
+          });
+          res.end();
+          return;
+        }
+        setCorsHeaders(res);
+        res.writeHead(200, {
+          'Content-Type': 'application/javascript; charset=utf-8',
+          'Content-Length': payload.byteLength,
+          ETag: payload.etag,
+          'Cache-Control': 'public, max-age=3600, must-revalidate',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        res.end(payload.script);
+        return;
+      }
+
+      // POST /api/vendor-libs/:libId/install
+      if (vParts.length === 4 && vParts[2] && vParts[3] === 'install' && method === 'POST') {
+        const libId = decodeSegment(vParts[2]);
+        const body = await readJsonBody(req);
+        const projectIdParam =
+          typeof body.projectId === 'string' && body.projectId.trim()
+            ? body.projectId.trim()
+            : undefined;
+        const artifactIdParam =
+          typeof body.artifactId === 'string' && body.artifactId.trim()
+            ? body.artifactId.trim()
+            : undefined;
+        const installed = await installVendorLib(libId, {
+          projectId: projectIdParam,
+          artifactId: artifactIdParam,
+          homeDir,
+          fetchImpl: options.vendorFetchImpl,
+          expectedSha256Override: options.vendorSha256Overrides?.[libId as VendorMotionLibId],
+        });
+        broadcast({
+          type: 'vendorLibs.updated',
+          libId: installed.lib.id,
+          installed: installed.lib.installed,
+          updatedAt: installed.updatedAt,
+        });
+        if (projectIdParam) {
+          for (const backfilledId of installed.backfilledArtifacts) {
+            broadcast({
+              type: 'artifact.updated',
+              projectId: projectIdParam,
+              artifactId: backfilledId,
+              updatedAt: installed.updatedAt,
+            });
+          }
+        }
+        sendJson(res, 200, {
+          ...installed.lib,
+          ok: true,
+          lib: installed.lib,
+          vendorLib: installed.lib,
+          alreadyInstalled: installed.alreadyInstalled,
+          backfilledArtifacts: installed.backfilledArtifacts,
+          updatedAt: installed.updatedAt,
+        });
+        return;
+      }
+    }
+
     if (pathname === '/api/projects') {
       if (method === 'GET') {
         const projects = await listProjects(homeDir);
@@ -2117,6 +2214,8 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
           sendJson(res, 200, {
             meta: result.meta,
             editModeDefaults: result.editModeDefaults,
+            tweakState: result.tweakState,
+            vendorLibs: result.vendorLibs,
             preservedStyleOverridesCount: result.preservedStyleOverridesCount,
           });
           return;
@@ -2365,6 +2464,8 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
           frameId: result.frameId,
           created: result.created,
           editModeDefaults: result.editModeDefaults,
+          tweakState: result.tweakState,
+          vendorLibs: result.vendorLibs,
           preservedStyleOverridesCount: result.preservedStyleOverridesCount,
           tailwindCompiled: result.tailwindCompiled,
           tailwindCssPath: result.tailwindCssPath,
@@ -2568,11 +2669,26 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
 
       if (parts.length === 6 && parts[5] === 'editmode' && method === 'PATCH') {
         const body = await readJsonBody(req);
-        const edits =
-          typeof body.edits === 'object' && body.edits !== null && !Array.isArray(body.edits)
-            ? (body.edits as Record<string, unknown>)
-            : body;
-        const result = await patchArtifactEditMode(projectId, artifactId, edits, homeDir);
+        let result: Awaited<ReturnType<typeof patchArtifactEditMode>>;
+        try {
+          result = await patchArtifactEditMode(
+            projectId,
+            artifactId,
+            body as PatchEditModeInput | Record<string, unknown>,
+            homeDir,
+          );
+        } catch (err) {
+          if (err instanceof TweakConflictError && err.appliedKeys.length > 0) {
+            broadcast({
+              type: 'artifact.updated',
+              projectId,
+              artifactId,
+              updatedAt: err.updatedAt,
+              ...(mutationId ? { mutationId } : {}),
+            });
+          }
+          throw err;
+        }
         broadcast({
           type: 'artifact.updated',
           projectId,
@@ -2772,6 +2888,17 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
           phase: 'error',
           message: error instanceof Error ? error.message : 'Operation failed',
         });
+      }
+      if (error instanceof TweakConflictError) {
+        sendJson(res, 409, error.payload);
+        return;
+      }
+      if (error instanceof VendorLibInstallError) {
+        sendJson(res, error.statusCode, {
+          error: error.message,
+          code: error.code,
+        });
+        return;
       }
       if (error instanceof StoreError) {
         sendJson(res, error.statusCode, {
