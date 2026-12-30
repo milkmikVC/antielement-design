@@ -488,7 +488,20 @@ export function connectDaemonWs(
     };
     ws.onmessage = (msg) => {
       try {
-        onEvent(JSON.parse(String(msg.data)) as DaemonWsEvent);
+        const event = JSON.parse(String(msg.data)) as DaemonWsEvent;
+        if (event.type === 'studio.readCanvasView') {
+          const bridge = window.antielement;
+          if (!bridge || !daemonInfo.sessionToken || disposed) return;
+          const url = `http://${daemonInfo.host}:${daemonInfo.port}/api/studio/canvas-view/${encodeURIComponent(event.requestId)}`;
+          void bridge.readCanvasView(event.request).then(
+            result => ({ result }),
+            error => ({ error: error instanceof Error ? error.message : 'Cannot inspect canvas.' }),
+          ).then(reply => {
+            if (!disposed) return requestJson(url, { method: 'POST', body: JSON.stringify(reply) }, daemonInfo.sessionToken);
+          }).catch(() => { /* The original request may have timed out or disconnected. */ });
+          return;
+        }
+        onEvent(event);
       } catch {
         // Ignore malformed WS frames.
       }

@@ -219,7 +219,7 @@ export function buildCodexPluginManifest(version: string): Record<string, unknow
       '',
       'Always route visual design workflows through the bundled `design-orchestrator` skill (or `design-comments` when addressing open comments on the active canvas). Keep generated design artifacts inside the global studio directory via the `studio` MCP server instead of scattering temporary prototype HTML files inside the code repository.',
       '',
-      'Before modifying an existing design or design system, call `get_artifact` / `get_design_system` to inspect locks (`meta.locked`, `locks.frames`, `locks.elements`) and preserve manual `styleOverrides` (`<style data-ae-overrides="1">`) and `/*EDITMODE-BEGIN*/` defaults. Call `set_canvas_activity` (`phase: "working"`) before authoring and `open_artifact` after saving so the vibit desktop canvas updates live.',
+      'Before modifying an existing design or design system, start with `inspect_artifact_outline` for HTML or `get_design_system_package` for design tokens. Check locks (`locked`, `locks.frames`, `locks.elements`) and preserve manual `styleOverrides` (`<style data-ae-overrides="1">`) and `/*EDITMODE-BEGIN*/` defaults. Call `set_canvas_activity` (`phase: "working"`) before authoring and `open_artifact` after the first visible region. Follow design-orchestrator §3.1 for incremental changes.',
       '',
       'For icon design, selective replacement, rollback or export, use the bundled `custom-icons` skill and project icon tools.',
       '',

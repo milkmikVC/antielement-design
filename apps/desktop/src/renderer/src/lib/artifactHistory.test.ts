@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   createEmptyHistory,
+  historyAfterCanvasUpdate,
+  joinCanvasUpdates,
+  type ArtifactUpdate,
   MAX_HISTORY_DEPTH,
   popRedo,
   popUndo,
@@ -71,5 +74,54 @@ describe('artifactHistory', () => {
     expect(h.past.length).toBe(MAX_HISTORY_DEPTH);
     expect(h.past[0]?.html).toBe('snap-10');
     expect(h.past.at(-1)?.html).toBe(`snap-${MAX_HISTORY_DEPTH + 9}`);
+  });
+});
+
+describe('versioned canvas edit groups', () => {
+  const event = (baseUpdatedAt: string, updatedAt: string, editGroupId?: string): ArtifactUpdate => ({
+    type: 'artifact.updated', projectId: 'a', artifactId: 'b', updatedAt,
+    canvasEdit: { baseUpdatedAt, editGroupId },
+  });
+  const snapshot = (version: string) => ({
+    html: 'html-' + version, updatedAt: version, meta: { updatedAt: version },
+  });
+
+  it('keeps one undo baseline through progress, undoing halfway or at completion, with redo', () => {
+    const before = pushHistory(createEmptyHistory(), 'hand-edit');
+    const first = historyAfterCanvasUpdate(before, snapshot('0'), snapshot('1'), event('0', '1', 'g'));
+    expect(first.incremental).toBe(true);
+    expect(popUndo(first.history, 'html-1')?.targetHtml).toBe('html-0');
+    const next = historyAfterCanvasUpdate(first.history, snapshot('1'), snapshot('2'), event('1', '2', 'g'));
+    const undo = popUndo(next.history, 'html-2')!;
+    expect(undo.targetHtml).toBe('html-0');
+    expect(popRedo(undo.nextState, undo.targetHtml)?.targetHtml).toBe('html-2');
+    expect(popUndo(undo.nextState, undo.targetHtml)?.targetHtml).toBe('hand-edit');
+  });
+
+  it('never folds a manual edit or a different group into the preceding task', () => {
+    const first = historyAfterCanvasUpdate(createEmptyHistory(), snapshot('0'), snapshot('1'), event('0', '1', 'g'));
+    const manual = pushHistory(first.history, 'html-1');
+    const after = historyAfterCanvasUpdate(manual, snapshot('2'), snapshot('3'), event('2', '3', 'g'));
+    expect(after.history.past.map(s => s.html)).toEqual(['html-0', 'html-1', 'html-2']);
+    for (const group of ['other', undefined]) {
+      const next = historyAfterCanvasUpdate(first.history, snapshot('1'), snapshot('2'), event('1', '2', group));
+      expect(next.history.past.map(s => s.html)).toEqual(['html-0', 'html-1']);
+    }
+    // A change to a Tweak may advance the revision without pushing local HTML.
+    const tweak = historyAfterCanvasUpdate(first.history, snapshot('2'), snapshot('3'), event('2', '3', 'g'));
+    expect(tweak.history.past.map(s => s.html)).toEqual(['html-0', 'html-2']);
+  });
+
+  it('coalesces overlapping reads only when the known baseline and returned revision match', () => {
+    const joined = joinCanvasUpdates(event('0', '1', 'g'), event('1', '2', 'g'));
+    expect(joined.canvasEdit?.baseUpdatedAt).toBe('0');
+    const start = pushHistory(createEmptyHistory(), 'hand-edit');
+    expect(historyAfterCanvasUpdate(start, snapshot('0'), snapshot('2'), joined).incremental).toBe(true);
+    const gap = joinCanvasUpdates(joined, event('3', '4', 'g'));
+    expect(gap.canvasEdit?.baseUpdatedAt).toBe('3');
+    for (const update of [gap, event('0', '1', 'g'), undefined]) {
+      expect(historyAfterCanvasUpdate(start, snapshot('0'), snapshot('2'), update))
+        .toEqual({ history: createEmptyHistory(), incremental: false });
+    }
   });
 });

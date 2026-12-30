@@ -32,7 +32,7 @@ Activate this skill **only** when:
 ### 2. Bind, Switch, or Unbind a Design System on a Target Canvas
 
 When the user asks to apply/bind an existing Design System to a `kind: "design"` canvas (or detach one):
-1. Call `get_artifact` on the target `design` canvas to inspect its current `meta.locked` and `meta.refs` (if `meta.locked: true`, ask the user to unlock the canvas first).
+1. Call `inspect_artifact_outline` on the target `design` canvas to inspect its current `locked` and `refs` (if `locked: true`, ask the user to unlock the canvas first).
 2. Verify the target `kind: "design-system"` artifact exists in `get_project_state`.
 3. Call `update_artifact_refs` on the `design` canvas (`{ projectId, artifactId, refs }`):
    - A `design` (Tier 4) artifact can hold **at most 1** `{ artifactId: dsId, kind: "design-system", alias: "ds" }` reference alongside any direct `palette`, `font`, `icon`, or `logo` refs.

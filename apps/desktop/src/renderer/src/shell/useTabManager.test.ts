@@ -147,6 +147,23 @@ describe('useTabManager state engine & 3 Core Tab Guarantees', () => {
     expect(save()).toBe(state);
   });
 
+  it('keeps a background tab’s grouped edits local to its history', () => {
+    let tab = createDefaultTabSession('p', 'other', makeMockDetail('other', 'base', '0'));
+    for (let i = 1; i <= 3; i++) {
+      tab = applyExternalUpdateToTabSession(tab, 'p', 'other',
+        makeMockDetail('other', 'changed ' + i, String(i)),
+        { type: 'artifact.updated', projectId: 'p', artifactId: 'other', updatedAt: String(i),
+          canvasEdit: { editGroupId: 'compose', baseUpdatedAt: String(i - 1) } });
+    }
+    expect(tab.workingHtml).toBe('changed 3');
+    expect(tab.history.past.map(s => s.html)).toEqual(['base']);
+    const undo = popUndo(tab.history, tab.workingHtml!)!;
+    expect(popRedo(undo.nextState, undo.targetHtml)?.targetHtml).toBe('changed 3');
+    const manual = applyBackgroundHtmlSave(tab, makeMockDetail('other', 'manual', '4').meta, 'manual');
+    expect(applyExternalUpdateToTabSession(manual, 'p', 'other', makeMockDetail('other', 'changed 3', '3')))
+      .toBe(manual);
+  });
+
   it('Guarantee #2: rebases a background non-active tab session safely on WS artifact.updated while preserving pending style ops', () => {
     const baseHtml =
       '<!doctype html><html><head></head><body><section data-ae-frame="home"><h1 class="hero">Old AI Copy</h1></section></body></html>';

@@ -456,12 +456,12 @@ describe('injectSingleCanvasRuntime', () => {
     expect(htmlWithSnapshot).toContain('window.__AE_INITIAL_VIEWPORT__');
     expect(htmlWithSnapshot).toContain('__studio_agent_activity');
     expect(htmlWithSnapshot).toContain('.ae-frame-agent-veil');
-    expect(htmlWithSnapshot).toContain('.ae-frame-agent-skeleton');
+    expect(htmlWithSnapshot).not.toContain('.ae-frame-agent-skeleton');
     expect(htmlWithSnapshot).toContain('.ae-frame-agent-orbit');
     expect(htmlWithSnapshot).toContain('@keyframes ae-agent-orbit');
-    expect(htmlWithSnapshot).toContain('extractNativeSkeletonBlocks');
-    expect(htmlWithSnapshot).toContain('__ae_child_collect_skeleton');
-    expect(htmlWithSnapshot).toContain('@keyframes ae-agent-sk-breathe');
+    expect(htmlWithSnapshot).not.toContain('[data-agent-state="working"] > [data-ae-frame]');
+    expect(htmlWithSnapshot).toContain('__studio_patch_canvas');
+    expect(htmlWithSnapshot).toContain('event.source === window.parent && event.ports[0]');
 
     const runtimeMatch = htmlWithSnapshot.match(/<script data-ae-runtime="1">([\s\S]*?)<\/script>/);
     expect(runtimeMatch?.[1]).toBeTruthy();

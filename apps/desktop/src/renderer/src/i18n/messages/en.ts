@@ -665,7 +665,7 @@ export const enMessages = {
   'notes.copyForAiTooltip':
     'Copy all open comments as a structured prompt for Codex ($design-comments) or Antigravity (/design-comments)',
   'notes.copyPromptHeader':
-    'Please inspect and resolve the following open vibit comments on project "{projectName}" (projectId="{projectId}", artifactId="{artifactId}"). Read the latest artifact via get_artifact (respecting locks, EDITMODE defaults, and manual styleOverrides), apply surgical visual edits, call resolve_comment for each addressed item, and open_artifact when done:',
+    'Please inspect and resolve the following open vibit comments on project "{projectName}" (projectId="{projectId}", artifactId="{artifactId}"). Use inspect_artifact_outline for HTML, get_motion_artifact for video or get_artifact for structured assets (respecting locks, EDITMODE defaults, and manual styleOverrides), apply surgical visual edits, call resolve_comment for each addressed item, and open_artifact when done:',
   'notes.copyMotionPromptHeader':
     'Please inspect and resolve the following open spatiotemporal Motion comments on project "{projectName}" (projectId="{projectId}", artifactId="{artifactId}"). Read the latest Motion composition state via get_motion_artifact (respecting 423 locks and expectedRevision), apply surgical timing/copy/media edits via patch_motion_composition, call resolve_comment for each addressed item, and open_artifact when done:',
   'notes.motionDriftedBadge': 'drifted {drift}',

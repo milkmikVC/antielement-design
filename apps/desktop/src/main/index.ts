@@ -1,3 +1,4 @@
+import { readCanvasView } from './canvasView';
 import { execFile } from 'node:child_process';
 import { watch as fsWatch, type FSWatcher } from 'node:fs';
 import fs from 'node:fs/promises';
@@ -33,6 +34,7 @@ import {
   type AiHostIntegrationStatus,
   type AiHostsIntegrationStatus,
   type AppUpdateState,
+  type CanvasViewRequest,
   type CopyPngToClipboardRequest,
   type DaemonDiagnostics,
   type DaemonInfo,
@@ -1599,6 +1601,11 @@ void app.whenReady().then(async () => {
   ipcMain.handle('antielement:get-status', async () =>
     probeDaemonStatus({ forceProcessProbe: true }),
   );
+  ipcMain.handle('antielement:read-canvas-view', (event, request: CanvasViewRequest) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win || event.senderFrame !== event.sender.mainFrame) throw new Error('No active canvas window.');
+    return readCanvasView(win, request);
+  });
   ipcMain.handle('antielement:ensure-daemon', async () => ensureDaemonRunning());
   ipcMain.handle('antielement:restart-daemon', async () =>
     ensureDaemonRunning({ forceRestart: true }),

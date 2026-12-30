@@ -111,7 +111,10 @@ function escapeHtmlAttr(value: string): string {
     .replace(/>/g, '&gt;');
 }
 
-function parseTagAttributes(attrSlice: string): {
+function parseTagAttributes(
+  attrSlice: string,
+  onAttribute?: (name: string, start: number, end: number) => void,
+): {
   attrs: Record<string, string>;
   attrOrder: string[];
   selfClosing: boolean;
@@ -139,6 +142,7 @@ function parseTagAttributes(attrSlice: string): {
     while (i < len && !/[\s=/>]/.test(attrSlice[i]!)) {
       i++;
     }
+    let attrEnd = i;
     const rawName = attrSlice.slice(nameStart, i).toLowerCase();
     if (!rawName) {
       i++;
@@ -173,8 +177,10 @@ function parseTagAttributes(attrSlice: string): {
         }
         val = decodeBasicEntities(attrSlice.slice(valStart, i));
       }
+      attrEnd = i;
     }
 
+    onAttribute?.(rawName, nameStart, attrEnd);
     if (!(rawName in attrs)) {
       attrOrder.push(rawName);
     }
@@ -411,7 +417,7 @@ export function serializeCanonicalNode(node: HtmlNode, insideRawText = false): s
   return `${open}${childrenStr}</${node.tag}>`;
 }
 
-function walkElements(root: HtmlElementNode, visitor: (el: HtmlElementNode) => void): void {
+export function walkElements(root: HtmlElementNode, visitor: (el: HtmlElementNode) => void): void {
   for (const child of root.children) {
     if (child.kind === 'element') {
       visitor(child);
@@ -521,7 +527,7 @@ function normalizeFrameMetaAttrs(el: HtmlElementNode): Record<string, string> {
   return meta;
 }
 
-function extractFrames(html: string): {
+export function extractFrames(html: string): {
   root: HtmlElementNode;
   frames: Map<string, ExtractedFrame>;
   isIframeBundleDoc: boolean;
@@ -711,6 +717,17 @@ function matchesSegment(el: HtmlElementNode, seg: ParsedSelectorSegment): boolea
   return true;
 }
 
+/** Match the same element paths the property panel and locks use. */
+export function matchesElementPath(node: HtmlElementNode, selector: string): boolean {
+  let cursor: HtmlElementNode | null = node;
+  const chain = splitSelectorChain(selector);
+  for (const segment of chain.reverse()) {
+    if (!cursor || !matchesSegment(cursor, parseSelectorSegment(segment))) return false;
+    cursor = cursor.parent;
+  }
+  return chain.length > 0;
+}
+
 function findElementByDcId(root: HtmlElementNode, dcId: string): HtmlElementNode | null {
   if (root.attrs['data-dc-id'] === dcId) {
     return root;
@@ -737,7 +754,7 @@ function findDescendantCandidates(root: HtmlElementNode, seg: ParsedSelectorSegm
   return hits;
 }
 
-function findElementInFrame(
+export function findElementInFrame(
   frame: ExtractedFrame,
   entry: Pick<LockedElementEntry, 'dcId' | 'selector'>,
 ): HtmlElementNode | null {
@@ -942,7 +959,7 @@ export function assertLocksPreserved(
   return violations.length === 0 ? { ok: true } : { ok: false, violations };
 }
 
-function updateOpeningTagAttrs(
+export function updateOpeningTagAttrs(
   openTagHtml: string,
   updates: Record<string, string | undefined>,
 ): string {
@@ -953,18 +970,26 @@ function updateOpeningTagAttrs(
     return openTagHtml;
   }
 
-  let next = openTagHtml;
-  for (const [attr, val] of entries) {
-    const escapedVal = escapeHtmlAttr(val);
-    const attrRe = new RegExp(`(\\s+${attr})=(?:"[^"]*"|'[^']*'|[^\\s>]+)`, 'i');
-    if (attrRe.test(next)) {
-      next = next.replace(attrRe, `$1="${escapedVal}"`);
-    } else {
-      const insertAt = next.endsWith('/>') ? next.length - 2 : next.length - 1;
-      next = `${next.slice(0, insertAt)} ${attr}="${escapedVal}"${next.slice(insertAt)}`;
-    }
+  // Find the actual attributes. Quoted labels can themselves contain e.g. ' id="..."'.
+  const start = /^<[^\s/>]+/.exec(openTagHtml)?.[0].length ?? 0;
+  const end = openTagHtml.length - (openTagHtml.endsWith('/>') ? 2 : 1);
+  const attrs = openTagHtml.slice(start, end);
+  const replacements = new Map(entries.map(([name, value]) => [name, name + '="' + escapeHtmlAttr(value) + '"']));
+  const found = new Set<string>();
+  let next = openTagHtml.slice(0, start);
+  let cursor = 0;
+  parseTagAttributes(attrs, (name, from, to) => {
+    const replacement = replacements.get(name);
+    if (!replacement) return;
+    next += attrs.slice(cursor, from) + replacement;
+    cursor = to;
+    found.add(name);
+  });
+  next += attrs.slice(cursor);
+  for (const [name, replacement] of replacements) {
+    if (!found.has(name)) next += ' ' + replacement;
   }
-  return next;
+  return next + openTagHtml.slice(end);
 }
 
 function insertBeforeClosingBody(html: string, snippet: string): string {
@@ -1394,32 +1419,30 @@ export function patchElementInArtifactHtml(
 
   const mode: ElementPatchMode = input.mode ?? 'replace_inner';
 
-  if (frame.isIframeBundle) {
-    let payloadObj: Record<string, unknown> = {};
-    try {
-      payloadObj = JSON.parse(getRawTextContent(frame.frameEl)) as Record<string, unknown>;
-    } catch {
-      return null;
-    }
-    const innerDoc = typeof payloadObj.html === 'string' ? payloadObj.html : '';
-    const patchedInner = patchElementInRawHtml(innerDoc, frame.contentRoot, dcId, mode, input);
-    if (patchedInner === null) return null;
-    const nextJson = JSON.stringify({ ...payloadObj, html: patchedInner }).replace(/</g, '\\u003c');
-    const el = frame.frameEl;
-    return {
-      html:
-        artifactHtml.slice(0, el.innerStartOffset) +
-        nextJson +
-        artifactHtml.slice(el.innerEndOffset),
-      mode,
-    };
-  }
+  const html = transformFrameDocument(artifactHtml, frame, source =>
+    patchElementInRawHtml(source, frame.contentRoot, dcId, mode, input),
+  );
+  return html === null ? null : { html, mode };
+}
 
-  const nextHtml = patchElementInRawHtml(artifactHtml, frame.contentRoot, dcId, mode, input);
-  if (nextHtml === null) {
+export function transformFrameDocument(
+  artifactHtml: string,
+  frame: ExtractedFrame,
+  transform: (source: string) => string | null,
+): string | null {
+  if (!frame.isIframeBundle) return transform(artifactHtml);
+  let payload: Record<string, unknown>;
+  try {
+    payload = JSON.parse(getRawTextContent(frame.frameEl)) as Record<string, unknown>;
+  } catch {
     return null;
   }
-  return { html: nextHtml, mode };
+  if (typeof payload?.html !== 'string') return null;
+  const html = transform(payload.html);
+  if (html === null) return null;
+  const nextJson = JSON.stringify({ ...payload, html }).replace(/</g, '\\u003c');
+  const el = frame.frameEl;
+  return artifactHtml.slice(0, el.innerStartOffset) + nextJson + artifactHtml.slice(el.innerEndOffset);
 }
 
 function patchElementInRawHtml(

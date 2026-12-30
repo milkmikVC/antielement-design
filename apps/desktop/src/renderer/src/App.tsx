@@ -105,6 +105,9 @@ import {
 } from './workbenches/types';
 import {
   createEmptyHistory,
+  historyAfterCanvasUpdate,
+  joinCanvasUpdates,
+  type ArtifactUpdate,
   popRedo,
   popUndo,
   pushHistory,
@@ -1051,10 +1054,13 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const updateReads = useRef(new Map<string, ArtifactUpdate>());
   const loadArtifact = useCallback(
-    async (opts?: { preserveState?: boolean }) => {
-      const preserveState = Boolean(opts?.preserveState);
-      if (!selectedProjectId || !selectedArtifactId) {
+    async (event?: ArtifactUpdate) => {
+      const preserveState = Boolean(event);
+      const projectId = event?.projectId ?? selectedProjectId;
+      const artifactId = event?.artifactId ?? selectedArtifactId;
+      if (!projectId || !artifactId) {
         loadedArtifactKeyRef.current = null;
         hasUnsavedStyleEditsRef.current = false;
         unpersistedStyleOpsRef.current.clear();
@@ -1073,15 +1079,31 @@ export const App: React.FC = () => {
         setArtifactLoading(true);
         setActiveDsDoc(null);
       }
-      setDialogError(null);
+      const tabKey = makeTabKey(projectId, artifactId);
+      const update = event && joinCanvasUpdates(updateReads.current.get(tabKey), event);
+      if (update) updateReads.current.set(tabKey, update);
+      const syncedBeforeRead = lastSyncedDiskRef.current;
+      if (tabStateRef.current.activeTab === tabKey) setDialogError(null);
       try {
-        const detail = await activeClient.getArtifact(selectedProjectId, selectedArtifactId);
-        if (
-          selectedProjectIdRef.current !== selectedProjectId ||
-          selectedArtifactIdRef.current !== selectedArtifactId
-        ) {
+        const detail = await activeClient.getArtifact(projectId, artifactId);
+        if (update && updateReads.current.get(tabKey) !== update) return;
+        if (tabStateRef.current.activeTab !== tabKey) {
+          if (update) applyBackgroundUpdate(projectId, artifactId, detail as PolymorphicArtifactDetail, update);
           return;
         }
+        // Edits may have started after the WS event, while GET was in flight.
+        if (update && hasPendingTweaksRef.current()) {
+          void flushPendingTweaksRef.current?.();
+          return;
+        }
+        if (update && (hasUnsavedStyleEditsRef.current || pendingStyleOpsRef.current.size ||
+                       unpersistedStyleOpsRef.current.size)) {
+          void persistLatestHtmlRef.current?.({ rebaseFromServer: true });
+          return;
+        }
+        const disk = lastSyncedDiskRef.current;
+        const current = disk?.projectId === projectId && disk.artifactId === artifactId ? disk : null;
+        if (current && current !== syncedBeforeRead && current.updatedAt >= detail.meta.updatedAt) return;
         if (saveTimerRef.current !== null) {
           window.clearTimeout(saveTimerRef.current);
           saveTimerRef.current = null;
@@ -1091,22 +1113,19 @@ export const App: React.FC = () => {
         styleUndoBaselineRef.current = null;
         hasUnsavedStyleEditsRef.current = false;
         persistSeqRef.current += 1;
-        const tabKey = makeTabKey(selectedProjectId, selectedArtifactId);
         loadedArtifactKeyRef.current = tabKey;
-        const previousHtml = latestHtmlRef.current?.html ?? null;
-        if (!preserveState || (previousHtml !== null && previousHtml !== detail.html)) {
-          historyRef.current = createEmptyHistory();
-          setHistoryCounts({ undo: 0, redo: 0 });
-        }
+        const next = historyAfterCanvasUpdate(historyRef.current, preserveState ? current : null, detail, update);
+        historyRef.current = next.history;
+        setHistoryCounts({ undo: next.history.past.length, redo: next.history.future.length });
         lastSyncedDiskRef.current = {
-          projectId: selectedProjectId,
-          artifactId: selectedArtifactId,
+          projectId,
+          artifactId,
           updatedAt: detail.meta.updatedAt,
           html: detail.html,
         };
         latestHtmlRef.current = {
-          projectId: selectedProjectId,
-          artifactId: selectedArtifactId,
+          projectId,
+          artifactId,
           html: detail.html,
         };
         patchSession(tabKey, (prev) => ({
@@ -1115,13 +1134,16 @@ export const App: React.FC = () => {
           workingHtml: detail.html,
           lastSyncedUpdatedAt: detail.meta.updatedAt,
           lastSyncedHtml: detail.html,
-          history: historyRef.current,
+          history: next.history,
+          incrementalUpdatedAt: next.incremental ? detail.meta.updatedAt : undefined,
           pendingStyleOps: [],
           unpersistedStyleOps: [],
           hasUnsavedEdits: false,
         }));
-        setSelectedElement(null);
-        setSelectedFrameContainer(null);
+        if (!next.incremental) {
+          setSelectedElement(null);
+          setSelectedFrameContainer(null);
+        }
         setSaveState('idle');
         setSaveError(null);
         if (!preserveState) {
@@ -1132,12 +1154,13 @@ export const App: React.FC = () => {
           setPageFonts([]);
         }
         if (detail.meta.kind === 'design-system') {
-          void loadArtifactDesignSystem(selectedProjectId, selectedArtifactId);
+          void loadArtifactDesignSystem(projectId, artifactId);
         } else {
           setDsState(null);
         }
-        void refreshLinkedAssets(selectedProjectId, selectedArtifactId);
+        void refreshLinkedAssets(projectId, artifactId);
       } catch (err) {
+        if (tabStateRef.current.activeTab !== tabKey || (update && updateReads.current.get(tabKey) !== update)) return;
         console.error('Failed to load artifact:', err);
         setDialogError({
           ...sanitizeErrorForUser(err, 'load-artifact', localeRef.current),
@@ -1151,6 +1174,7 @@ export const App: React.FC = () => {
           setDsState(null);
         }
       } finally {
+        if (update && updateReads.current.get(tabKey) === update) updateReads.current.delete(tabKey);
         if (!preserveState) {
           setArtifactLoading(false);
         }
@@ -1160,6 +1184,8 @@ export const App: React.FC = () => {
       selectedProjectId,
       selectedArtifactId,
       loadArtifactDesignSystem,
+      tabStateRef,
+      applyBackgroundUpdate,
       patchSession,
       refreshLinkedAssets,
     ],
@@ -1381,25 +1407,14 @@ export const App: React.FC = () => {
               void persistLatestHtmlRef.current?.({ rebaseFromServer: true });
               return;
             }
-            void loadArtifact({ preserveState: true });
+            void loadArtifact(event);
             return;
           }
 
           // Background open tab session update/rebase (Core Guarantee #2)
           const bgKey = makeTabKey(event.projectId, event.artifactId);
           if (tabStateRef.current.tabs.some((tab) => tab.key === bgKey)) {
-            void client
-              .getArtifact(event.projectId, event.artifactId)
-              .then((remoteDetail) => {
-                applyBackgroundUpdate(
-                  event.projectId,
-                  event.artifactId,
-                  remoteDetail as PolymorphicArtifactDetail,
-                );
-              })
-              .catch(() => {
-                // Ignore transient background fetch failure during reconnect.
-              });
+            void loadArtifact(event);
           }
 
           // Refresh linked assets on the active canvas if an upstream asset in the same project updated
@@ -3857,7 +3872,7 @@ export const App: React.FC = () => {
           {
             beforeHtml: currentHtml,
             historyStep: step,
-            expectedUpdatedAt: step.syncedRefs ? artifactDetail.meta.updatedAt : undefined,
+            expectedUpdatedAt: lastSyncedDiskRef.current?.updatedAt ?? artifactDetail.meta.updatedAt,
           },
         );
       } finally {
@@ -4515,6 +4530,8 @@ export const App: React.FC = () => {
                     initialViewport={tabState.sessions[tabState.activeTab]?.viewport}
                     artifactId={`${currentProject.id}/${artifactDetail.meta.id}`}
                     html={artifactDetail.html}
+                    updatedAt={tabState.sessions[tabState.activeTab]?.lastSyncedUpdatedAt ?? artifactDetail.meta.updatedAt}
+                    incremental={tabState.sessions[tabState.activeTab]?.incrementalUpdatedAt === artifactDetail.meta.updatedAt}
                     isDesignSystem={isDesignSystemArtifact}
                     artifactLocked={isArtifactLocked}
                     locks={artifactDetail.locks ?? { frames: [], elements: [] }}

@@ -27,6 +27,7 @@ import {
   getHostCommandToken,
   type CommentWithMotionResolution,
 } from './ui/motionAnchor.js';
+import { registerCanvasTools } from './canvasTools.js';
 import { registerVideoMotionTools } from './videoMotionTools.js';
 
 export const STUDIO_PANE_URI = 'ui://antielement/studio-pane.html';
@@ -503,7 +504,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     {
       title: 'Get Artifact HTML/Payload, Refs, 3-Layer Tweaks, Vendor Lib Status, Style Overrides, Comments & Locks',
       description:
-        'Fetch polymorphic artifact metadata (kind, locked state, tiered refs, summary), HTML source (for design/design-system canvases) or structured JSON payload (for icon/font/palette/logo artifacts), 3-layer tweakState (designDefaults, userOverrides, effectiveValues), lightweight vendorLibs status metadata (never raw vendor script strings), user manual element styleOverrides (<style data-ae-overrides="1">), comments, and frame/element/item locks. Read this before iterating on a canvas or structured artifact. For video (kind=motion), use get_motion_artifact to read the timeline, source files and revision.',
+        'Fetch polymorphic artifact metadata (kind, locked state, tiered refs, summary), HTML source (for design/design-system canvases) or structured JSON payload (for icon/font/palette/logo artifacts), 3-layer tweakState (designDefaults, userOverrides, effectiveValues), lightweight vendorLibs status metadata (never raw vendor script strings), user manual element styleOverrides (<style data-ae-overrides="1">), comments, and frame/element/item locks. For HTML edits start with inspect_artifact_outline (locks, version, sourceQuery). Use get_artifact only for an intentional full read or structured artifacts. For video (kind=motion), use get_motion_artifact to read the timeline, source files and revision.',
       inputSchema: {
         projectId: z.string().min(1),
         artifactId: z.string().min(1),
@@ -600,102 +601,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
       }),
   );
 
-  server.registerTool(
-    'upsert_artifact',
-    {
-      title: 'Upsert Single-Layer Canvas Artifact',
-      description:
-        'Create or update a self-contained single-layer canvas HTML artifact (with labeled [data-ae-frame] frames at 1440px/390px) and broadcast hot reload to Electron. For direct continuations (same-conversation iterations, comment resolution, user-named canvas, or an active same-topic canvas open in desktop), reuse the existing artifactId; create a new artifactId for fresh distinct tasks or when existing canvases are large historical/imported collections (and ask briefly when ownership is ambiguous rather than silently mutating an unopened historical canvas). Existing user manual style overrides (<style data-ae-overrides="1">) are preserved automatically if omitted unless preserveStyleOverrides is explicitly set to false.',
-      inputSchema: {
-        projectId: z.string().min(1),
-        artifactId: z.string().min(1),
-        html: z.string().min(1),
-        title: z.string().optional(),
-        description: z.string().optional(),
-        kind: z.enum(HTML_ARTIFACT_KINDS).optional(),
-        pinned: z.boolean().optional(),
-        designSystemId: z.string().optional(),
-        preserveStyleOverrides: z
-          .boolean()
-          .optional()
-          .describe(
-            'Defaults to true: automatically preserves existing user manual <style data-ae-overrides="1"> edits if omitted from html. Set false only when the user explicitly asks to reset/discard manual overrides.',
-          ),
-        preserveEditModeTweaks: z
-          .boolean()
-          .optional()
-          .describe(
-            'Defaults to true: preserves user-adjusted Tweaks overrides (tweaks.json userOverrides) across iterations while updating untouched designDefaults. Set false only when the user explicitly asks to reset their manual Tweaks to new design defaults.',
-          ),
-        explicitDesignDefaults: z
-          .record(z.unknown())
-          .optional()
-          .describe(
-            'Optional explicit designDefaults map for /*EDITMODE-BEGIN*/ parameters (useful when updating a design default underneath an active userOverride while HTML still carries effectiveValues).',
-          ),
-      },
-    },
-    ({ projectId, artifactId, ...input }) =>
-      runTool(async () => {
-        const result = await proxy.upsertArtifact(projectId, artifactId, input);
-        const preservedNote =
-          result.preservedStyleOverridesCount && result.preservedStyleOverridesCount > 0
-            ? ` (auto-preserved ${result.preservedStyleOverridesCount} user manual style override rule(s))`
-            : '';
-        const preservedTweaksCount = result.tweakState
-          ? Object.keys(result.tweakState.userOverrides).length
-          : 0;
-        const tweakPreservedNote =
-          preservedTweaksCount > 0
-            ? ` (preserved ${preservedTweaksCount} user tweak override(s))`
-            : '';
-        return toolSuccess(
-          `Saved artifact "${artifactId}" ("${result.meta.title}")${preservedNote}${tweakPreservedNote}.`,
-          {
-            ...result,
-          },
-        );
-      }),
-  );
-
-  server.registerTool(
-    'patch_artifact_frame',
-    {
-      title: 'Patch or Append Single Frame in Artifact',
-      description:
-        'Surgically replace a single [data-ae-frame] block (or append a new frame with createIfMissing: true) inside an existing Artifact without touching untouched/locked sibling frames, /*EDITMODE-BEGIN*/ defaults, user manual styleOverrides (<style data-ae-overrides="1">), or bundle assets. Prefer this over upsert_artifact when revising one frame or adding a page to an Artifact with locked frames/elements or manual style edits.',
-      inputSchema: {
-        projectId: z.string().min(1),
-        artifactId: z.string().min(1),
-        frameId: z.string().min(1),
-        html: z.string().min(1).describe('Replacement HTML for the target frame (either full <section data-ae-frame="..."> wrapper or inner HTML)'),
-        title: z.string().optional(),
-        note: z.string().optional(),
-        width: z.number().optional(),
-        height: z.number().optional(),
-        createIfMissing: z.boolean().optional().describe('Set true to append a new frame if frameId does not exist yet'),
-        preserveStyleOverrides: z
-          .boolean()
-          .optional()
-          .describe(
-            'Defaults to true: automatically preserves existing frame <style data-ae-overrides="1"> rules if omitted. Set false only when explicitly discarding user manual style edits.',
-          ),
-      },
-    },
-    ({ projectId, artifactId, frameId, ...input }) =>
-      runTool(async () => {
-        const result = await proxy.patchArtifactFrame(projectId, artifactId, frameId, input);
-        const preservedNote =
-          result.preservedStyleOverridesCount && result.preservedStyleOverridesCount > 0
-            ? ` (auto-preserved ${result.preservedStyleOverridesCount} user manual style override rule(s))`
-            : '';
-        const twNote = result.tailwindCompiled ? ' [Workspace Tailwind compiled & inlined]' : '';
-        return toolSuccess(
-          `${result.created ? 'Appended' : 'Patched'} frame "${result.frameId}" in artifact "${artifactId}"${preservedNote}${twNote}.`,
-          { projectId, artifactId, ...result },
-        );
-      }),
-  );
+  registerCanvasTools(server, proxy, { runTool, toolSuccess });
 
   server.registerTool(
     'capture_live_page',
@@ -812,123 +718,6 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
         return toolSuccess(
           `Captured "${result.capturedUrl}" into "${projectId}/${artifactId}" (${frameSummary}; ${twStatus}${mockNote}; ${nodeCount} top-level data-dc-id regions).${diagNote} Use inspect_artifact_outline to locate/read target regions and patch_artifact_element to edit surgically.`,
           { ...result },
-        );
-      }),
-  );
-
-  server.registerTool(
-    'inspect_artifact_outline',
-    {
-      title: 'Inspect Artifact Outline & Target Element',
-      description:
-        'Return a compact structural outline of frames and data-dc-id regions (with data-ae-source component hints, classes, text previews, and lock status) without dumping the full raw HTML. Pass query to filter regions by keyword/component/dcId, or pass dcId to read the exact outerHtml/innerHtml of a single target element before calling patch_artifact_element.',
-      inputSchema: {
-        projectId: z.string().min(1),
-        artifactId: z.string().min(1),
-        frameId: z.string().optional().describe('Optional frame ID filter (e.g. "proposal")'),
-        dcId: z
-          .string()
-          .optional()
-          .describe('Optional data-dc-id to retrieve the exact outerHtml and innerHtml of that single element'),
-        query: z
-          .string()
-          .optional()
-          .describe('Optional case-insensitive keyword filter matching dcId, source component, classes, or text preview'),
-        maxDepth: z
-          .number()
-          .int()
-          .min(1)
-          .max(10)
-          .optional()
-          .describe('Max outline nesting depth (default: 3, or 8 when query is set)'),
-      },
-    },
-    ({ projectId, artifactId, frameId, dcId, query, maxDepth }) =>
-      runTool(async () => {
-        const outline = await proxy.getArtifactOutline(projectId, artifactId, {
-          frameId,
-          dcId,
-          query,
-          maxDepth,
-        });
-        const summary = outline.element
-          ? `Inspected element "${outline.element.dcId}" (<${outline.element.tag}>) in "${outline.element.frameId}" (${outline.element.outerHtml.length} chars${outline.element.source ? `, source: ${outline.element.source}` : ''}).`
-          : `Artifact "${artifactId}" has ${outline.frames.length} frame(s), total ${outline.totalHtmlBytes} bytes (workspace Tailwind: ${outline.tailwindCompiled ? 'compiled' : 'off'}).`;
-        return toolSuccess(summary, { ...outline });
-      }),
-  );
-
-  server.registerTool(
-    'patch_artifact_element',
-    {
-      title: 'Surgically Patch Element by data-dc-id',
-      description:
-        'Surgically replace, update, insert around, or remove a single [data-dc-id] element inside an unlocked [data-ae-frame] without touching surrounding DOM or locked sibling frames. Automatically preserves user manual styleOverrides and recompiles + statically inlines the linked workspace Tailwind CSS so any Tailwind utility classes you write render accurately.',
-      inputSchema: {
-        projectId: z.string().min(1),
-        artifactId: z.string().min(1),
-        frameId: z.string().min(1).describe('Target unlocked [data-ae-frame] ID (e.g. "proposal")'),
-        dcId: z.string().min(1).describe('Target element data-dc-id inside the frame'),
-        mode: z
-          .enum([
-            'replace_inner',
-            'replace_outer',
-            'insert_before',
-            'insert_after',
-            'append',
-            'prepend',
-            'remove',
-          ])
-          .optional()
-          .describe('Patch operation mode (default: "replace_inner")'),
-        html: z
-          .string()
-          .optional()
-          .describe('HTML fragment to inject/replace (can use the project real Tailwind utility classes & tokens)'),
-        className: z
-          .string()
-          .optional()
-          .describe('Optional replacement class attribute for the target element itself (for replace_inner/append/prepend or class-only updates)'),
-        preserveStyleOverrides: z
-          .boolean()
-          .optional()
-          .describe('Preserve existing user manual styleOverrides (default: true)'),
-        compileTailwind: z
-          .boolean()
-          .optional()
-          .describe('Compile & statically inline workspace Tailwind CSS (defaults to auto)'),
-      },
-    },
-    ({ projectId, artifactId, frameId, dcId, ...input }) =>
-      runTool(async () => {
-        const effectiveMode = input.mode ?? 'replace_inner';
-        const trimmedHtml = typeof input.html === 'string' ? input.html.trim() : '';
-        if (
-          (effectiveMode === 'replace_outer' ||
-            effectiveMode === 'insert_before' ||
-            effectiveMode === 'insert_after' ||
-            effectiveMode === 'append' ||
-            effectiveMode === 'prepend') &&
-          !trimmedHtml
-        ) {
-          throw new Error(
-            `patch_artifact_element mode "${effectiveMode}" requires a non-empty "html" fragment (use mode "remove" to delete an element).`,
-          );
-        }
-        if (
-          effectiveMode === 'replace_inner' &&
-          input.html === undefined &&
-          input.className === undefined
-        ) {
-          throw new Error(
-            'patch_artifact_element mode "replace_inner" requires "html" and/or "className".',
-          );
-        }
-        const result = await proxy.patchArtifactElement(projectId, artifactId, frameId, dcId, input);
-        const twNote = result.tailwindCompiled ? ' [Workspace Tailwind recompiled & inlined]' : '';
-        return toolSuccess(
-          `Patched element "${result.dcId}" (${result.mode}) in frame "${result.frameId}" of "${artifactId}"${twNote}.`,
-          { projectId, artifactId, ...result },
         );
       }),
   );
@@ -1154,7 +943,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     {
       title: 'Open Artifact in Desktop Canvas',
       description:
-        'Navigate the vibit Electron desktop app to open a specific artifact canvas or workbench (including Design canvases and MotionWorkbench for kind="motion", and optionally focus a [data-ae-frame]). Checks the currently open canvas first: if the desktop app is already viewing that artifact, navigation is skipped completely so canvas zoom, pan, view mode, playhead, and selection are never reset. Call this as the final step after creating or modifying an artifact.',
+        'Navigate the vibit Electron desktop app to open a specific artifact canvas or workbench (including Design canvases and MotionWorkbench for kind="motion", and optionally focus a [data-ae-frame]). Checks the currently open canvas first: if the desktop app is already viewing that artifact, navigation is skipped completely so canvas zoom, pan, view mode, playhead, and selection are never reset. For progressive design work open once after saving the first meaningful region. Otherwise open after creating or modifying an artifact.',
       inputSchema: {
         projectId: z.string().min(1),
         artifactId: z.string().min(1),
@@ -1194,7 +983,7 @@ export function createStudioMcpServer(options: StudioMcpServerOptions = {}): Mcp
     {
       title: 'Report Live Agent Activity on Desktop Canvas',
       description:
-        'Broadcast a live working/progress indicator to the vibit desktop canvas while you are designing, generating HTML, or modifying a frame so the user visibly sees live progress in the canvas. Call with phase "working" and a concise human-readable message right before authoring or revising HTML; it automatically transitions to a completion reveal animation when you persist via upsert_artifact / patch_artifact_frame / patch_artifact_editmode / upsert_design_system_package (or call phase "idle" to clear early).',
+        'Broadcast a live working/progress indicator to the vibit desktop canvas while you are designing, generating HTML, or modifying a frame so the user visibly sees live progress in the canvas. Call with phase "working" and a concise human-readable message right before authoring or revising HTML; it automatically transitions to a completion reveal animation when you persist via upsert_artifact / patch_artifact_frame / patch_artifact_element / patch_artifact_source / patch_artifact_editmode / upsert_design_system_package (or call phase "idle" to clear early).',
       inputSchema: {
         projectId: z.string().min(1),
         artifactId: z
