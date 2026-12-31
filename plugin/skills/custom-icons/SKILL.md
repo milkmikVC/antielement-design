@@ -1,11 +1,9 @@
 ---
 name: custom-icons
 description: >-
-  Create, curate, and evolve first-class `kind: "icon"` (Tier 1) Artifacts and
-  project icon sets in vibit: forge multi-style icon grids, review candidates
-  with stroke-weight diagnostics, respect per-icon `locks.items`, link `@alias/name`
-  slots via `update_artifact_refs` with atomic `423`-guarded canvas sync, and
-  export SVG/PNG packs across Antigravity and Codex.
+  Create and refine vibit icon sets, review candidates, sync `@alias/name`
+  canvas slots, and export SVG/PNG packs. Use this skill to integrate approved
+  vibit icons into project code or refresh existing local icon components.
 ---
 
 # Custom Icons (`kind: "icon"` · Tier 1 Artifact & Forge)
@@ -43,4 +41,20 @@ Create and maintain dedicated **`kind: "icon"` Artifacts** (opened in Desktop's 
   - Linked `design` canvases embed self-contained inline SVG snapshots inside `<span data-ae-icon="@alias/name">` at `lastSyncedRevision` so HTML canvases work 100% offline.
   - When an upstream `icon` artifact's `revision` advances, Desktop displays an outdated-ref sync prompt (and you can apply updates via `icon_artifact_op` with `op: "sync-canvas"`, the icon `artifactId`, `targetArtifactId` of the consumer canvas, `expectedRevision` and `expectedUpdatedAt`).
   - **Zero partial sync on locks**: If **any** targeted `[data-ae-icon]` slot on the target `design` canvas resides inside a locked frame (`locks.frames`) or locked element (`locks.elements`), sync aborts **atomically with `423 Locked`** rather than partially mutating the canvas. Report which frame/element is locked and keep the approved icon revision safely stored in the `icon` artifact.
-- **Export**: Export approved `.svg`/`.png` packs (`icons.json` + `licenses/`) to ZIP when requested; do not mutate a linked codebase's source files unless explicitly asked.
+- **Export**: Export approved `.svg`/`.png` packs (`icons.json` + `licenses/`) to ZIP when requested.
+
+## 5. Apply approved icons to project code
+
+Edit project source only when the user asks to implement a design or apply icons in code. Creation, review, canvas sync and ZIP export alone leave the repository untouched. For code-only requests, read the existing artwork without regenerating, selecting or syncing it.
+
+**Choose the source**
+
+- **Implement an approved screen.** Inspect the selected frame's saved `data-ae-icon` slots. Use the embedded SVG or PNG even if the linked set has advanced. Leave canvas wrappers and tracking attributes out of production code.
+- **Import or refresh a set.** Call `icon_artifact_op` with `op: "list"`, `projectId` and the set's `artifactId`. Read approved artwork from `icons[name].svg`. Skip pending `candidates`. Keep names from different sets distinct, e.g. `@nav/search` and `@shop/search`. Report missing artwork instead of substituting a stock icon.
+
+**Integrate locally**
+
+- Inspect existing icon imports and reuse the project's component API or registry. If it uses Iconify, register the needed artwork as a local collection under a distinct prefix.
+- Without an existing convention, define each SVG once as a local React or Vue component with inline SVG and import it where used. For standalone HTML, inline the SVG or reuse a local `<symbol>` with `<use>`. Default to zero new packages, no external icon requests and no runtime dependency on vibit.
+- Preserve `viewBox`, paths, strokes, fixed colors, `currentColor` and duotone `--icon-accent` where present. Follow project sizing and styling conventions. Treat `data:image/png;base64,...` (including clay icons) as a local image. Hide decorative icons from assistive technology and label icon-only controls.
+- Bring over only the requested icons. For repeat imports, keep the source artifact, name and known version ID (`current`) in existing metadata or a short source comment. Update only changed icons, preserving public imports and local edits. Run relevant project checks and compare a rendered use with the approved artwork.

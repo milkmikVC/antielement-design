@@ -81,6 +81,7 @@ Each `kind: "design"` Artifact is **one complete single-layer canvas** (`upsert_
 | **Color ramps, semantic light/dark tokens, or WCAG / APCA contrast audit** | Activate **`custom-palette`** (`kind: "palette"` Tier 0 artifact via `upsert_typed_artifact` + `open_artifact`) |
 | **Custom copyright-clean AI display typeface or imported font specimen** | Activate **`custom-font`** (`kind: "font"` Tier 1 artifact + `font_artifact_op` + `open_artifact`) |
 | **Bespoke icon set generation, candidate review, or `@alias/name` canvas sync** | Activate **`custom-icons`** (`kind: "icon"` Tier 1 artifact + `icon_artifact_op` + `open_artifact`) |
+| **Apply a vibit icon set to project code or refresh existing icons** | Follow **`custom-icons` §5** to integrate the requested icons using the project's conventions. |
 | **Brand logomark / wordmark / lockup matrix & Brand Kit (`.svg`/`.ico`/`.png`)** | Activate **`custom-logo`** (`kind: "logo"` Tier 2 artifact + `logo_artifact_op` + `open_artifact`) |
 | **Video / motion composition, product promo, demo reel, dynamic title card, transparent WebM transition, caption-synced cut, or `/motion-video` (`$motion-video`)** ("让观众在 30 秒内看懂" — creator controls time, pacing, audio, transitions) | Activate **`motion-video`** (`kind: "motion"` Tier 4 artifact via `upsert_motion_artifact` / `patch_motion_composition` -> `inspect_motion_artifact` -> `open_artifact`; run `render_motion_artifact` only on explicit export requests) |
 | **Pinned comments across HTML canvases or custom workbenches (`/design-comments` · `$design-comments`)** | Activate **`design-comments`** (polymorphic `element`, `glyph`, `icon`, `swatch`, `logo-variant`, and spatiotemporal `motion` comment resolution preserving locks, `styleOverrides`, and `tweakState.userOverrides`) |
@@ -105,7 +106,7 @@ When redesigning or augmenting **part of an existing app** (React / Vue / Next.j
 
 ### 4.3 Honest Codebase Handoff Contract (Canvas → Production Repository)
 
-When translating an interactive canvas prototype into real source code inside a linked `workspacePath`:
+When implementing a canvas prototype in a linked `workspacePath`, follow **`custom-icons` §5** for screens with vibit icons. Use the approved artwork as local project assets.
 
 1. **Inspect `workspaceMotionProfile` & user-tuned `tweakState` first**: Read `workspaceMotionProfile` from `get_project_state` (`hasMotion`, `hasFramerMotion`, `hasGsap`, `hasPaperShaders`, `hasThree`, `hasCssAnimationPlugin`, `recommendedHandoffMode`), `tweakState.effectiveValues` from `get_artifact`, and `DesignSystemTokens.motion` if a Design System is bound.
 2. **Zero new dependencies for standard interactive transitions (`recommendedHandoffMode: "css-only"`)**: When the target repo does not have `motion` / `framer-motion` / `gsap` installed—even if the canvas prototype used `data-ae-lib="motion"` during exploration—implement button/switch feedback, menus expanding (`~160ms` or user-tuned Tweaks duration) from trigger `transform-origin`, drawers (`~220ms`), fades, and clean mid-transition interruption recovery directly with the project's existing CSS / Tailwind utilities (`0` new packages added to `package.json`).

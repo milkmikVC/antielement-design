@@ -66,4 +66,6 @@ When the user responds in the current iteration with feedback on an option or wa
 
 Call `open_artifact` (`{ projectId, artifactId }`) so the Electron desktop canvas opens this Artifact if it isn't active yet, optionally call `open_studio_pane`, and give a concise 3-bullet comparison highlighting the layout and interaction-feel trade-offs of each option (noting which Tweaks sliders or `▶ Play` actions to try).
 
+When implementing the chosen option in project code, follow **`custom-icons` §5** for vibit icons in that frame.
+
 When the user selects a winning option to bring back into a linked repository, inspect `workspaceMotionProfile` from `get_project_state` first: explore boldly on canvas, then implement standard transitions (`~160ms` trigger-origin menus, `~220ms` drawers, button/switch feedback, user-tuned `tweakState.effectiveValues` durations) with existing project CSS/Tailwind (`0` new dependencies) when `motion`/`gsap` is absent, and explicitly present dependency trade-offs (View Transitions / pure FLIP vs. opt-in `motion`) for complex cross-container card reflow—never silently drop the interaction into a static screen or sneak dependencies into `package.json`.
