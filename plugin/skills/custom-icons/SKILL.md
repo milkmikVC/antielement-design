@@ -54,7 +54,15 @@ Edit project source only when the user asks to implement a design or apply icons
 
 **Integrate locally**
 
-- Inspect existing icon imports and reuse the project's component API or registry. If it uses Iconify, register the needed artwork as a local collection under a distinct prefix.
+- Inspect existing icon imports and reuse the project's component API or registry. For static icons in Iconify projects, register the needed artwork as a local collection under a distinct prefix.
 - Without an existing convention, define each SVG once as a local React or Vue component with inline SVG and import it where used. For standalone HTML, inline the SVG or reuse a local `<symbol>` with `<use>`. Default to zero new packages, no external icon requests and no runtime dependency on vibit.
 - Preserve `viewBox`, paths, strokes, fixed colors, `currentColor` and duotone `--icon-accent` where present. Follow project sizing and styling conventions. Treat `data:image/png;base64,...` (including clay icons) as a local image. Hide decorative icons from assistive technology and label icon-only controls.
 - Bring over only the requested icons. For repeat imports, keep the source artifact, name and known version ID (`current`) in existing metadata or a short source comment. Update only changed icons, preserving public imports and local edits. Run relevant project checks and compare a rendered use with the approved artwork.
+
+**Preserve motion in the target application**
+
+- Check for motion inside the SVG. Before removing canvas wrappers, inspect the surrounding CSS and event handlers too. For a set, match each requested animation to the selected icon version. Keep static uses static. Report any missing animation and avoid substituting another one.
+- Keep distinct actions on one reusable local component. For example, play an entrance once on mount and a separate feedback animation on activation. Bind each action to its intended event or application state. Preserve timing, easing, repeat behavior and the intended end state.
+- Prefer inline SVG, CSS and component state. Reuse an installed library such as Motion or GSAP for complex sequences when needed. Avoid conversions to an icon registry, sprite or bitmap that would lose motion. Scope SVG IDs and their references per instance.
+- On refresh, compare the motion as well as the artwork. A timing or trigger change can leave the base SVG unchanged.
+- Verify the actual control with pointer and keyboard input, including rapid retriggers and two instances of the same icon. Respect `prefers-reduced-motion` by skipping nonessential motion while keeping actions and visible state changes intact.
