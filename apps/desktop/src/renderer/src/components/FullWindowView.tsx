@@ -3,6 +3,8 @@ import { Icon } from '@iconify/react';
 import { useI18n } from '../i18n';
 import { getTitlebarPaddingClass } from '../lib/platform';
 import { buildFullWindowHtml } from '../lib/singleCanvasRuntime';
+import { usePreviewRecovery } from '../lib/usePreviewRecovery';
+import { PreviewRecovery } from './PreviewRecovery';
 import { Button } from './ui/button';
 import {
   buildBundledBuiltinFontFaceCss,
@@ -99,6 +101,12 @@ export const FullWindowView: React.FC<FullWindowViewProps> = ({
       vendorScriptsReady,
     ],
   );
+
+  const [generation, setGeneration] = useState(0);
+  const previewKey = `full-${artifactId}-${frameId ?? 'first'}-${fitMode}-${generation}`;
+  const { stopped, recovery } = usePreviewRecovery(iframeRef, wrappedHtml ? previewKey : null, () => {
+    setGeneration(n => n + 1);
+  });
 
   const syncFullWindowTweaks = () => {
     if (liveTweakEdits && Object.keys(liveTweakEdits).length > 0) {
@@ -215,15 +223,15 @@ export const FullWindowView: React.FC<FullWindowViewProps> = ({
 
       <main
         ref={stageRef}
-        className={`min-h-0 flex-1 overflow-hidden ${
+        className={`relative min-h-0 flex-1 overflow-hidden ${
           fitMode === 'fill'
             ? 'flex items-stretch justify-stretch bg-surface p-0'
             : 'flex items-center justify-center bg-background p-6'
         }`}
       >
-        {!wrappedHtml ? null : fitMode === 'fill' ? (
+        {stopped || !wrappedHtml ? null : fitMode === 'fill' ? (
           <iframe
-            key={`full-${artifactId}-${frameId ?? 'first'}`}
+            key={previewKey}
             ref={bindIframeRef}
             className="block h-full w-full border-0"
             title={`full-window-${artifactId}`}
@@ -240,7 +248,7 @@ export const FullWindowView: React.FC<FullWindowViewProps> = ({
             }}
           >
             <iframe
-              key={`full-${artifactId}-${frameId ?? 'first'}`}
+              key={previewKey}
               ref={bindIframeRef}
               className="block border-0"
               style={{
@@ -256,6 +264,7 @@ export const FullWindowView: React.FC<FullWindowViewProps> = ({
             />
           </div>
         )}
+        {recovery && <PreviewRecovery {...recovery} />}
       </main>
     </div>
   );

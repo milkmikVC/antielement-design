@@ -1,5 +1,6 @@
 import { APPLY_CANVAS_PATCH } from './canvasPatch';
 import { CANVAS_VIEW_RUNTIME } from './canvasViewRuntime';
+import { PREVIEW_PROBE_RUNTIME } from './previewHealth';
 import {
   AE_CANVAS_BRIDGE_SCRIPT_ID,
   buildAeCanvasBridgeScript,
@@ -6255,7 +6256,8 @@ function prepareMotionDocumentHtml(
     motionContext !== 'static-output'
       ? `if(typeof document!=='undefined'&&document.documentElement){document.documentElement.setAttribute('data-ae-context',${JSON.stringify(motionContext)});}\n`
       : '';
-  const bridgeInlineTag = `<script data-ae-canvas-bridge="1">${contextInitJs}${escapeInlineMotionScript(bridgeRaw)}</script>`;
+  const probe = motionContext === 'overview-edit' || motionContext === 'playing' ? PREVIEW_PROBE_RUNTIME : '';
+  const bridgeInlineTag = `<script data-ae-canvas-bridge="1">${probe}${contextInitJs}${escapeInlineMotionScript(bridgeRaw)}</script>`;
 
   let out = ensureHtmlContextAttr(rawHtml, motionContext);
 
