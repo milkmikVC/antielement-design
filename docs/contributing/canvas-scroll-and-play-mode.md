@@ -1,7 +1,7 @@
 # 画布四情境、双视图 Play 滚动宿主、主动 Replay 与静态输出收敛规范
 
 > Status: Current
-> Last reviewed: 2026-12-29
+> Last reviewed: 2026-12-31
 > Applies to: `apps/desktop/src/renderer/src/lib/singleCanvasRuntime.ts`, `FullWindowView.tsx`, `staticMotionSettle.ts`, `thumbnails.ts`, `exporter.ts`, `@antielement/shared/motionBridge`, and interactive HTML Artifacts (`kind: 'design' | 'design-system'`).
 
 ## 问题背景：为什么画布滚动、重播（Replay）与缩略图截图需要统一情境协议
@@ -71,6 +71,12 @@
 
 ---
 
+### 预览隔离与恢复
+
+- 主进程启动时设置 `IsolateSandboxedIframes:grouping/per-document`，预览 iframe 保持沙箱且不授予 `allow-same-origin`。默认按来源分组时，新预览可能复用仍在死循环的进程。升级 Electron 后须复测进程分离、立即重开和旧进程退出。
+- 编辑器与全窗口演示在工作台可见时每 1.5 秒通过 `MessageChannel` 探测外层画布。探测从挂载开始，覆盖加载脚本卡住的情况。连续三个周期收不到回应才提示，恢复响应会自动收起提示。隐藏期间暂停计数。静态输出和独立 HTML 导出不注入探测脚本。
+- 继续等待保留当前文档。停止预览会卸载 iframe，直到用户主动重新加载。重新加载使用最新画布内容，编辑器保留最近的视口和未提交的评论草稿，退出播放。预览内部的临时表单输入会丢失。检测超时本身不会反复重启脚本，也不会改写源文件。
+
 ## 编写交互动效 Artifact 的标准清单（`window.aeCanvas`）
 
 1. **禁止在 `position: sticky` 祖先上设置 `overflow: hidden`**，全屏吸附区高度统一使用 `var(--ae-viewport-h, 100vh)`。
@@ -85,6 +91,7 @@
 
 ## 自动化护栏
 
+- 运行 `pnpm test` 覆盖[预览响应检测](../../apps/desktop/src/renderer/src/lib/previewHealth.test.ts)。安装桌面端 Electron 后，可在仓库根目录运行 [`node scripts/check-preview-isolation.mjs`](../../scripts/check-preview-isolation.mjs)，在临时配置和隐藏窗口中验证真实死循环及进程回收。旧进程退出可能需要数秒。
 - 共享桥与目录单测：[motionBridge.test.ts](../../packages/shared/src/motionBridge.test.ts)、[tweaksState.test.ts](../../packages/shared/src/tweaksState.test.ts)
 - 画布运行时与静态收敛单测：`apps/desktop/src/renderer/src/lib/singleCanvasRuntime.test.ts`、`apps/desktop/src/main/staticMotionSettle.test.ts`
 - MCP 零脚本泄露与契约单测：[motionMetadataFormatter.test.ts](../../plugin/mcp-server/src/motionMetadataFormatter.test.ts)、[server.test.ts](../../plugin/mcp-server/src/server.test.ts)

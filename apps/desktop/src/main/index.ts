@@ -59,6 +59,7 @@ import {
 } from './codexPlugin.js';
 import { copyFramePngToClipboard, exportArtifactNative } from './exporter.js';
 import { replaceDirectorySafely } from './fsSafe.js';
+import { configurePreviewIsolation } from './previewIsolation.js';
 import { resolveDesktopUserDataOverride } from './profilePaths.js';
 import {
   disposeThumbnailWorker,
@@ -1548,7 +1549,7 @@ if (userDataOverride) {
   app.setPath('sessionData', userDataOverride);
 }
 
-app.commandLine.appendSwitch('disable-features', 'IsolateSandboxedIframes');
+configurePreviewIsolation(app.commandLine);
 
 let cachedDevIconPath: string | null = null;
 

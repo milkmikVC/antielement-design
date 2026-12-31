@@ -296,6 +296,15 @@ export const enMessages = {
   'canvas.replay': 'Replay',
   'canvas.replayAria': 'Replay entrance animations',
   'canvas.replayTooltip': 'Replay entrance motion',
+  'canvas.previewUnresponsive': 'The canvas isn’t responding',
+  'canvas.previewUnresponsiveHint':
+    'Stopping or reloading clears anything you typed into the preview. Your saved design stays intact.',
+  'canvas.previewStopped': 'Preview stopped',
+  'canvas.previewStoppedHint':
+    'Your saved design is unchanged. Reload the canvas to start a fresh preview.',
+  'canvas.keepWaiting': 'Keep waiting',
+  'canvas.stopPreview': 'Stop preview',
+  'canvas.reloadCanvas': 'Reload canvas',
 
   'runtime.play': 'Play',
   'runtime.exitPlay': 'Exit Play',

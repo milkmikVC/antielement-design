@@ -295,6 +295,13 @@ export const zhCNMessages: DesktopMessages = {
   'canvas.replay': '重播',
   'canvas.replayAria': '重播入场动效',
   'canvas.replayTooltip': '重播入场动效',
+  'canvas.previewUnresponsive': '画布暂时没有响应',
+  'canvas.previewUnresponsiveHint': '停止或重新加载会清空预览中的临时输入，已保存的设计不受影响。',
+  'canvas.previewStopped': '预览已停止',
+  'canvas.previewStoppedHint': '已保存的设计不受影响。重新加载画布后，预览会从初始状态开始。',
+  'canvas.keepWaiting': '继续等待',
+  'canvas.stopPreview': '停止预览',
+  'canvas.reloadCanvas': '重新加载画布',
 
   'runtime.play': 'Play',
   'runtime.exitPlay': 'Exit Play',

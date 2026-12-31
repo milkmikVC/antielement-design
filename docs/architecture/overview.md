@@ -1,7 +1,7 @@
 # 系统架构总览（Architecture Overview）
 
 > Status: Current
-> Last reviewed: 2026-12-17
+> Last reviewed: 2026-12-31
 > Applies to: Established system topology, component boundaries, core data flows, and settled engineering defaults.
 
 ## 目的
@@ -43,6 +43,10 @@ flowchart TB
 | **Local Daemon & Artifact 引擎** | 本地后台服务（随 Electron 启动或独立守护） | 管理 `Project → Artifact` 文件读写、维护 `manifest.json` / `comments.json` / `locks.json`、执行 `/*EDITMODE-BEGIN*/` 精确回写、按宿主追踪 MCP 活跃状态与 `agent.activity` 并广播 WS 事件 | 不直接调用外部 LLM API |
 | **项目图标** | `packages/icon-forge` 与 Daemon 的 `iconForgeService` | 宿主提供图像生成能力，本地复用网格检测与矢量化。候选、选定版本和画稿应用分开保存，画稿内联图标以保持可独立打开。详见[图标协议](./artifact-and-protocol.md#43-项目图标与单枚替换)。 |
 | **Electron 独立桌面应用** | Electron 主进程 + 渲染进程 | 承载单层全视口 Artifact 画布、双宿主接入中心（一键安装/同步/卸载 AGY 与 Codex 插件）、Tweaks/属性/批注抽屉（含一键复制结构化批注 Prompt） | 不内置第二套 LLM 对话框或独立模型 Key 管理 |
+
+### HTML 预览的进程边界
+
+工作台与交互式预览使用不同的渲染进程。Chromium 按沙箱文档隔离，普通画板仍共享一份画布文档。工作台负责检测失去响应的预览，可以直接卸载或重建预览，无需等待故障脚本处理退出消息。详见[预览隔离与恢复](../contributing/canvas-scroll-and-play-mode.md#预览隔离与恢复)。
 
 ## 核心数据流
 
